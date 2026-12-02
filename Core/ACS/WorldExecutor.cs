@@ -2,6 +2,7 @@ using Helion.Geometry.Vectors;
 using Helion.Maps.Shared;
 using Helion.Maps.Specials;
 using Helion.Maps.Specials.ZDoom;
+using Helion.Resources;
 using Helion.Resources.Definitions.MapInfo;
 using Helion.Util;
 using Helion.Util.Extensions;
@@ -15,16 +16,21 @@ using Helion.World.Special.Specials;
 using HelionACS;
 using NLog;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Helion.ACS;
 
-public class WorldExecutor : Executor
+public partial class WorldExecutor : Executor
 {
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
     private byte[] SaveBuffer = new byte[1024 * 1024];
     private IWorld m_world;
+    public readonly AcsHudState Hud = new();
 
     public static ThreadInfoData CreateThreadInfoData(Entity? activator, Line? line, bool frontSide)
     {
@@ -366,6 +372,8 @@ public class WorldExecutor : Executor
         AddFuncDataACS0V(401, CF_SetFogDensity);
 
         #endregion "FuncData"
+
+        RegisterZDoomFunctions();
     }
 
     public void UpdateWorld(IWorld world)
@@ -401,6 +409,21 @@ public class WorldExecutor : Executor
         var arg4 = args.Get(4);
 
         var zdoomSpec = (ZDoomLineSpecialType)spec;
+        if (zdoomSpec == ZDoomLineSpecialType.SetPlayerProperty)
+        {
+            HandleSetPlayerProperty(thread.GetActivator(m_world) ?? m_world.Player, arg0, arg1, arg2);
+            return 1;
+        }
+        if (spec == 84) // ACS_ExecuteWithResult
+        {
+            var tInfo = CreateThreadInfoData(thread.GetActivator(m_world) ?? m_world.Player, thread.GetLine(m_world), thread.GetThreadInfo().Side <= 0);
+            return unchecked((uint)ScriptStartResult((uint)arg0, [(uint)arg1, (uint)arg2, (uint)arg3, (uint)arg4], tInfo));
+        }
+        if (zdoomSpec == ZDoomLineSpecialType.ThingHate)
+        {
+            HandleThingHate(thread, arg0, arg1, arg2);
+            return 1;
+        }
         if (zdoomSpec == ZDoomLineSpecialType.ScrollFloor || zdoomSpec == ZDoomLineSpecialType.ScrollCeiling)
         {
             arg1 |= (int)ZDoomScroll.Replace;
@@ -410,31 +433,141 @@ public class WorldExecutor : Executor
             arg4 = 128 + args.Get(2);
         }
 
-        m_world.SpecialManager.AddActivatedLineSpecial(
+        bool activated = m_world.SpecialManager.AddActivatedLineSpecial(
             thread.GetActivator(m_world) ?? m_world.Player,
             zdoomSpec,
             new SpecialArgs(arg0, arg1, arg2, arg3, arg4)
         );
-        return 0;
+        return activated ? 1u : 0u;
+    }
+
+    private static readonly ConcurrentDictionary<string, byte[]> s_pinnedArgStrings = new(StringComparer.Ordinal);
+
+    private static byte[] GetPinnedUtf8Arg(string args) =>
+        s_pinnedArgStrings.GetOrAdd(args, static s =>
+        {
+            int len = Encoding.UTF8.GetByteCount(s);
+            byte[] buf = GC.AllocateArray<byte>(len + 1, pinned: true);
+            Encoding.UTF8.GetBytes(s, buf);
+            buf[len] = 0;
+            return buf;
+        });
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe byte WorldGenericCallFunc(void* funcContext, HelionACS.Interop.Thread* thread, uint* argv, uint argc)
+    {
+        var target = GCHandle.FromIntPtr((nint)funcContext).Target;
+        if (target is not CallFunc callFunc)
+            return 0;
+        var span = new ReadOnlySpan<uint>(argv, (int)argc);
+        var threadHandle = Unsafe.BitCast<nint, ThreadHandle>((nint)thread);
+        return callFunc(threadHandle, span) == CallFuncResult.ReevaluateState ? (byte)1 : (byte)0;
+    }
+
+    /// <summary>
+    /// Workaround for HelionACS.Executor.AddCodeDataACS0 passing a temporary unpinned UTF-8 byte[]
+    /// for <paramref name="args"/> into native ACSVM, which retains the raw char* pointer across GCs.
+    /// </summary>
+    private new unsafe void AddCodeDataACS0(uint code, string args, uint stackArgC, CallFunc callFunc)
+    {
+        var handle = AddHandle(callFunc);
+        uint funcId = HelionACS.Interop.Methods.AddCallFunc(m_executor, (void*)GCHandle.ToIntPtr(handle), &WorldGenericCallFunc);
+        fixed (byte* p = GetPinnedUtf8Arg(args))
+            HelionACS.Interop.Methods.AddCodeDataACS0(m_executor, code, (sbyte*)p, stackArgC, funcId);
+    }
+
+    private new void AddCodeDataACS0V(uint code, string args, uint stackArgC, CallFuncV callFunc) =>
+        AddCodeDataACS0(code, args, stackArgC, (t, a) => { callFunc(t, a); return CallFuncResult.NextOp; });
+
+    private new void AddCodeDataACS0I(uint code, string args, uint stackArgC, CallFuncI callFunc) =>
+        AddCodeDataACS0(code, args, stackArgC, (t, a) => { t.PushStack((uint)callFunc(t, a)); return CallFuncResult.NextOp; });
+
+    private new void AddCodeDataACS0B(uint code, string args, uint stackArgC, CallFuncB callFunc) =>
+        AddCodeDataACS0(code, args, stackArgC, (t, a) => { t.PushStack(callFunc(t, a) ? 1u : 0u); return CallFuncResult.NextOp; });
+
+    private new void AddCodeDataACS0F(uint code, string args, uint stackArgC, CallFuncF callFunc) =>
+        AddCodeDataACS0(code, args, stackArgC, (t, a) => { t.PushStack((uint)(int)(callFunc(t, a) * 65536.0)); return CallFuncResult.NextOp; });
+
+    /// <summary>
+    /// Workaround for HelionACS.Executor.LoadHubMap unpinning each module-name UTF-8 buffer at the
+    /// end of its setup loop before invoking native Methods.LoadHubMap. Uses unmanaged UTF-8 memory
+    /// so module names remain valid across any GC triggered inside LoadModule callbacks.
+    /// </summary>
+    public new unsafe void LoadHubMap(uint hubId, uint mapId, string[] moduleNames)
+    {
+        m_acsStringIndexCache.Clear();
+        m_indexedTableLength = 0;
+
+        int count = moduleNames.Length;
+        if (count == 0)
+        {
+            HelionACS.Interop.Methods.LoadHubMap(m_executor, hubId, mapId, null, 0);
+            return;
+        }
+
+        sbyte** ptrs = (sbyte**)NativeMemory.AllocZeroed((nuint)count, (nuint)sizeof(sbyte*));
+        try
+        {
+            for (int i = 0; i < count; i++)
+                ptrs[i] = (sbyte*)Marshal.StringToCoTaskMemUTF8(moduleNames[i]);
+
+            HelionACS.Interop.Methods.LoadHubMap(m_executor, hubId, mapId, ptrs, (nuint)count);
+        }
+        finally
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (ptrs[i] != null)
+                    Marshal.FreeCoTaskMem((nint)ptrs[i]);
+            }
+            NativeMemory.Free(ptrs);
+        }
     }
 
     public override byte[] LoadModule(string moduleName)
     {
         const string BehaviorPrefix = "BEHAVIOR:";
+        const string AcsPrefix = "ACS:";
+
         if (moduleName.StartsWith(BehaviorPrefix, StringComparison.Ordinal))
         {
             var mapName = moduleName.AsSpan(BehaviorPrefix.Length..);
             if (mapName.EqualsIgnoreCase(m_world.MapName))
-                return m_world.Behavior ?? [];
+                return AcsHudBytecodeRewriter.Rewrite(m_world.Behavior ?? [], out _, out _);
 
             Log.Error($"ACS LoadModule doesn't match loaded map: {moduleName} {m_world.MapName}");
-        }
-        else
-        {
-            Log.Error($"ACS LoadModule missing BEHAVIOR: prefix: {moduleName}");
+            return [];
         }
 
+        if (moduleName.Equals(SyntheticStringsModuleName, StringComparison.Ordinal))
+            return BuildSyntheticStringsModule();
+
+        string libName = moduleName.StartsWith(AcsPrefix, StringComparison.Ordinal)
+            ? moduleName[AcsPrefix.Length..]
+            : moduleName;
+
+        var entry = FindAcsLibraryEntry(m_world.ArchiveCollection, libName);
+        if (entry != null)
+            return AcsHudBytecodeRewriter.Rewrite(entry.ReadData(), out _, out _);
+
+        Log.Warn($"ACS LoadModule could not locate library: {moduleName}");
         return [];
+    }
+
+    public static Helion.Resources.Archives.Entries.Entry? FindAcsLibraryEntry(
+        Helion.Resources.Archives.Collection.ArchiveCollection archives, string libName)
+    {
+        var entry = archives.FindEntryByPath($"acs/{libName}.o")
+                 ?? archives.FindEntryByPath($"acs/{libName}.bin")
+                 ?? archives.FindEntryByPath($"acs/{libName}");
+        if (entry != null)
+            return entry;
+
+        entry = archives.Entries.FindByNamespace(libName, ResourceNamespace.ACS);
+        if (entry != null && !entry.Path.Extension.Equals("acs", StringComparison.OrdinalIgnoreCase))
+            return entry;
+
+        return null;
     }
 
     public override bool CheckTag(uint type, uint tag)
@@ -634,22 +767,20 @@ public class WorldExecutor : Executor
     {
         var lineId = args.Get(0);
         var type = (LineBlockType)args.Get(1);
-        var setType = ZDoomLineBlockFlags.None;
-
-        switch(type)
+        var setType = type switch
         {
-            case LineBlockType.Creatures:
-                setType = ZDoomLineBlockFlags.Creatures;
-                break;
-            case LineBlockType.Everything:
-                setType = ZDoomLineBlockFlags.Everything;
-                break;
-            case LineBlockType.Players:
-                setType = ZDoomLineBlockFlags.Players;
-                break;
-        }
+            LineBlockType.Creatures => ZDoomLineBlockFlags.Creatures,
+            LineBlockType.Everything => ZDoomLineBlockFlags.Everything,
+            LineBlockType.Railing => ZDoomLineBlockFlags.Railing,
+            LineBlockType.Players => ZDoomLineBlockFlags.Players,
+            _ => ZDoomLineBlockFlags.None
+        };
 
-        var clearFlags = type == LineBlockType.Nothing ? ZDoomLineBlockFlags.All : ZDoomLineBlockFlags.None;
+        var clearFlags = ZDoomLineBlockFlags.Creatures | ZDoomLineBlockFlags.Everything |
+                         ZDoomLineBlockFlags.Railing | ZDoomLineBlockFlags.Players;
+        if (type == LineBlockType.Nothing)
+            clearFlags = ZDoomLineBlockFlags.All;
+
         foreach (var line in m_world.FindByLineId(lineId))
             m_world.SetLineBlockFlags(line.Id, setType, clearFlags);
     }
@@ -657,10 +788,12 @@ public class WorldExecutor : Executor
     public void CF_SetLineMonsterBlocking(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
         var lineId = args.Get(0);
-        var setType = args.Get(1) == 0 ? ZDoomLineBlockFlags.Monsters : ZDoomLineBlockFlags.None;
+        bool block = args.Get(1) != 0;
+        var setType = block ? ZDoomLineBlockFlags.Monsters : ZDoomLineBlockFlags.None;
+        var clearFlags = block ? ZDoomLineBlockFlags.None : ZDoomLineBlockFlags.Monsters;
 
         foreach (var line in m_world.FindByLineId(lineId))
-            m_world.SetLineBlockFlags(line.Id, setType, ZDoomLineBlockFlags.None);
+            m_world.SetLineBlockFlags(line.Id, setType, clearFlags);
     }
 
     private static WallLocation GetWallLocation(int sideTexture)
@@ -749,7 +882,7 @@ public class WorldExecutor : Executor
     public bool CF_SetActorPosition(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
         var entity = args.GetTidOrActivator(thread, m_world, 0);
-        if (entity == null)
+        if (entity == null || entity.IsDisposed)
             return false;
 
         var x = args.GetDouble(1);
@@ -757,7 +890,13 @@ public class WorldExecutor : Executor
         var z = args.GetDouble(3);
         var fog = args.GetBool(4);
         var old = entity.Position;
-        m_world.SetEntityPosition(entity, new Vec3D(x, y, z));
+        var dest = new Vec3D(x, y, z);
+
+        if (!entity.Flags.NoClip() && !m_world.SetPosition(entity, dest, checkBlocking: true))
+            return false;
+
+        if (entity.Flags.NoClip())
+            m_world.SetEntityPosition(entity, dest);
 
         if (fog)
         {
@@ -788,17 +927,22 @@ public class WorldExecutor : Executor
 
     public void CF_SetActorVelocity(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
-        var entity = args.GetTidOrActivator(thread, m_world, 0);
-        var velx = args.GetDouble(1);
-        var vely = args.GetDouble(2);
-        var velz = args.GetDouble(3);
-        var add = args.GetBool(4);
-        // var setbob = args.GetBool(5); // not used (yet?), since there's no separated bob velocity from Boom
-        if (entity == null)
+        int tid = args.Get(0);
+        var vel = new Vec3D(args.GetDouble(1), args.GetDouble(2), args.GetDouble(3));
+        bool add = args.GetBool(4);
+        if (tid != 0)
+        {
+            var list = m_world.FindByTid(tid);
+            for (var node = list.Head; node != null; node = node.Next)
+            {
+                if (!node.Value.IsDisposed)
+                    m_world.ApplyVelocity(node.Value, (add ? node.Value.Velocity : Vec3D.Zero) + vel);
+            }
             return;
-
-        var vel = new Vec3D(velx, vely, velz);
-        m_world.ApplyVelocity(entity, (add ? entity.Velocity : Vec3D.Zero) + vel);
+        }
+        var entity = thread.GetActivator(m_world);
+        if (entity != null && !entity.IsDisposed)
+            m_world.ApplyVelocity(entity, (add ? entity.Velocity : Vec3D.Zero) + vel);
     }
 
     public void CF_SetThingSpecial(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -814,16 +958,42 @@ public class WorldExecutor : Executor
         ActionSpecials.ThingSetSpecial(activator, m_world, tid, special, arg0, arg1, arg2, arg3, arg4);
     }
 
+    private int m_nextUniqueTid = 10000;
+
     public int CF_UniqueTID(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
-        while (true)
+        int start = args.Length > 0 ? args.Get(0) : 0;
+        int limit = args.Length > 1 ? args.Get(1) : 0;
+        if (start != 0)
         {
-            var potentialTid = m_world.Random.GenInt32Range(0, int.MaxValue);
-            // vanishingly unlikely given the 2^31 potential choices
-            if (m_world.EntityManager.TidInUse(potentialTid))
-                continue;
-            return potentialTid;
+            int max = limit > 0 ? limit : 65536;
+            for (int i = 0; i < max; i++)
+            {
+                int candidate = start + i;
+                if (candidate != 0 && !m_world.EntityManager.TidInUse(candidate))
+                    return candidate;
+            }
+            return 0;
         }
+
+        // Try random first, then guaranteed-terminating sequential scan so 256-entry DoomRandom can never spin
+        for (int attempt = 0; attempt < 32; attempt++)
+        {
+            int potentialTid = m_world.Random.GenInt32Range(1, int.MaxValue);
+            if (potentialTid > 0 && !m_world.EntityManager.TidInUse(potentialTid))
+                return potentialTid;
+        }
+
+        for (int i = 0; i < 65536; i++)
+        {
+            int candidate = m_nextUniqueTid++;
+            if (m_nextUniqueTid <= 0)
+                m_nextUniqueTid = 10000;
+            if (!m_world.EntityManager.TidInUse(candidate))
+                return candidate;
+        }
+
+        return 0;
     }
     
     public bool CF_IsTIDUsed(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -835,40 +1005,82 @@ public class WorldExecutor : Executor
     public void CF_ClearInventory(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
         var activator = thread.GetActivator(m_world);
-        if (activator?.PlayerObj != null)
+        if (activator == null)
+            return;
+        if (activator.PlayerObj != null)
             m_world.ClearInventory(activator.PlayerObj);
+        else
+            activator.ClearActorInventory();
+        activator.ScriptInventory?.Clear();
     }
 
     public void CF_GiveInventory(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
-        var activator = thread.GetActivator(m_world);
-        if (activator?.PlayerObj == null)
+        var activator = thread.GetActivator(m_world) ?? m_world.Player;
+        if (activator == null)
             return;
 
         var className = args.GetStringSpan(thread, 0);
         var amount = args.Get(1);
-        m_world.GiveInventory(activator.PlayerObj, className, amount);
+        var def = m_world.EntityManager.DefinitionComposer.GetByName(className);
+        if (activator.PlayerObj != null)
+        {
+            m_world.GiveInventory(activator.PlayerObj, className, amount);
+            if (def != null && def.IsType("CustomInventory"))
+                return;
+            if (m_world.ZScriptRuntime != null && (def == null || def.ScriptClass != null))
+                m_world.ZScriptRuntime.GiveScriptInventory(activator, className.ToString(), amount, includeNativePlayerInventory: false);
+            return;
+        }
+
+        if (def != null && def.IsType("CustomInventory"))
+        {
+            for (int i = 0; i < amount; i++)
+                m_world.ExecuteCustomInventoryPickup(activator, def);
+            return;
+        }
+
+        string nameStr = className.ToString();
+        if (m_world.ZScriptRuntime != null && (def == null || def.ScriptClass != null) &&
+            m_world.ZScriptRuntime.GiveScriptInventory(activator, nameStr, amount, includeNativePlayerInventory: false))
+        {
+            return;
+        }
+
+        activator.GiveActorInventory(def, nameStr, amount);
     }
 
     public void CF_TakeInventory(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
-        var activator = thread.GetActivator(m_world);
-        if (activator?.PlayerObj == null)
+        var activator = thread.GetActivator(m_world) ?? m_world.Player;
+        if (activator == null)
             return;
 
         var className = args.GetStringSpan(thread, 0);
         var amount = args.Get(1);
-        m_world.TakeInventory(activator.PlayerObj, className, amount);
+        if (activator.PlayerObj != null)
+            m_world.TakeInventory(activator.PlayerObj, className, amount);
+        else
+            activator.TakeActorInventory(className.ToString(), amount);
+        if (m_world.ZScriptRuntime != null && activator.ScriptInventory != null && activator.ScriptInventory.Count > 0)
+            m_world.ZScriptRuntime.TakeScriptInventory(activator, className.ToString(), amount, includeNativePlayerInventory: false);
     }
 
     public int CF_CheckInventory(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
-        var activator = thread.GetActivator(m_world);
-        if (activator?.PlayerObj == null)
+        var activator = thread.GetActivator(m_world) ?? m_world.Player;
+        if (activator == null)
             return 0;
 
         var className = args.GetStringSpan(thread, 0);
-        return activator.PlayerObj.Inventory.CheckInventory(className);
+        int count = activator.PlayerObj != null
+            ? activator.PlayerObj.Inventory.CheckInventory(className)
+            : activator.GetActorInventoryCount(className);
+        if (count > 0)
+            return count;
+        if (activator.ScriptInventory == null || activator.ScriptInventory.Count == 0)
+            return 0;
+        return ZScript.Runtime.ZScriptWorldRuntime.CountScriptInventory(activator, className);
     }
 
     public void CF_SectorSound(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -1020,14 +1232,14 @@ public class WorldExecutor : Executor
 
     private Vec2D GetLineInner(int lineId, double interpolationT, double normalOffset)
     {
-        var line = m_world.FindByLineId(lineId).First();
+        var line = m_world.FindByLineId(lineId).FirstOrDefault();
         if (line == null) return Vec2D.Zero;
 
         var point = line.Segment.FromTime(interpolationT);
         if (normalOffset != 0.0)
         {
             var normal = new Vec2D(line.Segment.Delta.Y, -line.Segment.Delta.X).Unit();
-            point += point + normal * normalOffset;
+            point += normal * normalOffset;
         }
         return point;
     }
@@ -1064,7 +1276,7 @@ public class WorldExecutor : Executor
     }
 
     private Sector? GetSectorForTagOrPoint(int tag, double x, double y) =>
-        (tag != 0) ? m_world.FindBySectorTag(tag).First() : m_world.ToSubsector(x, y).Sector;
+        (tag != 0) ? m_world.FindBySectorTag(tag).FirstOrDefault() : m_world.ToSubsector(x, y).Sector;
 
     public double CF_GetSectorFloorZ(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
@@ -1086,44 +1298,44 @@ public class WorldExecutor : Executor
 
     public int CF_GetLineUDMFInt(ThreadHandle thread, ReadOnlySpan<uint> args) =>
         m_world.FindByLineId(args.Get(0))
-            .First()
+            .FirstOrDefault()
             ?.UserProperties.GetInteger(args.GetStringSpan(thread, 1))
             ?? 0;
     public double CF_GetLineUDMFFixed(ThreadHandle thread, ReadOnlySpan<uint> args) =>
         m_world.FindByLineId(args.Get(0))
-            .First()
+            .FirstOrDefault()
             ?.UserProperties.GetDecimal(args.GetStringSpan(thread, 1))
             ?? 0;
 
     public int CF_GetThingUDMFInt(ThreadHandle thread, ReadOnlySpan<uint> args) =>
         m_world.FindByTid(args.Get(0))
-            .First()
+            .FirstOrDefault()
             ?.UserProperties.GetInteger(args.GetStringSpan(thread, 1))
             ?? 0;
     public double CF_GetThingUDMFFixed(ThreadHandle thread, ReadOnlySpan<uint> args) =>
         m_world.FindByTid(args.Get(0))
-        .First()
-        ?.UserProperties.GetDecimal(args.GetStringSpan(thread, 1))
-        ?? 0;
+            .FirstOrDefault()
+            ?.UserProperties.GetDecimal(args.GetStringSpan(thread, 1))
+            ?? 0;
 
     public int CF_GetSectorUDMFInt(ThreadHandle thread, ReadOnlySpan<uint> args) =>
         m_world.FindBySectorTag(args.Get(0))
-        .First()
-        ?.UserProperties.GetInteger(args.GetStringSpan(thread, 1))
-        ?? 0;
+            .FirstOrDefault()
+            ?.UserProperties.GetInteger(args.GetStringSpan(thread, 1))
+            ?? 0;
     public double CF_GetSectorUDMFFixed(ThreadHandle thread, ReadOnlySpan<uint> args) =>
         m_world.FindBySectorTag(args.Get(0))
-        .First()
-        ?.UserProperties.GetDecimal(args.GetStringSpan(thread, 1))
-        ?? 0;
+            .FirstOrDefault()
+            ?.UserProperties.GetDecimal(args.GetStringSpan(thread, 1))
+            ?? 0;
 
     private static Side? GetLineSide(Line? line, bool back) => back ? line?.Back : line?.Front;
     public int CF_GetSideUDMFInt(ThreadHandle thread, ReadOnlySpan<uint> args) =>
-        GetLineSide(m_world.FindByLineId(args.Get(0)).First(), args.GetBool(1))
+        GetLineSide(m_world.FindByLineId(args.Get(0)).FirstOrDefault(), args.GetBool(1))
             ?.UserProperties.GetInteger(args.GetStringSpan(thread, 2))
             ?? 0;
     public double CF_GetSideUDMFFixed(ThreadHandle thread, ReadOnlySpan<uint> args) =>
-        GetLineSide(m_world.FindByLineId(args.Get(0)).First(), args.GetBool(1))
+        GetLineSide(m_world.FindByLineId(args.Get(0)).FirstOrDefault(), args.GetBool(1))
             ?.UserProperties.GetDecimal(args.GetStringSpan(thread, 2))
             ?? 0;
 
@@ -1157,9 +1369,17 @@ public class WorldExecutor : Executor
         var activator = thread.GetActivator(m_world);
         var printBuf = thread.GetPrintBuf();
 
+        if (activator != null && activator.PlayerObj == null)
+            return;
+
+        var ctx = GetThreadHud(thread);
+        bool useAcsHud = AcsHudState.HasZDoomFormatting(printBuf) || !string.IsNullOrEmpty(ctx.CurrentFont);
+        if (useAcsHud)
+            Hud.ShowCenterPrint(printBuf, ctx.CurrentFont);
+
         if (activator == null)
-            m_world.DisplayMessage(new DisplayMessageArgs(printBuf, null, null, IsCentered: true, ForAllPlayers: true));
-        else if (activator.PlayerObj != null)
-            m_world.DisplayMessage(new DisplayMessageArgs(printBuf, activator.PlayerObj, null, IsCentered: true));
+            m_world.DisplayMessage(new DisplayMessageArgs(printBuf, null, null, IsCentered: true, ForAllPlayers: true, SuppressHudDraw: useAcsHud));
+        else
+            m_world.DisplayMessage(new DisplayMessageArgs(printBuf, activator.PlayerObj, null, IsCentered: true, SuppressHudDraw: useAcsHud));
     }
 }

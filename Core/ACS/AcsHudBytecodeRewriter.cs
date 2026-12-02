@@ -1,0 +1,583 @@
+using System;
+using System.Collections.Generic;
+
+namespace Helion.ACS;
+
+/// <summary>
+/// Rewrites ZDoom ACS PCD_ENDHUDMESSAGE (161) and PCD_ENDHUDMESSAGEBOLD (162) instructions
+/// in ACSE/ACSe bytecode into fixed-arity unused single-byte opcodes (105..110) so ACSVM
+/// pops the exact number of required/optional arguments on every HudMessage call.
+/// Without exact popping, HelionACS's fixed-size native dataStk overflows after ~100-350 tics
+/// of looping HUD scripts (such as Doom EXP's Rank/Slide/BuyMenu overlays).
+/// </summary>
+public static class AcsHudBytecodeRewriter
+{
+    public const byte OpHudEndNoOpt = 105; // stackArgC = 6 (no PCD_OPTHUDMESSAGE)
+    public const byte OpHudEndOpt1 = 106;  // stackArgC = 1
+    public const byte OpHudEndOpt2 = 107;  // stackArgC = 2
+    public const byte OpHudEndOpt3 = 108;  // stackArgC = 3
+    public const byte OpHudEndOpt4 = 109;  // stackArgC = 4
+    public const byte OpHudEndOpt0 = 110;  // stackArgC = 0
+
+    public static byte[] Rewrite(byte[] data, out int rewrittenCount, out int unrewrittenCount)
+    {
+        rewrittenCount = 0;
+        unrewrittenCount = 0;
+
+        if (!TryGetLayout(data, out bool little, out int codeStart, out int codeEnd, out int chunkStart, out int chunkEnd))
+            return data;
+
+        var entryPoints = new List<int>();
+        var funcArgCounts = new List<int>();
+        byte[]? copy = null;
+        ParseChunks(data, little, chunkStart, chunkEnd, entryPoints, funcArgCounts, ref copy);
+
+        if (entryPoints.Count == 0)
+            entryPoints.Add(codeStart);
+
+        var visited = new bool[codeEnd];
+        var worklist = new Stack<(int Pc, bool InHud, bool SawOpt, int OptDepth)>();
+
+        for (int i = 0; i < entryPoints.Count; i++)
+        {
+            int ep = entryPoints[i];
+            if (ep >= codeStart && ep < codeEnd)
+                worklist.Push((ep, false, false, 0));
+        }
+
+        while (worklist.Count > 0)
+        {
+            var (pc, inHud, sawOpt, optDepth) = worklist.Pop();
+
+            while (pc >= codeStart && pc < codeEnd && !visited[pc])
+            {
+                int instrPc = pc;
+                visited[instrPc] = true;
+
+                if (!ReadOpcode(data, codeEnd, little, ref pc, out int pcd))
+                    break;
+
+                if (pcd == 159) // PCD_MOREHUDMESSAGE
+                {
+                    inHud = true;
+                    sawOpt = false;
+                    optDepth = 0;
+                    continue;
+                }
+
+                if (pcd == 160) // PCD_OPTHUDMESSAGE
+                {
+                    inHud = true;
+                    sawOpt = true;
+                    optDepth = 0;
+                    continue;
+                }
+
+                if (pcd == 161 || pcd == 162) // PCD_ENDHUDMESSAGE / PCD_ENDHUDMESSAGEBOLD
+                {
+                    byte replacement = 0;
+                    if (!sawOpt)
+                        replacement = OpHudEndNoOpt;
+                    else if (optDepth == 0)
+                        replacement = OpHudEndOpt0;
+                    else if (optDepth >= 1 && optDepth <= 4)
+                        replacement = (byte)(OpHudEndNoOpt + optDepth);
+
+                    if (replacement != 0)
+                    {
+                        copy ??= (byte[])data.Clone();
+                        if (little)
+                        {
+                            copy[instrPc] = replacement;
+                        }
+                        else
+                        {
+                            copy[instrPc] = replacement;
+                            copy[instrPc + 1] = 0;
+                            copy[instrPc + 2] = 0;
+                            copy[instrPc + 3] = 0;
+                        }
+                        rewrittenCount++;
+                    }
+                    else
+                    {
+                        unrewrittenCount++;
+                    }
+
+                    inHud = false;
+                    sawOpt = false;
+                    optDepth = 0;
+                    continue;
+                }
+
+                if (!AdvanceOperands(data, codeEnd, little, pcd, ref pc, out int imm0, out int branchTarget, out bool isTerminator, worklist))
+                    break;
+
+                if (branchTarget >= codeStart && branchTarget < codeEnd && !visited[branchTarget])
+                    worklist.Push((branchTarget, inHud, sawOpt, optDepth));
+
+                if (inHud && sawOpt)
+                    optDepth += GetStackDelta(pcd, imm0, funcArgCounts);
+
+                if (isTerminator)
+                    break;
+            }
+        }
+
+        return copy ?? data;
+    }
+
+    private static bool TryGetLayout(byte[] data, out bool little, out int codeStart, out int codeEnd, out int chunkStart, out int chunkEnd)
+    {
+        little = false;
+        codeStart = 8;
+        codeEnd = 0;
+        chunkStart = 0;
+        chunkEnd = 0;
+
+        if (data.Length < 16)
+            return false;
+
+        if (data[0] == (byte)'A' && data[1] == (byte)'C' && data[2] == (byte)'S' && data[3] == 0)
+        {
+            int dirOfs = BitConverter.ToInt32(data, 4);
+            if (dirOfs < 16 || dirOfs > data.Length)
+                return false;
+            if (data[dirOfs - 4] != (byte)'A' || data[dirOfs - 3] != (byte)'C' || data[dirOfs - 2] != (byte)'S')
+                return false;
+            byte fmt = data[dirOfs - 1];
+            if (fmt != (byte)'E' && fmt != (byte)'e')
+                return false;
+
+            little = fmt == (byte)'e';
+            chunkStart = BitConverter.ToInt32(data, dirOfs - 8);
+            chunkEnd = dirOfs - 8;
+            codeEnd = chunkStart;
+            return chunkStart >= 8 && chunkStart <= chunkEnd;
+        }
+
+        if (data[0] == (byte)'A' && data[1] == (byte)'C' && data[2] == (byte)'S' &&
+            (data[3] == (byte)'E' || data[3] == (byte)'e'))
+        {
+            little = data[3] == (byte)'e';
+            chunkStart = BitConverter.ToInt32(data, 4);
+            chunkEnd = data.Length;
+            codeEnd = chunkStart;
+
+            // GDCC-compiled ACSE modules place bytecode inside a leading '\0\0\0\0' or '    ' chunk at chunkStart.
+            if (chunkStart >= 8 && chunkStart + 8 <= chunkEnd)
+            {
+                uint firstChunkId = BitConverter.ToUInt32(data, chunkStart);
+                if (firstChunkId == 0 || firstChunkId == MakeId(' ', ' ', ' ', ' '))
+                {
+                    int codeChunkSize = BitConverter.ToInt32(data, chunkStart + 4);
+                    if (codeChunkSize > 0 && chunkStart + 8 + codeChunkSize <= chunkEnd)
+                    {
+                        codeStart = chunkStart + 8;
+                        codeEnd = codeStart + codeChunkSize;
+                        chunkStart = codeEnd;
+                    }
+                }
+            }
+
+            return chunkStart >= 8 && chunkStart <= chunkEnd;
+        }
+
+        return false;
+    }
+
+    private static void ParseChunks(byte[] data, bool little, int chunkStart, int chunkEnd, List<int> entryPoints, List<int> funcArgCounts, ref byte[]? copy)
+    {
+        int p = chunkStart;
+        while (p + 8 <= chunkEnd)
+        {
+            uint id = BitConverter.ToUInt32(data, p);
+            int size = BitConverter.ToInt32(data, p + 4);
+            if (size < 0 || p + 8 + size > chunkEnd)
+                break;
+
+            int body = p + 8;
+            // 'SPTR': ACSe uses 8-byte entries (int16 num, byte type, byte argc, int32 addr);
+            // ACSE uses 12-byte entries (int16 num, byte type, byte argc, int32 addr, int32 varCount).
+            if (id == MakeId('S', 'P', 'T', 'R'))
+            {
+                int stride = (!little && size % 12 == 0) ? 12 : 8;
+                for (int ofs = 0; ofs + stride <= size; ofs += stride)
+                    entryPoints.Add(BitConverter.ToInt32(data, body + ofs + 4));
+            }
+            // 'FUNC' (8 bytes per function: byte argCount, byte localCount, byte hasReturn, byte pad, int32 addr)
+            else if (id == MakeId('F', 'U', 'N', 'C'))
+            {
+                for (int ofs = 0; ofs + 8 <= size; ofs += 8)
+                {
+                    funcArgCounts.Add(data[body + ofs]);
+                    int addr = BitConverter.ToInt32(data, body + ofs + 4);
+                    if (addr > 0)
+                        entryPoints.Add(addr);
+                }
+            }
+            // 'STRL': Unescape \c, \n, \r, \t in-place to work around HelionACS-native STRL escape corruption
+            else if (id == MakeId('S', 'T', 'R', 'L') && size >= 12)
+            {
+                UnescapeStrlChunk(data, body, size, ref copy);
+            }
+
+            p += 8 + size;
+        }
+    }
+
+    private static void UnescapeStrlChunk(byte[] data, int body, int size, ref byte[]? copy)
+    {
+        int count = BitConverter.ToInt32(data, body + 4);
+        if (count <= 0 || 12 + (long)count * 4 > size)
+            return;
+
+        var offsets = new List<int>(count);
+        for (int i = 0; i < count; i++)
+        {
+            int rel = BitConverter.ToInt32(data, body + 12 + i * 4);
+            if (rel >= 12 + count * 4 && rel < size)
+                offsets.Add(rel);
+        }
+        if (offsets.Count == 0)
+            return;
+
+        offsets.Sort();
+        int chunkEnd = body + size;
+
+        for (int i = 0; i < offsets.Count; i++)
+        {
+            if (i > 0 && offsets[i] == offsets[i - 1])
+                continue;
+
+            int start = body + offsets[i];
+            int limit = (i + 1 < offsets.Count) ? body + offsets[i + 1] : chunkEnd;
+
+            // Find original NUL terminator; skip if another string starts inside this string (tail sharing)
+            int end = start;
+            while (end < chunkEnd && data[end] != 0)
+                end++;
+            if (end >= limit)
+                continue;
+
+            // Quick check for \c, \n, \r, \t
+            bool needsUnescape = false;
+            for (int k = start; k + 1 < end; k++)
+            {
+                if (data[k] == (byte)'\\')
+                {
+                    byte next = data[k + 1];
+                    if (next == (byte)'c' || next == (byte)'C' || next == (byte)'n' || next == (byte)'r' || next == (byte)'t')
+                    {
+                        needsUnescape = true;
+                        break;
+                    }
+                    k++; // skip escaped second char (e.g. \\)
+                }
+            }
+            if (!needsUnescape)
+                continue;
+
+            copy ??= (byte[])data.Clone();
+            int dst = start;
+            for (int k = start; k < end; k++)
+            {
+                if (data[k] == (byte)'\\' && k + 1 < end)
+                {
+                    byte next = data[k + 1];
+                    if (next == (byte)'c' || next == (byte)'C')
+                    {
+                        copy[dst++] = 0x1C;
+                        k++;
+                        continue;
+                    }
+                    if (next == (byte)'n')
+                    {
+                        copy[dst++] = (byte)'\n';
+                        k++;
+                        continue;
+                    }
+                    if (next == (byte)'r')
+                    {
+                        copy[dst++] = (byte)'\r';
+                        k++;
+                        continue;
+                    }
+                    if (next == (byte)'t')
+                    {
+                        copy[dst++] = (byte)'\t';
+                        k++;
+                        continue;
+                    }
+                    // Preserve other escapes (including \\) verbatim
+                    copy[dst++] = data[k];
+                    copy[dst++] = next;
+                    k++;
+                    continue;
+                }
+                copy[dst++] = data[k];
+            }
+
+            while (dst <= end)
+                copy[dst++] = 0;
+        }
+    }
+
+    private static uint MakeId(char a, char b, char c, char d) =>
+        (uint)a | ((uint)b << 8) | ((uint)c << 16) | ((uint)d << 24);
+
+    private static bool ReadOpcode(byte[] data, int codeEnd, bool little, ref int pc, out int pcd)
+    {
+        pcd = 0;
+        if (little)
+        {
+            if (pc >= codeEnd)
+                return false;
+            int b = data[pc++];
+            if (b >= 240)
+            {
+                if (pc >= codeEnd)
+                    return false;
+                pcd = 240 + ((b - 240) << 8) + data[pc++];
+            }
+            else
+            {
+                pcd = b;
+            }
+            return true;
+        }
+
+        if (pc + 4 > codeEnd)
+            return false;
+        pcd = BitConverter.ToInt32(data, pc);
+        pc += 4;
+        return true;
+    }
+
+    private static bool ReadNextByte(byte[] data, int codeEnd, bool little, ref int pc, out int val)
+    {
+        if (little)
+        {
+            if (pc >= codeEnd) { val = 0; return false; }
+            val = data[pc++];
+            return true;
+        }
+        return ReadNextWord(data, codeEnd, ref pc, out val);
+    }
+
+    private static bool ReadNextShort(byte[] data, int codeEnd, bool little, ref int pc, out int val)
+    {
+        if (little)
+        {
+            if (pc + 2 > codeEnd) { val = 0; return false; }
+            val = BitConverter.ToUInt16(data, pc);
+            pc += 2;
+            return true;
+        }
+        return ReadNextWord(data, codeEnd, ref pc, out val);
+    }
+
+    private static bool ReadNextWord(byte[] data, int codeEnd, ref int pc, out int val)
+    {
+        if (pc + 4 > codeEnd) { val = 0; return false; }
+        val = BitConverter.ToInt32(data, pc);
+        pc += 4;
+        return true;
+    }
+
+    private static bool SkipBytes(int codeEnd, ref int pc, int count)
+    {
+        if (pc + count > codeEnd)
+            return false;
+        pc += count;
+        return true;
+    }
+
+    private static bool AdvanceOperands(
+        byte[] data,
+        int codeEnd,
+        bool little,
+        int pcd,
+        ref int pc,
+        out int imm0,
+        out int branchTarget,
+        out bool isTerminator,
+        Stack<(int Pc, bool InHud, bool SawOpt, int OptDepth)> worklist)
+    {
+        imm0 = 0;
+        branchTarget = -1;
+        isTerminator = false;
+
+        switch (pcd)
+        {
+            // Terminators (no operands)
+            case 1:   // PCD_TERMINATE
+            case 2:   // PCD_SUSPEND
+            case 81:  // PCD_RESTART
+            case 205: // PCD_RETURNVOID
+            case 206: // PCD_RETURNVAL
+            case 257: // PCD_GOTOSTACK
+                isTerminator = pcd != 2; // SUSPEND continues after resume
+                return true;
+
+            // Unconditional jump (1 word)
+            case 52: // PCD_GOTO
+                if (!ReadNextWord(data, codeEnd, ref pc, out branchTarget)) return false;
+                isTerminator = true;
+                return true;
+
+            // Conditional jumps (1 word)
+            case 53: // PCD_IFGOTO
+            case 79: // PCD_IFNOTGOTO
+                return ReadNextWord(data, codeEnd, ref pc, out branchTarget);
+
+            // Switch case (2 words: value, target)
+            case 84: // PCD_CASEGOTO
+                if (!SkipBytes(codeEnd, ref pc, 4)) return false;
+                return ReadNextWord(data, codeEnd, ref pc, out branchTarget);
+
+            // Sorted switch table (4-byte aligned, count + count * 8 bytes)
+            case 256: // PCD_CASEGOTOSORTED
+            {
+                pc = (pc + 3) & ~3;
+                if (!ReadNextWord(data, codeEnd, ref pc, out int numCases)) return false;
+                if (numCases < 0 || pc + numCases * 8 > codeEnd) return false;
+                for (int i = 0; i < numCases; i++)
+                {
+                    int target = BitConverter.ToInt32(data, pc + i * 8 + 4);
+                    if (target >= 8 && target < codeEnd)
+                        worklist.Push((target, false, false, 0));
+                }
+                pc += numCases * 8;
+                return true;
+            }
+
+            // 1 word immediate
+            case 3:   // PCD_PUSHNUMBER
+            case 56:  // PCD_DELAYDIRECT
+            case 62:  // PCD_TAGWAITDIRECT
+            case 64:  // PCD_POLYWAITDIRECT
+            case 82:  // PCD_SCRIPTWAITDIRECT
+            case 139: // PCD_SETGRAVITYDIRECT
+            case 141: // PCD_SETAIRCONTROLDIRECT
+            case 148: // PCD_CHECKINVENTORYDIRECT
+            case 166: // PCD_SETFONTDIRECT
+            case 381: // PCD_LSPEC5EX
+            case 382: // PCD_LSPEC5EXRESULT
+                return ReadNextWord(data, codeEnd, ref pc, out imm0);
+
+            // 2 word immediates
+            case 58:  // PCD_RANDOMDIRECT
+            case 60:  // PCD_THINGCOUNTDIRECT
+            case 66:  // PCD_CHANGEFLOORDIRECT
+            case 68:  // PCD_CHANGECEILINGDIRECT
+            case 144: // PCD_GIVEINVENTORYDIRECT
+            case 146: // PCD_TAKEINVENTORYDIRECT
+                return SkipBytes(codeEnd, ref pc, 8);
+
+            // 3 word immediates
+            case 133: // PCD_CONSOLECOMMANDDIRECT
+            case 154: // PCD_SETMUSICDIRECT
+            case 156: // PCD_LOCALSETMUSICDIRECT
+                return SkipBytes(codeEnd, ref pc, 12);
+
+            // 4 word immediates
+            case 152: // PCD_SPAWNSPOTDIRECT
+                return SkipBytes(codeEnd, ref pc, 16);
+
+            // 6 word immediates
+            case 150: // PCD_SPAWNDIRECT
+                return SkipBytes(codeEnd, ref pc, 24);
+
+            // NEXTBYTE + N words (LSPEC1..5DIRECT)
+            case 9:  // PCD_LSPEC1DIRECT
+                return ReadNextByte(data, codeEnd, little, ref pc, out _) && SkipBytes(codeEnd, ref pc, 4);
+            case 10: // PCD_LSPEC2DIRECT
+                return ReadNextByte(data, codeEnd, little, ref pc, out _) && SkipBytes(codeEnd, ref pc, 8);
+            case 11: // PCD_LSPEC3DIRECT
+                return ReadNextByte(data, codeEnd, little, ref pc, out _) && SkipBytes(codeEnd, ref pc, 12);
+            case 12: // PCD_LSPEC4DIRECT
+                return ReadNextByte(data, codeEnd, little, ref pc, out _) && SkipBytes(codeEnd, ref pc, 16);
+            case 13: // PCD_LSPEC5DIRECT
+                return ReadNextByte(data, codeEnd, little, ref pc, out _) && SkipBytes(codeEnd, ref pc, 20);
+
+            // Always raw byte immediates (even in ACSE, per ZDoom p_acs.cpp)
+            case 167: // PCD_PUSHBYTE
+            case 173: // PCD_DELAYDIRECTB
+                return SkipBytes(codeEnd, ref pc, 1);
+            case 168: // PCD_LSPEC1DIRECTB
+            case 174: // PCD_RANDOMDIRECTB
+            case 176: // PCD_PUSH2BYTES
+                return SkipBytes(codeEnd, ref pc, 2);
+            case 169: // PCD_LSPEC2DIRECTB
+            case 177: // PCD_PUSH3BYTES
+                return SkipBytes(codeEnd, ref pc, 3);
+            case 170: // PCD_LSPEC3DIRECTB
+            case 178: // PCD_PUSH4BYTES
+                return SkipBytes(codeEnd, ref pc, 4);
+            case 171: // PCD_LSPEC4DIRECTB
+            case 179: // PCD_PUSH5BYTES
+                return SkipBytes(codeEnd, ref pc, 5);
+            case 172: // PCD_LSPEC5DIRECTB
+                return SkipBytes(codeEnd, ref pc, 6);
+            case 175: // PCD_PUSHBYTES
+                if (pc >= codeEnd) return false;
+                imm0 = data[pc++];
+                return SkipBytes(codeEnd, ref pc, imm0);
+
+            // PCD_CALLFUNC: NEXTBYTE argCount + NEXTSHORT funcIndex
+            case 351:
+                if (!ReadNextByte(data, codeEnd, little, ref pc, out imm0)) return false;
+                return ReadNextShort(data, codeEnd, little, ref pc, out _);
+
+            // 1 NEXTBYTE immediate
+            case >= 4 and <= 8:     // PCD_LSPEC1..5
+            case >= 25 and <= 51:   // Script/Map/World var ops
+            case >= 181 and <= 189: // Global var ops
+            case 203:               // PCD_CALL
+            case 204:               // PCD_CALLDISCARD
+            case >= 207 and <= 215: // Map array ops
+            case >= 226 and <= 243: // World/Global array ops
+            case 263:               // PCD_LSPEC5RESULT
+            case >= 291 and <= 325: // Bitwise/shift var & array ops
+            case 359:               // PCD_PUSHFUNCTION
+            case >= 364 and <= 377: // Script array ops
+                return ReadNextByte(data, codeEnd, little, ref pc, out imm0);
+
+            default:
+                return true;
+        }
+    }
+
+    private static int GetStackDelta(int pcd, int imm0, List<int> funcArgCounts)
+    {
+        return pcd switch
+        {
+            // Push 1
+            3 or 28 or 29 or 30 or 80 or 90 or 91 or 92 or 93 or 120 or 121 or 122 or 135 or
+            148 or 167 or 174 or 182 or 216 or 247 or 248 or 250 or 251 or 258 or 264 or 359 => 1,
+
+            // Push multiple bytes
+            175 => imm0,
+            176 => 2,
+            177 => 3,
+            178 => 4,
+            179 => 5,
+
+            // Pop 1 (no push)
+            54 => -1, // PCD_DROP
+
+            // Binary ops (pop 2, push 1 => -1)
+            (>= 14 and <= 22) or 57 or (>= 71 and <= 78) or 136 or 137 or 222 or 246 or 287 or 326 or 347 => -1,
+
+            // Call user function (pop argCount, push 1)
+            203 => (imm0 >= 0 && imm0 < funcArgCounts.Count) ? 1 - funcArgCounts[imm0] : 0,
+
+            // Call extension function (pop argCount, push 1)
+            351 => 1 - imm0,
+
+            // Unary / 1-in-1-out / in-place ops (0)
+            _ => 0
+        };
+    }
+}
