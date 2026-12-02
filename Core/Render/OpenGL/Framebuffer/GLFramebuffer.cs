@@ -76,7 +76,7 @@ public class GLFramebuffer : IDisposable
             GLTexture2D colorAttachmentTexture = new($"(Framebuffer {label}) Color Attachment {attachmentIndex}", dimension);
             colorAttachmentTexture.Bind();
             GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgb, w, h, 0, PixelFormat.Rgb, PixelType.UnsignedByte, IntPtr.Zero);
-            GLTexture2D.SetParameters(TextureWrapMode.Clamp);
+            GLTexture2D.SetParameters(TextureWrapMode.ClampToEdge);
             GL.FramebufferTexture2D(FramebufferTarget.Framebuffer, attachment, TextureTarget.Texture2D, colorAttachmentTexture.Name, 0);
             colorAttachmentTexture.Unbind();
 

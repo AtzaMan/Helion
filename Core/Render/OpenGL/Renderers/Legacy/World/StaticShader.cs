@@ -29,6 +29,7 @@ public class StaticShader(string name) : RenderProgramBase($"WorldStatic - {name
         layout(location = 4) in float renderOptions;
 
         out vec2 uvFrag;
+        out vec3 worldPosFrag;
         flat out float alphaFrag;
         flat out float addAlphaFrag;
         flat out float colorMapIndexFrag;
@@ -70,6 +71,7 @@ public class StaticShader(string name) : RenderProgramBase($"WorldStatic - {name
             ${LightLevelVertexDist}
             ${SetVertexDist3D}
             gl_Position = mvp * mixPos;
+            worldPosFrag = mixPos.xyz;
             zPos = pos.z;
             depthFrag = gl_Position.${Depth};
         }
@@ -110,6 +112,7 @@ public class StaticShader(string name) : RenderProgramBase($"WorldStatic - {name
             #version 330
 
             in vec2 uvFrag;
+            in vec3 worldPosFrag;
             flat in float alphaFrag;
             flat in float addAlphaFrag;
             flat in float zPos;
@@ -127,6 +130,9 @@ public class StaticShader(string name) : RenderProgramBase($"WorldStatic - {name
             uniform int hasInvulnerability;
             uniform sampler2DArray boundTexture;
             uniform sampler2DArray brightmapTexture;
+            uniform sampler2DArray heightmapTexture;
+            uniform vec3 worldViewPos;
+            uniform int useParallax;
             uniform vec3 colorMix;
             uniform int paletteIndex;
             uniform int colormapIndex;
@@ -139,8 +145,10 @@ public class StaticShader(string name) : RenderProgramBase($"WorldStatic - {name
             uniform int useSectorFog;
 
             ${LightLevelFragVariables}
+            ${SpotlightFragVariables}
             ${SectorColorMapFragVariables}
             ${OitVariables}
+            ${ParallaxFunction}
 
             void main() {
                 float colorClamp = 1;
@@ -151,9 +159,11 @@ public class StaticShader(string name) : RenderProgramBase($"WorldStatic - {name
                 ${OutPlane}
             }
         "
-        .Replace("${LightLevelFragFunction}", LightLevel.FragFunction)
+        .Replace("${LightLevelFragFunction}", LightLevel.SpotlightFragFunction)
         .Replace("${LightLevelFragVariables}", LightLevel.FragVariables(LightLevelOptions.Default))
-        .Replace("${FragColorFunction}", FragFunction.FragColorFunction(FragColorFunctionOptions.AddAlpha | FragColorFunctionOptions.Colormap | FragColorFunctionOptions.VertexGapClampUV | FragColorFunctionOptions.Brightmaps, oitOptions: GetOitOptions()))
+        .Replace("${SpotlightFragVariables}", LightLevel.SpotlightFragVariables)
+        .Replace("${FragColorFunction}", FragFunction.FragColorFunction(FragColorFunctionOptions.AddAlpha | FragColorFunctionOptions.Colormap | FragColorFunctionOptions.VertexGapClampUV | FragColorFunctionOptions.Brightmaps | FragColorFunctionOptions.Parallax, oitOptions: GetOitOptions(), postProcess: LightLevel.SpotlightPostProcess))
+        .Replace("${ParallaxFunction}", FragFunction.ParallaxFunction)
         .Replace("${SectorColorMapFragVariables}", SectorColorMap.FragVariables)
         .Replace("${SectorColorMapFragFunction}", SectorColorMap.FragFunction)
         .Replace("${OitVariables}", FragFunction.OitFragVariables(GetOitOptions()))

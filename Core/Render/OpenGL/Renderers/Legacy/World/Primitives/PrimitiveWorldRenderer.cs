@@ -17,6 +17,8 @@ public class PrimitiveWorldRenderer : IDisposable
     private readonly DynamicArray<PrimitiveVbo> m_drawItems = [];
     private readonly DynamicArray<PrimitiveVbo> m_drawItemsTransparent = [];
     private readonly RenderProgramHandle<PrimitiveShader> m_program = new(new PrimitiveShader());
+    private readonly PrimitiveVbo m_particleVbo;
+    private bool m_hasParticles;
     private bool m_disposed;
 
     public bool HasOpaque;
@@ -27,6 +29,7 @@ public class PrimitiveWorldRenderer : IDisposable
         var values = Enum.GetValues<PrimitiveRenderType>();
         SetupVbo(values, m_drawItems);
         SetupVbo(values, m_drawItemsTransparent);
+        m_particleVbo = new PrimitiveVbo(m_program, "Primitive Particles", 1);
     }
 
     private void SetupVbo(PrimitiveRenderType[] values, DynamicArray<PrimitiveVbo> items)
@@ -63,6 +66,23 @@ public class PrimitiveWorldRenderer : IDisposable
             HasOpaque |= true;
     }
 
+    public void AddParticleQuad(in Vec3F center, in Vec3F rightHalf, in Vec3F upHalf, in Vec3F color, float alpha)
+    {
+        Vec3F bl = center - rightHalf - upHalf;
+        Vec3F br = center + rightHalf - upHalf;
+        Vec3F tr = center + rightHalf + upHalf;
+        Vec3F tl = center - rightHalf + upHalf;
+
+        var vbo = m_particleVbo.Pipeline.Vbo;
+        vbo.Add(new PrimitiveVertex(bl, color, alpha));
+        vbo.Add(new PrimitiveVertex(br, color, alpha));
+        vbo.Add(new PrimitiveVertex(tr, color, alpha));
+        vbo.Add(new PrimitiveVertex(bl, color, alpha));
+        vbo.Add(new PrimitiveVertex(tr, color, alpha));
+        vbo.Add(new PrimitiveVertex(tl, color, alpha));
+        m_hasParticles = true;
+    }
+
     public void RenderAll(RenderInfo renderInfo)
     {
         RenderOpaque(renderInfo);
@@ -79,6 +99,8 @@ public class PrimitiveWorldRenderer : IDisposable
     {
         if (HasTransparent)
             Render(renderInfo, m_drawItemsTransparent);
+        if (m_hasParticles)
+            RenderParticles(renderInfo);
     }
 
     public void Clear()
@@ -87,8 +109,34 @@ public class PrimitiveWorldRenderer : IDisposable
             Clear(m_drawItems);
         if (HasTransparent)
             Clear(m_drawItemsTransparent);
+        if (m_hasParticles)
+        {
+            m_particleVbo.Pipeline.Clear();
+            m_hasParticles = false;
+        }
         HasOpaque = false;
         HasTransparent = false;
+    }
+
+    private void RenderParticles(RenderInfo renderInfo)
+    {
+        if (m_particleVbo.Pipeline.Empty)
+            return;
+
+        var program = m_program.Program;
+        program.Bind();
+        program.Mvp(renderInfo.Uniforms.Mvp);
+
+        GL.Disable(EnableCap.CullFace);
+        GL.DepthMask(false);
+        m_particleVbo.Pipeline.Vbo.UploadIfNeeded();
+        m_particleVbo.Pipeline.Bind();
+        m_particleVbo.Pipeline.DrawArrays(PrimitiveType.Triangles);
+        m_particleVbo.Pipeline.Unbind();
+        GL.DepthMask(true);
+        GL.Enable(EnableCap.CullFace);
+
+        program.Unbind();
     }
 
     private static void Clear(DynamicArray<PrimitiveVbo> items)
@@ -129,6 +177,7 @@ public class PrimitiveWorldRenderer : IDisposable
 
         DisposeDrawItems(m_drawItems);
         DisposeDrawItems(m_drawItemsTransparent);
+        m_particleVbo.Pipeline.Dispose();
 
         m_program.Dispose();
 

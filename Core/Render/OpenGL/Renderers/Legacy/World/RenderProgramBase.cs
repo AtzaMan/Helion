@@ -14,6 +14,9 @@ public abstract class RenderProgramBase : RenderProgram
     private readonly int m_sectorColormapTextureLocation;
     private readonly int m_sectorFogTextureLocation;
     private readonly int m_brightmapTextureLocation;
+    private readonly int m_heightmapTextureLocation;
+    private readonly int m_useParallaxLocation;
+    private readonly int m_worldViewPosLocation;
     private readonly int m_mvpLocation;
     private readonly int m_timeFracLocation;
     private readonly int m_hasInvulnerabilityLocation;
@@ -37,6 +40,13 @@ public abstract class RenderProgramBase : RenderProgram
     private readonly int m_screenBoundsLocation;
     private readonly int m_fogBarrierLocation;
     private readonly int m_useSectorFogLocation;
+    private readonly int m_spotlightActiveLocation;
+    private readonly int m_spotlightPositionLocation;
+    private readonly int m_spotlightDirectionLocation;
+    private readonly int m_spotlightRangeLocation;
+    private readonly int m_spotlightInnerCosLocation;
+    private readonly int m_spotlightOuterCosLocation;
+    private readonly int m_spotlightColorLocation;
 
     public RenderProgramBase(string label) : base(label)
     {
@@ -46,6 +56,9 @@ public abstract class RenderProgramBase : RenderProgram
         m_sectorColormapTextureLocation = Uniforms.GetLocation("sectorColormapTexture");
         m_sectorFogTextureLocation = Uniforms.GetLocation("sectorFogTexture");
         m_brightmapTextureLocation = Uniforms.GetLocation("brightmapTexture");
+        m_heightmapTextureLocation = Uniforms.GetLocation("heightmapTexture");
+        m_useParallaxLocation = Uniforms.GetLocation("useParallax");
+        m_worldViewPosLocation = Uniforms.GetLocation("worldViewPos");
         m_mvpLocation = Uniforms.GetLocation("mvp");
         m_timeFracLocation = Uniforms.GetLocation("timeFrac");
         m_hasInvulnerabilityLocation = Uniforms.GetLocation("hasInvulnerability");
@@ -69,6 +82,13 @@ public abstract class RenderProgramBase : RenderProgram
         m_screenBoundsLocation = Uniforms.GetLocation("screenBounds");
         m_fogBarrierLocation = Uniforms.GetLocation("fogBarrier");
         m_useSectorFogLocation = Uniforms.GetLocation("useSectorFog");
+        m_spotlightActiveLocation = Uniforms.GetLocation("spotlightActive");
+        m_spotlightPositionLocation = Uniforms.GetLocation("spotlightPosition");
+        m_spotlightDirectionLocation = Uniforms.GetLocation("spotlightDirection");
+        m_spotlightRangeLocation = Uniforms.GetLocation("spotlightRange");
+        m_spotlightInnerCosLocation = Uniforms.GetLocation("spotlightInnerCos");
+        m_spotlightOuterCosLocation = Uniforms.GetLocation("spotlightOuterCos");
+        m_spotlightColorLocation = Uniforms.GetLocation("spotlightColor");
     }
 
     public void BoundTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_boundTextureLocation);
@@ -77,6 +97,9 @@ public abstract class RenderProgramBase : RenderProgram
     public void SectorColormapTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_sectorColormapTextureLocation);
     public void SectorFogTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_sectorFogTextureLocation);
     public void BrightmapTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_brightmapTextureLocation);
+    public void HeightmapTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_heightmapTextureLocation);
+    public void UseParallax(bool value) => ProgramUniforms.Set(value, m_useParallaxLocation);
+    public void WorldViewPos(Vec3F pos) => ProgramUniforms.Set(pos, m_worldViewPosLocation);
     public void AccumTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_accumTextureLocation);
     public void AccumCountTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_accumCountTextureLocation);
     public void PlaneClipTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_planeClipTextureLocation);
@@ -101,4 +124,15 @@ public abstract class RenderProgramBase : RenderProgram
     public void ScreenBounds(Vec2I value) => ProgramUniforms.Set(value, m_screenBoundsLocation);
     public void FogBarrier(bool value) => ProgramUniforms.Set(value, m_fogBarrierLocation);
     public void UseSectorFog(int value) => ProgramUniforms.Set(value, m_useSectorFogLocation);
+
+    public void Spotlight(SpotlightUniforms spotlight)
+    {
+        ProgramUniforms.Set(spotlight.Active, m_spotlightActiveLocation);
+        ProgramUniforms.Set(spotlight.Position, m_spotlightPositionLocation);
+        ProgramUniforms.Set(spotlight.Direction, m_spotlightDirectionLocation);
+        ProgramUniforms.Set(spotlight.Range, m_spotlightRangeLocation);
+        ProgramUniforms.Set(spotlight.InnerCos, m_spotlightInnerCosLocation);
+        ProgramUniforms.Set(spotlight.OuterCos, m_spotlightOuterCosLocation);
+        ProgramUniforms.Set(spotlight.Color, m_spotlightColorLocation);
+    }
 }

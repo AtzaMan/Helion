@@ -31,7 +31,8 @@ public enum RenderCommandType
     Hud,
     Transition,
     Scissor,
-    DepthTest
+    DepthTest,
+    TexturedTriangles
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -66,6 +67,7 @@ public class RenderCommands
     public DynamicArray<ViewportCommand> ViewportCommands = [];
     public DynamicArray<DrawTextCommand> TextCommands = [];
     public DynamicArray<DrawShapeCommand> ShapeCommands = [];
+    public DynamicArray<DrawTexturedTrianglesCommand> TexturedTriangleCommands = [];
     public DynamicArray<TransitionCommand> TransitionCommands = [];
     public DynamicArray<ScissorCommand> ScissorCommands = [];
     public DynamicArray<DepthCommand> DepthCommands = [];
@@ -101,6 +103,7 @@ public class RenderCommands
         ViewportCommands.Clear();
         TextCommands.Clear();
         ShapeCommands.Clear();
+        TexturedTriangleCommands.Clear();
         AutomapCommands.Clear();
         TransitionCommands.Clear();
         ScissorCommands.Clear();
@@ -125,12 +128,19 @@ public class RenderCommands
 
     public void DrawImage(string textureName, ResourceNamespace ns, int left, int top, int width, int height, Color color,
         float alpha = 1.0f, bool drawColorMap = false, bool drawFuzz = false, bool drawPalette = true, int colorMapIndex = 0,
-        BrightmapDefinition? brightmap = null, ImageBox2I? crop = null)
+        BrightmapDefinition? brightmap = null, ImageBox2I? crop = null, bool flipX = false)
     {
         ImageBox2I drawArea = TranslateDoomImageDimensions(left, top, width, height);
-        DrawImageCommand cmd = new(textureName, ns, drawArea, color, alpha * m_alpha, drawColorMap, drawFuzz, drawPalette, colorMapIndex, brightmap, crop);
+        DrawImageCommand cmd = new(textureName, ns, drawArea, color, alpha * m_alpha, drawColorMap, drawFuzz, drawPalette, colorMapIndex, brightmap, crop, flipX);
         Commands.Add(new RenderCommand(RenderCommandType.Image, ImageCommands.Count));
         ImageCommands.Add(cmd);
+    }
+
+    public void DrawTexturedTriangles(string textureName, ResourceNamespace ns, Vec2F[] positions, Vec2F[] uvs, int[] indices, Color color, float alpha = 1.0f)
+    {
+        var cmd = new DrawTexturedTrianglesCommand(textureName, ns, positions, uvs, indices, color, alpha * m_alpha);
+        Commands.Add(new RenderCommand(RenderCommandType.TexturedTriangles, TexturedTriangleCommands.Count));
+        TexturedTriangleCommands.Add(cmd);
     }
 
     public void FillRect(ImageBox2I rectangle, Color color, float alpha)

@@ -9,7 +9,7 @@ namespace Helion.Render.OpenGL.Commands.Types;
 [StructLayout(LayoutKind.Sequential)]
 public readonly struct DrawImageCommand(string textureName, ResourceNamespace ns, ImageBox2I drawArea, Color multiplyColor,
     float alpha = 1.0f, bool drawColorMap = false, bool drawFuzz = false, bool drawPalette = true, int colorMapIndex = 0,
-    BrightmapDefinition? brightmap = null, ImageBox2I? cropArea = null)
+    BrightmapDefinition? brightmap = null, ImageBox2I? cropArea = null, bool flipX = false)
 {
     public readonly ImageBox2I DrawArea = drawArea;
     public readonly ImageBox2I CropArea = cropArea ?? default;
@@ -20,6 +20,7 @@ public readonly struct DrawImageCommand(string textureName, ResourceNamespace ns
     public readonly bool DrawFuzz = drawFuzz;
     public readonly bool DrawPalette = drawPalette;
     public readonly bool HasCrop = cropArea.HasValue;
+    public readonly bool FlipX = flipX;
     public readonly string TextureName = textureName;
     public readonly ResourceNamespace ResourceNamespace = ns;
     public readonly int ColorMapIndex = colorMapIndex;

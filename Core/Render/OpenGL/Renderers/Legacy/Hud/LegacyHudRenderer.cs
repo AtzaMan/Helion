@@ -52,7 +52,7 @@ public class LegacyHudRenderer : HudRenderer
     }
 
     public override void DrawImage(string textureName, ResourceNamespace ns, ImageBox2I drawArea, Color multiplyColor,
-        float alpha, bool drawColorMap, bool drawFuzz, bool drawPalette, int colorMapIndex, BrightmapDefinition? brightmap = null, ImageBox2I? crop = null)
+        float alpha, bool drawColorMap, bool drawFuzz, bool drawPalette, int colorMapIndex, BrightmapDefinition? brightmap = null, ImageBox2I? crop = null, bool flipX = false)
     {
         m_textureManager.TryGet(textureName, ns, out GLLegacyTexture texture);
 
@@ -60,11 +60,11 @@ public class LegacyHudRenderer : HudRenderer
         if (brightmap?.BrightmapName != null && m_textureManager.TryGet(brightmap.BrightmapName, ResourceNamespace.Brightmaps, out GLLegacyTexture val, brightmap: brightmap))
             brightmapTexture = val;
 
-        AddImage(texture, drawArea, multiplyColor, alpha, drawColorMap, drawFuzz, drawPalette, colorMapIndex, brightmapTexture, crop);
+        AddImage(texture, drawArea, multiplyColor, alpha, drawColorMap, drawFuzz, drawPalette, colorMapIndex, brightmapTexture, crop, flipX);
     }
 
     public override void DrawImage(string textureName, ResourceNamespace ns, Vec2I topLeft, Color multiplyColor,
-        float alpha, bool drawColorMap, bool drawFuzz, bool drawPalette, int colorMapIndex, BrightmapDefinition? brightmap = null, ImageBox2I? crop = null)
+        float alpha, bool drawColorMap, bool drawFuzz, bool drawPalette, int colorMapIndex, BrightmapDefinition? brightmap = null, ImageBox2I? crop = null, bool flipX = false)
     {
         m_textureManager.TryGet(textureName, ns, out GLLegacyTexture texture);
         
@@ -77,7 +77,54 @@ public class LegacyHudRenderer : HudRenderer
         if (brightmap?.BrightmapName != null && m_textureManager.TryGet(brightmap.BrightmapName, ResourceNamespace.Brightmaps, out GLLegacyTexture val, brightmap: brightmap))
             brightmapTexture = val;
 
-        AddImage(texture, drawArea, multiplyColor, alpha, drawColorMap, drawFuzz, drawPalette, colorMapIndex, brightmapTexture, crop);
+        AddImage(texture, drawArea, multiplyColor, alpha, drawColorMap, drawFuzz, drawPalette, colorMapIndex, brightmapTexture, crop, flipX);
+    }
+
+    public override void DrawTexturedTriangles(string textureName, ResourceNamespace ns, Vec2F[] positions, Vec2F[] uvs, int[] indices, Color multiplyColor, float alpha)
+    {
+        if (positions.Length == 0 || indices.Length < 3)
+            return;
+
+        m_textureManager.TryGet(textureName, ns, out GLLegacyTexture texture);
+        var hudDrawBuffer = m_drawBuffer.GetOrCreate(texture).Vertices;
+        int triVertCount = (indices.Length / 3) * 3;
+        int writeIndex = hudDrawBuffer.Length;
+        hudDrawBuffer.EnsureCapacity(writeIndex + triVertCount);
+
+        for (int i = 0; i + 2 < indices.Length; i += 3)
+        {
+            int i0 = indices[i];
+            int i1 = indices[i + 1];
+            int i2 = indices[i + 2];
+            if ((uint)i0 >= (uint)positions.Length || (uint)i1 >= (uint)positions.Length || (uint)i2 >= (uint)positions.Length)
+                continue;
+
+            Vec2F p0 = positions[i0];
+            Vec2F p1 = positions[i1];
+            Vec2F p2 = positions[i2];
+            // HUD ortho projection flips Y, so NDC CCW triangles have negative 2D screen cross product.
+            // Swap winding when positive so arbitrary ZScript Shape2D triangles are never backface-culled.
+            float cross = (p1.X - p0.X) * (p2.Y - p0.Y) - (p1.Y - p0.Y) * (p2.X - p0.X);
+            if (cross > 0f)
+            {
+                (i1, i2) = (i2, i1);
+                (p1, p2) = (p2, p1);
+            }
+
+            Vec2F uv0 = (uint)i0 < (uint)uvs.Length ? uvs[i0] : Vec2F.Zero;
+            Vec2F uv1 = (uint)i1 < (uint)uvs.Length ? uvs[i1] : Vec2F.Zero;
+            Vec2F uv2 = (uint)i2 < (uint)uvs.Length ? uvs[i2] : Vec2F.Zero;
+
+            hudDrawBuffer.Data[writeIndex++] = new HudVertex(p0.X, p0.Y, DrawDepth, uv0.X, uv0.Y,
+                multiplyColor.R, multiplyColor.G, multiplyColor.B, multiplyColor.A, alpha, false, false, false, 0, texture.ArrayIndex);
+            hudDrawBuffer.Data[writeIndex++] = new HudVertex(p1.X, p1.Y, DrawDepth, uv1.X, uv1.Y,
+                multiplyColor.R, multiplyColor.G, multiplyColor.B, multiplyColor.A, alpha, false, false, false, 0, texture.ArrayIndex);
+            hudDrawBuffer.Data[writeIndex++] = new HudVertex(p2.X, p2.Y, DrawDepth, uv2.X, uv2.Y,
+                multiplyColor.R, multiplyColor.G, multiplyColor.B, multiplyColor.A, alpha, false, false, false, 0, texture.ArrayIndex);
+        }
+
+        hudDrawBuffer.Length = writeIndex;
+        DrawDepth += 1.0f;
     }
 
     public override void DrawShape(ImageBox2I drawArea, Color color, float alpha)
@@ -239,7 +286,7 @@ public class LegacyHudRenderer : HudRenderer
 
     private void AddImage(GLLegacyTexture texture, ImageBox2I drawArea, Color multiplyColor,
         float alpha, bool drawColorMap, bool drawFuzz, bool drawPalette, int colorMapIndex, 
-        GLLegacyTexture? brightmapTexture = null, ImageBox2I? crop = null)
+        GLLegacyTexture? brightmapTexture = null, ImageBox2I? crop = null, bool flipX = false)
     {
         float u0 = 0.0f;
         float v0 = 0.0f;
@@ -262,6 +309,9 @@ public class LegacyHudRenderer : HudRenderer
 
         if (texture.Height <= 4 && drawArea.Height > texture.Height)
             v1 = 1.0f - (1.0f / drawArea.Height / 2);
+
+        if (flipX)
+            (u0, u1) = (u1, u0);
 
         // Remember that we are drawing along the Z for visual depth now.
         var topLeft = new HudVertex(

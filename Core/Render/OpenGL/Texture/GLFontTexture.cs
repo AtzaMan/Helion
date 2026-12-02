@@ -20,7 +20,7 @@ public class GLFontTexture<GLTextureType> : IDisposable where GLTextureType : GL
     ~GLFontTexture()
     {
         FailedToDispose(this);
-        Dispose();
+        Texture.DeferDispose();
     }
 
     public void Dispose()

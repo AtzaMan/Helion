@@ -126,24 +126,33 @@ public class GLHudRenderContext : IHudRenderContext
     public void Image(string texture, HudBox area, out HudBox drawArea, Align window = Align.TopLeft,
         Align anchor = Align.TopLeft, Align? both = null, ResourceNamespace resourceNamespace = ResourceNamespace.Global,
         Color? color = null, float scale = 1.0f, float alpha = 1.0f, int colorMapIndex = 0, int upscalingFactor = 1,
-        BrightmapDefinition? brightmap = null, ImageBox2I? crop = null)
+        BrightmapDefinition? brightmap = null, ImageBox2I? crop = null, bool flipX = false)
     {
-        Image(texture, out drawArea, area, null, window, anchor, both, resourceNamespace, color, scale, alpha, false, colorMapIndex, upscalingFactor, brightmap, crop);
+        Image(texture, out drawArea, area, null, window, anchor, both, resourceNamespace, color, scale, alpha, false, colorMapIndex, upscalingFactor, brightmap, crop, flipX);
     }
 
     public void Image(string texture, Vec2I origin, out HudBox drawArea, Align window = Align.TopLeft,
         Align anchor = Align.TopLeft, Align? both = null, ResourceNamespace resourceNamespace = ResourceNamespace.Global,
         Color? color = null, float scale = 1.0f, float alpha = 1.0f, int colorMapIndex = 0, int upscalingFactor = 1,
-        BrightmapDefinition? brightmap = null, ImageBox2I? crop = null)
+        BrightmapDefinition? brightmap = null, ImageBox2I? crop = null, bool flipX = false)
     {
-        Image(texture, out drawArea, null, origin, window, anchor, both, resourceNamespace, color, scale, alpha, false, colorMapIndex, upscalingFactor, brightmap, crop);
+        Image(texture, out drawArea, null, origin, window, anchor, both, resourceNamespace, color, scale, alpha, false, colorMapIndex, upscalingFactor, brightmap, crop, flipX);
+    }
+
+    public void TexturedTriangles(string texture, Vec2F[] positions, Vec2F[] uvs, int[] indices,
+        ResourceNamespace resourceNamespace = ResourceNamespace.Global, Color? color = null, float alpha = 1.0f)
+    {
+        if (m_context == null || positions.Length == 0 || indices.Length < 3)
+            return;
+
+        m_commands.DrawTexturedTriangles(texture, resourceNamespace, positions, uvs, indices, color ?? Color.White, alpha);
     }
 
     private void Image(string texture, out HudBox drawArea, HudBox? area = null, Vec2I? origin = null,
         Align window = Align.TopLeft, Align anchor = Align.TopLeft, Align? both = null,
         ResourceNamespace resourceNamespace = ResourceNamespace.Global, Color? color = null,
         float scale = 1.0f, float alpha = 1.0f, bool drawFuzz = false, int colorMapIndex = 0, int upscalingFactor = 1,
-        BrightmapDefinition? brightmap = null, ImageBox2I? crop = null)
+        BrightmapDefinition? brightmap = null, ImageBox2I? crop = null, bool flipX = false)
     {
         drawArea = default;
 
@@ -175,7 +184,7 @@ public class GLHudRenderContext : IHudRenderContext
             window, anchor);
 
         m_commands.DrawImage(texture, resourceNamespace, pos.X, pos.Y, drawDim.Width, drawDim.Height,
-            color ?? Color.White, alpha, m_context.DrawColorMap, m_context.DrawFuzz, m_context.DrawPalette, colorMapIndex, brightmap, crop);
+            color ?? Color.White, alpha, m_context.DrawColorMap, m_context.DrawFuzz, m_context.DrawPalette, colorMapIndex, brightmap, crop, flipX);
 
         drawArea = (location, location + drawDim.Vector);
     }

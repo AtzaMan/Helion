@@ -94,7 +94,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
     ~GLTextureManager()
     {
-        Dispose();
+        ReleaseUnmanagedResources(disposing: false);
     }
 
     public void DestroyTextureArrays(TextureContext textureContext)
@@ -118,10 +118,18 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         return false;
     }
 
+    protected static void InsertTrackedTexture(ResourceTracker<GLTextureType> tracker, string name, ResourceNamespace resourceNamespace, GLTextureType texture)
+    {
+        var previous = tracker.GetOnly(name, resourceNamespace);
+        tracker.Insert(name, resourceNamespace, texture);
+        if (previous != null && !ReferenceEquals(previous, texture))
+            previous.DeferDispose();
+    }
+
     public void RegisterTexture(string name, IRenderableTextureHandle handle, ResourceNamespace resourceNamespace)
     {
         if (handle is GLTextureType textureType)
-            TextureTracker.Insert(name, resourceNamespace, textureType);
+            InsertTrackedTexture(TextureTracker, name, resourceNamespace, textureType);
     }
 
     public IEnumerable<string> GetNames(ResourceNamespace specificNamespace)
@@ -242,10 +250,14 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
                 ? CreateTexture(texture.Image, texture.Name, texture.Image.Namespace, repeatY)
                 : CreateTexture(texture.Image, repeatY);
             texture.SetGLTexture(renderTexture, repeatY);
+            AttachHeightmap((GLTextureType)renderTexture, texture, repeatY ? TextureFlags.Default : TextureFlags.ClampY);
         }
 
         return (GLTextureType)renderTexture;
     }
+
+    protected virtual void AttachHeightmap(GLTextureType glTexture, Resources.Texture texture, TextureFlags flags) { }
+    protected virtual void AttachHeightmapArray(GLTextureType arrayTexture, Span<Resources.Texture> textures, Dimension dimension, TextureFlags flags) { }
 
     public bool CreateTextureArray(Span<Resources.Texture> textures, TextureContext textureContext, TextureFlags textureFlags, Dimension dimension, bool addToTextureTracker)
     {
@@ -269,7 +281,8 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
             textures[i] = texture;
         }
 
-        Image? fitImage = null;
+        Image? fitArgbImage = null;
+        Image? fitPaletteImage = null;
 
         var arraySubTextures = GenerateTextureArray(imageIndex =>
         {
@@ -277,7 +290,12 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
             if (image.Dimension.Width == dimension.Width && image.Dimension.Height == dimension.Height)
                 return new(image, image.Dimension);
 
-            fitImage ??= new Image(dimension, images[0].ImageType);
+            Image fitImage;
+            if (image.ImageType == ImageType.PaletteWithArgb)
+                fitImage = fitPaletteImage ??= new Image(dimension, ImageType.PaletteWithArgb);
+            else
+                fitImage = fitArgbImage ??= new Image(dimension, image.ImageType);
+
             fitImage.ClearPixels();
             fitImage.CopyPixelsFrom(image);
             fitImage.Offset = image.Offset;
@@ -293,7 +311,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
             // TODO make less stupid
             if (addToTextureTracker)
-                TextureTracker.Insert(texture.Name, ResourceNamespace.Undefined, glTexture);
+                InsertTrackedTexture(TextureTracker, texture.Name, ResourceNamespace.Undefined, glTexture);
         }
 
         if (!m_arrayTextures.TryGetValue((int)textureContext, out var arrayTextureData))
@@ -301,6 +319,9 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
             arrayTextureData = new(textureContext);
             m_arrayTextures.Set((int)textureContext, arrayTextureData);
         }
+
+        if (textureContext == TextureContext.WorldArray)
+            AttachHeightmapArray(arrayTexture, textures, dimension, textureFlags);
 
         arrayTextureData.Add(arrayTexture, arraySubTextures, textures, textureFlags);
         return true;
@@ -444,7 +465,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         if (existingTexture == null)
         {
             GLTextureType newTexture = CreateTexture(image, repeatY);
-            TextureTracker.Insert(name, resourceNamespace, newTexture);
+            InsertTrackedTexture(TextureTracker, name, resourceNamespace, newTexture);
             return newTexture;
         }
         else
@@ -456,12 +477,15 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
     public void RemoveTexture(string name, ResourceNamespace resourceNamespace)
     {
+        var previous = TextureTracker.GetOnly(name, resourceNamespace);
         TextureTracker.Remove(name, resourceNamespace);
+        previous?.DeferDispose();
     }
 
     public virtual void Dispose()
     {
-        ReleaseUnmanagedResources();
+        ReleaseUnmanagedResources(disposing: true);
+        GLTexture.FlushDeferredDeletes();
         GC.SuppressFinalize(this);
     }
 
@@ -503,7 +527,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         TextureFlags flags = repeatY ? TextureFlags.Default : TextureFlags.ClampY;
         texture = GenerateTexture(image, name ?? string.Empty, resourceNamespace, flags);
         if (name != null)
-            textureTracker.Insert(name, resourceNamespace, texture);
+            InsertTrackedTexture(textureTracker, name, resourceNamespace, texture);
 
         return texture;
     }
@@ -518,31 +542,49 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         texture.Dispose();
     }
 
-    private void ReleaseUnmanagedResources()
+    private void ReleaseUnmanagedResources(bool disposing)
     {
         if (m_disposed)
             return;
 
-        NullTexture.Dispose();
-        WhiteTexture.Dispose();
-        BlackTexture.Dispose();
-        NullFont.Dispose();
+        static void DisposeTex(GLTexture? tex, bool direct)
+        {
+            if (tex == null) return;
+            if (direct) tex.Dispose();
+            else tex.DeferDispose();
+        }
+
+        DisposeTex(NullTexture, disposing);
+        DisposeTex(WhiteTexture, disposing);
+        DisposeTex(BlackTexture, disposing);
+        if (disposing)
+            NullFont.Dispose();
+        else
+            NullFont.Texture.DeferDispose();
 
         foreach (var texture in TextureTracker.GetValues())
-            texture?.Dispose();
+            DisposeTex(texture, disposing);
 
         foreach (var texture in TextureTrackerClamp.GetValues())
-            texture?.Dispose();
+            DisposeTex(texture, disposing);
 
-        var arrayTextureData = m_arrayTextures.GetData();
-        for (int i = 0; i < arrayTextureData.Length; i++)
+        if (disposing)
         {
-            var data = arrayTextureData[i];
-            data?.Destroy();
+            var arrayTextureData = m_arrayTextures.GetData();
+            for (int i = 0; i < arrayTextureData.Length; i++)
+            {
+                var data = arrayTextureData[i];
+                data?.Destroy();
+            }
         }
 
         foreach (var pair in m_fonts)
-            pair.Value.Dispose();
+        {
+            if (disposing)
+                pair.Value.Dispose();
+            else
+                pair.Value.Texture.DeferDispose();
+        }
 
         m_disposed = true;
     }

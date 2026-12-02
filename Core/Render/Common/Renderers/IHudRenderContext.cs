@@ -66,28 +66,31 @@ public interface IHudRenderContext : IDisposable
     void Image(string texture, Vec2I origin, Align window = Align.TopLeft, Align anchor = Align.TopLeft,
         Align? both = null, ResourceNamespace resourceNamespace = ResourceNamespace.Undefined, Color? color = null,
         float scale = 1.0f, float alpha = 1.0f, int colorMapIndex = 0, int upscalingFactor = 1, BrightmapDefinition? brightmap = null,
-        ImageBox2I? crop = null)
+        ImageBox2I? crop = null, bool flipX = false)
     {
-        Image(texture, origin, out _, window, anchor, both, resourceNamespace, color, scale, alpha, colorMapIndex, upscalingFactor, brightmap, crop);
+        Image(texture, origin, out _, window, anchor, both, resourceNamespace, color, scale, alpha, colorMapIndex, upscalingFactor, brightmap, crop, flipX);
     }
 
     void Image(string texture, HudBox area, Align window = Align.TopLeft, Align anchor = Align.TopLeft,
         Align? both = null, ResourceNamespace resourceNamespace = ResourceNamespace.Undefined, Color? color = null,
         float scale = 1.0f, float alpha = 1.0f, int colorMapIndex = 0, int upscalingFactor = 1, BrightmapDefinition? brightmap = null,
-        ImageBox2I? crop = null)
+        ImageBox2I? crop = null, bool flipX = false)
     {
-        Image(texture, area, out _, window, anchor, both, resourceNamespace, color, scale, alpha, colorMapIndex, upscalingFactor, brightmap, crop);
+        Image(texture, area, out _, window, anchor, both, resourceNamespace, color, scale, alpha, colorMapIndex, upscalingFactor, brightmap, crop, flipX);
     }
 
     void Image(string texture, HudBox area, out HudBox drawArea, Align window = Align.TopLeft,
         Align anchor = Align.TopLeft, Align? both = null, ResourceNamespace resourceNamespace = ResourceNamespace.Undefined,
         Color? color = null, float scale = 1.0f, float alpha = 1.0f, int colorMapIndex = 0, int upscalingFactor = 1,
-        BrightmapDefinition? brightmap = null, ImageBox2I? crop = null);
+        BrightmapDefinition? brightmap = null, ImageBox2I? crop = null, bool flipX = false);
 
     void Image(string texture, Vec2I origin, out HudBox drawArea, Align window = Align.TopLeft,
         Align anchor = Align.TopLeft, Align? both = null, ResourceNamespace resourceNamespace = ResourceNamespace.Undefined,
         Color? color = null, float scale = 1.0f, float alpha = 1.0f, int colorMapIndex = 0, int upscalingFactor = 1,
-        BrightmapDefinition? brightmap = null, ImageBox2I? crop = null);
+        BrightmapDefinition? brightmap = null, ImageBox2I? crop = null, bool flipX = false);
+
+    void TexturedTriangles(string texture, Vec2F[] positions, Vec2F[] uvs, int[] indices,
+        ResourceNamespace resourceNamespace = ResourceNamespace.Global, Color? color = null, float alpha = 1.0f);
 
     void Text(RenderableString str, Vec2I origin, Align window = Align.TopLeft, Align anchor = Align.TopLeft,
         Align? both = null, float alpha = 1);

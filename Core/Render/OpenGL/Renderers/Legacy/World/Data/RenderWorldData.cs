@@ -59,10 +59,18 @@ public class RenderWorldData : IDisposable
         else
             GL.BindTexture(Texture.Target, 0);
 
+        var heightmapTexture = Texture.HeightmapArrayTexture ?? Texture.ParentArrayTexture?.HeightmapArrayTexture;
+        GL.ActiveTexture(BindTextures.HeightmapTexture);
+        if (heightmapTexture != null)
+            heightmapTexture.Bind();
+        else
+            GL.BindTexture(Texture.Target, 0);
+
         Pipeline.Bind(true);
         Pipeline.Vbo.Upload();
         Pipeline.DrawArrays();
         Pipeline.Unbind();
+        GL.ActiveTexture(BindTextures.BoundTexture);
         Texture.Unbind();
         return true;
     }

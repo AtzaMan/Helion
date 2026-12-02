@@ -12,7 +12,8 @@ public enum FragColorFunctionOptions
     Fuzz = 4,
     Colormap = 8,
     VertexGapClampUV = 16,
-    Brightmaps = 32
+    Brightmaps = 32,
+    Parallax = 64
 }
 
 public enum ColorMapFetchContext { Default, Hud, Entity }
@@ -170,12 +171,104 @@ public class FragFunction
             lightColorIndex = int(mix(lightColorIndex, min(int((1 - brightColor.r) * 31), lightColorIndex), hasBrightColor));
         ";
 
+    public static string ParallaxFunction => @"
+        vec2 applyParallax(vec2 baseUV, out bool parallaxApplied) {
+            parallaxApplied = false;
+            if (useParallax == 0 || dist3D > 1024.0)
+                return baseUV;
+
+            vec4 hSample = texture(heightmapTexture, vec3(baseUV, boundTextureIndex));
+            if (hSample.a < 0.5)
+                return baseUV;
+
+            vec3 dp1 = dFdx(worldPosFrag);
+            vec3 dp2 = dFdy(worldPosFrag);
+            vec2 duv1 = dFdx(uvFrag);
+            vec2 duv2 = dFdy(uvFrag);
+
+            vec3 n = cross(dp1, dp2);
+            float nLenSq = dot(n, n);
+            if (nLenSq < 1e-10)
+                return baseUV;
+            n *= inversesqrt(nLenSq);
+
+            // Cotangent frame: T aligns with +u, B aligns with +v, N faces the camera
+            vec3 dp2perp = cross(dp2, n);
+            vec3 dp1perp = cross(n, dp1);
+            vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
+            vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
+            float maxTB = max(dot(t, t), dot(b, b));
+            if (maxTB < 1e-12)
+                return baseUV;
+            float invmax = inversesqrt(maxTB);
+            mat3 tbn = mat3(t * invmax, b * invmax, n);
+
+            vec3 V = normalize(transpose(tbn) * (worldViewPos - worldPosFrag));
+            if (V.z < 0.0)
+                V = -V;
+
+            const float parallaxScale = 0.28;
+            const float minLayers = 10.0;
+            const float maxLayers = 16.0;
+            float numLayers = mix(maxLayers, minLayers, clamp(abs(V.z), 0.0, 1.0));
+            float layerDepth = 1.0 / numLayers;
+            float currentLayerDepth = 0.0;
+
+            vec2 texSize = vec2(textureSize(boundTexture, 0).xy);
+            vec2 aspectUV = vec2(64.0) / max(texSize, vec2(1.0));
+            vec2 P = (V.xy / max(V.z, 0.35)) * parallaxScale * aspectUV;
+            vec2 deltaTexCoords = P / numLayers;
+
+            vec2 currentTexCoords = baseUV + (P * 0.07);
+            float currentDepthMapValue = 0.5 - texture(heightmapTexture, vec3(currentTexCoords, boundTextureIndex)).r;
+
+            for (int step = 0; step < 16; step++) {
+                if (currentLayerDepth >= currentDepthMapValue)
+                    break;
+                currentTexCoords -= deltaTexCoords;
+                currentDepthMapValue = 0.5 - texture(heightmapTexture, vec3(currentTexCoords, boundTextureIndex)).r;
+                currentLayerDepth += layerDepth;
+            }
+
+            deltaTexCoords *= 0.5;
+            layerDepth *= 0.5;
+            currentTexCoords += deltaTexCoords;
+            currentLayerDepth -= layerDepth;
+
+            for (int r = 0; r < 10; r++) {
+                float h = 0.5 - texture(heightmapTexture, vec3(currentTexCoords, boundTextureIndex)).r;
+                deltaTexCoords *= 0.5;
+                layerDepth *= 0.5;
+                if (h > currentLayerDepth) {
+                    currentTexCoords -= deltaTexCoords;
+                    currentLayerDepth += layerDepth;
+                } else {
+                    currentTexCoords += deltaTexCoords;
+                    currentLayerDepth -= layerDepth;
+                }
+            }
+
+            parallaxApplied = true;
+            return currentTexCoords - (P * 0.01);
+        }
+    ";
+
     private static string GetTextureMappingClamp(FragColorFunctionOptions options)
     {
-        if ((options & FragColorFunctionOptions.VertexGapClampUV) == 0)
-            return "vec2 texUV = uvFrag;";
+        bool clamp = (options & FragColorFunctionOptions.VertexGapClampUV) != 0;
+        bool parallax = (options & FragColorFunctionOptions.Parallax) != 0;
 
-        return @"vec2 texUV = clamp(uvFrag, uvClampMinFrag, uvClampMaxFrag);";
+        if (parallax && clamp)
+            return @"bool _parallaxApplied = false;
+        vec2 texUV = applyParallax(uvFrag, _parallaxApplied);
+        if (!_parallaxApplied) texUV = clamp(texUV, uvClampMinFrag, uvClampMaxFrag);";
+        if (parallax)
+            return @"bool _parallaxApplied = false;
+        vec2 texUV = applyParallax(uvFrag, _parallaxApplied);";
+        if (clamp)
+            return @"vec2 texUV = clamp(uvFrag, uvClampMinFrag, uvClampMaxFrag);";
+
+        return "vec2 texUV = uvFrag;";
     }
 
     public static string FragColorFunction(FragColorFunctionOptions options, ColorMapFetchContext ctx = ColorMapFetchContext.Default,

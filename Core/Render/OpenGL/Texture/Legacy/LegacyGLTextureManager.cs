@@ -103,7 +103,7 @@ public class LegacyGLTextureManager : GLTextureManager<GLLegacyTexture>
     ~LegacyGLTextureManager()
     {
         FailedToDispose(this);
-        Dispose();
+        PerformDispose();
     }
 
     private unsafe void UploadAndSetParameters3D(GLLegacyTexture texture, GetImageFunc getImage, int imageLength, string name, ResourceNamespace resourceNamespace, TextureFlags flags, 
@@ -210,6 +210,134 @@ public class LegacyGLTextureManager : GLTextureManager<GLLegacyTexture>
     /// <param name="resourceNamespace">What namespace the texture is from.
     /// </param>
     /// <returns>A new texture.</returns>
+    protected override void AttachHeightmap(GLLegacyTexture glTexture, Resources.Texture texture, TextureFlags flags)
+    {
+        if (glTexture == NullTexture || glTexture == TransparentNullTexture || glTexture.HeightmapArrayTexture != null)
+            return;
+
+        var gldefs = ArchiveCollection.Definitions.GldefsDefinition;
+        if (!gldefs.HasParallaxMaterials)
+            return;
+
+        var mat = gldefs.FindParallaxMaterial(texture.Name, texture.Namespace);
+        if (mat == null)
+            return;
+
+        var img = ArchiveCollection.ImageRetriever.GetByFullPath(mat.HeightmapPath, ResourceNamespace.Undefined);
+        if (img == null || img.Width <= 0 || img.Height <= 0)
+            return;
+
+        glTexture.HeightmapArrayTexture = CreateHeightmapTextureArray([img], new Dimension(img.Width, img.Height), $"[HEIGHTMAP] {texture.Name}", flags);
+    }
+
+    protected override void AttachHeightmapArray(GLLegacyTexture arrayTexture, Span<Resources.Texture> textures, Dimension dimension, TextureFlags flags)
+    {
+        var gldefs = ArchiveCollection.Definitions.GldefsDefinition;
+        if (!gldefs.HasParallaxMaterials || textures.Length == 0)
+            return;
+
+        Image?[]? heightImages = null;
+        int maxW = 0;
+        int maxH = 0;
+
+        for (int i = 0; i < textures.Length; i++)
+        {
+            var tex = textures[i];
+            var mat = gldefs.FindParallaxMaterial(tex.Name, tex.Namespace);
+            if (mat == null)
+                continue;
+
+            var img = ArchiveCollection.ImageRetriever.GetByFullPath(mat.HeightmapPath, ResourceNamespace.Undefined);
+            if (img == null || img.Width <= 0 || img.Height <= 0)
+                continue;
+
+            heightImages ??= new Image?[textures.Length];
+            heightImages[i] = img;
+            if (img.Width > maxW) maxW = img.Width;
+            if (img.Height > maxH) maxH = img.Height;
+        }
+
+        if (heightImages == null || maxW <= 0 || maxH <= 0)
+            return;
+
+        // Cap array layer dimensions to keep VRAM modest while preserving crisp detail
+        int targetW = Math.Min(maxW, 256);
+        int targetH = Math.Min(maxH, 256);
+        arrayTexture.HeightmapArrayTexture = CreateHeightmapTextureArray(heightImages, new Dimension(targetW, targetH), $"[HEIGHTMAP ARRAY] {arrayTexture.Name}", flags);
+        int populatedCount = 0;
+        for (int i = 0; i < heightImages.Length; i++)
+            if (heightImages[i] != null) populatedCount++;
+        NLog.LogManager.GetCurrentClassLogger().Debug($"Uploaded parallax heightmap array ({populatedCount}/{heightImages.Length} layers, {targetW}x{targetH}) for {arrayTexture.Name}");
+    }
+
+    private unsafe GLLegacyTexture CreateHeightmapTextureArray(Image?[] heightImages, Dimension dim, string name, TextureFlags flags)
+    {
+        int textureId = GL.GenTexture();
+        var heightTex = new GLLegacyTexture(textureId, name, dim, default, ResourceNamespace.Textures, TextureTarget.Texture2DArray, 0, 0, 0)
+        {
+            Flags = flags,
+            IsParentArray = true
+        };
+
+        GL.ActiveTexture(BindTextures.HeightmapTexture);
+        GL.BindTexture(TextureTarget.Texture2DArray, textureId);
+        if (GLInfo.DebugLabel)
+            GLHelper.ObjectLabel(ObjectLabelIdentifier.Texture, textureId, name);
+
+        GL.TexImage3D(TextureTarget.Texture2DArray, 0, PixelInternalFormat.Rgba8, dim.Width, dim.Height, heightImages.Length, 0,
+            PixelFormat.Bgra, PixelType.UnsignedInt8888Reversed, IntPtr.Zero);
+
+        var layerPixels = new uint[dim.Width * dim.Height];
+        for (int i = 0; i < heightImages.Length; i++)
+        {
+            var src = heightImages[i];
+            if (src == null)
+            {
+                Array.Clear(layerPixels); // Alpha = 0 signals "no parallax on this layer"
+            }
+            else if (src.Width == dim.Width && src.Height == dim.Height)
+            {
+                var srcPixels = src.m_pixels;
+                for (int p = 0; p < layerPixels.Length; p++)
+                    layerPixels[p] = (srcPixels[p] & 0x00FFFFFFu) | 0xFF000000u; // Alpha = 255
+            }
+            else
+            {
+                var srcPixels = src.m_pixels;
+                int sw = src.Width;
+                int sh = src.Height;
+                for (int y = 0; y < dim.Height; y++)
+                {
+                    int sy = (int)((long)y * sh / dim.Height);
+                    int dstRow = y * dim.Width;
+                    int srcRow = sy * sw;
+                    for (int x = 0; x < dim.Width; x++)
+                    {
+                        int sx = (int)((long)x * sw / dim.Width);
+                        layerPixels[dstRow + x] = (srcPixels[srcRow + sx] & 0x00FFFFFFu) | 0xFF000000u;
+                    }
+                }
+            }
+
+            fixed (uint* ptr = layerPixels)
+            {
+                GL.TexSubImage3D(TextureTarget.Texture2DArray, 0, 0, 0, zoffset: i, dim.Width, dim.Height,
+                    depth: 1, PixelFormat.Bgra, PixelType.UnsignedInt8888Reversed, new IntPtr(ptr));
+            }
+        }
+
+        TextureWrapMode wrapS = (flags & TextureFlags.ClampX) != 0 ? TextureWrapMode.ClampToEdge : TextureWrapMode.Repeat;
+        TextureWrapMode wrapT = (flags & TextureFlags.ClampY) != 0 ? TextureWrapMode.ClampToEdge : TextureWrapMode.Repeat;
+        GL.TexParameter(TextureTarget.Texture2DArray, TextureParameterName.TextureWrapS, (int)wrapS);
+        GL.TexParameter(TextureTarget.Texture2DArray, TextureParameterName.TextureWrapT, (int)wrapT);
+        GL.TexParameter(TextureTarget.Texture2DArray, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
+        GL.TexParameter(TextureTarget.Texture2DArray, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
+        GL.BindTexture(TextureTarget.Texture2DArray, 0);
+        GL.ActiveTexture(BindTextures.BoundTexture);
+
+        return heightTex;
+    }
+
     protected override GLLegacyTexture GenerateTexture(Image image, string name,
         ResourceNamespace resourceNamespace, TextureFlags flags = TextureFlags.Default)
     {
@@ -255,7 +383,7 @@ public class LegacyGLTextureManager : GLTextureManager<GLLegacyTexture>
     {
         GLLegacyTexture texture = GenerateTexture(font.Image, $"[FONT] {name}", ResourceNamespace.Fonts, TextureFlags.ClampX | TextureFlags.ClampY);
         GLFontTexture<GLLegacyTexture> fontTexture = new(texture, font);
-        TextureTrackerClamp.Insert(name, ResourceNamespace.Fonts, texture);
+        InsertTrackedTexture(TextureTrackerClamp, name, ResourceNamespace.Fonts, texture);
         return fontTexture;
     }
 

@@ -151,7 +151,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         if (!m_spriteClip || texture.Height < m_spriteClipMin || entity.Definition.IsInventory)
             return MathHelper.Max(offsetAmount, -texture.BlankRowsFromBottom);
 
-        if (entity.Position.Z - entity.HighestFloorSector.Floor.Z < texture.Offset.Y)
+        if (entity.Position.Z - entity.HighestFloorSector.Floor.Z < texture.Offset.Y * entity.Scale.Y)
         {
             // Truncate to integer pixel amount. This helps the jumpiness for the stock large torches.
             int maxHeight = (int)((texture.Height - texture.BlankRowsFromBottom) * m_spriteClipFactorMax);
@@ -165,6 +165,9 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
 
     private SpriteRotation GetSpriteRotation(SpriteDefinition spriteDefinition, int frame, uint rotation, int colorMapIndex)
     {
+        if ((uint)frame >= SpriteDefinition.MaxFrames || rotation >= SpriteDefinition.MaxRotations)
+            return m_nullSpriteRotation;
+
         var spriteRotation = spriteDefinition.Rotations[frame, rotation];
         if (spriteRotation == null)
             return m_nullSpriteRotation;
@@ -180,11 +183,15 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         Vec3D centerBottom = entity.Position;
 
         SpriteDefinition? spriteDef;
-        int spriteIndex = entity.FrameState.Frame.SpriteIndex;
-        if (spriteIndex >= m_spriteDefs.Capacity)
+        int spriteIndex = entity.ScriptSpriteIndex >= 0 ? entity.ScriptSpriteIndex : entity.FrameState.Frame.SpriteIndex;
+        if (spriteIndex < 0)
         {
-            m_spriteDefs.EnsureCapacity(spriteIndex);
-            spriteDef = m_textureManager.GetSpriteDefinition(entity.FrameState.Frame.SpriteIndex);
+            spriteDef = null;
+        }
+        else if (spriteIndex >= m_spriteDefs.Capacity)
+        {
+            m_spriteDefs.EnsureCapacity(spriteIndex + 1);
+            spriteDef = m_textureManager.GetSpriteDefinition(spriteIndex);
             m_spriteDefs.Data[spriteIndex] = spriteDef;
         }
         else
@@ -192,7 +199,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
             spriteDef = m_spriteDefs.Data[spriteIndex];
             if (spriteDef == null)
             {
-                spriteDef = m_textureManager.GetSpriteDefinition(entity.FrameState.Frame.SpriteIndex);
+                spriteDef = m_textureManager.GetSpriteDefinition(spriteIndex);
                 m_spriteDefs.Data[spriteIndex] = spriteDef;
             }
         }
@@ -225,7 +232,8 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         if (shouldMirror)
             rotation = SpriteDefinition.MaxRotationIndex - rotation;
 
-        var spriteRotation = spriteDef == null ? m_nullSpriteRotation : GetSpriteRotation(spriteDef, entity.FrameState.Frame.Frame, rotation, colorMapIndex);
+        int spriteFrame = entity.ScriptFrame >= 0 ? entity.ScriptFrame : entity.FrameState.Frame.Frame;
+        var spriteRotation = spriteDef == null ? m_nullSpriteRotation : GetSpriteRotation(spriteDef, spriteFrame, rotation, colorMapIndex);
         var texture = (spriteRotation.RenderStore as GLLegacyTexture) ?? m_textureManager.NullTexture;
         var brightmapTexture = spriteRotation.BrightmapRenderStore as GLLegacyTexture;
         var sector = entity.LightSector3D ?? entity.Sector.GetRenderSector(m_transferHeightView);
@@ -243,7 +251,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         }
 
         var disableFullbright = spriteRotation.BrightmapNoFullbright;
-        var isFullBright = (entity.Flags.Bright() || entity.FrameState.Frame.Properties.Bright) && !disableFullbright;
+        var isFullBright = (entity.Flags.Bright() || entity.FrameState.Frame.Properties.Bright || entity.ScriptShadeColor != 0) && !disableFullbright;
         var offsetZ = GetOffsetZ(entity, texture);
 
         int fuzz;
@@ -252,6 +260,11 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         {
             renderStyle = RenderStyle.Fuzzy;
             fuzz = 1;
+        }
+        else if (entity.ScriptShadeColor != 0)
+        {
+            renderStyle = RenderStyle.Add;
+            fuzz = 0;
         }
         else
         {
@@ -298,14 +311,17 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         vertex.SurfaceOptions = VertexOptions.EntityPackSurface(alpha, fuzz, flipU, colorMapIndex, lightLevel);
         vertex.RenderOptions = VertexOptions.EntityPackRender(
             Renderer.GetLightBufferIndex(sector, WorldStatic.Sector3D && sector.Sectors3D.Length > 0 ? LightBufferType.Wall : LightBufferType.Floor), renderIndex);
+        float scaleX = (float)entity.Scale.X;
+        float scaleY = (float)entity.Scale.Y;
         vertex.TextureInfo = VertexOptions.EntityPackTextureInfo(texture.ArrayIndex, texture.Width, texture.Height);
+        vertex.Scale = new Vec2F(scaleX, scaleY);
 
         if (entity.Definition.Flags.SpawnCeiling() && m_vanillaRender)
         {
             // Set position and offset from ceiling to not clip to floors
             var ceilingZ = (float)entity.Sector.Ceiling.Z;
             float diff = 0;
-            offsetZ = (int)(vertex.Pos.Z + offsetZ - ceilingZ);
+            offsetZ = scaleY > 0 ? (int)((vertex.Pos.Z + offsetZ * scaleY - ceilingZ) / scaleY) : 0;
             vertex.Pos.Z = ceilingZ + diff;
             vertex.PrevPos.Z = entity.PrevPosition.Z != entity.Position.Z ? (float)entity.Sector.Ceiling.PrevZ : ceilingZ;
         }
@@ -320,7 +336,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
     private void RenderHealthBar(Entity entity, GLLegacyTexture texture, float offsetZ, in EntityVertex entityVertex)
     {
         // Don't let the bar bounce back and forth in height (eg Lost Soul)
-        var offset = (int)offsetZ + texture.Height - texture.BlankRowsFromTop + 4;
+        var offset = (int)((offsetZ + texture.Height - texture.BlankRowsFromTop) * (float)entity.Scale.Y) + 4;
         if (offset > entity.Properties.HealthBarOffset)
             entity.Properties.HealthBarOffset = offset;
         else
@@ -343,6 +359,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         vertex.PrevPos = entityVertex.PrevPos;
         vertex.OffsetXYZ = VertexOptions.EntityPackXYZ(0, offset);
         vertex.TextureInfo = 0;
+        vertex.Scale = Vec2F.One;
 
         array.SetLength(array.Length + 1);
     }
@@ -359,6 +376,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         program.SectorColormapTexture(BindTextures.SectorColormap);
         program.SectorFogTexture(BindTextures.SectorFog);
         program.ExtraLight(renderInfo.Uniforms.ExtraLightOrColorMapIndex);
+        program.Spotlight(renderInfo.Uniforms.Spotlight);
         program.HasInvulnerability(renderInfo.Uniforms.DrawInvulnerability);
         program.LightLevelMix(renderInfo.Uniforms.Mix);
         program.Mvp(renderInfo.Uniforms.Mvp);

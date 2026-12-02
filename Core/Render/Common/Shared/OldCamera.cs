@@ -52,6 +52,11 @@ public class OldCamera
     public float PitchRadians;
 
     /// <summary>
+    /// Camera roll angle in radians (used by ZScript A_SetRoll, e.g. Glory Kill punch tilt).
+    /// </summary>
+    public float RollRadians;
+
+    /// <summary>
     /// Creates a camera at the location with the angles provided.
     /// </summary>
     /// <param name="position">The location of the camera.</param>
@@ -60,21 +65,23 @@ public class OldCamera
     /// <param name="pitchRadians">The vertical looking angle in radians.
     /// This should be between [-pi/2, pi/2], or else it will be clamped
     /// to that range.</param>
-    public OldCamera(Vec3F positionInterpolated, Vec3F position, float yawRadians, float pitchRadians)
+    public OldCamera(Vec3F positionInterpolated, Vec3F position, float yawRadians, float pitchRadians, float rollRadians = 0f)
     {
         PositionInterpolated = positionInterpolated;
         Position = position;
         YawRadians = ClampYaw(yawRadians);
         PitchRadians = ClampPitch(pitchRadians);
+        RollRadians = rollRadians;
         Direction = DirectionFrom(yawRadians, pitchRadians);
     }
 
-    public void Set(Vec3F positionInterpolated, Vec3F position, float yawRadians, float pitchRadians)
+    public void Set(Vec3F positionInterpolated, Vec3F position, float yawRadians, float pitchRadians, float rollRadians = 0f)
     {
         PositionInterpolated = positionInterpolated;
         Position = position;
         YawRadians = ClampYaw(yawRadians);
         PitchRadians = ClampPitch(pitchRadians);
+        RollRadians = rollRadians;
         Direction = DirectionFrom(yawRadians, pitchRadians);
     }
 
@@ -101,7 +108,18 @@ public class OldCamera
     public mat4 CalculateViewMatrix(bool onlyXY = false)
     {
         vec3 pos = PositionInterpolated.GlmVector;
-        vec3 eye = pos + Direction.WithZ(onlyXY ? 0 : Direction.Z).GlmVector;
+        vec3 dir = Direction.WithZ(onlyXY ? 0 : Direction.Z).GlmVector;
+        vec3 eye = pos + dir;
+        if (!onlyXY && MathF.Abs(RollRadians) > 1e-5f)
+        {
+            vec3 fwd = dir.NormalizedSafe;
+            vec3 right = vec3.Cross(fwd, UpGlm).NormalizedSafe;
+            vec3 baseUp = vec3.Cross(right, fwd).NormalizedSafe;
+            float cosR = MathF.Cos(RollRadians);
+            float sinR = MathF.Sin(RollRadians);
+            vec3 rolledUp = baseUp * cosR + right * sinR;
+            return mat4.LookAt(pos, eye, rolledUp);
+        }
         return mat4.LookAt(pos, eye, UpGlm);
     }
 

@@ -26,10 +26,16 @@ public abstract class GLTexture : IDisposable
         if (m_disposed)
             return;
 
-        GL.DeleteTexture(Name);
-        Name = 0;
-
         m_disposed = true;
+
+        if (Name > 0)
+        {
+            if (disposing)
+                GL.DeleteTexture(Name);
+            else
+                Texture.GLTexture.EnqueueDeferredDelete(Name);
+            Name = 0;
+        }
     }
 
     public void Dispose()

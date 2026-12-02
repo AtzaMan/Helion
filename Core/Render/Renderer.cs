@@ -18,6 +18,7 @@ using Helion.Render.OpenGL.Renderers.Legacy.World;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Automap;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Shader;
 using Helion.Render.OpenGL.Shared;
+using Helion.Render.OpenGL.Texture;
 using Helion.Render.OpenGL.Texture.Legacy;
 using Helion.Render.OpenGL.Util;
 using Helion.Resources.Archives.Collection;
@@ -30,6 +31,7 @@ using Helion.Window;
 using Helion.World;
 using Helion.World.Entities;
 using Helion.World.Geometry.Sectors;
+using Helion.ZScript.Runtime;
 using NLog;
 using OpenTK.Graphics.OpenGL;
 using System;
@@ -90,6 +92,7 @@ public partial class Renderer : IDisposable
 
     public Renderer(IWindow window, IConfig config, ArchiveCollection archiveCollection, FpsTracker fpsTracker, RenderProfiler renderProfiler)
     {
+        GLTexture.RegisterGlThread();
         Window = window;
         RenderProfiler = renderProfiler;
         m_config = config;
@@ -314,6 +317,7 @@ public partial class Renderer : IDisposable
         int extraLightOrColorMapIndex = 0;
         float mix = 0.0f;
         var colorMix = GetColorMix(renderInfo.ViewerEntity, renderInfo.Camera);
+        var spotlight = GetActiveSpotlight(renderInfo.ViewerEntity, renderInfo.Camera);
         PaletteIndex paletteIndex = PaletteIndex.Normal;
         ColorMapUniforms colorMapUniforms = default;
 
@@ -377,7 +381,111 @@ public partial class Renderer : IDisposable
             renderInfo.Options.SectorColor,
             renderInfo.Options.SectorFog,
             viewBlendSectorFogIndex,
-            GetDownScaleAmount(config, renderInfo));
+            GetDownScaleAmount(config, renderInfo),
+            spotlight);
+    }
+
+    private static SpotlightUniforms GetActiveSpotlight(Entity viewer, OldCamera camera)
+    {
+        var spotlights = viewer.World.EntityManager.Spotlights;
+        if (spotlights.Count == 0)
+            return default;
+
+        Entity? attachedSpotlight = null;
+        double closestAttachedDistanceSquared = double.MaxValue;
+        Entity? activeSpotlight = null;
+        double closestDistanceSquared = double.MaxValue;
+        for (int i = 0; i < spotlights.Count; i++)
+        {
+            var entity = spotlights[i];
+            if (entity.IsDisposed || entity.Flags.Dormant() || entity.Args.Arg3 <= 0)
+                continue;
+
+            double dx = entity.Position.X - viewer.Position.X;
+            double dy = entity.Position.Y - viewer.Position.Y;
+            double dz = entity.Position.Z - viewer.Position.Z;
+            double distanceSquared = (dx * dx) + (dy * dy) + (dz * dz);
+            bool attachedToViewer = IsAttachedToViewer(entity, viewer, distanceSquared);
+            if (attachedToViewer)
+            {
+                if (distanceSquared < closestAttachedDistanceSquared)
+                {
+                    closestAttachedDistanceSquared = distanceSquared;
+                    attachedSpotlight = entity;
+                }
+            }
+            else if (distanceSquared < closestDistanceSquared)
+            {
+                closestDistanceSquared = distanceSquared;
+                activeSpotlight = entity;
+            }
+        }
+
+        bool isAttachedToViewer = attachedSpotlight != null;
+        activeSpotlight = attachedSpotlight ?? activeSpotlight;
+        if (activeSpotlight == null)
+            return default;
+
+        double innerAngle = activeSpotlight.SpotInnerAngle > 0
+            ? Math.Clamp(activeSpotlight.SpotInnerAngle, 0, 178.99)
+            : 12;
+        double configuredOuterAngle = activeSpotlight.SpotOuterAngle > 0 ? activeSpotlight.SpotOuterAngle : 26;
+        double outerAngle = Math.Clamp(configuredOuterAngle, innerAngle + 0.01, 179);
+        Vec3F position = isAttachedToViewer
+            ? camera.PositionInterpolated
+            : new Vec3F((float)activeSpotlight.Position.X, (float)activeSpotlight.Position.Y, (float)activeSpotlight.Position.Z);
+        Vec3F direction = isAttachedToViewer ? camera.Direction : GetSpotlightDirection(activeSpotlight);
+
+        Vec3F color = (activeSpotlight.Args.Arg0 == 0 && activeSpotlight.Args.Arg1 == 0 && activeSpotlight.Args.Arg2 == 0)
+            ? Vec3F.One
+            : new Vec3F(
+                Math.Clamp(activeSpotlight.Args.Arg0, 0, 255) / 255f,
+                Math.Clamp(activeSpotlight.Args.Arg1, 0, 255) / 255f,
+                Math.Clamp(activeSpotlight.Args.Arg2, 0, 255) / 255f);
+
+        return new SpotlightUniforms(
+            true,
+            position,
+            direction,
+            activeSpotlight.Args.Arg3,
+            (float)Math.Cos(innerAngle * Math.PI / 180.0),
+            (float)Math.Cos(outerAngle * Math.PI / 180.0),
+            color);
+    }
+
+    private static bool IsAttachedToViewer(Entity spotlight, Entity viewer, double distanceSquared)
+    {
+        if (ReferenceEquals(spotlight.Master(), viewer) || ReferenceEquals(spotlight.Owner(), viewer))
+            return true;
+
+        if (distanceSquared <= 96.0 * 96.0 &&
+            (ReferenceEquals(spotlight.Target(), viewer) || ReferenceEquals(spotlight.Tracer(), viewer)))
+            return true;
+
+        if (spotlight.ScriptInstance is not { } instance)
+            return false;
+
+        var actorFields = spotlight.Definition.ScriptActorRefFields;
+        if (actorFields == null)
+            return false;
+
+        for (int i = 0; i < actorFields.Length; i++)
+        {
+            if (instance.GetScriptField(actorFields[i]).RefVal is ZScriptObject followed &&
+                ReferenceEquals(followed.NativeHost, viewer))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static Vec3F GetSpotlightDirection(Entity spotlight)
+    {
+        double cosPitch = Math.Cos(spotlight.PitchRadians);
+        return new Vec3F(
+            (float)(Math.Cos(spotlight.AngleRadians) * cosPitch),
+            (float)(Math.Sin(spotlight.AngleRadians) * cosPitch),
+            (float)Math.Sin(spotlight.PitchRadians));
     }
 
     public static bool GetNativeLetterBoxes(IConfig config, Dimension renderDimension, out Box2I left, out Box2I right)
@@ -474,7 +582,7 @@ public partial class Renderer : IDisposable
         return GetProjection(renderInfo) * view * model;
     }
 
-    private static mat4 GetProjection(RenderInfo renderInfo)
+    internal static mat4 GetProjection(RenderInfo renderInfo)
     {
         var fovInfo = GetFieldOfViewInfo(renderInfo);
         if (!ShaderVars.ReversedZ)
@@ -495,6 +603,19 @@ public partial class Renderer : IDisposable
     {
         float w = renderInfo.Viewport.Width;
         float h = renderInfo.Viewport.Height * 0.825f;
+        var player = renderInfo.ViewerEntity?.PlayerObj;
+        if (player != null && (player.ScriptFov > 0 || Math.Abs(player.ScriptZoomFactor - 1.0) > 1e-6))
+        {
+            double fovX = Math.Clamp(player.ScriptFov > 0 ? player.ScriptFov : renderInfo.Config.FieldOfView.Value, 5.0, 170.0);
+            double zoom = Math.Clamp(player.ScriptZoomFactor, 0.1, 50.0);
+            // tan(63.2 deg / 2) / tan(90 deg / 2) matches Helion's 90 -> 63.2 vertical FOV calibration
+            // while supporting arbitrary zoomed FOVs (e.g. fov 20) without negative angles.
+            const double VerticalFovScale = 0.6152048321;
+            double halfTan = Math.Tan(MathHelper.ToRadians(fovX) * 0.5) * VerticalFovScale / zoom;
+            float zoomedFovY = (float)(2.0 * Math.Atan(Math.Clamp(halfTan, 0.01, 20.0)));
+            return new(w, h, zoomedFovY);
+        }
+
         // Default FOV is 63.2. Config default is 90 so we need to convert. (90 - 63.2 = 26.8).
         float fovY = (float)MathHelper.ToRadians(renderInfo.Config.FieldOfView - 26.8);
         return new(w, h, fovY);
@@ -511,7 +632,8 @@ public partial class Renderer : IDisposable
         var player = renderInfo.ViewerEntity.PlayerObj;
         if (player != null && (player.ViewLineClip || player.ViewPlaneClip))
             zNear = ZNearMin;
-        if (renderInfo.Config.FieldOfView > 100)
+        double effectiveFov = player != null && player.ScriptFov > 0 ? player.ScriptFov : renderInfo.Config.FieldOfView;
+        if (effectiveFov > 100)
             zNear = Math.Min(zNear, 6);
 
         float aspectRatio = renderInfo.Viewport.Width / (float)renderInfo.Viewport.Height;
@@ -555,6 +677,7 @@ public partial class Renderer : IDisposable
 
     public void Render(RenderCommands renderCommands)
     {
+        GLTexture.FlushDeferredDeletes();
         m_hudRenderer.Clear();
         UpdateFramebufferDimensionsIfNeeded();
         m_worldFramebuffer.Bind();
@@ -614,6 +737,9 @@ public partial class Renderer : IDisposable
                     break;
                 case RenderCommandType.DepthTest:
                     HandleDepthCommand(renderCommands.DepthCommands[cmd.Index]);
+                    break;
+                case RenderCommandType.TexturedTriangles:
+                    HandleDrawTexturedTriangles(renderCommands.TexturedTriangleCommands[cmd.Index]);
                     break;
                 default:
                     Fail($"Unsupported render command type: {cmd.Type}");
@@ -860,7 +986,8 @@ public partial class Renderer : IDisposable
                 cmd.DrawPalette, 
                 cmd.ColorMapIndex, 
                 cmd.Brightmap, 
-                crop);
+                crop,
+                cmd.FlipX);
         }
         else
         {
@@ -875,8 +1002,21 @@ public partial class Renderer : IDisposable
                 cmd.DrawPalette, 
                 cmd.ColorMapIndex, 
                 cmd.Brightmap, 
-                crop);
+                crop,
+                cmd.FlipX);
         }
+    }
+
+    private void HandleDrawTexturedTriangles(DrawTexturedTrianglesCommand cmd)
+    {
+        m_hudRenderer.DrawTexturedTriangles(
+            cmd.TextureName,
+            cmd.ResourceNamespace,
+            cmd.Positions,
+            cmd.Uvs,
+            cmd.Indices,
+            cmd.MultiplyColor,
+            cmd.Alpha);
     }
 
     private void HandleDrawShape(DrawShapeCommand cmd)

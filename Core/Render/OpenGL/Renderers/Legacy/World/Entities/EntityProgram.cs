@@ -75,6 +75,7 @@ public class EntityProgram : RenderProgramBase
         layout(location = 3) in float offsetXYZ;
         layout(location = 4) in float renderOptions;
         layout(location = 5) in float textureInfo;
+        layout(location = 6) in vec2 scale;
 
         flat out float lightLevelFrag;
         flat out float alphaFrag;
@@ -92,6 +93,7 @@ public class EntityProgram : RenderProgramBase
         flat out float renderDistSquared;
 
         out vec2 uvFrag;
+        out vec3 worldPosFrag;
         out float dist2D;
         out float dist3D;
 
@@ -128,13 +130,13 @@ public class EntityProgram : RenderProgramBase
             float offsetZ = float(intOptions & 0x3FFF);
             float offsetXYSign = float(((intOptions >> 31) & 1) > 0);
             float offsetZSign = float(((intOptions >> 30) & 1) > 0);
-            offsetXYOption = mix(offsetXYOption, -offsetXYOption, offsetXYSign);
-            offsetZ = mix(offsetZ, -offsetZ, offsetZSign);
+            offsetXYOption = mix(offsetXYOption, -offsetXYOption, offsetXYSign) * scale.x;
+            offsetZ = mix(offsetZ, -offsetZ, offsetZSign) * scale.y;
 
             intOptions = floatBitsToInt(textureInfo);
             boundTextureIndex = (intOptions >> 20) & 0xFFF;
             ivec2 textureDim = ivec2((intOptions >> 10) & 0x3FF, intOptions & 0x3FF);
-            textureWidthFrag = textureDim.x;
+            textureWidthFrag = textureDim.x * scale.x;
             
             ${SectorColorMapVertexFunction}
 
@@ -163,6 +165,7 @@ public class EntityProgram : RenderProgramBase
             float v = mix(calcV, 0.0, ySelect);
 
             uvFrag = vec2(u, v);
+            worldPosFrag = cornerPos;
 
             // Push depth biased by the base times the renderIndex to prevent z-fighting
             float depthBias = float(renderIndex) * ${DepthBiasBase};
@@ -205,8 +208,8 @@ public class EntityProgram : RenderProgramBase
             float calcU = textureDim.x / float(boundTextureSize.x);
             float calcV = textureDim.y / float(boundTextureSize.y);
 
-            float worldWidth  = calcU * boundTextureSize.x;
-            float worldHeight = calcV * boundTextureSize.y;
+            float worldWidth  = calcU * boundTextureSize.x * scale.x;
+            float worldHeight = calcV * boundTextureSize.y * scale.y;
             zPosFrag = interpolatedPos.z;
             interpolatedPos.z += offsetZ;
             vec3 minPos = interpolatedPos - offsetXY;
@@ -226,6 +229,7 @@ public class EntityProgram : RenderProgramBase
         ${BoxDefines}
 
         in vec2 uvFrag;
+        in vec3 worldPosFrag;
         in float dist2D;
         in float dist3D;
         flat in float fuzzDist;
@@ -273,6 +277,7 @@ public class EntityProgram : RenderProgramBase
         uniform vec2 downScaleSampleFactor;
         uniform float colorClamp;
         uniform int useSectorFog;
+        ${SpotlightFragVariables}
 
         uniform sampler2D planeClipTexture;
         uniform sampler2D wallClipTexture;
@@ -293,9 +298,10 @@ public class EntityProgram : RenderProgramBase
     "
     .Replace("${SoftwareSpriteEmulationFunctions}", GetSoftwareSpriteEmulationFunctions())
     .Replace("${CheckPlaneClip}", GetCheckPlaneClip())
-    .Replace("${LightLevelFragFunction}", LightLevel.FragFunction)
+    .Replace("${LightLevelFragFunction}", LightLevel.SpotlightFragFunction)
+    .Replace("${SpotlightFragVariables}", LightLevel.SpotlightFragVariables)
     .Replace("${FuzzFunction}", FragFunction.FuzzFunction)
-    .Replace("${FragColorFunction}", FragFunction.FragColorFunction(FragColorFunctionOptions.Fuzz | FragColorFunctionOptions.Alpha | FragColorFunctionOptions.Colormap | FragColorFunctionOptions.Brightmaps, ColorMapFetchContext.Entity, GetOitOptions(), GetPostProcess()))
+    .Replace("${FragColorFunction}", FragFunction.FragColorFunction(FragColorFunctionOptions.Fuzz | FragColorFunctionOptions.Alpha | FragColorFunctionOptions.Colormap | FragColorFunctionOptions.Brightmaps, ColorMapFetchContext.Entity, GetOitOptions(), GetPostProcess() + LightLevel.SpotlightPostProcess))
     .Replace("${SectorColorMapFragVariables}", SectorColorMap.FragVariables)
     .Replace("${SectorColorMapFragFunction}", SectorColorMap.FragFunction)
     .Replace("${OitVariables}", FragFunction.OitFragVariables(GetOitOptions()))

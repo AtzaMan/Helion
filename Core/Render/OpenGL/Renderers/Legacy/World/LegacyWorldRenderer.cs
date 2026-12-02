@@ -9,6 +9,7 @@ using Helion.Render.OpenGL.Renderers.Legacy.World.Entities;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Geometry;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Primitives;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Shader;
+using Helion.Render.OpenGL.Renderers.Legacy.World.Voxels;
 using Helion.Render.OpenGL.Shared;
 using Helion.Render.OpenGL.Texture.Legacy;
 using Helion.Resources.Archives.Collection;
@@ -37,6 +38,8 @@ public partial class LegacyWorldRenderer : WorldRenderer
     private readonly IConfig m_config;
     private readonly GeometryRenderer m_geometryRenderer;
     private readonly EntityRenderer m_entityRenderer;
+    private readonly VoxelRenderer m_voxelRenderer;
+    private readonly VoxelHudRenderer m_voxelHudRenderer;
     private readonly PrimitiveWorldRenderer m_primitiveRenderer = new();
     private readonly RenderWorldDataManager m_worldDataManager;
     private readonly ArchiveCollection m_archiveCollection;
@@ -72,6 +75,8 @@ public partial class LegacyWorldRenderer : WorldRenderer
         m_programs = renderPrograms;
         m_renderProfiler = renderProfiler;
         m_entityRenderer = new(config, textureManager, archiveCollection, renderProfiler, m_programs);
+        m_voxelRenderer = new(config, archiveCollection, renderProfiler, m_programs);
+        m_voxelHudRenderer = new(archiveCollection, m_programs);
         m_worldDataManager = new(m_programs.InterpolationProgram, OnDynamicDraw);
         m_geometryRenderer = new(config, archiveCollection, textureManager, m_programs, m_worldDataManager, m_viewClipper, m_viewClipperPrev, renderProfiler);
         m_archiveCollection = archiveCollection;
@@ -118,6 +123,8 @@ public partial class LegacyWorldRenderer : WorldRenderer
             SpriteTextureBuckets = GLTextureArrayBuilder.BuildSprites(m_textureManager, m_archiveCollection.TextureManager.SpriteDefinitions);
             m_spritesCached = true;
         }
+
+        m_voxelRenderer.PreloadAllMeshes();
 
         m_geometryRenderer.UpdateTo(world);
         m_entityRenderer.UpdateTo(world);
@@ -272,7 +279,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
 
     void RenderEntity(IWorld world, Entity entity, int renderIndex)
     {
-        if (entity.FrameState.Frame.IsInvisible || entity.Flags.Invisible() || entity.Flags.NoSector() || (!m_chaseCam && entity == m_viewerEntity) || entity.Properties.RenderStyle == RenderStyle.None)
+        if (entity.FrameState.Frame.IsInvisible || entity.Flags.Invisible() || entity.Flags.NoSector() || (!m_chaseCam && entity == m_viewerEntity) || entity.RenderStyle == RenderStyle.None)
             return;
 
         if (m_renderData.OccludePos.HasValue)
@@ -291,7 +298,8 @@ public partial class LegacyWorldRenderer : WorldRenderer
             return;
 
         entity.LastRenderGametick = world.Gametick;
-        m_entityRenderer.RenderEntity(entity, m_renderData.ViewPosInterpolated, renderIndex);     
+        if (!m_voxelRenderer.TryRenderEntity(entity, m_lastTransferHeightsView))
+            m_entityRenderer.RenderEntity(entity, m_renderData.ViewPosInterpolated, renderIndex);
     }
 
     protected override void PerformRender(IWorld world, RenderInfo renderInfo, GLFramebuffer framebuffer)
@@ -342,7 +350,8 @@ public partial class LegacyWorldRenderer : WorldRenderer
             m_renderProfiler.WorldTraversal.Stop();
         }
 
-        PopulatePrimitives(world);
+        PopulatePrimitives(world, renderInfo);
+        m_voxelRenderer.PrepareFrame(world, renderInfo);
 
         m_renderProfiler.WorldGeometry.Start();
         m_geometryRenderer.RenderSkies(renderInfo);
@@ -374,8 +383,11 @@ public partial class LegacyWorldRenderer : WorldRenderer
 
             RenderTwoSidedMiddleWalls(renderInfo);
             m_entityRenderer.RenderOpaque(renderInfo);
+            m_voxelRenderer.RenderOpaque(renderInfo);
             m_primitiveRenderer.RenderAll(renderInfo);
             RenderTransparent(renderInfo, framebuffer);
+            if (m_voxelHudRenderer.HasHudVoxelWeapon(world, m_config.Render.Voxels, m_chaseCam, renderInfo.DrawAutomap))
+                m_voxelHudRenderer.RenderWeapon(world, renderInfo, m_voxelRenderer);
             m_renderProfiler.WorldGeometry.Stop();
             return;
         }
@@ -412,19 +424,25 @@ public partial class LegacyWorldRenderer : WorldRenderer
         if (m_wallClipFrameBuffer != null || m_planeClipFrameBuffer != null)
             WriteSpriteClipBuffers(renderInfo, framebuffer);
 
+        m_voxelRenderer.RenderOpaque(renderInfo);
         m_primitiveRenderer.RenderAll(renderInfo);
 
         GL.Clear(ClearBufferMask.DepthBufferBit);
 
-        if (m_primitiveRenderer.HasOpaque)
+        if (m_primitiveRenderer.HasOpaque || m_voxelRenderer.HasOpaque)
         {
             GL.ColorMask(false, false, false, false);
-            m_primitiveRenderer.RenderOpaque(renderInfo);
+            if (m_primitiveRenderer.HasOpaque)
+                m_primitiveRenderer.RenderOpaque(renderInfo);
+            if (m_voxelRenderer.HasOpaque)
+                m_voxelRenderer.RenderOpaque(renderInfo);
             GL.ColorMask(true, true, true, true);
         }
 
         m_entityRenderer.RenderOpaque(renderInfo);
         RenderTransparent(renderInfo, framebuffer);
+        if (m_voxelHudRenderer.HasHudVoxelWeapon(world, m_config.Render.Voxels, m_chaseCam, renderInfo.DrawAutomap))
+            m_voxelHudRenderer.RenderWeapon(world, renderInfo, m_voxelRenderer);
         m_renderProfiler.WorldGeometry.Stop();
     }
 
@@ -597,11 +615,13 @@ public partial class LegacyWorldRenderer : WorldRenderer
 
     private void RenderTransparent(RenderInfo renderInfo, GLFramebuffer framebuffer)
     {
-        var hasEntityFuzzData = m_entityRenderer.HasDataToRenderByStyle(RenderDataStyle.Fuzzy); 
+        var hasEntityFuzzData = m_entityRenderer.HasDataToRenderByStyle(RenderDataStyle.Fuzzy);
         var hasEntityAlphaData = m_entityRenderer.HasAlphaToRender();
+        var hasVoxelFuzzData = m_voxelRenderer.HasDataToRenderByStyle(RenderDataStyle.Fuzzy);
+        var hasVoxelAlphaData = m_voxelRenderer.HasAlphaToRender();
         var hasDynamicAlphaGeometry = m_worldDataManager.HasAlphaToRender();
         var hasStaticAlphaGeometry = m_renderStatic && m_geometryRenderer.StaticRenderer.HasAlphaToRender();
-        if (!hasEntityFuzzData && !hasEntityAlphaData && !hasDynamicAlphaGeometry && !hasStaticAlphaGeometry)
+        if (!hasEntityFuzzData && !hasEntityAlphaData && !hasVoxelFuzzData && !hasVoxelAlphaData && !hasDynamicAlphaGeometry && !hasStaticAlphaGeometry)
             return;
 
         m_renderProfiler.WorldTransparent.Start();
@@ -612,9 +632,12 @@ public partial class LegacyWorldRenderer : WorldRenderer
         if (hasEntityAlphaData || hasEntityFuzzData)
             m_entityRenderer.RenderOitTransparentPass(renderInfo);
 
+        if (hasVoxelAlphaData || hasVoxelFuzzData)
+            m_voxelRenderer.RenderOitTransparentPass(renderInfo);
+
         m_oitFrameBuffer.BindTextures(BindTextures.AccumTexture, BindTextures.AccumCountTexture, BindTextures.FuzzTexture, BindTextures.OpaqueTexture, framebuffer);
 
-        if (hasEntityFuzzData)
+        if (hasEntityFuzzData || hasVoxelFuzzData)
         {
             if (m_postProcessingEffects)
             {
@@ -624,13 +647,19 @@ public partial class LegacyWorldRenderer : WorldRenderer
                 ResetBlendEquations();
                 framebuffer.Bind();
                 // Refract pixels in the opaque framebuffer
-                m_entityRenderer.RenderOitFuzzRefractionPass(renderInfo, false);
+                if (hasEntityFuzzData)
+                    m_entityRenderer.RenderOitFuzzRefractionPass(renderInfo, false);
+                if (hasVoxelFuzzData)
+                    m_voxelRenderer.RenderOitFuzzRefractionPass(renderInfo, false);
             }
 
             OitFrameBuffer.SetBlendEquations();
             m_oitFrameBuffer.BindFrameBuffer();
 
-            m_entityRenderer.RenderOitTransparentFuzzPass(renderInfo);
+            if (hasEntityFuzzData)
+                m_entityRenderer.RenderOitTransparentFuzzPass(renderInfo);
+            if (hasVoxelFuzzData)
+                m_voxelRenderer.RenderOitTransparentFuzzPass(renderInfo);
         }
 
         if (hasDynamicAlphaGeometry)
@@ -677,6 +706,13 @@ public partial class LegacyWorldRenderer : WorldRenderer
             RenderCompositeStyles(m_entityRenderer);
         }
 
+        if (hasVoxelAlphaData || hasVoxelFuzzData)
+        {
+            SetBlendEquation(RenderDataStyle.Normal);
+            m_voxelRenderer.StartRenderOitCompositePass(renderInfo);
+            RenderCompositeStyles(m_voxelRenderer);
+        }
+
         SetBlendEquation(RenderDataStyle.Normal);
 
         if (hasDynamicAlphaGeometry)
@@ -701,6 +737,9 @@ public partial class LegacyWorldRenderer : WorldRenderer
 
         if (hasEntityFuzzData)
             m_entityRenderer.RenderOitFuzzRefractionPass(renderInfo, true);
+
+        if (hasVoxelFuzzData)
+            m_voxelRenderer.RenderOitFuzzRefractionPass(renderInfo, true);
 
         GL.DepthMask(true);
         m_renderProfiler.WorldTransparent.Stop();
@@ -780,6 +819,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
     public override void ResetInterpolation(IWorld world)
     {
         m_entityRenderer.ResetInterpolation(world);
+        m_voxelRenderer.ResetInterpolation();
     }
 
     public static void SetOccludePosition(in Vec3D position, double angleRadians, double pitchRadians, 
@@ -806,11 +846,12 @@ public partial class LegacyWorldRenderer : WorldRenderer
         if (renderTickChange)
         {
             m_entityRenderer.Clear(world);
+            m_voxelRenderer.Clear();
             m_worldDataManager.Clear();
         }
     }
 
-    private void PopulatePrimitives(IWorld world)
+    private void PopulatePrimitives(IWorld world, RenderInfo renderInfo)
     {
         var node = world.Player.Tracers.Tracers.First;
         while (node != null)
@@ -834,6 +875,30 @@ public partial class LegacyWorldRenderer : WorldRenderer
 
             node = node.Next;
         }
+
+        var particles = world.Particles.ActiveParticles;
+        if (particles.Length > 0)
+        {
+            float yaw = renderInfo.Camera.YawRadians;
+            float pitch = renderInfo.Camera.PitchRadians;
+            float cosYaw = MathF.Cos(yaw);
+            float sinYaw = MathF.Sin(yaw);
+            float cosPitch = MathF.Cos(pitch);
+            float sinPitch = MathF.Sin(pitch);
+            // Camera right vector (perpendicular to horizontal view direction in Doom XY plane)
+            Vec3F camRight = new(sinYaw, -cosYaw, 0f);
+            // Camera up vector (orthogonal to view forward and camRight)
+            Vec3F camUp = new(-cosYaw * sinPitch, -sinYaw * sinPitch, cosPitch);
+            float frac = renderInfo.TickFraction;
+
+            for (int i = 0; i < particles.Length; i++)
+            {
+                ref readonly var p = ref particles[i];
+                float half = MathF.Max(0.25f, p.Size * 0.5f);
+                Vec3F pos = p.PrevPosition + (p.Position - p.PrevPosition) * frac;
+                m_primitiveRenderer.AddParticleQuad(pos, camRight * half, camUp * half, p.Color, p.Alpha);
+            }
+        }
     }
 
     void AddSeg(Seg3D segment, Vec3F color, float alpha, PrimitiveRenderType type)
@@ -851,6 +916,9 @@ public partial class LegacyWorldRenderer : WorldRenderer
         program.SectorColormapTexture(BindTextures.SectorColormap);
         program.SectorFogTexture(BindTextures.SectorFog);
         program.BrightmapTexture(BindTextures.BrightmapTexture);
+        program.HeightmapTexture(BindTextures.HeightmapTexture);
+        program.UseParallax(m_config.Render.ParallaxMapping && m_archiveCollection.Definitions.GldefsDefinition.HasParallaxMaterials);
+        program.WorldViewPos(renderInfo.Camera.PositionInterpolated);
         program.PlaneClipTexture(BindTextures.PlaneClipTexture);
         program.WallClipTexture(BindTextures.WallClipTexture);
         program.HasInvulnerability(renderInfo.Uniforms.DrawInvulnerability);
@@ -859,6 +927,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
         program.TimeFrac(renderInfo.TickFraction);
         program.LightLevelMix(renderInfo.Uniforms.Mix);
         program.ExtraLight(renderInfo.Uniforms.ExtraLightOrColorMapIndex);
+        program.Spotlight(renderInfo.Uniforms.Spotlight);
         program.DistanceOffset(renderInfo.Uniforms.DistanceOffset);
         program.ColorMix(renderInfo.Uniforms.ColorMix.Global);
         program.PaletteIndex((int)renderInfo.Uniforms.PaletteIndex);
@@ -890,6 +959,9 @@ public partial class LegacyWorldRenderer : WorldRenderer
         program.SectorColormapTexture(BindTextures.SectorColormap);
         program.SectorFogTexture(BindTextures.SectorFog);
         program.BrightmapTexture(BindTextures.BrightmapTexture);
+        program.HeightmapTexture(BindTextures.HeightmapTexture);
+        program.UseParallax(m_config.Render.ParallaxMapping && m_archiveCollection.Definitions.GldefsDefinition.HasParallaxMaterials);
+        program.WorldViewPos(renderInfo.Camera.PositionInterpolated);
         program.PlaneClipTexture(BindTextures.PlaneClipTexture);
         program.WallClipTexture(BindTextures.WallClipTexture);
         program.HasInvulnerability(renderInfo.Uniforms.DrawInvulnerability);
@@ -897,6 +969,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
         program.MvpNoPitch(renderInfo.Uniforms.MvpNoPitch);
         program.LightLevelMix(renderInfo.Uniforms.Mix);
         program.ExtraLight(renderInfo.Uniforms.ExtraLightOrColorMapIndex);
+        program.Spotlight(renderInfo.Uniforms.Spotlight);
         program.DistanceOffset(renderInfo.Uniforms.DistanceOffset);
         program.ColorMix(renderInfo.Uniforms.ColorMix.Global);
         program.PaletteIndex((int)renderInfo.Uniforms.PaletteIndex);
@@ -927,6 +1000,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
         m_worldDataManager.Dispose();
         m_primitiveRenderer.Dispose();
         m_entityRenderer.Dispose();
+        m_voxelRenderer.Dispose();
         m_programs.Dispose();
         m_planeClipFrameBuffer?.Dispose();
         m_wallClipFrameBuffer?.Dispose();

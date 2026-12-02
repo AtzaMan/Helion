@@ -24,6 +24,7 @@ public class OitFrameBuffer
         {
             GL.DeleteTexture(m_accumTexture);
             GL.DeleteTexture(m_accumCountTexture);
+            GL.DeleteTexture(m_fuzzTexture);
             GL.DeleteFramebuffer(m_oitFramebuffer);
         }
 
@@ -53,7 +54,7 @@ public class OitFrameBuffer
         GL.GenTextures(1, out m_fuzzTexture);
         GL.BindTexture(TextureTarget.Texture2D, m_fuzzTexture);
         GLHelper.ObjectLabel(ObjectLabelIdentifier.Texture, (int)m_fuzzTexture, "OIT Fuzz Texture");
-        GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.R8, width, height, 0, PixelFormat.Red, PixelType.HalfFloat, IntPtr.Zero);
+        GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.R8, width, height, 0, PixelFormat.Red, PixelType.UnsignedByte, IntPtr.Zero);
         GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
         GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
         GL.BindTexture(TextureTarget.Texture2D, 0);
@@ -98,6 +99,6 @@ public class OitFrameBuffer
         GL.ActiveTexture(fuzzTexture);
         GL.BindTexture(TextureTarget.Texture2D, m_fuzzTexture);
         GL.ActiveTexture(opaqueTexture);
-        GL.BindTexture(TextureTarget.Texture2D, framebuffer.ColorAttachment0.Name);
+        GL.BindTexture(TextureTarget.Texture2D, framebuffer.ColorAttachment0?.Name ?? 0);
     }
 }

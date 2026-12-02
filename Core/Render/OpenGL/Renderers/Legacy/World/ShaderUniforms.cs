@@ -7,6 +7,7 @@ namespace Helion.Render.OpenGL.Renderers.Legacy.World;
 
 public record struct ColorMapUniforms(int GlobalIndex, int SkyIndex, int SectorIndex);
 public record struct ColorMixUniforms(Vec3F Global, Vec3F Sky, Vec3F Sector);
+public record struct SpotlightUniforms(bool Active, Vec3F Position, Vec3F Direction, float Range, float InnerCos, float OuterCos, Vec3F Color);
 
 public struct ShaderUniforms(
     mat4 mvp,
@@ -27,7 +28,8 @@ public struct ShaderUniforms(
     bool sectorColor,
     bool sectorFog,
     int viewBlendSectorFogIndex,
-    float downScaleAmount)
+    float downScaleAmount,
+    SpotlightUniforms spotlight)
 {
     public const int ViewBlendFog = 2;
     public const int NoViewBlendSectorIndex = -1;
@@ -58,4 +60,5 @@ public struct ShaderUniforms(
     public int SectorFogIndex = sectorFog ? viewBlendSectorFogIndex >= 0 ? ViewBlendFog : 1 : 0;
     public int ViewBlendFogSectorIndex = viewBlendSectorFogIndex;
     public float DownScaleAmount = downScaleAmount;
+    public SpotlightUniforms Spotlight = spotlight;
 }

@@ -12,11 +12,25 @@ public class GLLegacyTexture : GLTexture
     public bool IsArray => ParentArrayTexture != null;
     public bool IsParentArray;
     public GLLegacyTexture? ParentArrayTexture;
+    public GLLegacyTexture? HeightmapArrayTexture;
 
     public GLLegacyTexture(int textureId, string name, Dimension dimension, Vec2I offset, ResourceNamespace ns, TextureTarget target, 
         int transparentPixelCount, int blankRowsFromTop = 0, int blankRowsFromBottom = 0, bool ownsTexture = true, TextureContext textureContext = TextureContext.Default)
         : base(textureId, name, dimension, offset, ns, TextureTarget.Texture2DArray, transparentPixelCount, blankRowsFromTop, blankRowsFromBottom, ownsTexture, textureContext)
     {
+    }
+
+    protected override void ReleaseUnmanagedResources(bool disposing)
+    {
+        if (HeightmapArrayTexture != null)
+        {
+            if (disposing)
+                HeightmapArrayTexture.Dispose();
+            else
+                HeightmapArrayTexture.DeferDispose();
+            HeightmapArrayTexture = null;
+        }
+        base.ReleaseUnmanagedResources(disposing);
     }
 
     public void Bind()

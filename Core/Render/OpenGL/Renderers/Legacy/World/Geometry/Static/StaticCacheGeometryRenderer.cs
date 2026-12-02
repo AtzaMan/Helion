@@ -886,6 +886,13 @@ public partial class StaticCacheGeometryRenderer : StyleRendererBase, IDisposabl
             else
                 GL.BindTexture(texture.Target, 0);
 
+            var heightmapTexture = isNullCompatTex ? null : (texture.HeightmapArrayTexture ?? texture.ParentArrayTexture?.HeightmapArrayTexture);
+            GL.ActiveTexture(BindTextures.HeightmapTexture);
+            if (heightmapTexture != null)
+                heightmapTexture.Bind();
+            else
+                GL.BindTexture(texture.Target, 0);
+
             data.Pipeline.Vbo.UploadIfNeeded();
 
             data.Pipeline.Bind();

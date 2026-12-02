@@ -32,6 +32,11 @@ lightLevelFrag = clamp(lightLevelBufferValue" + ((options & VertexLightBufferOpt
     public static string FragVariables(LightLevelOptions options) =>
 $"flat in float lightLevelFrag;{((options & LightLevelOptions.NoDist) != 0 ? "" : "in float dist2D;")}uniform float lightLevelMix;uniform int extraLight;uniform float distanceOffset;uniform samplerBuffer colormapTexture;uniform int lightMode;uniform float gammaCorrection;";
 
+    public static string SpotlightFragVariables =>
+        "uniform int spotlightActive;uniform vec3 spotlightPosition;uniform vec3 spotlightDirection;uniform float spotlightRange;uniform float spotlightInnerCos;uniform float spotlightOuterCos;uniform vec3 spotlightColor;";
+
+    public static string SpotlightPostProcess => "\nfragColor.rgb += spotlightColor * (spotlightAmount * 0.25);";
+
     // Light projection calculation is: (projection >> LIGHTSCALESHIFT) / distance
     // 160 * 65536 / 4096 / distance
     // 160 = (projection) half screen width (320).
@@ -60,4 +65,29 @@ lightLevel = float(colorMaps - useLightIndex) / colorMaps;
 lightLevel = mix(clamp(lightLevel, 0.0, 1.0), 1.0, lightLevelMix);
 lightLevel = mix(lightLevel, 1, hasInvulnerability);"
 );
+
+    public static string SpotlightFragFunction => FragFunction
+    .Replace(
+        "float lightColor = clamp((startMap - lightIndex / 2) - extraLight, 0, 31);",
+        @"float lightColor = clamp((startMap - lightIndex / 2) - extraLight, 0, 31);
+float spotlightAmount = 0.0;
+if (spotlightActive != 0) {
+    vec3 toFragment = worldPosFrag - spotlightPosition;
+    float distanceToLight = length(toFragment);
+    float effectiveRange = spotlightRange * 2.0;
+    if (distanceToLight > 0.001 && distanceToLight < effectiveRange) {
+        float coneDot = dot(spotlightDirection, toFragment / distanceToLight);
+        float cone = smoothstep(spotlightOuterCos, spotlightInnerCos, coneDot);
+        float attenuation = 1.0 - (distanceToLight / effectiveRange);
+        spotlightAmount = cone * attenuation;
+        lightColor = max(0.0, lightColor - (31.0 * min(1.0, spotlightAmount * 1.35)));
+    }
+}")
+    .Replace(
+        $"int lightColorIndex = int(mix(lightColor, {ShaderUniforms.ExtraLightFixedIndex} + extraLight, float(extraLight < -{Constants.LightBuffer.LightLevelsIndexMax})));",
+        $@"int lightColorIndex = int(mix(lightColor, {ShaderUniforms.ExtraLightFixedIndex} + extraLight, float(extraLight < -{Constants.LightBuffer.LightLevelsIndexMax})));
+if (spotlightAmount > 0.0) {{
+    // Palette rendering consumes the colormap index instead of lightColor.
+    lightColorIndex = min(lightColorIndex, int(lightColor));
+}}");
 }
