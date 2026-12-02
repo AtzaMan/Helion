@@ -73,22 +73,33 @@ public partial class DecorateParser
             return Color.White;
         case "YELLOW":
             return Color.Yellow;
+        case "NONE":
+            return Color.Transparent;
         }
 
-        if (colorString.Length != 8)
+        string trimmed = colorString.Trim();
+        if (trimmed.StartsWith('#'))
+            trimmed = trimmed.Substring(1);
+
+        if (trimmed.Length == 6 &&
+            int.TryParse(trimmed.AsSpan(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int r6) &&
+            int.TryParse(trimmed.AsSpan(2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int g6) &&
+            int.TryParse(trimmed.AsSpan(4, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int b6))
+        {
+            return Color.FromInts(255, r6, g6, b6);
+        }
+
+        if (trimmed.Length != 8)
             throw MakeException($"Expecting 'rr gg bb' format for a color in actor '{m_currentDefinition.Name}");
 
-        string redStr = colorString.Substring(0, 2);
-        if (!int.TryParse(redStr, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int r))
+        if (!int.TryParse(trimmed.AsSpan(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int r))
             throw MakeException($"Cannot parse red component from 'rr gg bb' format for a color in actor '{m_currentDefinition.Name}");
 
-        string greenStr = colorString.Substring(3, 2);
-        if (!int.TryParse(greenStr, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int g))
-            throw MakeException($"Cannot parse red component from 'rr gg bb' format for a color in actor '{m_currentDefinition.Name}");
+        if (!int.TryParse(trimmed.AsSpan(3, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int g))
+            throw MakeException($"Cannot parse green component from 'rr gg bb' format for a color in actor '{m_currentDefinition.Name}");
 
-        string blueStr = colorString.Substring(6, 2);
-        if (!int.TryParse(blueStr, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int b))
-            throw MakeException($"Cannot parse red component from 'rr gg bb' format for a color in actor '{m_currentDefinition.Name}");
+        if (!int.TryParse(trimmed.AsSpan(6, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int b))
+            throw MakeException($"Cannot parse blue component from 'rr gg bb' format for a color in actor '{m_currentDefinition.Name}");
 
         return Color.FromInts(255, r, g, b);
     }
@@ -189,18 +200,22 @@ public partial class DecorateParser
         if (baseValue % 5 != 0)
             throw MakeException("Base value for player hexen armor property must be divisible by 5");
 
+        ConsumeIf(',');
         int armorValue = ConsumeInteger();
         if (armorValue % 5 != 0)
             throw MakeException(" value for player hexen armor property must be divisible by 5");
 
+        ConsumeIf(',');
         int shieldValue = ConsumeInteger();
         if (shieldValue % 5 != 0)
             throw MakeException(" value for player hexen armor property must be divisible by 5");
 
+        ConsumeIf(',');
         int helmValue = ConsumeInteger();
         if (helmValue % 5 != 0)
             throw MakeException(" value for player hexen armor property must be divisible by 5");
 
+        ConsumeIf(',');
         int amuletValue = ConsumeInteger();
         if (amuletValue % 5 != 0)
             throw MakeException(" value for player hexen armor property must be divisible by 5");
@@ -261,38 +276,60 @@ public partial class DecorateParser
         int slot = ConsumeInteger();
         Consume(',');
 
-        HashSet<string> weapons = new HashSet<string> { ConsumeString() };
+        List<string> weapons = [ConsumeString()];
         while (ConsumeIf(','))
-            weapons.Add(ConsumeString());
+        {
+            string weapon = ConsumeString();
+            if (!weapons.Exists(w => w.Equals(weapon, StringComparison.OrdinalIgnoreCase)))
+                weapons.Add(weapon);
+        }
 
         if (m_currentDefinition.Properties.WeaponSlot != null)
         {
             if (m_currentDefinition.Properties.WeaponSlot.TryGetValue(slot, out var weaponList))
-                weaponList.UnionWith(weapons);
+            {
+                foreach (string w in weapons)
+                {
+                    if (!weaponList.Exists(existing => existing.Equals(w, StringComparison.OrdinalIgnoreCase)))
+                        weaponList.Add(w);
+                }
+            }
             else
+            {
                 m_currentDefinition.Properties.WeaponSlot[slot] = weapons;
+            }
         }
         else
-            m_currentDefinition.Properties.WeaponSlot = new Dictionary<int, HashSet<string>> { [slot] = weapons };
+        {
+            m_currentDefinition.Properties.WeaponSlot = new Dictionary<int, List<string>> { [slot] = weapons };
+        }
     }
 
     private DecorateSpecialActivationType? ConsumeDecorateSpecialActivationType()
     {
+        DecorateSpecialActivationType result = ConsumeSingleDecorateSpecialActivationType();
+        while (ConsumeIf('|'))
+            result |= ConsumeSingleDecorateSpecialActivationType();
+        return result;
+    }
+
+    private DecorateSpecialActivationType ConsumeSingleDecorateSpecialActivationType()
+    {
         string value = ConsumeString();
         return value.ToUpperInvariant() switch
         {
-            "THINGSPEC_DEFAULT" => (DecorateSpecialActivationType?)DecorateSpecialActivationType.Default,
-            "THINGSPEC_THINGACTS" => (DecorateSpecialActivationType?)DecorateSpecialActivationType.ThingActs,
-            "THINGSPEC_TRIGGERACTS" => (DecorateSpecialActivationType?)DecorateSpecialActivationType.TriggerActs,
-            "THINGSPEC_THINGTARGETS" => (DecorateSpecialActivationType?)DecorateSpecialActivationType.ThingTargets,
-            "THINGSPEC_TRIGGERTARGETS" => (DecorateSpecialActivationType?)DecorateSpecialActivationType.TriggerTargets,
-            "THINGSPEC_MONSTERTRIGGER" => (DecorateSpecialActivationType?)DecorateSpecialActivationType.MonsterTrigger,
-            "THINGSPEC_MISSILETRIGGER" => (DecorateSpecialActivationType?)DecorateSpecialActivationType.MissileTrigger,
-            "THINGSPEC_CLEARSPECIAL" => (DecorateSpecialActivationType?)DecorateSpecialActivationType.ClearSpecial,
-            "THINGSPEC_NODEATHSPECIAL" => (DecorateSpecialActivationType?)DecorateSpecialActivationType.NoDeathSpecial,
-            "THINGSPEC_ACTIVATE" => (DecorateSpecialActivationType?)DecorateSpecialActivationType.Activate,
-            "THINGSPEC_DEACTIVATE" => (DecorateSpecialActivationType?)DecorateSpecialActivationType.Deactivate,
-            "THINGSPEC_SWITCH" => (DecorateSpecialActivationType?)DecorateSpecialActivationType.Switch,
+            "THINGSPEC_DEFAULT" => DecorateSpecialActivationType.Default,
+            "THINGSPEC_THINGACTS" => DecorateSpecialActivationType.ThingActs,
+            "THINGSPEC_TRIGGERACTS" => DecorateSpecialActivationType.TriggerActs,
+            "THINGSPEC_THINGTARGETS" => DecorateSpecialActivationType.ThingTargets,
+            "THINGSPEC_TRIGGERTARGETS" => DecorateSpecialActivationType.TriggerTargets,
+            "THINGSPEC_MONSTERTRIGGER" => DecorateSpecialActivationType.MonsterTrigger,
+            "THINGSPEC_MISSILETRIGGER" => DecorateSpecialActivationType.MissileTrigger,
+            "THINGSPEC_CLEARSPECIAL" => DecorateSpecialActivationType.ClearSpecial,
+            "THINGSPEC_NODEATHSPECIAL" => DecorateSpecialActivationType.NoDeathSpecial,
+            "THINGSPEC_ACTIVATE" => DecorateSpecialActivationType.Activate,
+            "THINGSPEC_DEACTIVATE" => DecorateSpecialActivationType.Deactivate,
+            "THINGSPEC_SWITCH" => DecorateSpecialActivationType.Switch,
             _ => throw MakeException($"Unknown special activation type '{value}' on actor '{m_currentDefinition.Name}'"),
         };
     }
@@ -301,15 +338,81 @@ public partial class DecorateParser
     {
         if (ConsumeIf('('))
         {
-            int exactDamage = ConsumeInteger();
-            if (!Peek(')'))
-                throw MakeException("Currently do not support damage expressions yet");
-            Consume(')');
+            if (PeekSignedInteger() && PeekNextText() == ")")
+            {
+                int exactDamage = ConsumeSignedInteger();
+                Consume(')');
+                m_currentDefinition.Properties.DamageExpression = null;
+                return new DamageRangeProperty(exactDamage, true);
+            }
 
-            return new DamageRangeProperty(exactDamage, true);
+            // Capture full expression for dynamic per-hit runtime evaluation (e.g. Damage (2*Random(800, 1500)))
+            var exprSb = new System.Text.StringBuilder();
+            int depth = 1;
+            while (!Done && depth > 0)
+            {
+                string tok = PeekCurrentText() ?? string.Empty;
+                if (ConsumeIf('('))
+                {
+                    depth++;
+                    exprSb.Append('(');
+                }
+                else if (ConsumeIf(')'))
+                {
+                    depth--;
+                    if (depth > 0)
+                        exprSb.Append(')');
+                }
+                else
+                {
+                    Consume();
+                    if (exprSb.Length > 0 && tok.Length > 0 &&
+                        (char.IsLetterOrDigit(exprSb[^1]) || exprSb[^1] == '_') &&
+                        (char.IsLetterOrDigit(tok[0]) || tok[0] == '_'))
+                    {
+                        exprSb.Append(' ');
+                    }
+                    exprSb.Append(tok);
+                }
+            }
+
+            string exprText = exprSb.ToString().Trim();
+            m_currentDefinition.Properties.DamageExpression = exprText;
+            int approxDamage = (int)Math.Round(Helion.World.Entities.Definition.States.FrameArgs.EvaluateConstantExpression(
+                exprText, m_currentDefinition.Constants, Variables));
+            return new DamageRangeProperty(approxDamage, true);
         }
 
-        return new DamageRangeProperty(ConsumeInteger(), false);
+        m_currentDefinition.Properties.DamageExpression = null;
+        return new DamageRangeProperty(ConsumeSignedInteger(), false);
+    }
+
+    private DamageRangeProperty ConsumeDamageFunctionProperty()
+    {
+        if (Peek('('))
+            return ConsumeDamageProperty();
+
+        int line = GetCurrentToken()?.LineNumber ?? -1;
+        var exprSb = new System.Text.StringBuilder();
+        while (!Done && GetCurrentToken()?.LineNumber == line)
+        {
+            string tok = PeekCurrentText() ?? string.Empty;
+            if (tok == "}" || tok == ";")
+                break;
+            Consume();
+            if (exprSb.Length > 0 && tok.Length > 0 &&
+                (char.IsLetterOrDigit(exprSb[^1]) || exprSb[^1] == '_') &&
+                (char.IsLetterOrDigit(tok[0]) || tok[0] == '_'))
+            {
+                exprSb.Append(' ');
+            }
+            exprSb.Append(tok);
+        }
+        string exprText = exprSb.ToString().Trim();
+        m_currentDefinition.Properties.DamageExpression = exprText;
+        int approx = (int)Math.Round(Helion.World.Entities.Definition.States.FrameArgs.EvaluateConstantExpression(
+            exprText, m_currentDefinition.Constants, Variables));
+        return new DamageRangeProperty(approx, true);
     }
 
     private SpecialArgs ConsumeSpecialArgs()
@@ -352,6 +455,13 @@ public partial class DecorateParser
         m_currentDefinition.Properties.DropItem.ClassName = name;
         m_currentDefinition.Properties.DropItem.Probability = probability;
         m_currentDefinition.Properties.DropItem.Amount = amount;
+        m_currentDefinition.Properties.DropItems ??= [];
+        m_currentDefinition.Properties.DropItems.Add(new Properties.DropItemProperty
+        {
+            ClassName = name,
+            Probability = probability,
+            Amount = amount
+        });
     }
 
     private DecorateBounceType? ConsumeDecorateBounceType()
@@ -379,11 +489,13 @@ public partial class DecorateParser
             return RenderStyle.None;
         else if (style.EqualsIgnoreCase("NORMAL"))
             return RenderStyle.Normal;
-        else if (style.EqualsIgnoreCase("OPTFUZZY"))
+        else if (style.EqualsIgnoreCase("FUZZY") || style.EqualsIgnoreCase("OPTFUZZY") || style.EqualsIgnoreCase("SHADOW"))
             return RenderStyle.Fuzzy;
-        else if (style.EqualsIgnoreCase("TRANSLUCENT"))
+        else if (style.EqualsIgnoreCase("TRANSLUCENT") || style.EqualsIgnoreCase("SOULTRANS") ||
+                 style.EqualsIgnoreCase("SHADED") || style.EqualsIgnoreCase("STENCIL") ||
+                 style.EqualsIgnoreCase("TRANSLUCENTSTENCIL") || style.EqualsIgnoreCase("SUBTRACT"))
             return RenderStyle.Translucent;
-        else if (style.EqualsIgnoreCase("ADD"))
+        else if (style.EqualsIgnoreCase("ADD") || style.EqualsIgnoreCase("ADDSTENCIL") || style.EqualsIgnoreCase("ADDSHADED"))
             return RenderStyle.Add;
         else if (style.EqualsIgnoreCase("COLORADD"))
             return RenderStyle.ColorAdd;
@@ -399,6 +511,7 @@ public partial class DecorateParser
         if (start < 0 || start > 360)
             throw MakeException($"Visible start angle out of range [0, 360] on actor '{m_currentDefinition.Name}'");
 
+        ConsumeIf(',');
         int end = ConsumeInteger();
         if (end < 0 || end > 360)
             throw MakeException($"Visible end angle out of range [0, 360] on actor '{m_currentDefinition.Name}'");
@@ -412,6 +525,7 @@ public partial class DecorateParser
         if (start < -180 || start > 180)
             throw MakeException($"Visible start pitch out of range [-180, 180] on actor '{m_currentDefinition.Name}'");
 
+        ConsumeIf(',');
         int end = ConsumeInteger();
         if (end < -180 || end > 180)
             throw MakeException($"Visible end pitch out of range [-180, 180] on actor '{m_currentDefinition.Name}'");
@@ -469,28 +583,28 @@ public partial class DecorateParser
             throw MakeException("Powerup colormap destination R value is not in the 0.0 - 1.0 range");
         Consume(',');
         double g = ConsumeFloat();
-        if (!MathHelper.InNormalRange(r))
+        if (!MathHelper.InNormalRange(g))
             throw MakeException("Powerup colormap destination G value is not in the 0.0 - 1.0 range");
         Consume(',');
         double b = ConsumeFloat();
-        if (!MathHelper.InNormalRange(r))
+        if (!MathHelper.InNormalRange(b))
             throw MakeException("Powerup colormap destination B value is not in the 0.0 - 1.0 range");
 
         Color dest = Color.FromInts(255, (int)(r * 255), (int)(g * 255), (int)(b * 255));
         if (ConsumeIf(','))
         {
             double sourceR = ConsumeFloat();
-            if (!MathHelper.InNormalRange(r))
+            if (!MathHelper.InNormalRange(sourceR))
                 throw MakeException("Powerup colormap source R value is not in the 0.0 - 1.0 range");
 
             Consume(',');
             double sourceG = ConsumeFloat();
-            if (!MathHelper.InNormalRange(r))
+            if (!MathHelper.InNormalRange(sourceG))
                 throw MakeException("Powerup colormap source G value is not in the 0.0 - 1.0 range");
 
             Consume(',');
             double sourceB = ConsumeFloat();
-            if (!MathHelper.InNormalRange(r))
+            if (!MathHelper.InNormalRange(sourceB))
                 throw MakeException("Powerup colormap source B value is not in the 0.0 - 1.0 range");
 
             Color source = Color.FromInts(255, (int)(sourceR * 255), (int)(sourceG * 255), (int)(sourceB * 255));
@@ -720,6 +834,9 @@ public partial class DecorateParser
 
     private List<string> ConsumeTranslationProperties()
     {
+        if (PeekInteger())
+            return new List<string> { ConsumeInteger().ToString(CultureInfo.InvariantCulture) };
+
         List<string> translations = new List<string> { ConsumeString() };
 
         if (!translations.First().Equals("ICE", StringComparison.OrdinalIgnoreCase))
@@ -951,6 +1068,9 @@ public partial class DecorateParser
         case "BOBSTYLE":
             m_currentDefinition.Properties.Weapons.BobStyle = ConsumeBobStyleProperty();
             break;
+        case "CROSSHAIR":
+            m_currentDefinition.Properties.Weapons.Crosshair = ConsumeInteger();
+            break;
         case "DEFAULTKICKBACK":
             m_currentDefinition.Properties.Weapons.DefaultKickBack = true;
             break;
@@ -1052,10 +1172,28 @@ public partial class DecorateParser
                 m_currentDefinition.Properties.AttackSound = ConsumeString();
                 break;
             case "BLOODCOLOR":
-                m_currentDefinition.Properties.BloodColor = ConvertStringToColor(ConsumeString());
+                if (PeekInteger())
+                {
+                    int br = Math.Clamp(ConsumeInteger(), 0, 255);
+                    Consume(',');
+                    int bg = Math.Clamp(ConsumeInteger(), 0, 255);
+                    Consume(',');
+                    int bb = Math.Clamp(ConsumeInteger(), 0, 255);
+                    m_currentDefinition.Properties.BloodColor = Color.FromInts(255, br, bg, bb);
+                }
+                else
+                {
+                    m_currentDefinition.Properties.BloodColor = ConvertStringToColor(ConsumeString());
+                }
                 break;
             case "BLOODTYPE":
                 m_currentDefinition.Properties.BloodType = ConsumeString();
+                if (ConsumeIf(','))
+                {
+                    ConsumeString(); // BloodSplatter type
+                    if (ConsumeIf(','))
+                        ConsumeString(); // AxeBlood type
+                }
                 break;
             case "BOUNCECOUNT":
                 m_currentDefinition.Properties.BounceCount = ConsumeInteger();
@@ -1084,11 +1222,21 @@ public partial class DecorateParser
             case "DAMAGE":
                 m_currentDefinition.Properties.Damage = ConsumeDamageProperty();
                 break;
+            case "DAMAGEFUNCTION":
+                m_currentDefinition.Properties.Damage = ConsumeDamageFunctionProperty();
+                break;
             case "DAMAGEFACTOR":
                 if (PeekFloat())
                     m_currentDefinition.Properties.DamageFactor = new DamageFactor(ConsumeFloat());
                 else
-                    m_currentDefinition.Properties.DamageFactor = new DamageFactor(ConsumeString(), ConsumeFloat());
+                {
+                    string damageType = ConsumeString();
+                    ConsumeIf(',');
+                    double factor = ConsumeFloat();
+                    m_currentDefinition.Properties.DamageFactor = new DamageFactor(damageType, factor);
+                    m_currentDefinition.Properties.DamageFactors ??= new(StringComparer.OrdinalIgnoreCase);
+                    m_currentDefinition.Properties.DamageFactors[damageType] = factor;
+                }
                 break;
             case "DAMAGETYPE":
                 m_currentDefinition.Properties.DamageType = ConsumeString();
@@ -1124,7 +1272,7 @@ public partial class DecorateParser
                 m_currentDefinition.Properties.ExplosionRadius = ConsumeInteger();
                 break;
             case "FASTSPEED":
-                m_currentDefinition.Properties.FastSpeed = ConsumeInteger();
+                m_currentDefinition.Properties.FastSpeed = ConsumeFloat();
                 break;
             case "FLOATBOBPHASE":
                 m_currentDefinition.Properties.FloatBobPhase = ConsumeSignedFloat();
@@ -1145,13 +1293,13 @@ public partial class DecorateParser
                 m_currentDefinition.Properties.Game = ConsumeString();
                 break;
             case "GIBHEALTH":
-                m_currentDefinition.Properties.GibHealth = ConsumeInteger();
+                m_currentDefinition.Properties.GibHealth = ConsumeSignedInteger();
                 break;
             case "GRAVITY":
                 m_currentDefinition.Properties.Gravity = ConsumeFloat();
                 break;
             case "HEALTH":
-                m_currentDefinition.Properties.Health = ConsumeInteger();
+                m_currentDefinition.Properties.Health = ConsumeSignedInteger();
                 break;
             case "HEIGHT":
                 m_currentDefinition.Properties.Height = ConsumeFloat();
@@ -1193,7 +1341,7 @@ public partial class DecorateParser
                 m_currentDefinition.Properties.MissileHeight = ConsumeInteger();
                 break;
             case "MISSILETYPE":
-                m_currentDefinition.Properties.MissileType = ConsumeInteger();
+                m_currentDefinition.Properties.MissileType = ConsumeString();
                 break;
             case "OBITUARY":
                 m_currentDefinition.Properties.Obituary = ConsumeString();
@@ -1202,7 +1350,20 @@ public partial class DecorateParser
                 if (PeekFloat())
                     m_currentDefinition.Properties.PainChance = new PainChanceProperty(ConsumeFloat());
                 else
-                    m_currentDefinition.Properties.PainChance = new PainChanceProperty(ConsumeString(), ConsumeFloat());
+                {
+                    string dmgType = ConsumeString();
+                    ConsumeIf(',');
+                    double chance = ConsumeFloat();
+                    m_currentDefinition.Properties.PainChance = new PainChanceProperty(dmgType, chance);
+                    m_currentDefinition.Properties.PainChances ??= new(StringComparer.OrdinalIgnoreCase);
+                    m_currentDefinition.Properties.PainChances[dmgType] = (int)chance;
+                }
+                break;
+            case "POISONDAMAGE":
+                int pdmg = ConsumeSignedInteger();
+                int pdur = ConsumeIf(',') ? ConsumeSignedInteger() : 0;
+                int pper = ConsumeIf(',') ? ConsumeSignedInteger() : 0;
+                m_currentDefinition.Properties.PoisonDamage = new PoisonDamageProperty { Damage = pdmg, Duration = pdur, Period = pper };
                 break;
             case "PAINSOUND":
                 m_currentDefinition.Properties.PainSound = ConsumeString();
@@ -1265,7 +1426,7 @@ public partial class DecorateParser
                 m_currentDefinition.Properties.Species = ConsumeString();
                 break;
             case "SPEED":
-                m_currentDefinition.Properties.Speed = ConsumeInteger();
+                m_currentDefinition.Properties.Speed = ConsumeFloat();
                 break;
             case "SPRITEANGLE":
                 m_currentDefinition.Properties.SpriteAngle = ConsumeInteger();
@@ -1280,7 +1441,13 @@ public partial class DecorateParser
                 m_currentDefinition.Properties.StealthAlpha = ConsumeFloat();
                 break;
             case "STENCILCOLOR":
-                m_currentDefinition.Properties.StencilColor = ConsumeInteger();
+                if (PeekInteger())
+                    m_currentDefinition.Properties.StencilColor = ConsumeInteger();
+                else
+                {
+                    Color stencilColor = ConvertStringToColor(ConsumeString());
+                    m_currentDefinition.Properties.StencilColor = (stencilColor.R << 16) | (stencilColor.G << 8) | stencilColor.B;
+                }
                 break;
             case "TAG":
                 m_currentDefinition.Properties.Tag = ConsumeString();
@@ -1298,7 +1465,7 @@ public partial class DecorateParser
                 m_currentDefinition.Properties.Translation = ConsumeTranslationProperties();
                 break;
             case "VSPEED":
-                m_currentDefinition.Properties.VSpeed = ConsumeInteger();
+                m_currentDefinition.Properties.VSpeed = ConsumeSignedFloat();
                 break;
             case "VISIBLEANGLES":
                 m_currentDefinition.Properties.VisibleAngles = ConsumeVisibleAngles();
@@ -1328,7 +1495,7 @@ public partial class DecorateParser
                 int weaveZ = ConsumeInteger();
                 if (weaveZ < 0 || weaveZ >= 64)
                     throw MakeException($"Actor property WeaveIndexZ must be in the range [0, 63] on actor '{m_currentDefinition.Name}'");
-                m_currentDefinition.Properties.WeaveIndexZ = ConsumeInteger();
+                m_currentDefinition.Properties.WeaveIndexZ = weaveZ;
                 break;
             case "WOUNDHEALTH":
                 m_currentDefinition.Properties.WoundHealth = ConsumeInteger();

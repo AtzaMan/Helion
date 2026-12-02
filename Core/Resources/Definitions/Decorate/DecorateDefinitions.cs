@@ -12,8 +12,10 @@ namespace Helion.Resources.Definitions.Decorate;
 public class DecorateDefinitions
 {
     public readonly HashSet<PaletteColor> BloodColors = [];
+    public readonly Dictionary<string, double> GlobalConstants = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly Dictionary<string, ActorDefinition> m_definitions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> m_parsedPaths = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly Dictionary<string, ActorDefinition>.AlternateLookup<ReadOnlySpan<char>> m_definitionsBySpan;
     private readonly Dictionary<int, ActorDefinition> m_definitionsByEditorNumber = new Dictionary<int, ActorDefinition>();
@@ -33,9 +35,16 @@ public class DecorateDefinitions
 
     public void AddDecorateDefinitions(Entry entry)
     {
-        var parser = new DecorateParser(entry.Path.FullPath, MakeIncludeLocator());
+        string normalizedPath = NormalizeIncludePath(entry.Path.FullPath);
+        if (!m_parsedPaths.Add(normalizedPath))
+            return;
+
+        var parser = new DecorateParser(entry.Path.FullPath, MakeIncludeLocator(entry.Path.FullPath), GlobalConstants);
         if (parser.Parse(entry))
         {
+            foreach (var kv in parser.Variables)
+                GlobalConstants[kv.Key] = kv.Value;
+
             foreach (var def in parser.ActorDefinitions)
                 AddDefinition(def);
         }
@@ -44,17 +53,45 @@ public class DecorateDefinitions
             BloodColors.Add(color);
     }
 
-    private Func<string, string?> MakeIncludeLocator()
+    private Func<string, string?> MakeIncludeLocator(string currentPath)
     {
         return path =>
         {
             Entry? entry = m_archiveCollection.Entries.FindByPath(path);
-            return entry != null ? Encoding.UTF8.GetString(entry.ReadData()) : null;
+            if (entry == null && !string.IsNullOrEmpty(currentPath))
+            {
+                string normCur = NormalizeIncludePath(currentPath);
+                int lastSlash = normCur.LastIndexOf('/');
+                if (lastSlash >= 0)
+                {
+                    string relative = normCur[..(lastSlash + 1)] + NormalizeIncludePath(path);
+                    entry = m_archiveCollection.Entries.FindByPath(relative);
+                }
+            }
+
+            if (entry != null)
+            {
+                m_parsedPaths.Add(NormalizeIncludePath(entry.Path.FullPath));
+                return Encoding.UTF8.GetString(entry.ReadData());
+            }
+
+            return null;
         };
     }
 
+    private static string NormalizeIncludePath(string path) => path.Replace('\\', '/').TrimStart('/');
+
     private void AddDefinition(ActorDefinition definition)
     {
+        if (m_definitions.TryGetValue(definition.Name, out var existing) &&
+            existing.EditorNumber != null &&
+            existing.EditorNumber != definition.EditorNumber &&
+            m_definitionsByEditorNumber.TryGetValue(existing.EditorNumber.Value, out var mapped) &&
+            ReferenceEquals(mapped, existing))
+        {
+            m_definitionsByEditorNumber.Remove(existing.EditorNumber.Value);
+        }
+
         m_definitions[definition.Name] = definition;
 
         if (definition.EditorNumber != null)

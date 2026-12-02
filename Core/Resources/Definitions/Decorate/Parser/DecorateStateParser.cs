@@ -60,54 +60,44 @@ public partial class DecorateParser
         m_currentDefinition.States.Labels[label] = m_frameIndex;
     }
 
-    private int ConsumeActorFrameTicks()
+    private (int Ticks, int RandomMin, int RandomMax) ConsumeActorFrameTicks()
     {
         if (ConsumeIf("random"))
         {
-            // We don't check for negative numbers because it's probably
-            // not allowed.
             Consume('(');
-            int low = ConsumeInteger();
+            int low = ConsumeSignedInteger();
             Consume(',');
-            int high = ConsumeInteger();
+            int high = ConsumeSignedInteger();
             Consume(')');
 
-            // Right now we don't support random. I don't know if we ever
-            // want to until a lot of stuff is implemented because it would
-            // be a pain to do prediction with. Therefore we'll just take
-            // the average of it.
             (int min, int max) = MathHelper.MinMax(low, high);
-            return (min + max) / 2;
+            return ((min + max) / 2, min, max);
         }
 
         int tickAmount = ConsumeSignedInteger();
         if (tickAmount < -1)
             throw MakeException($"No negative tick durations allowed (unless it is -1) on actor '{m_currentDefinition.Name}'");
-        return tickAmount;
+        return (tickAmount, -1, -1);
     }
 
-    private ActorFrameProperties ConsumeActorFrameKeywordsIfAny()
+    private ActorFrameProperties ConsumeActorFrameKeywordsIfAny(int frameLineNumber)
     {
         ActorFrameProperties properties = new ActorFrameProperties();
 
-        // These can probably come in any order, so we'll need a looping
-        // dictionary. Apparently we have to watch out for new lines when
-        // dealing with `fast` and `slow`.
         while (true)
         {
-            string? value = PeekCurrentText();
-            if (value == null)
+            var curTok = GetCurrentToken();
+            if (curTok == null)
                 throw MakeException($"Ran out of tokens when reading actor frame properties on actor '{m_currentDefinition.Name}'");
 
-            string upperKeyword = value.ToUpperInvariant();
+            string upperKeyword = curTok.Value.Text.ToUpperInvariant();
             if (!FramePropertyKeywords.Contains(upperKeyword))
                 break;
 
-            // Note: In the future we will need to possibly *not* consume
-            // if its 'fast' or 'slow' and on another line since that may
-            // be a valid sprite frame. This is why we moved the string
-            // consumer into each block because some of them might not do
-            // consumption (whenever we get around to implementing that).
+            // `FAST` and `SLOW` are valid 4-letter sprite names on a new line; only treat as keywords on the same line.
+            if ((upperKeyword == "FAST" || upperKeyword == "SLOW") && curTok.Value.LineNumber != frameLineNumber)
+                break;
+
             switch (upperKeyword)
             {
             case "BRIGHT":
@@ -119,7 +109,6 @@ public partial class DecorateParser
                 properties.CanRaise = true;
                 break;
             case "FAST":
-                // TODO: Make sure it's on the same line (ex: if it's a sprite).
                 ConsumeString();
                 properties.Fast = true;
                 break;
@@ -127,6 +116,8 @@ public partial class DecorateParser
                 ConsumeString();
                 Consume('(');
                 properties.Light = ConsumeString();
+                while (ConsumeIf(','))
+                    ConsumeString();
                 Consume(')');
                 break;
             case "NODELAY":
@@ -144,7 +135,6 @@ public partial class DecorateParser
                 break;
             case "SLOW":
                 ConsumeString();
-                // TODO: Make sure it's on the same line (ex: if it's a sprite).
                 properties.Slow = true;
                 break;
             }
@@ -155,18 +145,36 @@ public partial class DecorateParser
 
     private void ConsumeActorStateFrames(string sprite)
     {
+        int frameLineNumber = GetCurrentToken()?.LineNumber ?? -1;
         string frames = ConsumeString();
-        int ticks = ConsumeActorFrameTicks();
-        ActorFrameProperties properties = ConsumeActorFrameKeywordsIfAny();
+        var (ticks, randMin, randMax) = ConsumeActorFrameTicks();
+        ActorFrameProperties properties = ConsumeActorFrameKeywordsIfAny(frameLineNumber);
         ActorActionFunction? actionFunction = ConsumeActionFunctionIfAny();
+
+        bool keepSprite = sprite == "####" || sprite == "----";
+        ActorFrame? prevFrame = m_currentDefinition.States.Frames.Count > 0
+            ? m_currentDefinition.States.Frames[^1]
+            : null;
+        string resolvedSprite = keepSprite && prevFrame != null
+            ? prevFrame.Sprite
+            : sprite;
 
         foreach (char frame in frames)
         {
             if (!IsValidFrameLetter(frame))
                 throw MakeException($"Invalid actor frame letter: {frame} (ascii ordinal {(int)frame})");
 
-            ActorFrame actorFrame = new ActorFrame(sprite, frame - 'A', ticks, properties, actionFunction);
+            char upper = char.ToUpperInvariant(frame);
+            bool keepFrame = upper == '#' || upper == '-';
+            int frameNum = keepFrame && prevFrame != null
+                ? prevFrame.Frame
+                : upper - 'A';
+            if ((uint)frameNum >= 29)
+                frameNum = 0;
+
+            ActorFrame actorFrame = new ActorFrame(resolvedSprite, frameNum, ticks, properties, actionFunction, randMin, randMax, keepSprite, keepFrame);
             m_currentDefinition.States.Frames.Add(actorFrame);
+            prevFrame = actorFrame;
             m_frameIndex++;
         }
     }
@@ -181,48 +189,61 @@ public partial class DecorateParser
 
         const string quote = "\"";
         m_argList.Clear();
-        m_argStringBuilder.Clear();
 
-        // For now we're just going to consume everything, and will do an
-        // implementation later when we can make an AST.
-        int rightParenToFind = 1;
-        while (rightParenToFind > 0)
+        if (ConsumeIf(')'))
+            return Array.Empty<object>();
+
+        var argTokens = new List<(string Text, bool IsQuoted)>();
+        int depth = 1;
+
+        while (!Done && depth > 0)
         {
-            m_argStringBuilder.Clear();
-            if (ConsumeIf(')'))
+            if (Peek(')') && depth == 1)
             {
-                rightParenToFind--;
+                Consume();
+                FlushActionArgument(argTokens, m_argList);
+                depth = 0;
+                break;
+            }
+
+            if (Peek(',') && depth == 1)
+            {
+                Consume();
+                FlushActionArgument(argTokens, m_argList);
                 continue;
             }
 
             if (ConsumeIf('('))
             {
-                rightParenToFind++;
+                depth++;
+                argTokens.Add(("(", false));
                 continue;
             }
 
-            if (ConsumeIf(','))
+            if (ConsumeIf(')'))
+            {
+                depth--;
+                argTokens.Add((")", false));
                 continue;
+            }
 
             if (ConsumeIf(quote))
             {
-                while (true)
+                m_argStringBuilder.Clear();
+                while (!Done)
                 {
                     string text = ConsumeString();
                     if (text == quote)
                         break;
-
                     m_argStringBuilder.Append(text);
                 }
-            }
-            else
-            {
-
-                m_argList.Add(ConsumeActionParam());
+                argTokens.Add((m_argStringBuilder.ToString(), true));
                 continue;
             }
 
-            m_argList.Add(m_argStringBuilder.ToString());
+            string tok = PeekCurrentText() ?? string.Empty;
+            Consume();
+            argTokens.Add((tok, false));
         }
 
         if (m_argList.Count == 0)
@@ -231,16 +252,97 @@ public partial class DecorateParser
         return m_argList.ToList();
     }
 
-    private object ConsumeActionParam()
+    private void FlushActionArgument(List<(string Text, bool IsQuoted)> tokens, List<object> argList)
     {
-        int? iValue = ConsumeIfInt();
-        if (iValue != null)
-            return iValue;
-        double? dValue = ConsumeIfFloat();
-        if (dValue != null)
-            return dValue;
+        if (tokens.Count == 0)
+        {
+            argList.Add(string.Empty);
+            return;
+        }
 
-        return ConsumeString();
+        if (tokens.Count == 1)
+        {
+            var (text, isQuoted) = tokens[0];
+            if (isQuoted)
+            {
+                argList.Add(text);
+            }
+            else if (TryParseSimpleNumber(text, out object? num))
+            {
+                argList.Add(num!);
+            }
+            else
+            {
+                argList.Add(text);
+            }
+            tokens.Clear();
+            return;
+        }
+
+        if (tokens.Count == 2 && !tokens[0].IsQuoted && !tokens[1].IsQuoted &&
+            (tokens[0].Text == "-" || tokens[0].Text == "+") &&
+            TryParseSimpleNumber(tokens[0].Text + tokens[1].Text, out object? signedNum))
+        {
+            argList.Add(signedNum!);
+            tokens.Clear();
+            return;
+        }
+
+        m_argStringBuilder.Clear();
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            var (text, isQuoted) = tokens[i];
+            if (i > 0 && NeedsSpaceBetween(tokens[i - 1], tokens[i]))
+                m_argStringBuilder.Append(' ');
+            if (isQuoted)
+            {
+                m_argStringBuilder.Append('"');
+                m_argStringBuilder.Append(text);
+                m_argStringBuilder.Append('"');
+            }
+            else
+            {
+                m_argStringBuilder.Append(text);
+            }
+        }
+
+        argList.Add(m_argStringBuilder.ToString());
+        tokens.Clear();
+    }
+
+    private static bool TryParseSimpleNumber(string text, out object? value)
+    {
+        if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(text.AsSpan(2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out int hexVal))
+        {
+            value = hexVal;
+            return true;
+        }
+        if (int.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int iv))
+        {
+            value = iv;
+            return true;
+        }
+        if (double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double dv))
+        {
+            value = dv;
+            return true;
+        }
+        value = null;
+        return false;
+    }
+
+    private static bool NeedsSpaceBetween((string Text, bool IsQuoted) prev, (string Text, bool IsQuoted) cur)
+    {
+        if (prev.IsQuoted || cur.IsQuoted)
+            return false;
+        if (prev.Text.Length == 0 || cur.Text.Length == 0)
+            return false;
+        char a = prev.Text[^1];
+        char b = cur.Text[0];
+        bool aWord = char.IsLetterOrDigit(a) || a == '_';
+        bool bWord = char.IsLetterOrDigit(b) || b == '_';
+        return aWord && bWord;
     }
 
     private ActorActionFunction? ConsumeActionFunctionIfAny()
@@ -249,16 +351,81 @@ public partial class DecorateParser
         if (text == null)
             throw MakeException($"Ran out of tokens when reading an actor frame action function on actor '{m_currentDefinition.Name}'");
 
+        if (Peek('{'))
+        {
+            string blockSource = ConsumeAnonymousStateBlock();
+            return new ActorActionFunction("__DECORATE_ANON__", [blockSource]);
+        }
+
         // It is possible that no such action function exists and we would
         // be reading a label or frame.
         string upperText = text.ToUpperInvariant();
-        if (upperText.StartsWith("A_", StringComparison.Ordinal) || ActionSpecialHelper.Exists(upperText))
+        if (upperText.StartsWith("A_", StringComparison.Ordinal) || ActionSpecialHelper.Exists(upperText) ||
+            (PeekIdentifier() && PeekNextText() == "("))
         {
             string functionName = string.Intern(ConsumeIdentifier());
             return new ActorActionFunction(functionName, ConsumeActionFunctionArguments());
         }
 
         return null;
+    }
+
+    private string ConsumeAnonymousStateBlock()
+    {
+        const string quote = "\"";
+        Consume('{');
+        int depth = 1;
+        var sb = new StringBuilder();
+        string prev = string.Empty;
+        bool prevQuoted = false;
+        while (!Done && depth > 0)
+        {
+            if (ConsumeIf('{'))
+            {
+                depth++;
+                sb.Append(" { ");
+                prev = "{";
+                prevQuoted = false;
+            }
+            else if (ConsumeIf('}'))
+            {
+                depth--;
+                if (depth > 0)
+                    sb.Append(" } ");
+                prev = "}";
+                prevQuoted = false;
+            }
+            else if (ConsumeIf(quote))
+            {
+                sb.Append('"');
+                while (!Done)
+                {
+                    string t = ConsumeString();
+                    if (t == quote)
+                        break;
+                    sb.Append(t);
+                }
+                sb.Append('"');
+                prev = "\"";
+                prevQuoted = true;
+            }
+            else
+            {
+                string tok = PeekCurrentText() ?? string.Empty;
+                Consume();
+                if (!prevQuoted && prev.Length > 0 && tok.Length > 0)
+                {
+                    char a = prev[^1];
+                    char b = tok[0];
+                    if ((char.IsLetterOrDigit(a) || a == '_') && (char.IsLetterOrDigit(b) || b == '_'))
+                        sb.Append(' ');
+                }
+                sb.Append(tok);
+                prev = tok;
+                prevQuoted = false;
+            }
+        }
+        return sb.ToString();
     }
 
     private void HandleLabelOverride(ActorStateBranch branchType)
@@ -268,14 +435,11 @@ public partial class DecorateParser
 
         if (branchType != ActorStateBranch.Goto)
         {
-            // This assumes no one will ever use Wait/Fail/Loop for flow
-            // overriding, and if they do then we will kill the state.
-            // No one should be doing that anyways.
-            m_currentDefinition.States.FlowOverrides[upperImmediateLabel] = new ActorFlowOverride();
+            m_currentDefinition.States.FlowOverrides[upperImmediateLabel] = new ActorFlowOverride(branchType);
             return;
         }
 
-        string label = ConsumeIdentifier();
+        string label = ConsumeStateLabelName();
         string? parent = null;
         int? offset = null;
 
@@ -283,7 +447,7 @@ public partial class DecorateParser
         {
             Consume(':');
             parent = label;
-            label = ConsumeString();
+            label = ConsumeStateLabelName();
         }
 
         if (ConsumeIf('+'))
@@ -296,20 +460,53 @@ public partial class DecorateParser
     private void HandleFrameGotoFlowControl(ActorFrame frame, ActorStateBranch branchType)
     {
         string parent = "";
-        string label = ConsumeIdentifier();
+        string label = ConsumeStateLabelName();
         int offset = 0;
 
         if (ConsumeIf(':'))
         {
             Consume(':');
             parent = label;
-            label = ConsumeString();
+            label = ConsumeStateLabelName();
         }
 
         if (ConsumeIf('+'))
             offset = ConsumeInteger();
 
         frame.FlowControl = new ActorFlowControl(branchType, parent, label, offset);
+    }
+
+    private string ConsumeStateSegment()
+    {
+        if (PeekInteger())
+            return Tokens[CurrentTokenIndex++].Text;
+        return ConsumeString();
+    }
+
+    private string ConsumeStateLabelName()
+    {
+        string label = ConsumeStateSegment();
+        while (ConsumeIf('.'))
+            label += "." + ConsumeStateSegment();
+        return label;
+    }
+
+    private string ConsumeStatePrefixOrSprite()
+    {
+        if (PeekInteger())
+        {
+            Util.Parser.Token first = Tokens[CurrentTokenIndex++];
+            string result = first.Text;
+            while (!Done && Tokens[CurrentTokenIndex].LineNumber == first.LineNumber &&
+                   Tokens[CurrentTokenIndex].CharOffset == first.CharOffset + result.Length &&
+                   (PeekString() || PeekInteger()))
+            {
+                result += Tokens[CurrentTokenIndex++].Text;
+            }
+            return result;
+        }
+
+        return ConsumeString();
     }
 
     private void ApplyStateBranch(ActorStateBranch branchType)
@@ -336,19 +533,23 @@ public partial class DecorateParser
 
     private void ConsumeActorStateElement()
     {
-        // TODO: Need to eventually support periods like "Some.Label".
-        string text = string.Intern(ConsumeString());
+        string text = ConsumeStatePrefixOrSprite();
 
         if (TryGetStateBranch(text, out ActorStateBranch branchType))
         {
             ApplyStateBranch(branchType);
             m_immediatelySeenLabel = null;
         }
-        else if (ConsumeIf(':'))
-            CreateActorStateLabel(text);
+        else if (Peek('.') || Peek(':'))
+        {
+            while (ConsumeIf('.'))
+                text += "." + ConsumeStateSegment();
+            Consume(':');
+            CreateActorStateLabel(string.Intern(text));
+        }
         else
         {
-            ConsumeActorStateFrames(text);
+            ConsumeActorStateFrames(string.Intern(text));
             m_immediatelySeenLabel = null;
         }
     }

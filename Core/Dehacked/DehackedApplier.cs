@@ -789,7 +789,7 @@ public class DehackedApplier
             return;
         }
 
-        var ammoDef = composer.GetByName(ammoLookup[type]);
+        var ammoDef = composer.GetAmmoDefinition(ammoLookup[type]);
         if (ammoDef == null)
             return;
 
@@ -994,8 +994,8 @@ public class DehackedApplier
                 continue;
             }
 
-            var normalAmmo = composer.GetByName(dehacked.AmmoNames[ammo.AmmoNumber]);
-            var boxAmmo = composer.GetByName(dehacked.AmmoDoubleNames[ammo.AmmoNumber]);
+            var normalAmmo = composer.GetAmmoDefinition(dehacked.AmmoNames[ammo.AmmoNumber]);
+            var boxAmmo = composer.GetAmmoDefinition(dehacked.AmmoDoubleNames[ammo.AmmoNumber]);
             var weapons = dehacked.AmmoToWeaponNames[ammo.AmmoNumber];
             ApplyAmmo(normalAmmo, ammo, 1);
             ApplyAmmo(boxAmmo, ammo, 5);

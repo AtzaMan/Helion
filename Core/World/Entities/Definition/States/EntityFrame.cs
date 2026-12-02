@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Helion.Resources.Definitions.Decorate.States;
 using Helion.Util;
+using Helion.ZScript.Runtime;
 using static Helion.Util.Assertion.Assert;
 using static Helion.World.Entities.Definition.States.EntityActionFunctions;
 
@@ -15,9 +16,14 @@ public class EntityFrame
     public string OriginalSprite;
     public int Frame;
     public int Ticks;
+    public int RandomTicksMin = -1;
+    public int RandomTicksMax = -1;
+    public bool KeepSprite;
+    public bool KeepFrame;
     public bool IsInvisible;
     public EntityFrameProperties Properties;
     public ActionFunction? ActionFunction;
+    public VmFunction? ScriptAction;
     public int NextFrameIndex;
     public ActorStateBranch BranchType;
 

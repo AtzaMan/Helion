@@ -1,5 +1,5 @@
 #include "Actors/Base.txt"
-//#include "Actors/Constants.txt"
+#include "Actors/Constants.txt"
 #include "Actors/Bridges.txt"
 #include "Actors/Items.txt"
 #include "Actors/Gibs.txt"

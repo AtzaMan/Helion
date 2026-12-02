@@ -202,6 +202,8 @@ public partial class DecorateParser
         case "NOAUTOSWITCHTO":
             m_currentDefinition.Flags.Weapon.NoAutoSwitchTo = flagValue;
             break;
+        case "NO_AUTO_SWITCH":
+            break;
         case "POWEREDUP":
             m_currentDefinition.Flags.Weapon.PoweredUp = flagValue;
             break;
@@ -1003,6 +1005,31 @@ public partial class DecorateParser
                 break;
             case "DONTMIRRORCORPSE":
                 m_currentDefinition.Flags.DontMirrorCorpse = flagValue;
+                break;
+            // ZDoom unprefixed flag aliases & compatibility no-ops
+            case "ALWAYSPICKUP":
+                m_currentDefinition.Flags.Inventory.AlwaysPickup = flagValue;
+                break;
+            case "AUTOACTIVATE":
+                m_currentDefinition.Flags.Inventory.AutoActivate = flagValue;
+                break;
+            case "IGNORESKILL":
+                m_currentDefinition.Flags.Inventory.IgnoreSkill = flagValue;
+                break;
+            case "QUIET":
+                m_currentDefinition.Flags.Inventory.Quiet = flagValue;
+                break;
+            case "UNDROPPABLE":
+                m_currentDefinition.Flags.Inventory.Undroppable = flagValue;
+                break;
+            case "UNTOSSABLE":
+                m_currentDefinition.Flags.Inventory.Untossable = flagValue;
+                break;
+            case "NOAUTOFIRE":
+                m_currentDefinition.Flags.Weapon.NoAutofire = flagValue;
+                break;
+            case "CLIENTSIDEONLY":
+            case "NOSPRITESHADOW":
                 break;
             default:
                 Log.Warn("Unknown flag '{0}' for actor {1}", flagName, m_currentDefinition.Name);

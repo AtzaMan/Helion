@@ -31,7 +31,10 @@ public class EntityDefinitionComposer
     private readonly ArchiveCollection m_archiveCollection;
     private readonly AvailableIndexTracker m_indexTracker = new();
     private readonly Dictionary<string, EntityDefinition> m_definitions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, EntityDefinition> m_definitionsByExactName = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, EntityDefinition> m_ammoReplacementDefinitions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EntityDefinition>.AlternateLookup<ReadOnlySpan<char>> m_definitionsBySpan;
+    private readonly Dictionary<string, EntityDefinition>.AlternateLookup<ReadOnlySpan<char>> m_ammoReplacementDefinitionsBySpan;
     private readonly List<EntityDefinition> m_listDefinitions = new();
     private readonly List<EntityDefinition> m_ammoDefinitions = new();
     private readonly List<EntityDefinition> m_keyDefinitions = new();
@@ -44,6 +47,7 @@ public class EntityDefinitionComposer
     {
         m_archiveCollection = archiveCollection;
         m_definitionsBySpan = m_definitions.GetAlternateLookup<ReadOnlySpan<char>>();
+        m_ammoReplacementDefinitionsBySpan = m_ammoReplacementDefinitions.GetAlternateLookup<ReadOnlySpan<char>>();
     }
 
     public void LoadAllDefinitions()
@@ -52,19 +56,24 @@ public class EntityDefinitionComposer
         var normalDefinitions = actorDefinitions.Where(x => string.IsNullOrEmpty(x.Replaces));
         var replaceDefinitions = actorDefinitions.Where(x => !string.IsNullOrEmpty(x.Replaces));
 
-        var weaponDefinitions = new List<EntityDefinition>();
         foreach (var definition in normalDefinitions)
-        {
-            var def = GetByName(definition.Name);
-            if (def != null && !string.IsNullOrEmpty(definition.Properties.Weapons.AmmoType))
-                weaponDefinitions.Add(def);
-        }
+            GetByName(definition.Name);
 
         foreach (var definition in replaceDefinitions)
             GetByName(definition.Name);
 
-        foreach (var definition in weaponDefinitions)
-            definition.Properties.Weapons.AmmoTypeDef = GetByName(definition.Properties.Weapons.AmmoType);
+        foreach (var def in m_listDefinitions)
+        {
+            string ammoType = !string.IsNullOrEmpty(def.Properties.Weapons.AmmoType)
+                ? def.Properties.Weapons.AmmoType
+                : def.Properties.Weapons.AmmoType1;
+            if (!string.IsNullOrEmpty(ammoType))
+            {
+                if (string.IsNullOrEmpty(def.Properties.Weapons.AmmoType))
+                    def.Properties.Weapons.AmmoType = ammoType;
+                def.Properties.Weapons.AmmoTypeDef = GetAmmoDefinition(ammoType);
+            }
+        }
 
         BulletPuffDefinition = GetByName("BulletPuff");
     }
@@ -91,16 +100,47 @@ public class EntityDefinitionComposer
             m_keyDefinitions.Add(definition);
 
         m_listDefinitions.Add(definition);
+        m_definitions[definition.Name] = definition;
+        m_definitionsByExactName[definition.Name] = definition;
         if (!string.IsNullOrEmpty(actorDefinition.Replaces))
+        {
             m_definitions[actorDefinition.Replaces] = definition;
-        else
-            m_definitions[definition.Name] = definition;
+            if (definition.IsAmmo)
+                m_ammoReplacementDefinitions[actorDefinition.Replaces] = definition;
+            if (definition.EditorId == null)
+            {
+                var replaced = GetByExactName(actorDefinition.Replaces);
+                if (replaced?.EditorId != null)
+                    m_editorNumToDefinition[replaced.EditorId.Value] = definition;
+            }
+        }
 
         if (definition.EditorId != null)
             m_editorNumToDefinition[definition.EditorId.Value] = definition;
 
         return definition;
     }
+
+    public EntityDefinition? GetByExactName(string name) =>
+        m_definitionsByExactName.TryGetValue(name, out var def) ? def : GetByName(name);
+
+    public EntityDefinition? GetAmmoDefinition(ReadOnlySpan<char> name)
+    {
+        var definition = GetByName(name);
+        if (definition?.IsAmmo == true)
+            return definition;
+
+        if (m_ammoReplacementDefinitionsBySpan.TryGetValue(name, out var ammoReplacement))
+            return ammoReplacement;
+
+        var exactDefinition = GetByExactName(name.ToString());
+        return exactDefinition?.IsAmmo == true ? exactDefinition : definition;
+    }
+
+    public bool HasReplacement(string name) =>
+        m_definitions.TryGetValue(name, out var active) &&
+        m_definitionsByExactName.TryGetValue(name, out var exact) &&
+        !ReferenceEquals(active, exact);
 
     public EntityDefinition? GetNewDefinition(string name)
     {
@@ -112,6 +152,7 @@ public class EntityDefinitionComposer
     {
         definition.Id = m_indexTracker.Next();
         m_definitions[definition.Name] = definition;
+        m_definitionsByExactName[definition.Name] = definition;
         if (definition.EditorId != null)
             m_editorNumToDefinition[definition.EditorId.Value] = definition;
         m_listDefinitions.Add(definition);
@@ -141,6 +182,14 @@ public class EntityDefinitionComposer
         if (definition.EditorId.HasValue)
             m_editorNumToDefinition[definition.EditorId.Value] = definition;
         m_definitions[definition.Name] = definition;
+        m_definitionsByExactName[definition.Name] = definition;
+    }
+
+    public void RegisterReplacement(string replacesName, EntityDefinition replacement)
+    {
+        m_definitions[replacesName] = replacement;
+        if (replacement.IsAmmo)
+            m_ammoReplacementDefinitions[replacesName] = replacement;
     }
 
     private static void ApplyFlagsAndPropertiesFrom(EntityDefinition definition, IList<ActorDefinition> parents)
@@ -171,6 +220,22 @@ public class EntityDefinitionComposer
     {
         DefinitionPropertyApplier.Apply(definition, actorDefinition.Properties);
         DefinitionFlagApplier.Apply(definition, actorDefinition.Flags, actorDefinition.FlagProperties);
+        if (!string.IsNullOrEmpty(actorDefinition.Properties.DamageExpression))
+            definition.DamageExpression = actorDefinition.Properties.DamageExpression;
+        else if (actorDefinition.Properties.Damage.Value != null)
+            definition.DamageExpression = null;
+        if (actorDefinition.Constants.Count > 0)
+        {
+            definition.DecorateConstants ??= new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in actorDefinition.Constants)
+                definition.DecorateConstants[kv.Key] = kv.Value;
+        }
+        if (actorDefinition.UserVariables.Count > 0)
+        {
+            definition.DefaultUserVariables ??= new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in actorDefinition.UserVariables)
+                definition.DefaultUserVariables[kv.Key] = kv.Value;
+        }
     }
 
     private bool CreateInheritanceOrderedList(ActorDefinition actorDef, out IList<ActorDefinition> actorDefinitions)
@@ -227,6 +292,8 @@ public class EntityDefinitionComposer
         EntityDefinition definition = new(id, actorDefinition.Name, actorDefinition.EditorNumber, parentClassNames);
 
         ApplyFlagsAndPropertiesFrom(definition, definitions);
+        if (definition.IsType("FastProjectile"))
+            definition.ZDoomFlags |= Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.FastProjectile;
         m_definitionStateApplier.Apply(m_archiveCollection.Definitions.EntityFrameTable, definition, definitions);
 
         // TODO: Check if well formed after everything was added.

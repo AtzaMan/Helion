@@ -253,7 +253,7 @@ public struct EntityFlags
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public readonly bool StepMissile() => (Flags2 & FlagValue.Flag15) != 0;
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetStepMissile() => Flags2 |= FlagValue.Flag15;
-    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetStepMissile(bool value) { if (value) StepMissile(); else ClearStepMissile(); }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetStepMissile(bool value) { if (value) SetStepMissile(); else ClearStepMissile(); }
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public void ClearStepMissile() => Flags2 &= FlagValue.InvFlag15;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public readonly bool NoFriction() => (Flags2 & FlagValue.Flag16) != 0;
@@ -471,6 +471,31 @@ public struct EntityFlags
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetClippedEntity() => Flags3 |= FlagValue.Flag26;
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetClippedEntity(bool value) { if (value) SetClippedEntity(); else ClearClippedEntity(); }
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public void ClearClippedEntity() => Flags3 &= FlagValue.InvFlag26;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public readonly bool ThruActors() => (Flags3 & FlagValue.Flag27) != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetThruActors() => Flags3 |= FlagValue.Flag27;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetThruActors(bool value) { if (value) SetThruActors(); else ClearThruActors(); }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void ClearThruActors() => Flags3 &= FlagValue.InvFlag27;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public readonly bool UseKillScripts() => (Flags3 & FlagValue.Flag28) != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetUseKillScripts() => Flags3 |= FlagValue.Flag28;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetUseKillScripts(bool value) { if (value) SetUseKillScripts(); else ClearUseKillScripts(); }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void ClearUseKillScripts() => Flags3 &= FlagValue.InvFlag28;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public readonly bool NoKillScripts() => (Flags3 & FlagValue.Flag29) != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetNoKillScripts() => Flags3 |= FlagValue.Flag29;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetNoKillScripts(bool value) { if (value) SetNoKillScripts(); else ClearNoKillScripts(); }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void ClearNoKillScripts() => Flags3 &= FlagValue.InvFlag29;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public readonly bool InventoryIgnoreSkill() => (Flags3 & FlagValue.Flag30) != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetInventoryIgnoreSkill() => Flags3 |= FlagValue.Flag30;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetInventoryIgnoreSkill(bool value) { if (value) SetInventoryIgnoreSkill(); else ClearInventoryIgnoreSkill(); }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void ClearInventoryIgnoreSkill() => Flags3 &= FlagValue.InvFlag30;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public readonly bool UseSpecial() => (Flags3 & FlagValue.Flag31) != 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetUseSpecial() => Flags3 |= FlagValue.Flag31;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void SetUseSpecial(bool value) { if (value) SetUseSpecial(); else ClearUseSpecial(); }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public void ClearUseSpecial() => Flags3 &= FlagValue.InvFlag31;
 
     public EntityFlags(EntityFlagsModel model)
     {

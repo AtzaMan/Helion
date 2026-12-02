@@ -23,10 +23,15 @@ public partial class DecorateParser : ParserBase
 
     public readonly HashSet<PaletteColor> BloodColors = [];
 
-    public DecorateParser(string path, Func<string, string?> includeResolver)
+    public DecorateParser(string path, Func<string, string?> includeResolver, IDictionary<string, double>? initialConstants = null)
     {
         Path = path;
         IncludeResolver = includeResolver;
+        if (initialConstants != null)
+        {
+            foreach (var kv in initialConstants)
+                Variables[kv.Key] = kv.Value;
+        }
     }
 
     protected override void PerformParsing()
@@ -36,24 +41,89 @@ public partial class DecorateParser : ParserBase
             if (ConsumeIf('#'))
                 ConsumeInclude();
             else if (Peek("const"))
-                ConsumeVariable();
+                ConsumeConstDeclaration(Variables);
             else if (Peek("enum"))
-                ConsumeEnum();
+                ConsumeEnumDeclaration(Variables);
             else
                 ConsumeActorDefinition();
         }
-
-        // TODO: Should remove duplicate definitions (same name).
     }
 
-    private void ConsumeVariable()
+    private void ConsumeConstDeclaration(Dictionary<string, double> target)
     {
-        throw MakeException("Variables not supported in decorate currently");
+        ConsumeIf("const");
+        // Optional type keyword: int, float, double, bool, etc.
+        if (!Done && !Peek(';'))
+        {
+            string first = PeekCurrentText() ?? string.Empty;
+            if (first.Equals("int", StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("float", StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("double", StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("bool", StringComparison.OrdinalIgnoreCase))
+            {
+                Consume();
+            }
+        }
+
+        string name = (!Done && !Peek(';') && !Peek('=')) ? ConsumeString() : string.Empty;
+        if (ConsumeIf('='))
+        {
+            string expr = ReadTokensUntil(';', ',');
+            if (!string.IsNullOrEmpty(name))
+                target[name] = EvalDecorateConstExpr(expr, target);
+        }
+        while (!Done && !ConsumeIf(';'))
+            Consume();
     }
 
-    private void ConsumeEnum()
+    private void ConsumeEnumDeclaration(Dictionary<string, double> target)
     {
-        throw MakeException("Enums not supported in decorate currently");
+        ConsumeIf("enum");
+        while (!Done && !Peek('{') && !Peek(';'))
+            Consume();
+        if (ConsumeIf('{'))
+        {
+            double nextVal = 0;
+            while (!Done && !ConsumeIf('}'))
+            {
+                string itemName = ConsumeString();
+                if (ConsumeIf('='))
+                {
+                    string expr = ReadTokensUntil(',', '}');
+                    nextVal = EvalDecorateConstExpr(expr, target);
+                }
+                if (!string.IsNullOrEmpty(itemName))
+                    target[itemName] = nextVal;
+                nextVal += 1.0;
+                ConsumeIf(',');
+            }
+        }
+        ConsumeIf(';');
+    }
+
+    private string ReadTokensUntil(char stop1, char stop2)
+    {
+        var sb = new System.Text.StringBuilder();
+        int depth = 0;
+        while (!Done)
+        {
+            if (depth == 0 && (Peek(stop1) || Peek(stop2)))
+                break;
+            string tok = PeekCurrentText() ?? string.Empty;
+            if (tok == "(" || tok == "[") depth++;
+            else if ((tok == ")" || tok == "]") && depth > 0) depth--;
+            Consume();
+            if (sb.Length > 0) sb.Append(' ');
+            sb.Append(tok);
+        }
+        return sb.ToString();
+    }
+
+    private double EvalDecorateConstExpr(string expr, Dictionary<string, double> scope)
+    {
+        if (string.IsNullOrWhiteSpace(expr))
+            return 0.0;
+        return Helion.World.Entities.Definition.States.FrameArgs.EvaluateConstantExpression(expr, scope, Variables);
     }
 
     private void MergeWithParsedData(DecorateParser parser)
@@ -71,10 +141,25 @@ public partial class DecorateParser : ParserBase
     {
         Token? token = GetCurrentToken() ?? throw MakeException("Expected value to follow preprocessor include symbol");
         Consume("include");
-        var includePath = ConsumeString();
+        string includePath;
+        if (Peek(TokenType.QuotedString))
+        {
+            includePath = ConsumeString();
+        }
+        else
+        {
+            Token first = Tokens[CurrentTokenIndex++];
+            includePath = first.Text;
+            while (!Done && Tokens[CurrentTokenIndex].LineNumber == first.LineNumber &&
+                   Tokens[CurrentTokenIndex].CharOffset == first.CharOffset + includePath.Length)
+            {
+                includePath += Tokens[CurrentTokenIndex++].Text;
+            }
+        }
+
         var includeText = IncludeResolver.Invoke(includePath) ?? throw new ParserException(token.Value, $"Could not locate include at {includePath}");
 
-        var parser = new DecorateParser(includePath, IncludeResolver);
+        var parser = new DecorateParser(includePath, IncludeResolver, Variables);
         if (!parser.Parse(includeText))
             throw new ParserException(token.Value, $"Failed to parse include path at {includePath}");
 
@@ -91,19 +176,28 @@ public partial class DecorateParser : ParserBase
         ActorDefinitions.Add(m_currentDefinition);
     }
 
+    private string ConsumeActorClassName()
+    {
+        string name = ConsumeString();
+        while (ConsumeIf('@'))
+            name += "@" + ConsumeString();
+        return name;
+    }
+
     private void ConsumeActorHeader()
     {
-        string name = string.Intern(ConsumeString());
+        string name = string.Intern(ConsumeActorClassName());
 
         string? parent = null;
         if (ConsumeIf(':'))
-            parent = ConsumeString();
+            parent = ConsumeActorClassName();
 
         string? replacesName = null;
         if (ConsumeIf("replaces"))
-            replacesName = ConsumeString();
+            replacesName = ConsumeActorClassName();
 
         int? editorId = ConsumeIfInt();
+        ConsumeIf("native");
 
         m_currentDefinition = new ActorDefinition(name, parent, replacesName, editorId);
     }
@@ -114,8 +208,47 @@ public partial class DecorateParser : ParserBase
             ConsumeActorFlag();
         else if (ConsumeIf("states"))
             ConsumeActorStates();
+        else if (Peek("const"))
+            ConsumeConstDeclaration(m_currentDefinition.Constants);
+        else if (ConsumeIf("var"))
+            ConsumeActorUserVariable();
+        else if (Peek("enum"))
+            ConsumeEnumDeclaration(m_currentDefinition.Constants);
         else
             ConsumeActorPropertyOrCombo();
+    }
+
+    private void ConsumeActorUserVariable()
+    {
+        // var int/float user_foo [= expr]; or var int user_arr[N];
+        if (!Done && !Peek(';'))
+        {
+            string typeTok = PeekCurrentText() ?? string.Empty;
+            if (typeTok.Equals("int", StringComparison.OrdinalIgnoreCase) ||
+                typeTok.Equals("float", StringComparison.OrdinalIgnoreCase) ||
+                typeTok.Equals("double", StringComparison.OrdinalIgnoreCase))
+            {
+                Consume();
+            }
+        }
+
+        string varName = (!Done && !Peek(';')) ? ConsumeString() : string.Empty;
+        if (ConsumeIf('['))
+        {
+            while (!Done && !ConsumeIf(']'))
+                Consume();
+        }
+        double initVal = 0.0;
+        if (ConsumeIf('='))
+        {
+            string expr = ReadTokensUntil(';', ',');
+            initVal = EvalDecorateConstExpr(expr, m_currentDefinition.Constants);
+        }
+        if (!string.IsNullOrEmpty(varName))
+            m_currentDefinition.UserVariables[varName] = initVal;
+
+        while (!Done && !ConsumeIf(';'))
+            Consume();
     }
 
     private void ConsumeActorStates()

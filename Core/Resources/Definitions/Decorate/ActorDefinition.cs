@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using Helion.Resources.Definitions.Decorate.Flags;
 using Helion.Resources.Definitions.Decorate.Properties;
 using Helion.Resources.Definitions.Decorate.States;
@@ -15,6 +17,8 @@ public class ActorDefinition
     public readonly ActorProperties Properties = new ActorProperties();
     public readonly ActorFlagProperty FlagProperties = new ActorFlagProperty();
     public readonly ActorStates States = new ActorStates();
+    public readonly Dictionary<string, double> Constants = new(StringComparer.OrdinalIgnoreCase);
+    public readonly Dictionary<string, double> UserVariables = new(StringComparer.OrdinalIgnoreCase);
 
     public ActorDefinition(string name, string? parent, string? replaces, int? editorNumber)
     {

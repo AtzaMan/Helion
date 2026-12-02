@@ -27,31 +27,41 @@ using static Helion.Dehacked.DehackedDefinition;
 
 namespace Helion.World.Entities.Definition.States;
 
-public static class EntityActionFunctions
+public static partial class EntityActionFunctions
 {
     public delegate void ActionFunction(Entity entity);
 
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
+    public static IReadOnlyDictionary<string, ActionFunction> AllActionFunctions => ActionFunctions;
+
     private static readonly Dictionary<string, ActionFunction> ActionFunctions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["ACS_NAMEDEXECUTE"] = ACS_NamedExecute,
-        ["ACS_NAMEDEXECUTEALWAYS"] = ACS_NamedExecuteAlways,
-        ["ACS_NAMEDEXECUTEWITHRESULT"] = ACS_NamedExecuteWithResult,
-        ["ACS_NAMEDLOCKEDEXECUTE"] = ACS_NamedLockedExecute,
-        ["ACS_NAMEDLOCKEDEXECUTEDOOR"] = ACS_NamedLockedExecuteDoor,
-        ["ACS_NAMEDSUSPEND"] = ACS_NamedSuspend,
-        ["ACS_NAMEDTERMINATE"] = ACS_NamedTerminate,
-        ["A_ACTIVEANDUNBLOCK"] = A_ActiveAndUnblock,
-        ["A_ACTIVESOUND"] = A_ActiveSound,
-        ["A_ALERTMONSTERS"] = A_AlertMonsters,
+        ["__DECORATE_ANON__"] = ExecuteDecorateAnonymousBlock,
+        ["ACS_EXECUTE"] = static e => ZD_AcsExecute(e, always: false),
+        ["ACS_EXECUTEALWAYS"] = static e => ZD_AcsExecute(e, always: true),
+        ["ACS_EXECUTEWITHRESULT"] = static e => ZD_AcsExecute(e, always: true),
+        ["ACS_NAMEDEXECUTE"] = static e => ZD_AcsNamedExecute(e, always: false),
+        ["ACS_NAMEDEXECUTEALWAYS"] = static e => ZD_AcsNamedExecute(e, always: true),
+        ["ACS_NAMEDEXECUTEWITHRESULT"] = static e => ZD_AcsNamedExecute(e, always: true),
+        ["ACS_NAMEDLOCKEDEXECUTE"] = static e => ZD_AcsNamedLockedExecute(e, isDoor: false),
+        ["ACS_NAMEDLOCKEDEXECUTEDOOR"] = static e => ZD_AcsNamedLockedExecute(e, isDoor: true),
+        ["ACS_NAMEDSUSPEND"] = ZD_AcsNamedSuspend,
+        ["ACS_NAMEDTERMINATE"] = ZD_AcsNamedTerminate,
+        ["RADIUS_QUAKE"] = ZD_RadiusQuake,
+        ["THRUSTTHING"] = ZD_ThrustThing,
+        ["THRUSTTHINGZ"] = ZD_ThrustThingZ,
+        ["A_ACTIVEANDUNBLOCK"] = ZD_ActiveAndUnblock,
+        ["A_ACTIVESOUND"] = ZD_ActiveSound,
+        ["A_ALERTMONSTERS"] = ZD_AlertMonsters,
         ["A_BFGSOUND"] = A_BFGSound,
         ["A_BFGSPRAY"] = A_BFGSpray,
         ["A_BABYMETAL"] = A_BabyMetal,
         ["A_BARRELDESTROY"] = A_BarrelDestroy,
-        ["A_BASICATTACK"] = A_BasicAttack,
-        ["A_BETASKULLATTACK"] = A_BetaSkullAttack,
-        ["A_BISHOPMISSILEWEAVE"] = A_BishopMissileWeave,
+        ["A_BASICATTACK"] = ZD_BasicAttack,
+        ["A_BETASKULLATTACK"] = ZD_BetaSkullAttack,
+        ["A_BISHOPMISSILEWEAVE"] = ZD_BishopMissileWeave,
+        ["A_BLAST"] = ZD_Blast,
         ["A_BOSSDEATH"] = A_BossDeath,
         ["A_BRAINAWAKE"] = A_BrainAwake,
         ["A_BRAINDIE"] = A_BrainDie,
@@ -61,304 +71,312 @@ public static class EntityActionFunctions
         ["A_BRAINSPIT"] = A_BrainSpit,
         ["A_BRUISATTACK"] = A_BruisAttack,
         ["A_BSPIATTACK"] = A_BspiAttack,
-        ["A_BULLETATTACK"] = A_BulletAttack,
-        ["A_BURST"] = A_Burst,
+        ["A_BULLETATTACK"] = ZD_CustomBulletAttack,
+        ["A_BURST"] = ZD_Burst,
         ["A_CPOSATTACK"] = A_CPosAttack,
         ["A_CPOSREFIRE"] = A_CPosRefire,
-        ["A_CSTAFFMISSILESLITHER"] = A_CStaffMissileSlither,
-        ["A_CENTAURDEFEND"] = A_CentaurDefend,
-        ["A_CHANGECOUNTFLAGS"] = A_ChangeCountFlags,
-        ["A_CHANGEFLAG"] = A_ChangeFlag,
-        ["A_CHANGEVELOCITY"] = A_ChangeVelocity,
+        ["A_CSTAFFMISSILESLITHER"] = ZD_CStaffMissileSlither,
+        ["A_CENTAURDEFEND"] = ZD_CentaurDefend,
+        ["A_CHANGECOUNTFLAGS"] = ZD_ChangeCountFlags,
+        ["A_CHANGEFLAG"] = ZD_ChangeFlag,
+        ["A_CHANGEVELOCITY"] = ZD_ChangeVelocity,
         ["A_CHASE"] = A_Chase,
-        ["A_CHECKBLOCK"] = A_CheckBlock,
-        ["A_CHECKCEILING"] = A_CheckCeiling,
-        ["A_CHECKFLAG"] = A_CheckFlag,
-        ["A_CHECKFLOOR"] = A_CheckFloor,
-        ["A_CHECKFORRELOAD"] = A_CheckForReload,
-        ["A_CHECKFORRESURRECTION"] = A_CheckForResurrection,
-        ["A_CHECKLOF"] = A_CheckLOF,
-        ["A_CHECKPLAYERDONE"] = A_CheckPlayerDone,
-        ["A_CHECKPROXIMITY"] = A_CheckProximity,
-        ["A_CHECKRANGE"] = A_CheckRange,
+        ["A_CHECKBLOCK"] = ZD_CheckBlock,
+        ["A_CHECKCEILING"] = ZD_CheckCeiling,
+        ["A_CHECKFLAG"] = ZD_CheckFlag,
+        ["A_CHECKFLOOR"] = ZD_CheckFloor,
+        ["A_CHECKFORRELOAD"] = ZD_CheckForReload,
+        ["A_CHECKFORRESURRECTION"] = ZD_CheckForResurrection,
+        ["A_CHECKLOF"] = ZD_CheckLOF,
+        ["A_CHECKPLAYERDONE"] = ZD_CheckPlayerDone,
+        ["A_CHECKPROXIMITY"] = ZD_CheckProximity,
+        ["A_CHECKRANGE"] = ZD_CheckRange,
         ["A_CHECKRELOAD"] = A_CheckReload,
-        ["A_CHECKSIGHT"] = A_CheckSight,
-        ["A_CHECKSIGHTORRANGE"] = A_CheckSightOrRange,
-        ["A_CHECKSPECIES"] = A_CheckSpecies,
-        ["A_CHECKTERRAIN"] = A_CheckTerrain,
-        ["A_CLEARLASTHEARD"] = A_ClearLastHeard,
-        ["A_CLEAROVERLAYS"] = A_ClearOverlays,
-        ["A_CLEARREFIRE"] = A_ClearReFire,
-        ["A_CLEARSHADOW"] = A_ClearShadow,
-        ["A_CLEARSOUNDTARGET"] = A_ClearSoundTarget,
-        ["A_CLEARTARGET"] = A_ClearTarget,
+        ["A_CHECKSIGHT"] = ZD_CheckSight,
+        ["A_CHECKSIGHTORRANGE"] = ZD_CheckSightOrRange,
+        ["A_CHECKSPECIES"] = ZD_CheckSpecies,
+        ["A_CHECKTERRAIN"] = ZD_CheckTerrain,
+        ["A_CLEARLASTHEARD"] = ZD_ClearLastHeard,
+        ["A_CLEAROVERLAYS"] = ZD_ClearOverlays,
+        ["A_CLEARREFIRE"] = ZD_ClearReFire,
+        ["A_CLEARSHADOW"] = ZD_ClearShadow,
+        ["A_CLEARSOUNDTARGET"] = ZD_ClearSoundTarget,
+        ["A_CLEARTARGET"] = ZD_ClearTarget,
         ["A_CLOSESHOTGUN2"] = A_CloseShotgun2,
-        ["A_COMBOATTACK"] = A_ComboAttack,
-        ["A_COPYFRIENDLINESS"] = A_CopyFriendliness,
-        ["A_COPYSPRITEFRAME"] = A_CopySpriteFrame,
-        ["A_COUNTDOWN"] = A_Countdown,
-        ["A_COUNTDOWNARG"] = A_CountdownArg,
-        ["A_CUSTOMBULLETATTACK"] = A_CustomBulletAttack,
-        ["A_CUSTOMCOMBOATTACK"] = A_CustomComboAttack,
-        ["A_CUSTOMMELEEATTACK"] = A_CustomMeleeAttack,
-        ["A_CUSTOMMISSILE"] = A_CustomMissile,
-        ["A_CUSTOMPUNCH"] = A_CustomPunch,
-        ["A_CUSTOMRAILGUN"] = A_CustomRailgun,
+        ["A_COMBOATTACK"] = ZD_CustomComboAttack,
+        ["A_COPYFRIENDLINESS"] = ZD_CopyFriendliness,
+        ["A_COPYSPRITEFRAME"] = ZD_CopySpriteFrame,
+        ["A_COUNTDOWN"] = ZD_Countdown,
+        ["A_COUNTDOWNARG"] = ZD_CountdownArg,
+        ["A_CUSTOMBULLETATTACK"] = ZD_CustomBulletAttack,
+        ["A_CUSTOMCOMBOATTACK"] = ZD_CustomComboAttack,
+        ["A_CUSTOMMELEEATTACK"] = ZD_CustomMeleeAttack,
+        ["A_CUSTOMMISSILE"] = ZD_CustomMissile,
+        ["A_CUSTOMPUNCH"] = ZD_CustomPunch,
+        ["A_CUSTOMRAILGUN"] = ZD_CustomRailgun,
         ["A_CYBERATTACK"] = A_CyberAttack,
-        ["A_DAMAGECHILDREN"] = A_DamageChildren,
-        ["A_DAMAGEMASTER"] = A_DamageMaster,
-        ["A_DAMAGESELF"] = A_DamageSelf,
-        ["A_DAMAGESIBLINGS"] = A_DamageSiblings,
-        ["A_DAMAGETARGET"] = A_DamageTarget,
-        ["A_DAMAGETRACER"] = A_DamageTracer,
-        ["A_DEQUEUECORPSE"] = A_DeQueueCorpse,
+        ["A_DAMAGECHILDREN"] = ZD_DamageChildren,
+        ["A_DAMAGEMASTER"] = ZD_DamageMaster,
+        ["A_DAMAGESELF"] = ZD_DamageSelf,
+        ["A_DAMAGESIBLINGS"] = ZD_DamageSiblings,
+        ["A_DAMAGETARGET"] = ZD_DamageTarget,
+        ["A_DAMAGETRACER"] = ZD_DamageTracer,
+        ["A_DEQUEUECORPSE"] = ZD_DeQueueCorpse,
         ["A_DETONATE"] = A_Detonate,
-        ["A_DIE"] = A_Die,
-        ["A_DROPINVENTORY"] = A_DropInventory,
-        ["A_DROPITEM"] = A_DropItem,
-        ["A_DUALPAINATTACK"] = A_DualPainAttack,
+        ["A_DIE"] = ZD_Die,
+        ["A_DROPINVENTORY"] = ZD_DropInventory,
+        ["A_DROPITEM"] = ZD_DropItem,
+        ["A_DUALPAINATTACK"] = ZD_DualPainAttack,
         ["A_EXPLODE"] = A_Explode,
-        ["A_EXTCHASE"] = A_ExtChase,
-        ["A_FLOOPACTIVESOUND"] = A_FLoopActiveSound,
-        ["A_FACEMASTER"] = A_FaceMaster,
-        ["A_FACEMOVEMENTDIRECTION"] = A_FaceMovementDirection,
+        ["A_EXTCHASE"] = ZD_ExtChase,
+        ["A_FLOOPACTIVESOUND"] = ZD_FLoopActiveSound,
+        ["A_FACEMASTER"] = ZD_FaceMaster,
+        ["A_FACEMOVEMENTDIRECTION"] = ZD_FaceMovementDirection,
         ["A_FACETARGET"] = A_FaceTarget,
-        ["A_FACETRACER"] = A_FaceTracer,
-        ["A_FADEIN"] = A_FadeIn,
-        ["A_FADEOUT"] = A_FadeOut,
-        ["A_FADETO"] = A_FadeTo,
+        ["A_FACETRACER"] = ZD_FaceTracer,
+        ["A_FADEIN"] = ZD_FadeIn,
+        ["A_FADEOUT"] = ZD_FadeOut,
+        ["A_FADETO"] = ZD_FadeTo,
         ["A_FALL"] = A_Fall,
-        ["A_FASTCHASE"] = A_FastChase,
+        ["A_FASTCHASE"] = ZD_FastChase,
         ["A_FATATTACK1"] = A_FatAttack1,
         ["A_FATATTACK2"] = A_FatAttack2,
         ["A_FATATTACK3"] = A_FatAttack3,
         ["A_FATRAISE"] = A_FatRaise,
         ["A_FIRE"] = A_Fire,
-        ["A_FIREASSAULTGUN"] = A_FireAssaultGun,
+        ["A_FIREASSAULTGUN"] = ZD_FireAssaultGun,
         ["A_FIREBFG"] = A_FireBFG,
-        ["A_FIREBULLETS"] = A_FireBullets,
+        ["A_FIREBULLETS"] = ZD_FireBullets,
         ["A_FIRECGUN"] = A_FireCGun,
         ["A_FIRECRACKLE"] = A_FireCrackle,
-        ["A_FIRECUSTOMMISSILE"] = A_FireCustomMissile,
+        ["A_FIRECUSTOMMISSILE"] = ZD_FireCustomMissile,
         ["A_FIREMISSILE"] = A_FireMissile,
-        ["A_FIREOLDBFG"] = A_FireOldBFG,
+        ["A_FIREOLDBFG"] = ZD_FireOldBFG,
         ["A_FIREPISTOL"] = A_FirePistol,
         ["A_FIREPLASMA"] = A_FirePlasma,
-        ["A_FIREPROJECTILE"] = A_FireProjectile,
-        ["A_FIRESTGRENADE"] = A_FireSTGrenade,
+        ["A_FIREPROJECTILE"] = ZD_FireCustomMissile,
+        ["A_FIRESTGRENADE"] = ZD_FireSTGrenade,
         ["A_FIRESHOTGUN"] = A_FireShotgun,
         ["A_FIRESHOTGUN2"] = A_FireShotgun2,
-        ["A_FREEZEDEATH"] = A_FreezeDeath,
-        ["A_FREEZEDEATHCHUNKS"] = A_FreezeDeathChunks,
-        ["A_GENERICFREEZEDEATH"] = A_GenericFreezeDeath,
-        ["A_GETHURT"] = A_GetHurt,
-        ["A_GIVEINVENTORY"] = A_GiveInventory,
-        ["A_GIVETOCHILDREN"] = A_GiveToChildren,
-        ["A_GIVETOSIBLINGS"] = A_GiveToSiblings,
-        ["A_GIVETOTARGET"] = A_GiveToTarget,
-        ["A_GRAVITY"] = A_Gravity,
+        ["A_FREEZEDEATH"] = ZD_FreezeDeath,
+        ["A_FREEZEDEATHCHUNKS"] = ZD_FreezeDeathChunks,
+        ["A_GENERICFREEZEDEATH"] = ZD_GenericFreezeDeath,
+        ["A_GETHURT"] = ZD_GetHurt,
+        ["A_GIVEINVENTORY"] = ZD_GiveInventory,
+        ["A_GIVETOCHILDREN"] = ZD_GiveToChildren,
+        ["A_GIVETOSIBLINGS"] = ZD_GiveToSiblings,
+        ["A_GIVETOTARGET"] = ZD_GiveToTarget,
+        ["A_GRAVITY"] = ZD_Gravity,
         ["A_GUNFLASH"] = A_GunFlash,
         ["A_HEADATTACK"] = A_HeadAttack,
-        ["A_HIDETHING"] = A_HideThing,
+        ["A_HIDETHING"] = ZD_HideThing,
         ["A_HOOF"] = A_Hoof,
-        ["A_ICEGUYDIE"] = A_IceGuyDie,
-        ["A_JUMP"] = A_Jump,
-        ["A_JUMPIF"] = A_JumpIf,
-        ["A_JUMPIFARMORTYPE"] = A_JumpIfArmorType,
-        ["A_JUMPIFCLOSER"] = A_JumpIfCloser,
-        ["A_JUMPIFHEALTHLOWER"] = A_JumpIfHealthLower,
-        ["A_JUMPIFHIGHERORLOWER"] = A_JumpIfHigherOrLower,
-        ["A_JUMPIFINTARGETINVENTORY"] = A_JumpIfInTargetInventory,
-        ["A_JUMPIFINTARGETLOS"] = A_JumpIfInTargetLOS,
-        ["A_JUMPIFINVENTORY"] = A_JumpIfInventory,
-        ["A_JUMPIFMASTERCLOSER"] = A_JumpIfMasterCloser,
-        ["A_JUMPIFNOAMMO"] = A_JumpIfNoAmmo,
-        ["A_JUMPIFTARGETINLOS"] = A_JumpIfTargetInLOS,
-        ["A_JUMPIFTARGETINSIDEMELEERANGE"] = A_JumpIfTargetInsideMeleeRange,
-        ["A_JUMPIFTARGETOUTSIDEMELEERANGE"] = A_JumpIfTargetOutsideMeleeRange,
-        ["A_JUMPIFTRACERCLOSER"] = A_JumpIfTracerCloser,
+        ["A_ICEGUYDIE"] = ZD_IceGuyDie,
+        ["A_JUMP"] = ZD_Jump,
+        ["A_JUMPIF"] = ZD_JumpIf,
+        ["A_JUMPIFARMORTYPE"] = ZD_JumpIfArmorType,
+        ["A_JUMPIFCLOSER"] = ZD_JumpIfCloser,
+        ["A_JUMPIFHEALTHLOWER"] = ZD_JumpIfHealthLower,
+        ["A_JUMPIFHIGHERORLOWER"] = ZD_JumpIfHigherOrLower,
+        ["A_JUMPIFINTARGETINVENTORY"] = ZD_JumpIfInTargetInventory,
+        ["A_JUMPIFINTARGETLOS"] = ZD_JumpIfInTargetLOS,
+        ["A_JUMPIFINVENTORY"] = ZD_JumpIfInventory,
+        ["A_JUMPIFMASTERCLOSER"] = ZD_JumpIfMasterCloser,
+        ["A_JUMPIFNOAMMO"] = ZD_JumpIfNoAmmo,
+        ["A_JUMPIFTARGETINLOS"] = ZD_JumpIfTargetInLOS,
+        ["A_JUMPIFTARGETINSIDEMELEERANGE"] = ZD_JumpIfTargetInsideMeleeRange,
+        ["A_JUMPIFTARGETOUTSIDEMELEERANGE"] = ZD_JumpIfTargetOutsideMeleeRange,
+        ["A_JUMPIFTRACERCLOSER"] = ZD_JumpIfTracerCloser,
         ["A_KEENDIE"] = A_KeenDie,
-        ["A_KILLCHILDREN"] = A_KillChildren,
-        ["A_KILLMASTER"] = A_KillMaster,
-        ["A_KILLSIBLINGS"] = A_KillSiblings,
-        ["A_KILLTARGET"] = A_KillTarget,
-        ["A_KILLTRACER"] = A_KillTracer,
-        ["A_KLAXONBLARE"] = A_KlaxonBlare,
-        ["A_LIGHT"] = A_Light,
+        ["A_KILLCHILDREN"] = ZD_KillChildren,
+        ["A_KILLMASTER"] = ZD_KillMaster,
+        ["A_KILLSIBLINGS"] = ZD_KillSiblings,
+        ["A_KILLTARGET"] = ZD_KillTarget,
+        ["A_KILLTRACER"] = ZD_KillTracer,
+        ["A_KLAXONBLARE"] = ZD_KlaxonBlare,
+        ["A_LIGHT"] = ZD_Light,
         ["A_LIGHT0"] = A_Light0,
         ["A_LIGHT1"] = A_Light1,
         ["A_LIGHT2"] = A_Light2,
-        ["A_LIGHTINVERSE"] = A_LightInverse,
+        ["A_LIGHTINVERSE"] = ZD_LightInverse,
+        ["A_LINEATTACK"] = ZD_LineAttack,
         ["A_LOADSHOTGUN2"] = A_LoadShotgun2,
-        ["A_LOG"] = A_Log,
-        ["A_LOGFLOAT"] = A_LogFloat,
-        ["A_LOGINT"] = A_LogInt,
+        ["A_LOG"] = ZD_Log,
+        ["A_LOGFLOAT"] = ZD_LogFloat,
+        ["A_LOGINT"] = ZD_LogInt,
         ["A_LOOK"] = A_Look,
-        ["A_LOOK2"] = A_Look2,
-        ["A_LOOKEX"] = A_LookEx,
-        ["A_LOOPACTIVESOUND"] = A_LoopActiveSound,
-        ["A_LOWGRAVITY"] = A_LowGravity,
+        ["A_LOOK2"] = ZD_Look2,
+        ["A_LOOKEX"] = ZD_LookEx,
+        ["A_LOOPACTIVESOUND"] = ZD_LoopActiveSound,
+        ["A_LOWGRAVITY"] = ZD_LowGravity,
         ["A_LOWER"] = A_Lower,
-        ["A_M_SAW"] = A_M_Saw,
-        ["A_MELEEATTACK"] = A_MeleeAttack,
+        ["A_M_SAW"] = ZD_M_Saw,
+        ["A_MELEEATTACK"] = ZD_CustomMeleeAttack,
         ["A_METAL"] = A_Metal,
-        ["A_MISSILEATTACK"] = A_MissileAttack,
-        ["A_MONSTERRAIL"] = A_MonsterRail,
-        ["A_MONSTERREFIRE"] = A_MonsterRefire,
-        ["A_MORPH"] = A_Morph,
+        ["A_MISSILEATTACK"] = ZD_CustomMissile,
+        ["A_MONSTERRAIL"] = ZD_CustomRailgun,
+        ["A_MONSTERREFIRE"] = ZD_MonsterRefire,
+        ["A_MORPH"] = ZD_Morph,
         ["A_MUSHROOM"] = A_Mushroom,
         ["A_NOBLOCKING"] = A_NoBlocking,
-        ["A_NOGRAVITY"] = A_NoGravity,
+        ["A_NOGRAVITY"] = ZD_NoGravity,
         ["A_OPENSHOTGUN2"] = A_OpenShotgun2,
-        ["A_OVERLAY"] = A_Overlay,
-        ["A_OVERLAYALPHA"] = A_OverlayAlpha,
-        ["A_OVERLAYFLAGS"] = A_OverlayFlags,
-        ["A_OVERLAYOFFSET"] = A_OverlayOffset,
-        ["A_OVERLAYRENDERSTYLE"] = A_OverlayRenderstyle,
+        ["A_OVERLAY"] = ZD_Overlay,
+        ["A_OVERLAYALPHA"] = ZD_OverlayAlpha,
+        ["A_OVERLAYFLAGS"] = ZD_OverlayFlags,
+        ["A_OVERLAYOFFSET"] = ZD_OverlayOffset,
+        ["A_OVERLAYRENDERSTYLE"] = ZD_OverlayRenderstyle,
+        ["A_OVERLAYSCALE"] = ZD_OverlayScale,
         ["A_PAIN"] = A_Pain,
         ["A_PAINATTACK"] = A_PainAttack,
         ["A_PAINDIE"] = A_PainDie,
-        ["A_PLAYSOUND"] = A_PlaySound,
-        ["A_PLAYSOUNDEX"] = A_PlaySoundEx,
-        ["A_PLAYWEAPONSOUND"] = A_PlayWeaponSound,
+        ["A_PLAYSOUND"] = ZD_PlaySound,
+        ["A_PLAYSOUNDEX"] = ZD_PlaySoundEx,
+        ["A_PLAYWEAPONSOUND"] = ZD_PlayWeaponSound,
         ["A_PLAYERSCREAM"] = A_PlayerScream,
-        ["A_PLAYERSKINCHECK"] = A_PlayerSkinCheck,
+        ["A_PLAYERSKINCHECK"] = ZD_PlayerSkinCheck,
         ["A_POSATTACK"] = A_PosAttack,
         ["A_PRINT"] = A_Print,
         ["A_PRINTBOLD"] = A_PrintBold,
         ["A_PUNCH"] = A_Punch,
-        ["A_QUAKE"] = A_Quake,
-        ["A_QUAKEEX"] = A_QuakeEx,
-        ["A_QUEUECORPSE"] = A_QueueCorpse,
-        ["A_RADIUSDAMAGESELF"] = A_RadiusDamageSelf,
-        ["A_RADIUSGIVE"] = A_RadiusGive,
-        ["A_RADIUSTHRUST"] = A_RadiusThrust,
-        ["A_RAILATTACK"] = A_RailAttack,
+        ["A_QUAKE"] = ZD_Quake,
+        ["A_QUAKEEX"] = ZD_QuakeEx,
+        ["A_QUEUECORPSE"] = ZD_QueueCorpse,
+        ["A_RADIUSDAMAGESELF"] = ZD_RadiusDamageSelf,
+        ["A_RADIUSGIVE"] = ZD_RadiusGive,
+        ["A_RADIUSTHRUST"] = ZD_RadiusThrust,
+        ["A_RAILATTACK"] = ZD_RailAttack,
         ["A_RAISE"] = A_Raise,
-        ["A_RAISECHILDREN"] = A_RaiseChildren,
-        ["A_RAISEMASTER"] = A_RaiseMaster,
-        ["A_RAISESELF"] = A_RaiseSelf,
-        ["A_RAISESIBLINGS"] = A_RaiseSiblings,
+        ["A_RAISECHILDREN"] = ZD_RaiseChildren,
+        ["A_RAISEMASTER"] = ZD_RaiseMaster,
+        ["A_RAISESELF"] = ZD_RaiseSelf,
+        ["A_RAISESIBLINGS"] = ZD_RaiseSiblings,
         ["A_REFIRE"] = A_ReFire,
-        ["A_REARRANGEPOINTERS"] = A_RearrangePointers,
-        ["A_RECOIL"] = A_Recoil,
-        ["A_REMOVE"] = A_Remove,
-        ["A_REMOVECHILDREN"] = A_RemoveChildren,
-        ["A_REMOVEMASTER"] = A_RemoveMaster,
-        ["A_REMOVESIBLINGS"] = A_RemoveSiblings,
-        ["A_REMOVETARGET"] = A_RemoveTarget,
-        ["A_REMOVETRACER"] = A_RemoveTracer,
-        ["A_RESETHEALTH"] = A_ResetHealth,
-        ["A_RESETRELOADCOUNTER"] = A_ResetReloadCounter,
-        ["A_RESPAWN"] = A_Respawn,
+        ["A_REARRANGEPOINTERS"] = ZD_RearrangePointers,
+        ["A_RECOIL"] = ZD_Recoil,
+        ["A_REMOVE"] = ZD_Remove,
+        ["A_REMOVECHILDREN"] = ZD_RemoveChildren,
+        ["A_REMOVEMASTER"] = ZD_RemoveMaster,
+        ["A_REMOVESIBLINGS"] = ZD_RemoveSiblings,
+        ["A_REMOVETARGET"] = ZD_RemoveTarget,
+        ["A_REMOVETRACER"] = ZD_RemoveTracer,
+        ["A_RESETHEALTH"] = ZD_ResetHealth,
+        ["A_RESETRELOADCOUNTER"] = ZD_ResetReloadCounter,
+        ["A_RESPAWN"] = ZD_Respawn,
         ["A_SPOSATTACK"] = A_SPosAttack,
         ["A_SARGATTACK"] = A_SargAttack,
         ["A_SAW"] = A_Saw,
-        ["A_SCALEVELOCITY"] = A_ScaleVelocity,
+        ["A_SCALEVELOCITY"] = ZD_ScaleVelocity,
         ["A_SCREAM"] = A_Scream,
-        ["A_SCREAMANDUNBLOCK"] = A_ScreamAndUnblock,
-        ["A_SEEKERMISSILE"] = A_SeekerMissile,
-        ["A_SELECTWEAPON"] = A_SelectWeapon,
-        ["A_SENTINELBOB"] = A_SentinelBob,
-        ["A_SENTINELREFIRE"] = A_SentinelRefire,
-        ["A_SETANGLE"] = A_SetAngle,
-        ["A_SETARG"] = A_SetArg,
-        ["A_SETBLEND"] = A_SetBlend,
-        ["A_SETCHASETHRESHOLD"] = A_SetChaseThreshold,
-        ["A_SETCROSSHAIR"] = A_SetCrosshair,
-        ["A_SETDAMAGETYPE"] = A_SetDamageType,
-        ["A_SETFLOAT"] = A_SetFloat,
-        ["A_SETFLOATBOBPHASE"] = A_SetFloatBobPhase,
-        ["A_SETFLOATSPEED"] = A_SetFloatSpeed,
-        ["A_SETFLOORCLIP"] = A_SetFloorClip,
-        ["A_SETGRAVITY"] = A_SetGravity,
-        ["A_SETHEALTH"] = A_SetHealth,
-        ["A_SETINVENTORY"] = A_SetInventory,
-        ["A_SETINVULNERABLE"] = A_SetInvulnerable,
-        ["A_SETMASS"] = A_SetMass,
-        ["A_SETMUGSHOTSTATE"] = A_SetMugshotState,
-        ["A_SETPAINTHRESHOLD"] = A_SetPainThreshold,
-        ["A_SETPITCH"] = A_SetPitch,
-        ["A_SETREFLECTIVE"] = A_SetReflective,
-        ["A_SETREFLECTIVEINVULNERABLE"] = A_SetReflectiveInvulnerable,
-        ["A_SETRENDERSTYLE"] = A_SetRenderStyle,
-        ["A_SETRIPMAX"] = A_SetRipMax,
-        ["A_SETRIPMIN"] = A_SetRipMin,
-        ["A_SETRIPPERLEVEL"] = A_SetRipperLevel,
-        ["A_SETROLL"] = A_SetRoll,
-        ["A_SETSCALE"] = A_SetScale,
-        ["A_SETSHADOW"] = A_SetShadow,
-        ["A_SETSHOOTABLE"] = A_SetShootable,
-        ["A_SETSIZE"] = A_SetSize,
-        ["A_SETSOLID"] = A_SetSolid,
-        ["A_SETSPECIAL"] = A_SetSpecial,
-        ["A_SETSPECIES"] = A_SetSpecies,
-        ["A_SETSPEED"] = A_SetSpeed,
-        ["A_SETSPRITEANGLE"] = A_SetSpriteAngle,
-        ["A_SETSPRITEROTATION"] = A_SetSpriteRotation,
-        ["A_SETTELEFOG"] = A_SetTeleFog,
-        ["A_SETTICS"] = A_SetTics,
-        ["A_SETTRANSLATION"] = A_SetTranslation,
-        ["A_SETTRANSLUCENT"] = A_SetTranslucent,
-        ["A_SETUSERARRAY"] = A_SetUserArray,
-        ["A_SETUSERARRAYFLOAT"] = A_SetUserArrayFloat,
-        ["A_SETUSERVAR"] = A_SetUserVar,
-        ["A_SETUSERVARFLOAT"] = A_SetUserVarFloat,
-        ["A_SETVISIBLEROTATION"] = A_SetVisibleRotation,
+        ["A_SCREAMANDUNBLOCK"] = ZD_ScreamAndUnblock,
+        ["A_SEEKERMISSILE"] = ZD_SeekerMissile,
+        ["A_SELECTWEAPON"] = ZD_SelectWeapon,
+        ["A_SENTINELBOB"] = ZD_SentinelBob,
+        ["A_SENTINELREFIRE"] = ZD_SentinelRefire,
+        ["A_SETANGLE"] = ZD_SetAngle,
+        ["A_SETARG"] = ZD_SetArg,
+        ["A_SETBLEND"] = ZD_SetBlend,
+        ["A_SETCHASETHRESHOLD"] = ZD_SetChaseThreshold,
+        ["A_SETCROSSHAIR"] = ZD_SetCrosshair,
+        ["A_SETDAMAGE"] = ZD_SetDamage,
+        ["A_SETDAMAGETYPE"] = ZD_SetDamageType,
+        ["A_SETFLOAT"] = ZD_SetFloat,
+        ["A_SETFLOATBOBPHASE"] = ZD_SetFloatBobPhase,
+        ["A_SETFLOATSPEED"] = ZD_SetFloatSpeed,
+        ["A_SETFLOORCLIP"] = ZD_SetFloorClip,
+        ["A_SETFRICTION"] = ZD_SetFriction,
+        ["A_SETGRAVITY"] = ZD_SetGravity,
+        ["A_SETHEALTH"] = ZD_SetHealth,
+        ["A_SETINVENTORY"] = ZD_SetInventory,
+        ["A_SETINVULNERABLE"] = ZD_SetInvulnerable,
+        ["A_SETMASS"] = ZD_SetMass,
+        ["A_SETMUGSHOTSTATE"] = ZD_SetMugshotState,
+        ["A_SETPAINTHRESHOLD"] = ZD_SetPainThreshold,
+        ["A_SETPITCH"] = ZD_SetPitch,
+        ["A_SETPOINTER"] = ZD_SetPointer,
+        ["A_SETREFLECTIVE"] = ZD_SetReflective,
+        ["A_SETREFLECTIVEINVULNERABLE"] = ZD_SetReflectiveInvulnerable,
+        ["A_SETRENDERSTYLE"] = ZD_SetRenderStyle,
+        ["A_SETRIPMAX"] = ZD_SetRipMax,
+        ["A_SETRIPMIN"] = ZD_SetRipMin,
+        ["A_SETRIPPERLEVEL"] = ZD_SetRipperLevel,
+        ["A_SETROLL"] = ZD_SetRoll,
+        ["A_SETSCALE"] = ZD_SetScale,
+        ["A_SETSHADOW"] = ZD_SetShadow,
+        ["A_SETSHOOTABLE"] = ZD_SetShootable,
+        ["A_SETSIZE"] = ZD_SetSize,
+        ["A_SETSOLID"] = ZD_SetSolid,
+        ["A_SETSPECIAL"] = ZD_SetSpecial,
+        ["A_SETSPECIES"] = ZD_SetSpecies,
+        ["A_SETSPEED"] = ZD_SetSpeed,
+        ["A_SETSPRITEANGLE"] = ZD_SetSpriteAngle,
+        ["A_SETSPRITEROTATION"] = ZD_SetSpriteRotation,
+        ["A_SETTELEFOG"] = ZD_SetTeleFog,
+        ["A_SETTICS"] = ZD_SetTics,
+        ["A_SETTRANSLATION"] = ZD_SetTranslation,
+        ["A_SETTRANSLUCENT"] = ZD_SetTranslucent,
+        ["A_SETUSERARRAY"] = ZD_SetUserArray,
+        ["A_SETUSERARRAYFLOAT"] = ZD_SetUserArrayFloat,
+        ["A_SETUSERVAR"] = ZD_SetUserVar,
+        ["A_SETUSERVARFLOAT"] = ZD_SetUserVarFloat,
+        ["A_SETVISIBLEROTATION"] = ZD_SetVisibleRotation,
         ["A_SKELFIST"] = A_SkelFist,
         ["A_SKELMISSILE"] = A_SkelMissile,
         ["A_SKELWHOOSH"] = A_SkelWhoosh,
         ["A_SKULLATTACK"] = A_SkullAttack,
-        ["A_SKULLPOP"] = A_SkullPop,
-        ["A_SOUNDPITCH"] = A_SoundPitch,
-        ["A_SOUNDVOLUME"] = A_SoundVolume,
-        ["A_SPAWNDEBRIS"] = A_SpawnDebris,
+        ["A_SKULLPOP"] = ZD_SkullPop,
+        ["A_SOUNDPITCH"] = ZD_SoundPitch,
+        ["A_SOUNDVOLUME"] = ZD_SoundVolume,
+        ["A_SPAWNDEBRIS"] = ZD_SpawnDebris,
         ["A_SPAWNFLY"] = A_SpawnFly,
-        ["A_SPAWNITEM"] = A_SpawnItem,
-        ["A_SPAWNITEMEX"] = A_SpawnItemEx,
-        ["A_SPAWNPARTICLE"] = A_SpawnParticle,
-        ["A_SPAWNPROJECTILE"] = A_SpawnProjectile,
+        ["A_SPAWNITEM"] = ZD_SpawnItem,
+        ["A_SPAWNITEMEX"] = ZD_SpawnItemEx,
+        ["A_SPAWNPARTICLE"] = ZD_SpawnParticle,
+        ["A_SPAWNPARTICLEEX"] = ZD_SpawnParticle,
+        ["A_SPAWNPROJECTILE"] = ZD_CustomMissile,
         ["A_SPAWNSOUND"] = A_SpawnSound,
         ["A_SPIDREFIRE"] = A_SpidRefire,
         ["A_SPOSATTACKUSEATKSOUND"] = A_SPosAttackUseAtkSound,
-        ["A_SPRAYDECAL"] = A_SprayDecal,
+        ["A_SPRAYDECAL"] = ZD_SprayDecal,
         ["A_STARTFIRE"] = A_StartFire,
-        ["A_STOP"] = A_Stop,
-        ["A_STOPSOUND"] = A_StopSound,
-        ["A_STOPSOUNDEX"] = A_StopSoundEx,
-        ["A_SWAPTELEFOG"] = A_SwapTeleFog,
-        ["A_TAKEFROMCHILDREN"] = A_TakeFromChildren,
-        ["A_TAKEFROMSIBLINGS"] = A_TakeFromSiblings,
-        ["A_TAKEFROMTARGET"] = A_TakeFromTarget,
-        ["A_TAKEINVENTORY"] = A_TakeInventory,
-        ["A_TELEPORT"] = A_Teleport,
-        ["A_THROWGRENADE"] = A_ThrowGrenade,
-        ["A_TOSSGIB"] = A_TossGib,
+        ["A_STARTSOUND"] = ZD_StartSound,
+        ["A_STOP"] = ZD_Stop,
+        ["A_STOPALLSOUNDS"] = ZD_StopAllSounds,
+        ["A_STOPSOUND"] = ZD_StopSound,
+        ["A_STOPSOUNDEX"] = ZD_StopSound,
+        ["A_SWAPTELEFOG"] = ZD_SwapTeleFog,
+        ["A_TAKEFROMCHILDREN"] = ZD_TakeFromChildren,
+        ["A_TAKEFROMSIBLINGS"] = ZD_TakeFromSiblings,
+        ["A_TAKEFROMTARGET"] = ZD_TakeFromTarget,
+        ["A_TAKEINVENTORY"] = ZD_TakeInventory,
+        ["A_TELEPORT"] = ZD_Teleport,
+        ["A_THROWGRENADE"] = ZD_ThrowGrenade,
+        ["A_TOSSGIB"] = ZD_TossGib,
         ["A_TRACER"] = A_Tracer,
-        ["A_TRACER2"] = A_Tracer2,
-        ["A_TRANSFERPOINTER"] = A_TransferPointer,
+        ["A_TRACER2"] = ZD_Tracer2,
+        ["A_TRANSFERPOINTER"] = ZD_TransferPointer,
         ["A_TROOPATTACK"] = A_TroopAttack,
-        ["A_TURRETLOOK"] = A_TurretLook,
-        ["A_UNHIDETHING"] = A_UnHideThing,
-        ["A_UNSETFLOORCLIP"] = A_UnSetFloorClip,
-        ["A_UNSETINVULNERABLE"] = A_UnSetInvulnerable,
-        ["A_UNSETREFLECTIVE"] = A_UnSetReflective,
-        ["A_UNSETREFLECTIVEINVULNERABLE"] = A_UnSetReflectiveInvulnerable,
-        ["A_UNSETSHOOTABLE"] = A_UnSetShootable,
-        ["A_UNSETFLOAT"] = A_UnsetFloat,
-        ["A_UNSETSOLID"] = A_UnsetSolid,
+        ["A_TURRETLOOK"] = ZD_TurretLook,
+        ["A_UNHIDETHING"] = ZD_UnHideThing,
+        ["A_UNSETFLOORCLIP"] = ZD_UnSetFloorClip,
+        ["A_UNSETINVULNERABLE"] = ZD_UnSetInvulnerable,
+        ["A_UNSETREFLECTIVE"] = ZD_UnSetReflective,
+        ["A_UNSETREFLECTIVEINVULNERABLE"] = ZD_UnSetReflectiveInvulnerable,
+        ["A_UNSETSHOOTABLE"] = ZD_UnSetShootable,
+        ["A_UNSETFLOAT"] = ZD_UnSetFloat,
+        ["A_UNSETSOLID"] = ZD_UnSetSolid,
         ["A_VILEATTACK"] = A_VileAttack,
         ["A_VILECHASE"] = A_VileChase,
         ["A_VILESTART"] = A_VileStart,
         ["A_VILETARGET"] = A_VileTarget,
-        ["A_WANDER"] = A_Wander,
-        ["A_WARP"] = A_Warp,
-        ["A_WEAPONOFFSET"] = A_WeaponOffset,
+        ["A_WANDER"] = ZD_Wander,
+        ["A_WARP"] = ZD_Warp,
+        ["A_WEAPONOFFSET"] = ZD_WeaponOffset,
         ["A_WEAPONREADY"] = A_WeaponReady,
-        ["A_WEAVE"] = A_Weave,
-        ["A_WOLFATTACK"] = A_WolfAttack,
+        ["A_WEAVE"] = ZD_Weave,
+        ["A_WOLFATTACK"] = ZD_WolfAttack,
         ["A_XSCREAM"] = A_XScream,
-        ["A_ZOOMFACTOR"] = A_ZoomFactor,
+        ["A_ZOOMFACTOR"] = ZD_ZoomFactor,
         ["HEALTHING"] = HealThing,
         ["A_RandomJump"] = A_RandomJump,
         ["A_LineEffect"] = A_LineEffect,
@@ -472,19 +490,42 @@ public static class EntityActionFunctions
         if (owner == null)
             return;
 
-        for (int i = 0; i < 40; i++)
+        var args = GetActionArgs(entity);
+        EntityDefinition sprayDef = WorldStatic.BFGExtra;
+        int numRays = 40;
+        int diceCount = 15;
+        double fovRad = MathHelper.HalfPi;
+        double maxDist = Constants.EntityShootDistance;
+        int fixedDmg = 0;
+
+        if (args.Count > 0)
         {
-            double angle = entity.AngleRadians - MathHelper.QuarterPi + (MathHelper.HalfPi / 40 * i);
-            if (!WorldStatic.World.GetAutoAimEntity(owner, owner.HitscanAttackPos, angle, Constants.EntityShootDistance, out _,
+            string sprayType = args.GetString(0);
+            if (!string.IsNullOrEmpty(sprayType))
+                sprayDef = WorldStatic.EntityManager.DefinitionComposer.GetByName(sprayType) ?? WorldStatic.BFGExtra;
+            if (args.Count > 1) numRays = Math.Clamp(args.EvalInt(1, entity, 40), 1, 256);
+            if (args.Count > 2) diceCount = Math.Clamp(args.EvalInt(2, entity, 15), 1, 100);
+            if (args.Count > 3) fovRad = Math.Clamp(args.EvalDouble(3, entity, 90.0), 1.0, 360.0) * DegToRad;
+            if (args.Count > 4 && args.EvalDouble(4, entity, 0.0) > 0) maxDist = args.EvalDouble(4, entity, Constants.EntityShootDistance);
+            if (args.Count > 6) fixedDmg = Math.Max(0, args.EvalInt(6, entity, 0));
+        }
+
+        for (int i = 0; i < numRays; i++)
+        {
+            double angle = entity.AngleRadians - (fovRad * 0.5) + (fovRad / numRays * i);
+            if (!WorldStatic.World.GetAutoAimEntity(owner, owner.HitscanAttackPos, angle, maxDist, out _,
                 out Entity? hitEntity) || hitEntity == null)
                 continue;
 
-            int damage = 0;
-            for (int j = 0; j < 15; j++)
-                damage += (WorldStatic.Random.NextByte() & 7) + 1;
+            int damage = fixedDmg;
+            if (damage <= 0)
+            {
+                for (int j = 0; j < diceCount; j++)
+                    damage += (WorldStatic.Random.NextByte() & 7) + 1;
+            }
 
             WorldStatic.World.DamageEntity(hitEntity, entity, damage, DamageType.Normal, Thrust.Horizontal);
-            WorldStatic.EntityManager.Create(WorldStatic.BFGExtra, hitEntity.CenterPoint, 0, 0, 0, default);
+            WorldStatic.EntityManager.Create(sprayDef, hitEntity.CenterPoint, 0, 0, 0, default);
         }
     }
 
@@ -496,6 +537,24 @@ public static class EntityActionFunctions
     private static void A_BarrelDestroy(Entity entity)
     {
         entity.Flags.ClearSolid();
+
+        // GZDoom/UZDoom semantics: destroy the barrel once its explosion finishes unless
+        // barrel respawning (sv_barrelrespawn / dmflags2 DF2_BARRELS_RESPAWN) is enabled,
+        // in which case hide the sprite during the respawn countdown.
+        bool respawnBarrels = false;
+        var rt = WorldStatic.World.ZScriptRuntime;
+        if (rt != null)
+        {
+            if (rt.TryGetCVar("sv_barrelrespawn", out var barrelCvar) && barrelCvar.BoolValue)
+                respawnBarrels = true;
+            else if (rt.TryGetCVar("dmflags2", out var dm2Cvar) && (dm2Cvar.IntValue & 0x00000004) != 0)
+                respawnBarrels = true;
+        }
+
+        if (respawnBarrels)
+            entity.Flags.SetInvisible();
+        else
+            WorldStatic.EntityManager.Destroy(entity);
     }
 
     private static void A_BasicAttack(Entity entity)
@@ -862,11 +921,19 @@ public static class EntityActionFunctions
 
     private static void A_CheckReload(Entity entity)
     {
-        if (entity.PlayerObj == null || entity.PlayerObj.CheckAmmo())
+        var player = entity.PlayerObj;
+        if (player == null)
             return;
 
-        entity.PlayerObj.ForceLowerWeapon(true);
-        entity.PlayerObj.TrySwitchWeapon();
+        bool isAlt = player.Weapon?.IsAltFire == true;
+        if (player.CheckAmmo(isAlt))
+            return;
+
+        if (isAlt && player.CheckAmmo())
+            return;
+
+        player.ForceLowerWeapon(true);
+        player.TrySwitchWeapon();
     }
 
     private static void A_CheckSight(Entity entity)
@@ -1043,10 +1110,69 @@ public static class EntityActionFunctions
 
     public static void A_Explode(Entity entity)
     {
-        // Pass through owner if set (usually a projectile)
-        // Barrels pass through who shot them (Target)
-        Entity? attackSource = entity.Owner() ?? entity.Target();
-        WorldStatic.World.RadiusExplosion(entity, attackSource ?? entity, 128, 128);
+        var args = GetActionArgs(entity);
+        if (args.Count == 0)
+        {
+            int? propDamage = entity.Definition.Properties.ExplosionDamage;
+            int? propRadius = entity.Definition.Properties.ExplosionRadius;
+            if (!propDamage.HasValue && !propRadius.HasValue)
+            {
+                // Preserve exact vanilla/Dehacked/MBF behavior when no DECORATE arguments or ExplosionDamage/Radius properties are present.
+                Entity? attackSource = entity.Owner() ?? entity.Target();
+                WorldStatic.World.RadiusExplosion(entity, attackSource ?? entity, 128, 128);
+                return;
+            }
+
+            int damage = propDamage ?? 128;
+            int distance = propRadius ?? damage;
+            ExecuteExplode(entity, damage, distance, flags: 1, alert: false, fullDamageDistance: 0, useZDoomFalloff: true);
+            return;
+        }
+
+        int argDamage = args.EvalInt(0, entity, -1);
+        int argDistance = args.Count > 1 ? args.EvalInt(1, entity, -1) : -1;
+        int argFlags = args.Count > 2 ? args.EvalInt(2, entity, 1) : 1; // XF_HURTSOURCE = 1
+        bool argAlert = args.Count > 3 && args.EvalBool(3, entity, false);
+        int argFullDamageDistance = args.Count > 4 ? Math.Max(0, args.EvalInt(4, entity, 0)) : 0;
+        string? argDamageType = args.Count > 7 ? args.GetString(7) : null;
+        if (string.IsNullOrWhiteSpace(argDamageType))
+            argDamageType = null;
+
+        ExecuteExplode(entity, argDamage, argDistance, argFlags, argAlert, argFullDamageDistance, useZDoomFalloff: true, customDamageType: argDamageType);
+    }
+
+    public static void ExecuteExplode(Entity entity, int damage, int distance, int flags, bool alert, int fullDamageDistance, bool useZDoomFalloff, string? customDamageType = null)
+    {
+        if (damage < 0)
+        {
+            damage = entity.Definition.Properties.ExplosionDamage ?? 128;
+            distance = entity.Definition.Properties.ExplosionRadius ?? damage;
+            flags = 1; // XF_HURTSOURCE
+            alert = false;
+        }
+
+        if (distance <= 0)
+            distance = damage;
+
+        bool hurtSource = (flags & 1) != 0;   // XF_HURTSOURCE
+        bool notMissile = (flags & 4) != 0;   // XF_NOTMISSILE
+        bool thrustless = (flags & 64) != 0;  // XF_THRUSTLESS
+        bool circular = (flags & 256) != 0;   // XF_CIRCULAR
+
+        // Pass through owner if set (usually a projectile), or who shot a barrel (Target).
+        // XF_NOTMISSILE treats the exploding actor itself as the attack source.
+        Entity? attackSource = notMissile ? entity : (entity.Owner() ?? entity.Target());
+
+        if (damage > 0 && distance > 0)
+        {
+            entity.World.RadiusExplosion(entity, attackSource ?? entity, distance, damage,
+                hurtSource: hurtSource, fullDamageDistance: fullDamageDistance,
+                thrustless: thrustless, circular: circular, zdoomFalloff: useZDoomFalloff,
+                customDamageType: customDamageType);
+        }
+
+        if (alert && attackSource != null && attackSource.IsPlayer)
+            entity.World.NoiseAlert(attackSource, entity);
     }
 
     private static void A_ExtChase(Entity entity)
@@ -1054,10 +1180,7 @@ public static class EntityActionFunctions
         // TODO
     }
 
-    private static void A_FLoopActiveSound(Entity entity)
-    {
-        // TODO
-    }
+    private static void A_FLoopActiveSound(Entity entity) => ZD_FLoopActiveSound(entity);
 
     private static void A_FaceMaster(Entity entity)
     {
@@ -1076,9 +1199,39 @@ public static class EntityActionFunctions
             return;
 
         entity.Flags.ClearAmbush();
-        entity.AngleRadians = entity.Position.Angle(target.Position);
+        double desiredAngle = entity.Position.Angle(target.Position);
         if (target.Flags.Shadow())
-            entity.AngleRadians += WorldStatic.Random.NextDiff() * Constants.ShadowRandomSpread / 255;
+            desiredAngle += WorldStatic.Random.NextDiff() * Constants.ShadowRandomSpread / 255;
+
+        var args = GetActionArgs(entity);
+        if (args.Count > 0)
+        {
+            double maxTurn = args.EvalDouble(0, entity, 0.0) * DegToRad;
+            double maxPitch = args.Count > 1 ? args.EvalDouble(1, entity, 270.0) * DegToRad : 270.0 * DegToRad;
+            double angOfs = args.Count > 2 ? args.EvalDouble(2, entity, 0.0) * DegToRad : 0.0;
+            double pitchOfs = args.Count > 3 ? -args.EvalDouble(3, entity, 0.0) * DegToRad : 0.0;
+
+            desiredAngle = MathHelper.GetPositiveAngle(desiredAngle + angOfs);
+            if (maxTurn > 0.0)
+            {
+                double diff = MathHelper.GetNormalAngle(desiredAngle - entity.AngleRadians);
+                entity.AngleRadians = MathHelper.GetPositiveAngle(entity.AngleRadians + Math.Clamp(diff, -maxTurn, maxTurn));
+            }
+            else
+            {
+                entity.AngleRadians = desiredAngle;
+            }
+
+            if (maxPitch > 0.0 && maxPitch < Math.PI)
+            {
+                double desiredPitch = Math.Clamp(entity.PitchTo(target) + pitchOfs, -1.45, 1.45);
+                double pdiff = desiredPitch - entity.PitchRadians;
+                entity.PitchRadians = Math.Clamp(entity.PitchRadians + Math.Clamp(pdiff, -maxPitch, maxPitch), -1.45, 1.45);
+            }
+            return;
+        }
+
+        entity.AngleRadians = desiredAngle;
     }
 
     private static void A_FaceTracer(Entity entity)
@@ -1385,9 +1538,18 @@ public static class EntityActionFunctions
     {
         if (entity.PlayerObj != null)
         {
-            if (entity.Definition.MissileState != null)
+            var args = GetActionArgs(entity);
+            string flashState = args.Count > 0 ? args.GetString(0) : string.Empty;
+            int flags = args.Count > 1 ? args.EvalInt(1, entity, 0) : 0;
+            bool noExtChange = (flags & 1) != 0; // GFF_NOEXTCHANGE
+
+            if (!noExtChange && entity.Definition.MissileState != null)
                 entity.FrameState.SetFrameIndex(entity, entity.Definition.MissileState.Value);
-            entity.PlayerObj.Weapon?.SetFlashState();
+
+            if (flashState.Length > 0)
+                entity.PlayerObj.Weapon?.SetFlashState(flashState);
+            else
+                entity.PlayerObj.Weapon?.SetFlashState();
         }
     }
 
@@ -1613,10 +1775,7 @@ public static class EntityActionFunctions
         // TODO
     }
 
-    private static void A_LoopActiveSound(Entity entity)
-    {
-        // TODO
-    }
+    private static void A_LoopActiveSound(Entity entity) => ZD_LoopActiveSound(entity);
 
     private static void A_LowGravity(Entity entity)
     {
@@ -1703,20 +1862,49 @@ public static class EntityActionFunctions
         if (entity.Target() == null)
             return;
 
-        A_FaceTarget(entity);
-        A_PainShootSkull(entity, entity.AngleRadians);
+        var args = GetActionArgs(entity);
+        EntityDefinition? spawnDef = null;
+        double addAngle = 0.0;
+        int flags = 0;
+        int limit = -1;
+        if (args.Count > 0)
+        {
+            string spawnType = args.GetString(0);
+            if (!string.IsNullOrEmpty(spawnType))
+                spawnDef = WorldStatic.EntityManager.DefinitionComposer.GetByName(spawnType);
+            if (args.Count > 1) addAngle = args.EvalDouble(1, entity, 0.0) * DegToRad;
+            if (args.Count > 2) flags = args.EvalInt(2, entity, 0);
+            if (args.Count > 3) limit = args.EvalInt(3, entity, -1);
+        }
+
+        if ((flags & 2) == 0) // !PAF_AIMFACING
+            A_FaceTarget(entity);
+        A_PainShootSkull(entity, entity.AngleRadians + addAngle, spawnDef, flags, limit);
     }
 
     private static void A_PainDie(Entity entity)
     {
-        A_PainShootSkull(entity, entity.AngleRadians + MathHelper.HalfPi);
-        A_PainShootSkull(entity, entity.AngleRadians + MathHelper.Pi);
-        A_PainShootSkull(entity, entity.AngleRadians + MathHelper.Pi + MathHelper.HalfPi);
+        var args = GetActionArgs(entity);
+        EntityDefinition? spawnDef = args.Count > 0 && !string.IsNullOrEmpty(args.GetString(0))
+            ? WorldStatic.EntityManager.DefinitionComposer.GetByName(args.GetString(0))
+            : null;
+        A_PainShootSkull(entity, entity.AngleRadians + MathHelper.HalfPi, spawnDef);
+        A_PainShootSkull(entity, entity.AngleRadians + MathHelper.Pi, spawnDef);
+        A_PainShootSkull(entity, entity.AngleRadians + MathHelper.Pi + MathHelper.HalfPi, spawnDef);
     }
 
-    private static void A_PainShootSkull(Entity entity, double angle)
+    private static void A_PainShootSkull(Entity entity, double angle, EntityDefinition? spawnDef = null, int flags = 0, int limit = -1)
     {
-        if (WorldStatic.World.Config.Compatibility.PainElementalLostSoulLimit.Value.ToBool())
+        var skullDef = spawnDef ?? WorldStatic.LostSoul;
+        if (skullDef == null)
+            return;
+
+        if (limit > 0)
+        {
+            if (WorldStatic.World.EntityCount(skullDef.Id) >= limit)
+                return;
+        }
+        else if (limit < 0 && spawnDef == null && WorldStatic.World.Config.Compatibility.PainElementalLostSoulLimit.Value.ToBool())
         {
             var def = WorldStatic.EntityManager.DefinitionComposer.GetByName("LostSoul");
             if (def != null && WorldStatic.World.EntityCount(def.Id) > 20)
@@ -1727,7 +1915,7 @@ public static class EntityActionFunctions
         skullPos.Z += 8;
         var startPos = skullPos;
 
-        var skull = WorldStatic.EntityManager.Create(WorldStatic.LostSoul, startPos, 0, 0, 0, default);
+        var skull = WorldStatic.EntityManager.Create(skullDef, startPos, 0, 0, 0, default);
         if (skull == null)
             return;
 
@@ -1755,8 +1943,10 @@ public static class EntityActionFunctions
         }
 
         entity.Flags.SetNoClip(wasNoClip);
-        skull.SetTarget(entity.Target());
-        A_SkullAttack(skull);
+        if ((flags & 4) == 0) // !PAF_NOTARGET
+            skull.SetTarget(entity.Target());
+        if ((flags & 1) == 0) // !PAF_NOSKULLATTACK
+            A_SkullAttack(skull);
     }
 
     private static void A_PlaySoundEx(Entity entity)
@@ -1791,13 +1981,16 @@ public static class EntityActionFunctions
 
     private static void A_Print(Entity entity)
     {
-        // TODO
+        var args = GetActionArgs(entity);
+        if (args.Count == 0)
+            return;
+        string msg = args.GetString(0);
+        double time = args.Count > 1 ? args.EvalDouble(1, entity, 3.0) : 3.0;
+        string fontName = args.Count > 2 ? args.GetString(2) : string.Empty;
+        WorldStatic.World.AcsExecutor.Hud.ShowCenterPrint(msg, fontName, time > 0 ? time : 3.0);
     }
 
-    private static void A_PrintBold(Entity entity)
-    {
-        // TODO
-    }
+    private static void A_PrintBold(Entity entity) => A_Print(entity);
 
     private static void A_Punch(Entity entity)
     {
@@ -1845,7 +2038,16 @@ public static class EntityActionFunctions
         if (entity.PlayerObj == null || entity.PlayerObj.AnimationWeapon == null)
             return;
 
-        entity.PlayerObj.WeaponOffset.Y += Constants.WeaponLowerSpeed;
+        double lowerSpeed = Constants.WeaponLowerSpeed;
+        var args = GetActionArgs(entity);
+        if (args.Count > 0)
+            lowerSpeed = args.EvalDouble(0, entity, Constants.WeaponLowerSpeed);
+
+        if ((entity.PlayerObj.ScriptCheatsMask & 1024) != 0)
+            entity.PlayerObj.WeaponOffset.Y = Constants.WeaponBottom;
+        else
+            entity.PlayerObj.WeaponOffset.Y += lowerSpeed;
+
         if (entity.PlayerObj.WeaponOffset.Y < Constants.WeaponBottom)
             return;
 
@@ -1864,7 +2066,16 @@ public static class EntityActionFunctions
         if (entity.PlayerObj == null || entity.PlayerObj.AnimationWeapon == null)
             return;
 
-        entity.PlayerObj.WeaponOffset.Y -= Constants.WeaponRaiseSpeed;
+        double raiseSpeed = Constants.WeaponRaiseSpeed;
+        var args = GetActionArgs(entity);
+        if (args.Count > 0)
+            raiseSpeed = args.EvalDouble(0, entity, Constants.WeaponRaiseSpeed);
+
+        if ((entity.PlayerObj.ScriptCheatsMask & 1024) != 0)
+            entity.PlayerObj.WeaponOffset.Y = Constants.WeaponTop;
+        else
+            entity.PlayerObj.WeaponOffset.Y -= raiseSpeed;
+
         if (entity.PlayerObj.WeaponOffset.Y > Constants.WeaponTop)
             return;
 
@@ -1896,24 +2107,77 @@ public static class EntityActionFunctions
                 new SoundParams(entity, channel: entity.WeaponSoundChannel));
         }
 
-        if (entity.PlayerObj.PendingWeapon != null || player.IsDead())
+        var args = GetActionArgs(entity);
+        int wrfFlags = args.Count > 0 ? args.EvalInt(0, entity, 0) : 0;
+        bool noBob = (wrfFlags & 1) != 0;            // WRF_NOBOB
+        bool noSwitch = (wrfFlags & 2) != 0;         // WRF_NOSWITCH
+        bool noPrimary = (wrfFlags & 4) != 0;        // WRF_NOPRIMARY
+        bool noSecondary = (wrfFlags & 8) != 0;      // WRF_NOSECONDARY
+        bool allowReload = (wrfFlags & 16) != 0;     // WRF_ALLOWRELOAD
+        bool allowZoom = (wrfFlags & 32) != 0;       // WRF_ALLOWZOOM
+        bool disableSwitch = (wrfFlags & 64) != 0;   // WRF_DISABLESWITCH
+        bool allowUser1 = (wrfFlags & 128) != 0;     // WRF_ALLOWUSER1
+        bool allowUser2 = (wrfFlags & 256) != 0;     // WRF_ALLOWUSER2
+        bool allowUser3 = (wrfFlags & 512) != 0;     // WRF_ALLOWUSER3
+        bool allowUser4 = (wrfFlags & 1024) != 0;    // WRF_ALLOWUSER4
+
+        player.WeaponNoBob = noBob;
+        player.WeaponDisableSwitch = disableSwitch;
+
+        if (!noSwitch && !disableSwitch && (entity.PlayerObj.PendingWeapon != null || player.IsDead()))
         {
             entity.PlayerObj.LowerWeapon();
             return;
         }
-        if (!player.Weapon.Definition.Flags.WeaponNoAutofire() || !player.AttackDown)
-            entity.PlayerObj.Weapon.ReadyToFire = true;
+        bool noAutoFire = player.Weapon.Definition.Flags.WeaponNoAutofire();
+        if (!noPrimary && (!noAutoFire || !player.AttackDown))
+            player.Weapon.ReadyToFire = true;
+        if (!noSecondary && player.Weapon.HasAltFire && (!noAutoFire || !player.AltAttackDown))
+            player.Weapon.ReadyToAltFire = true;
 
-        if (player.TickCommand.Has(TickCommands.Attack))
+        // Check Reload / Zoom / User1..4 weapon buttons (ZDoom BT_RELOAD=0x80000, BT_ZOOM=0x100000, BT_USER1..4=0x1000..0x8000)
+        int btns = player.ScriptButtons | player.ScriptUserButtons;
+        if (allowReload && (btns & 0x80000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "Reload"))
+            return;
+        if (allowZoom && (btns & 0x100000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "Zoom"))
+            return;
+        if (allowUser1 && (btns & 0x1000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User1"))
+            return;
+        if (allowUser2 && (btns & 0x2000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User2"))
+            return;
+        if (allowUser3 && (btns & 0x4000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User3"))
+            return;
+        if (allowUser4 && (btns & 0x8000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User4"))
+            return;
+
+        bool primaryHeld = player.TickCommand.Has(TickCommands.Attack);
+        bool altHeld = player.TickCommand.Has(TickCommands.AltAttack);
+        bool fired = false;
+
+        if (primaryHeld)
         {
-            player.FireWeapon();
+            if (!noPrimary)
+                fired = player.FireWeapon();
             player.AttackDown = true;
         }
         else
         {
             player.AttackDown = false;
-            player.Refire = false;
         }
+
+        if (altHeld)
+        {
+            if (!fired && !noSecondary)
+                fired = player.FireAltWeapon();
+            player.AltAttackDown = true;
+        }
+        else
+        {
+            player.AltAttackDown = false;
+        }
+
+        if (!primaryHeld && !altHeld)
+            player.Refire = false;
     }
 
     private static void A_RaiseChildren(Entity entity)
@@ -1938,29 +2202,59 @@ public static class EntityActionFunctions
 
     private static void A_ReFire(Entity entity)
     {
-        if (entity.PlayerObj != null)
-        {
-            if (entity.PlayerObj.PendingWeapon != null)
-            {
-                entity.PlayerObj.Refire = false;
-                return;
-            }
+        if (entity.PlayerObj == null)
+            return;
 
-            if (entity.PlayerObj.CanFireWeapon())
+        var player = entity.PlayerObj;
+        if (player.PendingWeapon != null)
+        {
+            player.Refire = false;
+            return;
+        }
+
+        var weapon = player.Weapon;
+        bool isAlt = weapon?.IsAltFire == true;
+        bool canRefire = isAlt ? player.CanAltFireWeapon() : player.CanFireWeapon();
+
+        if (canRefire)
+        {
+            player.Refire = true;
+            if (weapon != null)
             {
-                entity.PlayerObj.Refire = true;
-                entity.PlayerObj.Weapon?.SetFireState();
-                entity.PlayerObj.SetFireState();
-                
-                if (entity.PlayerObj.Weapon != null && !entity.PlayerObj.Weapon.Definition.Flags.WeaponNoAlert())
-                    WorldStatic.World.NoiseAlert(entity, entity);
+                var args = GetActionArgs(entity);
+                string targetState = args.Count > 0 ? args.GetString(0) : string.Empty;
+                if (targetState.Length > 0 && weapon.Definition.States.Labels.ContainsKey(targetState))
+                {
+                    weapon.FrameState.SetState(entity, weapon.Definition, targetState);
+                }
+                else if (isAlt)
+                {
+                    if (weapon.Definition.States.Labels.ContainsKey(Constants.FrameStates.AltHold))
+                        weapon.FrameState.SetState(entity, weapon.Definition, Constants.FrameStates.AltHold);
+                    else
+                        weapon.SetAltFireState();
+                }
+                else if (weapon.Definition.States.Labels.ContainsKey(Constants.FrameStates.Hold))
+                {
+                    weapon.FrameState.SetState(entity, weapon.Definition, Constants.FrameStates.Hold);
+                }
+                else
+                {
+                    weapon.SetFireState();
+                }
             }
-            else
-            {
-                if (!entity.PlayerObj.CheckAmmo())
-                    entity.PlayerObj.TrySwitchWeapon();
-                entity.PlayerObj.Refire = false;
-            }
+            player.SetFireState();
+
+            if (weapon != null && !weapon.Definition.Flags.WeaponNoAlert())
+                WorldStatic.World.NoiseAlert(entity, entity);
+        }
+        else
+        {
+            if (!isAlt && !player.CheckAmmo())
+                player.TrySwitchWeapon();
+            else if (isAlt && !player.CheckAltAmmo() && !player.CheckAmmo())
+                player.TrySwitchWeapon();
+            player.Refire = false;
         }
     }
 
@@ -2050,32 +2344,64 @@ public static class EntityActionFunctions
         }
     }
 
+    private static string NormalizeOptionalSound(string sound)
+    {
+        if (string.IsNullOrEmpty(sound) || sound.Equals("none", StringComparison.OrdinalIgnoreCase) || sound == "0")
+            return string.Empty;
+        return sound;
+    }
+
     private static void A_Saw(Entity entity)
     {
         var player = entity.PlayerObj;
         if (player == null)
             return;
 
-        int damage = 2 * ((WorldStatic.Random.NextByte()) % 10) + 1;
-        double range = Constants.EntityMeleeDistance + 1;
+        var args = GetActionArgs(entity);
+        string fullSound = args.Count > 0 ? NormalizeOptionalSound(args.GetString(0)) : "weapons/sawfull";
+        string hitSound = args.Count > 1 ? NormalizeOptionalSound(args.GetString(1)) : "weapons/sawhit";
+        int baseDamage = args.Count > 2 ? args.EvalInt(2, entity, 2) : 2;
+        string puffName = args.Count > 3 ? args.GetString(3) : string.Empty;
+        int sfFlags = args.Count > 4 ? args.EvalInt(4, entity, 0) : 0;
+        double range = args.Count > 5 && args.EvalDouble(5, entity, 0.0) > 0
+            ? args.EvalDouble(5, entity, Constants.EntityMeleeDistance + 1)
+            : Constants.EntityMeleeDistance + 1;
+        double lifesteal = args.Count > 8 ? args.EvalDouble(8, entity, 0.0) : 0.0;
+        int lifestealMax = args.Count > 9 ? args.EvalInt(9, entity, 0) : 0;
+
+        bool noRandom = (sfFlags & 1) != 0; // SF_NORANDOM
+        int damage = noRandom ? Math.Max(1, baseDamage) : baseDamage * ((WorldStatic.Random.NextByte() % 10) + 1);
         double angle = player.AngleRadians + (WorldStatic.Random.NextDiff() * Constants.MeleeAngle / 255);
         double pitch = player.PitchRadians;
         if (WorldStatic.World.Config.Game.AutoAim && WorldStatic.World.GetAutoAimEntity(entity, player.HitscanAttackPos, player.AngleRadians, range, out var autoAimPitch, out _))
             pitch = autoAimPitch;
 
         // Doom added + 1 so the bulletpuff would include the spark state
-        Entity? hitEntity = WorldStatic.World.FireHitscan(entity, angle, pitch, range, damage);
+        Entity? hitEntity = WorldStatic.World.FireHitscan(entity, angle, pitch, range, damage, customPuff: ResolveOptionalPuff(puffName));
         if (hitEntity == null)
         {
-            WorldStatic.SoundManager.CreateSoundOn(entity, "weapons/sawfull",
-                new SoundParams(entity, channel: entity.WeaponSoundChannel,
-                context: new SoundContext(SoundEventType.WeaponFired, 0, ushort.MaxValue, 100)));
+            if (!string.IsNullOrEmpty(fullSound))
+            {
+                WorldStatic.SoundManager.CreateSoundOn(entity, fullSound,
+                    new SoundParams(entity, channel: entity.WeaponSoundChannel,
+                    context: new SoundContext(SoundEventType.WeaponFired, 0, ushort.MaxValue, 100)));
+            }
         }
         else
         {
-            WorldStatic.SoundManager.CreateSoundOn(entity, "weapons/sawhit",
-                new SoundParams(entity, channel: entity.WeaponSoundChannel,
-                context: new SoundContext(SoundEventType.MeleeWeaponHit, 0, ushort.MaxValue, 100)));
+            if (!string.IsNullOrEmpty(hitSound))
+            {
+                WorldStatic.SoundManager.CreateSoundOn(entity, hitSound,
+                    new SoundParams(entity, channel: entity.WeaponSoundChannel,
+                    context: new SoundContext(SoundEventType.MeleeWeaponHit, 0, ushort.MaxValue, 100)));
+            }
+            if (lifesteal > 0)
+            {
+                int heal = Math.Max(1, (int)(damage * lifesteal));
+                int maxHp = lifestealMax > 0 ? lifestealMax : player.Definition.Properties.Player.MaxHealth;
+                if (player.Health < maxHp)
+                    player.Health = Math.Min(maxHp, player.Health + heal);
+            }
             double toAngle = MathHelper.GetPositiveAngle(entity.Position.Angle(hitEntity.Position));
             double playerAngle = MathHelper.GetPositiveAngle(player.AngleRadians);
             const double AngleLarger = MathHelper.HalfPi / 20;
@@ -2716,9 +3042,17 @@ public static class EntityActionFunctions
         if (!WorldStatic.World.CheckLineOfSight(entity, target))
             return;
 
-        WorldStatic.SoundManager.CreateSoundOn(entity, "vile/stop", new SoundParams(entity));
-        WorldStatic.World.DamageEntity(target, entity, 20, DamageType.Normal, Thrust.Horizontal);
-        target.Velocity.Z = 1000.0 / target.Definition.Properties.Mass;
+        var args = GetActionArgs(entity);
+        string sound = args.Count > 0 && !string.IsNullOrEmpty(args.GetString(0)) ? args.GetString(0) : "vile/stop";
+        int initialDmg = args.Count > 1 ? args.EvalInt(1, entity, 20) : 20;
+        int blastDmg = args.Count > 2 ? args.EvalInt(2, entity, 70) : 70;
+        int blastRadius = args.Count > 3 ? args.EvalInt(3, entity, 70) : 70;
+        double thrust = args.Count > 4 ? args.EvalDouble(4, entity, 1.0) : 1.0;
+        string? dmgType = args.Count > 5 && !string.IsNullOrEmpty(args.GetString(5)) ? args.GetString(5) : null;
+
+        WorldStatic.SoundManager.CreateSoundOn(entity, sound, new SoundParams(entity));
+        WorldStatic.World.DamageEntity(target, entity, initialDmg, DamageType.Normal, Thrust.Horizontal, customDamageType: dmgType);
+        target.Velocity.Z = (1000.0 * thrust) / Math.Max(1, target.EffectiveMass);
 
         var fire = entity.Tracer();
         if (fire == null)
@@ -2726,7 +3060,7 @@ public static class EntityActionFunctions
 
         Vec2D newPos = target.Position.XY - (Vec2D.UnitCircle(entity.AngleRadians) * 24);
         fire.Position = newPos.To3D(target.Position.Z);
-        WorldStatic.World.RadiusExplosion(fire, entity, 70, 70);
+        WorldStatic.World.RadiusExplosion(fire, entity, blastRadius, blastDmg, customDamageType: dmgType);
     }
 
     public static void A_VileChase(Entity entity)
@@ -2803,12 +3137,19 @@ public static class EntityActionFunctions
 
     private static void HealThing(Entity entity)
     {
-        if (!entity.World.GetPickupPlayer(entity, out var player))
+        Entity target = entity.World.GetPickupPlayer(entity, out var player) ? player : entity;
+        var args = entity.FrameState.Frame.Args;
+        int healAmount = args.GetInt(0);
+        if (healAmount <= 0)
             return;
 
-        int healAmount = entity.FrameState.Frame.Args.GetInt(0);
-        if (healAmount > 0 && player.Health < healAmount)
-            player.Health = healAmount;
+        int max = args.Count > 1 ? args.GetInt(1) : 0;
+        if (max <= 0)
+            max = target.IsPlayer ? Math.Max(target.Properties.Player.MaxHealth, 100) : target.Properties.Health;
+        else if (max == 1 && target.IsPlayer)
+            max = WorldStatic.MaxSoulsphere;
+
+        target.AddHealth(healAmount, max);
     }
 
     private static void A_Die(Entity entity)
@@ -2881,17 +3222,29 @@ public static class EntityActionFunctions
     // Credit to Lee Killough et al.
     private static void A_Mushroom(Entity entity)
     {
-        int count = entity.Properties.Damage.Value;
-        double misc1 = entity.FrameState.Frame.DehackedMisc1 > 0 ? MathHelper.FromFixed(entity.FrameState.Frame.DehackedMisc1) : 4;
-        double misc2 = entity.FrameState.Frame.DehackedMisc2 > 0 ? MathHelper.FromFixed(entity.FrameState.Frame.DehackedMisc2) : 0.5;
+        var args = GetActionArgs(entity);
+        EntityDefinition? spawnDef = args.Count > 0 && !string.IsNullOrEmpty(args.GetString(0))
+            ? WorldStatic.EntityManager.DefinitionComposer.GetByName(args.GetString(0))
+            : WorldStatic.FatShot;
+        int count = args.Count > 1 && args.EvalInt(1, entity, 0) > 0
+            ? args.EvalInt(1, entity, entity.Properties.Damage.Value)
+            : entity.Properties.Damage.Value;
+        int flags = args.Count > 2 ? args.EvalInt(2, entity, 0) : 0;
+        double misc1 = args.Count > 3 && args.EvalDouble(3, entity, 0.0) > 0
+            ? args.EvalDouble(3, entity, 4.0)
+            : (entity.FrameState.Frame.DehackedMisc1 > 0 ? MathHelper.FromFixed(entity.FrameState.Frame.DehackedMisc1) : 4);
+        double misc2 = args.Count > 4 && args.EvalDouble(4, entity, 0.0) > 0
+            ? args.EvalDouble(4, entity, 0.5)
+            : (entity.FrameState.Frame.DehackedMisc2 > 0 ? MathHelper.FromFixed(entity.FrameState.Frame.DehackedMisc2) : 0.5);
 
         Vec3D velocity = new(misc2, misc2, misc2);
         Vec3D oldPos = entity.Position;
         double oldAngle = entity.AngleRadians;
 
-        A_Explode(entity);
+        if ((flags & 2) == 0) // !MSF_DONTHURT
+            A_Explode(entity);
 
-        if (WorldStatic.FatShot != null)
+        if (spawnDef != null)
         {
             for (int i = -count; i <= count; i += 8)
             {
@@ -2903,12 +3256,12 @@ public static class EntityActionFunctions
                     firePos.Z += MathHelper.ApproximateDistance(i, j) * misc1;
 
                     entity.AngleRadians = entity.Position.Angle(firePos);
-                    Entity? projectile = WorldStatic.World.FireProjectile(entity, entity.AngleRadians, 0, 0, false, WorldStatic.FatShot, out _);
+                    Entity? projectile = WorldStatic.World.FireProjectile(entity, entity.AngleRadians, 0, 0, false, spawnDef, out _);
                     if (projectile != null)
                     {
                         // Need to use fixed point calculations to get this right
                         int dist = MathHelper.ToFixed(entity.Position.ApproximateDistance2D(firePos));
-                        dist /= MathHelper.ToFixed(projectile.Definition.Properties.MissileMovementSpeed);
+                        dist /= Math.Max(1, MathHelper.ToFixed(projectile.Definition.Properties.MissileMovementSpeed));
                         dist = Math.Clamp(dist, 1, int.MaxValue);
                         projectile.Velocity.Z = MathHelper.FromFixed(MathHelper.ToFixed(firePos.Z - entity.Position.Z) / dist);
                         projectile.Velocity *= velocity;

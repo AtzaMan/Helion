@@ -28,7 +28,9 @@ public class ActorProperties
     public int? ConversationID;
     public string? CrushPainSound;
     public DamageRangeProperty Damage;
+    public string? DamageExpression;
     public DamageFactor? DamageFactor;
+    public Dictionary<string, double>? DamageFactors;
     public string? DamageType;
     public double? DeathHeight;
     public string? DeathSound;
@@ -38,6 +40,7 @@ public class ActorProperties
     public int? DesignatedTeam;
     public string? DistanceCheck;
     public DropItemProperty DropItem;
+    public List<DropItemProperty>? DropItems;
     public int? ExplosionDamage;
     public int? ExplosionRadius;
     public FakeInventoryProperty FakeInventoryProperty;
@@ -67,10 +70,11 @@ public class ActorProperties
     public int? MeleeThreshold;
     public int? MinMissileChance;
     public int? MissileHeight;
-    public int? MissileType;
+    public string? MissileType;
     public MorphProjectileProperty MorphProjectile;
     public string? Obituary;
     public PainChanceProperty? PainChance;
+    public Dictionary<string, int>? PainChances;
     public string? PainSound;
     public int? PainThreshold;
     public string? PainType;
@@ -86,7 +90,7 @@ public class ActorProperties
     public double? RadiusDamageFactor;
     public int? ReactionTime;
     public double? RenderRadius;
-    public RenderStyle RenderStyle = RenderStyle.Normal;
+    public RenderStyle? RenderStyle;
     public int? RipLevelMax;
     public int? RipLevelMin;
     public int? RipperLevel;
@@ -106,7 +110,7 @@ public class ActorProperties
     public string? TeleFogSourceType;
     public int? Threshold;
     public List<string>? Translation;
-    public int? VSpeed;
+    public double? VSpeed;
     public Range? VisibleAngles;
     public Range? VisiblePitch;
     public int? VisibleToTeam;
@@ -115,7 +119,7 @@ public class ActorProperties
     public string? WallBounceSound;
     public WeaponPiecesProperty WeaponPieces;
     public WeaponProperty Weapons;
-    public Dictionary<int, HashSet<string>>? WeaponSlot;
+    public Dictionary<int, List<string>>? WeaponSlot;
     public int? WeaveIndexXY;
     public int? WeaveIndexZ;
     public int? WoundHealth;

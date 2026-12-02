@@ -35,6 +35,13 @@ public struct FrameState
     private static int SlowTickOffsetLook;
     private static int SlowTickOffsetTracer;
 
+    [ThreadStatic]
+    internal static EntityFrame? CurrentActionFrame;
+    [ThreadStatic]
+    internal static EntityDefinition? CurrentActionDefinition;
+    [ThreadStatic]
+    internal static int PendingJumpFrameIndex;
+
     public EntityFrame Frame;
     public readonly FrameStateOptions Options;
 
@@ -177,8 +184,26 @@ public struct FrameState
         int loopCount = 0;
         while (true)
         {
+            var prevFrame = Frame;
             SetFrameIndexMember(entity, index);
-            CurrentTick = Frame.Ticks;
+            if (Frame.KeepSprite && !prevFrame.IsNullFrame)
+                entity.ScriptSpriteIndex = prevFrame.SpriteIndex;
+            else if (!Frame.KeepSprite && entity.ScriptSpriteIndex >= 0 && entity.Definition.ScriptClass == null)
+                entity.ScriptSpriteIndex = -1;
+            if (Frame.KeepFrame && !prevFrame.IsNullFrame)
+                entity.ScriptFrame = prevFrame.Frame;
+            else if (!Frame.KeepFrame && entity.ScriptFrame >= 0 && entity.Definition.ScriptClass == null)
+                entity.ScriptFrame = -1;
+
+            if (Frame.RandomTicksMin >= 0 && Frame.RandomTicksMax >= Frame.RandomTicksMin)
+            {
+                int span = Frame.RandomTicksMax - Frame.RandomTicksMin + 1;
+                CurrentTick = span > 1 ? Frame.RandomTicksMin + (WorldStatic.Random.NextByte() % span) : Frame.RandomTicksMin;
+            }
+            else
+            {
+                CurrentTick = Frame.Ticks;
+            }
 
             if (WorldStatic.IsFastMonsters && Frame.Properties.Fast)
                 CurrentTick /= 2;
@@ -187,13 +212,21 @@ public struct FrameState
                 CurrentTick *= 2;
 
             CheckSlowTickDistance(entity);
-            // Doom set the offsets only if misc1 wasn't zero. Only was applied through the player sprite code.
-            if ((Options & FrameStateOptions.PlayerSprite) != 0 && Frame.DehackedMisc1 != 0 && entity.PlayerObj != null)
+            // Doom set the offsets only if misc1 wasn't zero; DECORATE Offset(x, y) applies on PlayerSprite frames.
+            if ((Options & FrameStateOptions.PlayerSprite) != 0 && entity.PlayerObj != null)
             {
-                entity.PlayerObj.WeaponOffset.X = Frame.DehackedMisc1;
-                entity.PlayerObj.WeaponOffset.Y = Frame.DehackedMisc2;
-                entity.PlayerObj.PrevWeaponOffset.X = Frame.DehackedMisc1;
-                entity.PlayerObj.PrevWeaponOffset.Y = Frame.DehackedMisc2;
+                if (Frame.DehackedMisc1 != 0)
+                {
+                    entity.PlayerObj.WeaponOffset.X = Frame.DehackedMisc1;
+                    entity.PlayerObj.WeaponOffset.Y = Frame.DehackedMisc2;
+                    entity.PlayerObj.PrevWeaponOffset.X = Frame.DehackedMisc1;
+                    entity.PlayerObj.PrevWeaponOffset.Y = Frame.DehackedMisc2;
+                }
+                else if (Frame.Properties.Offset.X != 0 || Frame.Properties.Offset.Y != 0)
+                {
+                    entity.PlayerObj.WeaponOffset.X = Frame.Properties.Offset.X;
+                    entity.PlayerObj.WeaponOffset.Y = Frame.Properties.Offset.Y;
+                }
             }
 
             if ((Options & FrameStateOptions.DestroyOnStop) != 0 && Frame.IsNullFrame)
@@ -209,11 +242,81 @@ public struct FrameState
                 return;
             }
 
-            Frame.ActionFunction?.Invoke(entity);
+            if (Frame.ActionFunction != null)
+            {
+                var prevActionFrame = CurrentActionFrame;
+                var prevActionDef = CurrentActionDefinition;
+                int prevJump = PendingJumpFrameIndex;
+                int beforeIndex = FrameIndex;
+                var beforeAnimWeapon = (Options & FrameStateOptions.PlayerSprite) != 0 ? entity.PlayerObj?.AnimationWeapon : null;
+
+                CurrentActionFrame = Frame;
+                CurrentActionDefinition = (Options & FrameStateOptions.PlayerSprite) != 0
+                    ? (entity.PlayerObj?.AnimationWeapon?.Definition ?? entity.Definition)
+                    : entity.Definition;
+                PendingJumpFrameIndex = -1;
+
+                int jumpIdx;
+                try
+                {
+                    Frame.ActionFunction.Invoke(entity);
+                    jumpIdx = PendingJumpFrameIndex;
+                }
+                finally
+                {
+                    CurrentActionFrame = prevActionFrame;
+                    CurrentActionDefinition = prevActionDef;
+                    PendingJumpFrameIndex = prevJump;
+                }
+
+                if (jumpIdx >= 0 && jumpIdx < WorldStatic.Frames.Count && entity != null && !entity.IsDisposed)
+                {
+                    index = jumpIdx;
+                    continue;
+                }
+
+                // If the action function directly transitioned this FrameState (e.g. A_Raise -> SetReadyState,
+                // A_Lower -> BringupWeapon, A_ReFire -> SetFireState) or switched the active AnimationWeapon,
+                // do not overwrite the new state by continuing a 0-tic loop on the old frame.
+                if (FrameIndex != beforeIndex ||
+                    ((Options & FrameStateOptions.PlayerSprite) != 0 && !ReferenceEquals(entity?.PlayerObj?.AnimationWeapon, beforeAnimWeapon)))
+                {
+                    return;
+                }
+            }
+            if (Frame.ScriptAction != null && entity != null && !entity.IsDisposed)
+            {
+                int beforeScriptIndex = FrameIndex;
+                Helion.ZScript.Runtime.ZScriptObject? invoker = null;
+                if ((Options & FrameStateOptions.PlayerSprite) != 0 && entity.PlayerObj is { } plr)
+                {
+                    var w = plr.AnimationWeapon ?? plr.Weapon;
+                    if (w != null)
+                        invoker = WorldStatic.World.ZScriptRuntime?.WrapWeapon(w);
+                }
+
+                var jumpTarget = WorldStatic.World.ZScriptRuntime?.ExecuteStateAction(entity, Frame.ScriptAction, invoker);
+                if (entity.IsDisposed)
+                    return;
+                if (FrameIndex != beforeScriptIndex)
+                    return;
+                if (jumpTarget != null && !entity.IsDisposed)
+                {
+                    index = jumpTarget.MasterFrameIndex;
+                    continue;
+                }
+            }
             if (entity == null || FrameIndex == Constants.NullFrameIndex)
                 return;
 
             if (Frame.BranchType == ActorStateBranch.Stop && Frame.Ticks >= 0)
+            {
+                if (Frame.Ticks == 0 && (Options & FrameStateOptions.PlayerSprite) != 0)
+                    SetFrameIndexMember(entity, Constants.NullFrameIndex);
+                break;
+            }
+
+            if (Frame.BranchType == ActorStateBranch.Wait && Frame.Ticks == 0)
                 break;
 
             if (Frame.Ticks != 0)
@@ -274,6 +377,14 @@ public struct FrameState
         FrameIndexCheck();
         if (CurrentTick == -1)
             return;
+
+        // Preserve vanilla Doom/Dehacked behavior where a 0-tic self-looping spawn frame decrements to -1,
+        // while allowing DECORATE/ZDoom 0-tic initial Spawn frames (e.g. TNT1 A 0 -> next state or Stop) to advance.
+        if (CurrentTick == 0 && (Frame.NextFrameIndex != Frame.MasterFrameIndex || Frame.BranchType == ActorStateBranch.Stop))
+        {
+            ExecuteTick(entity);
+            return;
+        }
 
         CurrentTick--;
         if (CurrentTick == 0)

@@ -17,6 +17,7 @@ public struct WeaponProperty
     public double? BobRangeY;
     public double? BobSpeed;
     public WeaponBob? BobStyle;
+    public int? Crosshair;
     public bool? DefaultKickBack;
     public int? KickBack;
     public double? LookScale;

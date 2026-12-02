@@ -1,6 +1,7 @@
 using Helion.Resources.Definitions.Decorate.Flags;
 using Helion.Resources.Definitions.Decorate.Properties;
 using Helion.Resources.Definitions.Decorate.Properties.Enums;
+using Helion.World.Entities.Definition.Flags;
 
 namespace Helion.World.Entities.Definition.Composer;
 
@@ -9,7 +10,12 @@ public static class DefinitionFlagApplier
     public static void Apply(EntityDefinition definition, ActorFlags flags, ActorFlagProperty flagProperties)
     {
         if (flagProperties.ClearFlags ?? false)
+        {
             definition.Flags.ClearAll();
+            definition.ZDoomFlags = ZDoomEntityFlags.None;
+        }
+        if (flagProperties.DefaultAlpha == true)
+            definition.Properties.Alpha = 0.25;
 
         if (flags.Monster ?? false)
         {
@@ -44,6 +50,10 @@ public static class DefinitionFlagApplier
             definition.Flags.SetCountItem(flags.CountItem.Value);
         if (flags.CountKill != null)
             definition.Flags.SetCountKill(flags.CountKill.Value);
+        if (flags.CountSecret != null)
+            definition.Flags.SetCountSecret(flags.CountSecret.Value);
+        if (flags.Dormant != null)
+            definition.Flags.SetDormant(flags.Dormant.Value);
         if (flags.DoHarmSpecies != null)
             definition.Flags.SetDoHarmSpecies(flags.DoHarmSpecies.Value);
         if (flags.DontFall != null)
@@ -63,7 +73,13 @@ public static class DefinitionFlagApplier
         if (flags.FullVolDeath != null)
             definition.Flags.SetFullVolDeath(flags.FullVolDeath.Value);
         if (flags.Inventory.AlwaysPickup != null)
-            definition.Flags.SetInventoryAlwaysPickup(flags.Inventory.AlwaysPickup.Value);       
+            definition.Flags.SetInventoryAlwaysPickup(flags.Inventory.AlwaysPickup.Value);
+        if (flags.Inventory.IgnoreSkill != null)
+            definition.Flags.SetInventoryIgnoreSkill(flags.Inventory.IgnoreSkill.Value);
+        if (flags.UseKillScripts != null)
+            definition.Flags.SetUseKillScripts(flags.UseKillScripts.Value);
+        if (flags.NoKillScripts != null)
+            definition.Flags.SetNoKillScripts(flags.NoKillScripts.Value);
         if (flags.Invulnerable != null)
             definition.Flags.SetInvulnerable(flags.Invulnerable.Value);
         if (flags.IsMonster != null)
@@ -78,14 +94,6 @@ public static class DefinitionFlagApplier
             definition.Flags.SetMissileEvenMore(flags.MissileEvenMore.Value);
         if (flags.MissileMore != null)
             definition.Flags.SetMissileMore(flags.MissileMore.Value);
-        if (flags.Monster != null)
-        {
-            definition.Flags.SetShootable();
-            definition.Flags.SetCountKill();
-            definition.Flags.SetSolid();
-            definition.Flags.SetCanPass();
-            definition.Flags.SetIsMonster();
-        }
         if (flags.NoBlockmap != null)
             definition.Flags.SetNoBlockmap(flags.NoBlockmap.Value);
         if (flags.NoBlood != null)
@@ -112,14 +120,6 @@ public static class DefinitionFlagApplier
             definition.Flags.SetOldRadiusDmg(flags.OldRadiusDmg.Value);
         if (flags.Pickup != null)
             definition.Flags.SetPickup(flags.Pickup.Value);
-        if (flags.Projectile != null)
-        {
-            definition.Flags.SetNoBlockmap();
-            definition.Flags.SetNoGravity();
-            definition.Flags.SetDropoff();
-            definition.Flags.SetMissile();
-            definition.Flags.SetNoTeleport();
-        }
         if (flags.QuickToRetaliate != null)
             definition.Flags.SetQuickToRetaliate(flags.QuickToRetaliate.Value);
         if (flags.Randomize != null)
@@ -148,10 +148,20 @@ public static class DefinitionFlagApplier
             definition.Flags.SetWeaponMeleeWeapon(flags.Weapon.MeleeWeapon.Value);
         if (flags.Weapon.NoAlert != null)
             definition.Flags.SetWeaponNoAlert(flags.Weapon.NoAlert.Value);
+        if (flags.Weapon.NoAutofire != null)
+            definition.Flags.SetWeaponNoAutofire(flags.Weapon.NoAutofire.Value);
         if (flags.Weapon.NoAutoSwitchTo != null)
             definition.Flags.SetWeaponNoAutoSwitch(flags.Weapon.NoAutoSwitchTo.Value);
         if (flags.Weapon.WimpyWeapon != null)
             definition.Flags.SetWeaponWimpyWeapon(flags.Weapon.WimpyWeapon.Value);
+        if (flags.ThruActors != null)
+            definition.Flags.SetThruActors(flags.ThruActors.Value);
+        if (flags.DoomBounce == true)
+            definition.Properties.BounceType = DecorateBounceType.Doom;
+        if (flags.HereticBounce == true)
+            definition.Properties.BounceType = DecorateBounceType.Heretic;
+        if (flags.HexenBounce == true)
+            definition.Properties.BounceType = DecorateBounceType.Hexen;
         if (flags.WindThrust != null)
             definition.Flags.SetWindThrust(flags.WindThrust.Value);
         if (flags.Invisible != null)
@@ -182,11 +192,112 @@ public static class DefinitionFlagApplier
             definition.Flags.SetCanPass(flags.CanPass.Value);
         if (flags.Shadow != null)
             definition.Flags.SetShadow(flags.Shadow.Value);
-        if (flags.DehExplosion != null)
+        if (flags.DehExplosion == true)
             definition.Properties.RenderStyle = RenderStyle.ColorAddExplosion;
+        else if (flags.DehExplosion == false && definition.Properties.RenderStyle == RenderStyle.ColorAddExplosion)
+            definition.Properties.RenderStyle = RenderStyle.Normal;
         if (flags.Stealth != null)
             definition.Flags.SetStealth(flags.Stealth.Value);
         if (flags.DontMirrorCorpse != null)
             definition.Flags.SetDontMirrorCorpse(flags.DontMirrorCorpse.Value);
+        if (flags.UseSpecial != null)
+            definition.Flags.SetUseSpecial(flags.UseSpecial.Value);
+
+        if (flags.NonShootable == true)
+            definition.Flags.SetShootable(false);
+        if (flags.NoInteraction == true)
+        {
+            definition.Flags.SetNoClip(true);
+            definition.Flags.SetNoBlockmap(true);
+            definition.Flags.SetNoGravity(true);
+            definition.Flags.SetSolid(false);
+            ApplyZDoomFlag(definition, true, ZDoomEntityFlags.NoInteraction);
+        }
+        else if (flags.NoInteraction == false)
+        {
+            ApplyZDoomFlag(definition, false, ZDoomEntityFlags.NoInteraction);
+        }
+
+        ApplyZDoomFlag(definition, flags.HitTracer, ZDoomEntityFlags.HitTracer);
+        ApplyZDoomFlag(definition, flags.HitMaster, ZDoomEntityFlags.HitMaster);
+        ApplyZDoomFlag(definition, flags.HitTarget, ZDoomEntityFlags.HitTarget);
+        ApplyZDoomFlag(definition, flags.NoDamageThrust, ZDoomEntityFlags.NoDamageThrust);
+        ApplyZDoomFlag(definition, flags.DontThrust, ZDoomEntityFlags.DontThrust);
+        ApplyZDoomFlag(definition, flags.NoTimeFreeze, ZDoomEntityFlags.NoTimeFreeze);
+        ApplyZDoomFlag(definition, flags.FloorClip, ZDoomEntityFlags.FloorClip);
+        ApplyZDoomFlag(definition, flags.DontHarmClass, ZDoomEntityFlags.DontHarmClass);
+        ApplyZDoomFlag(definition, flags.NoIceDeath, ZDoomEntityFlags.NoIceDeath);
+        ApplyZDoomFlag(definition, flags.DontRip, ZDoomEntityFlags.DontRip);
+        ApplyZDoomFlag(definition, flags.ThruGhost, ZDoomEntityFlags.ThruGhost);
+        ApplyZDoomFlag(definition, flags.BloodSplatter, ZDoomEntityFlags.BloodSplatter);
+        ApplyZDoomFlag(definition, flags.CannotPush, ZDoomEntityFlags.CannotPush);
+        ApplyZDoomFlag(definition, flags.MoveWithSector, ZDoomEntityFlags.MoveWithSector);
+        ApplyZDoomFlag(definition, flags.NoBlockMonst, ZDoomEntityFlags.NoBlockMonst);
+        ApplyZDoomFlag(definition, flags.NotOnAutomap, ZDoomEntityFlags.NoAutomap);
+        ApplyZDoomFlag(definition, flags.IceDamage, ZDoomEntityFlags.IceDamage);
+        ApplyZDoomFlag(definition, flags.NoPain, ZDoomEntityFlags.NoPain);
+        ApplyZDoomFlag(definition, flags.AllowThruFlags, ZDoomEntityFlags.AllowThruFlags);
+        ApplyZDoomFlag(definition, flags.NoDamage, ZDoomEntityFlags.NoDamage);
+        ApplyZDoomFlag(definition, flags.Frightened, ZDoomEntityFlags.Frightened);
+        ApplyZDoomFlag(definition, flags.SeekerMissile, ZDoomEntityFlags.SeekerMissile);
+        ApplyZDoomFlag(definition, flags.PuffOnActors, ZDoomEntityFlags.PuffOnActors);
+        ApplyZDoomFlag(definition, flags.PuffGetsOwner, ZDoomEntityFlags.PuffGetsOwner);
+        ApplyZDoomFlag(definition, flags.ThruSpecies, ZDoomEntityFlags.ThruSpecies);
+        ApplyZDoomFlag(definition, flags.MThruSpecies, ZDoomEntityFlags.MThruSpecies);
+        ApplyZDoomFlag(definition, flags.Painless, ZDoomEntityFlags.Painless);
+        ApplyZDoomFlag(definition, flags.ForcePain, ZDoomEntityFlags.ForcePain);
+        ApplyZDoomFlag(definition, flags.ForceRadiusDmg, ZDoomEntityFlags.ForceRadiusDmg);
+        ApplyZDoomFlag(definition, flags.CausePain, ZDoomEntityFlags.CausePain);
+        ApplyZDoomFlag(definition, flags.DontSplash, ZDoomEntityFlags.DontSplash);
+        ApplyZDoomFlag(definition, flags.NotAutoaimed, ZDoomEntityFlags.NotAutoaimed);
+        ApplyZDoomFlag(definition, flags.AlwaysPuff, ZDoomEntityFlags.AlwaysPuff);
+        ApplyZDoomFlag(definition, flags.NoExtremeDeath, ZDoomEntityFlags.NoExtremeDeath);
+        ApplyZDoomFlag(definition, flags.ExtremeDeath, ZDoomEntityFlags.ExtremeDeath);
+        ApplyZDoomFlag(definition, flags.FoilInvul, ZDoomEntityFlags.FoilInvul);
+        ApplyZDoomFlag(definition, flags.FoilBuddha, ZDoomEntityFlags.FoilBuddha);
+        ApplyZDoomFlag(definition, flags.Inventory.Undroppable, ZDoomEntityFlags.InventoryUndroppable);
+        ApplyZDoomFlag(definition, flags.Inventory.Untossable, ZDoomEntityFlags.InventoryUntossable);
+        ApplyZDoomFlag(definition, flags.Inventory.AutoActivate, ZDoomEntityFlags.InventoryAutoActivate);
+        ApplyZDoomFlag(definition, flags.Inventory.PersistentPower, ZDoomEntityFlags.InventoryPersistentPower);
+        ApplyZDoomFlag(definition, flags.Inventory.Quiet, ZDoomEntityFlags.InventoryQuiet);
+        ApplyZDoomFlag(definition, flags.LowGravity, ZDoomEntityFlags.LowGravity);
+        if (flags.LowGravity == true)
+            definition.Properties.Gravity = 0.125;
+        ApplyZDoomFlag(definition, flags.QuarterGravity, ZDoomEntityFlags.QuarterGravity);
+        if (flags.QuarterGravity == true)
+            definition.Properties.Gravity = 0.25;
+        ApplyZDoomFlag(definition, flags.FloatBob, ZDoomEntityFlags.FloatBob);
+        ApplyZDoomFlag(definition, flags.DontHarmSpecies ?? flags.DontHurtSpecies, ZDoomEntityFlags.DontHarmSpecies);
+        ApplyZDoomFlag(definition, flags.BloodlessImpact, ZDoomEntityFlags.BloodlessImpact);
+        ApplyZDoomFlag(definition, flags.SkyExplode, ZDoomEntityFlags.SkyExplode);
+        ApplyZDoomFlag(definition, flags.Reflective, ZDoomEntityFlags.Reflective);
+        ApplyZDoomFlag(definition, flags.MirrorReflect, ZDoomEntityFlags.MirrorReflect);
+        ApplyZDoomFlag(definition, flags.AimReflect, ZDoomEntityFlags.AimReflect);
+        ApplyZDoomFlag(definition, flags.Ghost, ZDoomEntityFlags.Ghost);
+        ApplyZDoomFlag(definition, flags.LookAllAround, ZDoomEntityFlags.LookAllAround);
+        ApplyZDoomFlag(definition, flags.NoInfighting, ZDoomEntityFlags.NoInfighting);
+        ApplyZDoomFlag(definition, flags.NoDropoff, ZDoomEntityFlags.NoDropoff);
+        ApplyZDoomFlag(definition, flags.Weapon.NoAutoaim, ZDoomEntityFlags.WeaponNoAutoaim);
+        ApplyZDoomFlag(definition, flags.Weapon.AmmoOptional, ZDoomEntityFlags.WeaponAmmoOptional);
+        ApplyZDoomFlag(definition, flags.Weapon.AltAmmoOptional, ZDoomEntityFlags.WeaponAltAmmoOptional);
+        ApplyZDoomFlag(definition, flags.Weapon.DontBob, ZDoomEntityFlags.WeaponDontBob);
+        ApplyZDoomFlag(definition, flags.BounceOnFloors, ZDoomEntityFlags.BounceOnFloors);
+        ApplyZDoomFlag(definition, flags.BounceOnWalls, ZDoomEntityFlags.BounceOnWalls);
+        ApplyZDoomFlag(definition, flags.BounceOnActors, ZDoomEntityFlags.BounceOnActors);
+        if ((flags.BounceOnFloors == true || flags.BounceOnWalls == true || flags.BounceOnCeilings == true) &&
+            definition.Properties.BounceType == DecorateBounceType.None)
+        {
+            definition.Properties.BounceType = DecorateBounceType.Doom;
+        }
+    }
+
+    private static void ApplyZDoomFlag(EntityDefinition definition, bool? value, ZDoomEntityFlags flag)
+    {
+        if (!value.HasValue)
+            return;
+        if (value.Value)
+            definition.ZDoomFlags |= flag;
+        else
+            definition.ZDoomFlags &= ~flag;
     }
 }

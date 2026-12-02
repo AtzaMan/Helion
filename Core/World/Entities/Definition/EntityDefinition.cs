@@ -5,6 +5,7 @@ using Helion.World.Entities.Definition.Flags;
 using Helion.World.Entities.Definition.Properties;
 using Helion.World.Entities.Definition.States;
 using Helion.World.Entities.Inventories;
+using Helion.ZScript.Runtime;
 using static Helion.Util.Assertion.Assert;
 
 namespace Helion.World.Entities.Definition;
@@ -27,6 +28,7 @@ public class EntityDefinition
     public int? EditorId;
     public string Name;
     public EntityFlags Flags;
+    public ZDoomEntityFlags ZDoomFlags;
     public EntityProperties Properties;
     public readonly EntityStates States;
     public readonly IList<string> ParentClassNames;
@@ -54,6 +56,29 @@ public class EntityDefinition
     public EntityDefinition? MonsterSpeciesDefinition;
     public EntityDefinition BloodDefinition = Default;
 
+    public ZScriptClass? ScriptClass;
+    public VmFunction? ScriptDamageFunction;
+    public string? DamageExpression;
+    public Dictionary<string, double>? DecorateConstants;
+    public Dictionary<string, double>? DefaultUserVariables;
+    public ZScriptMethodInfo? ScriptTickMethod;
+    public ZScriptFieldInfo[]? ScriptActorRefFields;
+    public bool IsSpotlight;
+    public bool IsDynamicLight;
+    public bool HasScriptTickOverride;
+    public bool HasScriptDoEffect;
+    public bool HasScriptModifyDamage;
+    public bool HasScriptPostBeginPlay;
+    public bool HasScriptBeginPlay;
+    public bool HasScriptOnDestroy;
+    public bool HasScriptDamageMobj;
+    public bool HasScriptDie;
+    public bool HasScriptCanCollideWith;
+    public bool HasScriptSpecialMissileHit;
+    public bool HasScriptTouch;
+    public bool HasScriptUsed;
+    public bool HasScriptCanRaise;
+
     private readonly HashSet<string> ParentClassLookup = new(StringComparer.OrdinalIgnoreCase);
 
     public EntityDefinition(int id, string name, int? editorId, IList<string> parentClassNames)
@@ -70,6 +95,8 @@ public class EntityDefinition
             ParentClassLookup.Add(parentClass);
         IsInventory = IsType(EntityDefinitionType.Inventory);
         IsAmmo = IsType(Inventory.AmmoClassName);
+        IsSpotlight = IsType("Spotlight");
+        IsDynamicLight = IsSpotlight || IsType("DynamicLight");
         if (ClassToType.TryGetValue(Name, out var type))
             Type = type;
     }

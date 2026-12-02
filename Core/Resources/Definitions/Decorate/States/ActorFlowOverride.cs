@@ -15,8 +15,9 @@ public class ActorFlowOverride
     public readonly string? Label;
     public readonly int? Offset;
 
-    public ActorFlowOverride()
+    public ActorFlowOverride(ActorStateBranch branchType = ActorStateBranch.Stop)
     {
+        BranchType = branchType;
     }
 
     public ActorFlowOverride(string label, string? parent, int? offset)
