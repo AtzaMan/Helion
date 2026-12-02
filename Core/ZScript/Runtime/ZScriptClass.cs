@@ -1,0 +1,601 @@
+using System;
+using System.Collections.Generic;
+using Helion.ZScript.Compiler;
+using Helion.ZScript.Compiler.Ast;
+
+namespace Helion.ZScript.Runtime;
+
+public delegate ZScriptValue ZScriptNativeGetter(ZScriptVm vm, ZScriptObject? instance);
+public delegate void ZScriptNativeSetter(ZScriptVm vm, ZScriptObject? instance, ZScriptValue value);
+public delegate void ZScriptNativeMethod(ZScriptVm vm, ZScriptObject? self, ReadOnlySpan<ZScriptValue> args, Span<ZScriptValue> results, out int resultCount);
+
+public sealed class ZScriptFieldInfo
+{
+    public string Name { get; }
+    public ZScriptType Type { get; }
+    public ZScriptModifiers Modifiers { get; }
+    public ZScriptScope Scope { get; }
+    public ZScriptClass Owner { get; }
+
+    // Script storage slot (-1 when native or static)
+    public int SlotIndex { get; set; } = -1;
+    public bool IsNative => NativeGetter != null || Modifiers.HasFlag(ZScriptModifiers.Native);
+    public bool IsStatic => Modifiers.HasFlag(ZScriptModifiers.Static);
+    public bool IsTransient => Modifiers.HasFlag(ZScriptModifiers.Transient);
+    public bool IsReadOnly => Modifiers.HasFlag(ZScriptModifiers.ReadOnly);
+    public int FixedArrayLength { get; set; } // 0 = scalar
+    public int[]? FixedArrayDimensions { get; set; } // multi-dimensional fixed array dimensions
+    public ZScriptValue? InitialStaticValue { get; set; }
+
+    // Optional bitflag mapping (for ZScript flagdef like `flagdef SOLID : flags1, 1;`)
+    public string? FlagTargetField { get; set; }
+    public int FlagBitIndex { get; set; } = -1;
+
+    // AOT-safe native engine accessors
+    public ZScriptNativeGetter? NativeGetter { get; set; }
+    public ZScriptNativeSetter? NativeSetter { get; set; }
+
+    public ZScriptFieldInfo(string name, ZScriptType type, ZScriptModifiers modifiers, ZScriptScope scope, ZScriptClass owner)
+    {
+        Name = name;
+        Type = type;
+        Modifiers = modifiers;
+        Scope = scope;
+        Owner = owner;
+    }
+}
+
+public sealed class ZScriptParamInfo(string name, ZScriptType type, ZScriptModifiers modifiers, ZScriptValue? defaultValue)
+{
+    public string Name { get; } = name;
+    public ZScriptType Type { get; } = type;
+    public ZScriptModifiers Modifiers { get; } = modifiers;
+    public ZScriptValue? DefaultValue { get; } = defaultValue;
+    public bool IsOut => Modifiers.HasFlag(ZScriptModifiers.Out);
+}
+
+public sealed class ZScriptMethodInfo
+{
+    public string Name { get; }
+    public ZScriptClass Owner { get; }
+    public List<ZScriptType> ReturnTypes { get; }
+    public List<ZScriptParamInfo> Parameters { get; } = [];
+    public ZScriptModifiers Modifiers { get; }
+    public ZScriptScope Scope { get; }
+    public int VTableIndex { get; set; } = -1;
+    public bool IsStatic => Modifiers.HasFlag(ZScriptModifiers.Static);
+    public bool IsVirtual => Modifiers.HasFlag(ZScriptModifiers.Virtual) || Modifiers.HasFlag(ZScriptModifiers.Override);
+    public bool IsFinal => Modifiers.HasFlag(ZScriptModifiers.Final);
+    public bool IsNative => NativeImpl != null || Modifiers.HasFlag(ZScriptModifiers.Native);
+    public bool IsAction => Modifiers.HasFlag(ZScriptModifiers.Action);
+    public bool IsVarArg => Modifiers.HasFlag(ZScriptModifiers.VarArg);
+
+    public VmFunction? Bytecode { get; set; }
+    public ZScriptNativeMethod? NativeImpl { get; set; }
+    public ZScriptMethodDecl? AstDecl { get; set; }
+    public string NativeFrameName { get; }
+
+    public ZScriptMethodInfo(string name, ZScriptClass owner, List<ZScriptType> returnTypes, ZScriptModifiers modifiers, ZScriptScope scope)
+    {
+        Name = name;
+        Owner = owner;
+        ReturnTypes = returnTypes;
+        Modifiers = modifiers;
+        Scope = scope;
+        NativeFrameName = $"{owner.Name}.{name} [native]";
+    }
+
+    public ZScriptType PrimaryReturnType => ReturnTypes.Count > 0 ? ReturnTypes[0] : ZScriptType.Void;
+}
+
+public sealed class ZScriptClass
+{
+    public string Name { get; }
+    public ZScriptClass? Parent { get; set; }
+    public string? ParentName { get; set; }
+    public string? ReplacesName { get; set; }
+    public ZScriptClass? ReplacedBy { get; set; }
+    public ZScriptModifiers Modifiers { get; set; }
+    public ZScriptScope Scope { get; set; }
+    public bool IsStruct { get; }
+    public bool IsAbstract => Modifiers.HasFlag(ZScriptModifiers.Abstract);
+    public bool IsFinal => Modifiers.HasFlag(ZScriptModifiers.Final);
+    public bool IsNative => Modifiers.HasFlag(ZScriptModifiers.Native);
+
+    // Dense script field counts (including inherited non-native fields)
+    public int IntFieldCount { get; set; }
+    public int FloatFieldCount { get; set; }
+    public int StringFieldCount { get; set; }
+    public int RefFieldCount { get; set; }
+
+    public List<ZScriptFieldInfo> AllFields { get; } = [];
+    public Dictionary<string, ZScriptFieldInfo> FieldsByName { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public List<ZScriptMethodInfo> VTable { get; } = [];
+    public Dictionary<string, ZScriptMethodInfo> MethodsByName { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public Dictionary<string, ZScriptValue> Constants { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<ZScriptDefaultItem> DefaultItems { get; } = [];
+    public List<ZScriptStatesBlock> StatesBlocks { get; } = [];
+
+    // Compiled anonymous state functions indexed per frame in this class
+    public List<VmFunction> StateActionFunctions { get; } = [];
+
+    // Optional compiled Default { DamageFunction (...); } expression
+    public VmFunction? DamageFunction { get; set; }
+
+    // Precomputed hot-path flags for Helion's WorldBase / EntityManager
+    public bool IsActor { get; set; }
+    public bool IsThinker { get; set; }
+    public bool IsInventory { get; set; }
+    public bool IsCustomInventory { get; set; }
+    public bool IsWeapon { get; set; }
+    public bool IsEventHandler { get; set; }
+    public bool IsStaticEventHandler { get; set; }
+    public bool HasCustomTick { get; set; }
+    public bool HasCustomDoEffect { get; set; }
+    public bool HasCustomModifyDamage { get; set; }
+    public bool HasCustomAbsorbDamage { get; set; }
+    public bool HasCustomPickupMessage { get; set; }
+    public bool HasCustomTryPickup { get; set; }
+    public bool HasCustomUse { get; set; }
+    public bool HasCustomHandlePickup { get; set; }
+    public bool HasCustomPostBeginPlay { get; set; }
+    public bool HasCustomBeginPlay { get; set; }
+    public bool HasCustomOnDestroy { get; set; }
+    public bool HasCustomDamageMobj { get; set; }
+    public bool HasCustomDie { get; set; }
+    public bool HasCustomCanCollideWith { get; set; }
+    public bool HasCustomSpecialMissileHit { get; set; }
+    public bool HasCustomTouch { get; set; }
+    public bool HasCustomUsed { get; set; }
+    public bool HasCustomCanRaise { get; set; }
+
+    // Default field values template (populated from field initializers / Default block)
+    public Dictionary<string, ZScriptValue> DefaultFieldValues { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // Nested structs declared inside this class/struct
+    public ZScriptClass? EnclosingClass { get; set; }
+    public Dictionary<string, ZScriptClass> NestedStructs { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // ZScript `property Foo: field1, field2;` definitions
+    public Dictionary<string, List<string>> Properties { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public ZScriptClass(string name, bool isStruct = false)
+    {
+        Name = name;
+        IsStruct = isStruct;
+    }
+
+    public bool IsDescendantOf(ZScriptClass? ancestor)
+    {
+        if (ancestor == null) return false;
+        for (var cur = this; cur != null; cur = cur.Parent)
+        {
+            if (cur == ancestor)
+                return true;
+        }
+        return false;
+    }
+
+    public bool IsDescendantOf(string ancestorName)
+    {
+        for (var cur = this; cur != null; cur = cur.Parent)
+        {
+            if (cur.Name.Equals(ancestorName, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    public bool IsDescendantOf(ReadOnlySpan<char> ancestorName)
+    {
+        for (var cur = this; cur != null; cur = cur.Parent)
+        {
+            if (cur.Name.AsSpan().Equals(ancestorName, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    public ZScriptFieldInfo? FindField(string name)
+    {
+        if (FieldsByName.TryGetValue(name, out var f))
+            return f;
+        return Parent?.FindField(name);
+    }
+
+    public ZScriptMethodInfo? FindMethod(string name)
+    {
+        if (MethodsByName.TryGetValue(name, out var m))
+            return m;
+        return Parent?.FindMethod(name);
+    }
+
+    public ZScriptMethodInfo? FindSuperMethod(string name) => Parent?.FindMethod(name);
+
+    public bool TryFindConstant(string name, out ZScriptValue val)
+    {
+        if (Constants.TryGetValue(name, out val))
+            return true;
+        if (Parent != null && Parent.TryFindConstant(name, out val))
+            return true;
+        if (EnclosingClass != null && EnclosingClass.TryFindConstant(name, out val))
+            return true;
+        val = default;
+        return false;
+    }
+
+    public bool TryFindDefaultFieldValue(string name, out ZScriptValue val)
+    {
+        if (DefaultFieldValues.TryGetValue(name, out val))
+            return true;
+        if (Parent != null)
+            return Parent.TryFindDefaultFieldValue(name, out val);
+        val = default;
+        return false;
+    }
+
+    public ZScriptClass? FindNestedStruct(string name)
+    {
+        if (NestedStructs.TryGetValue(name, out var nested))
+            return nested;
+        if (Parent?.FindNestedStruct(name) is { } parentNested)
+            return parentNested;
+        return EnclosingClass?.FindNestedStruct(name);
+    }
+
+    public bool TryFindProperty(string name, out List<string> fieldNames)
+    {
+        if (Properties.TryGetValue(name, out fieldNames!))
+            return true;
+        if (Parent != null)
+            return Parent.TryFindProperty(name, out fieldNames);
+        fieldNames = null!;
+        return false;
+    }
+
+    public ZScriptObject CreateInstance(int objectId, object? nativeHost = null)
+    {
+        if (nativeHost == null)
+        {
+            if (Name.Equals("MapIterator", StringComparison.OrdinalIgnoreCase))
+                nativeHost = new ZScriptMapIterator();
+            else if (Name.Equals("Shape2D", StringComparison.OrdinalIgnoreCase))
+                nativeHost = new ZScriptShape2D();
+            else if (Name.Equals("Shape2DTransform", StringComparison.OrdinalIgnoreCase))
+                nativeHost = new ZScriptShape2DTransform();
+        }
+        var obj = IsThinker
+            ? new ZScriptThinker(this, objectId, nativeHost)
+            : new ZScriptObject(this, objectId, nativeHost);
+
+        InitializeObjectFields(obj);
+        return obj;
+    }
+
+    public void InitializeObjectFields(ZScriptObject obj)
+    {
+        // Initialize complex reference fields (Arrays, Maps, Vectors, Fixed arrays) to non-null defaults
+        for (int i = 0; i < AllFields.Count; i++)
+        {
+            var field = AllFields[i];
+            if (field.IsNative || field.IsStatic || field.SlotIndex < 0)
+                continue;
+
+            if (field.FixedArrayDimensions is { Length: > 1 })
+            {
+                obj.RefFields[field.SlotIndex] = ZScriptArray.CreateFixed(field.Type, field.FixedArrayDimensions);
+            }
+            else if (field.FixedArrayLength > 0)
+            {
+                var arr = new ZScriptArray(field.Type);
+                arr.Resize(field.FixedArrayLength);
+                obj.RefFields[field.SlotIndex] = arr;
+            }
+            else if (field.Type.Kind == ZScriptTypeKind.Array)
+            {
+                obj.RefFields[field.SlotIndex] = new ZScriptArray(field.Type.ElementType ?? ZScriptType.Int);
+            }
+            else if (field.Type.Kind == ZScriptTypeKind.Map)
+            {
+                obj.RefFields[field.SlotIndex] = new ZScriptMap(
+                    field.Type.KeyType ?? ZScriptType.String,
+                    field.Type.ElementType ?? ZScriptType.Int);
+            }
+            else if (field.Type.Kind == ZScriptTypeKind.Vector2)
+            {
+                obj.RefFields[field.SlotIndex] = new ZScriptVec2();
+            }
+            else if (field.Type.Kind == ZScriptTypeKind.Vector3)
+            {
+                obj.RefFields[field.SlotIndex] = new ZScriptVec3();
+            }
+            else if (field.Type.Kind == ZScriptTypeKind.Vector4)
+            {
+                obj.RefFields[field.SlotIndex] = new ZScriptVec4();
+            }
+            else if (field.Type.Kind == ZScriptTypeKind.Quat)
+            {
+                obj.RefFields[field.SlotIndex] = new ZScriptQuat();
+            }
+            else if (field.Type.Kind == ZScriptTypeKind.Struct && field.Type.ClassDef != null)
+            {
+                obj.RefFields[field.SlotIndex] = field.Type.ClassDef.CreateInstance(0);
+            }
+            else if (field.Type.RegKind == ZScriptRegKind.String)
+            {
+                obj.StringFields[field.SlotIndex] = string.Empty;
+            }
+        }
+
+        // Apply ZScript class/parent default field initializers (base-first so subclass overrides parent)
+        ApplyDefaultFieldValues(obj);
+    }
+
+    private void ApplyDefaultFieldValues(ZScriptObject obj)
+    {
+        Parent?.ApplyDefaultFieldValues(obj);
+        if (DefaultFieldValues.Count == 0)
+            return;
+
+        foreach (var kv in DefaultFieldValues)
+        {
+            var field = FindField(kv.Key);
+            if (field == null || field.IsNative || field.SlotIndex < 0)
+                continue;
+
+            var val = kv.Value;
+            if (val.Kind == ZScriptRegKind.Ref)
+            {
+                if (val.RefVal is ZScriptVec2 v2) val = ZScriptValue.FromRef(v2.Clone());
+                else if (val.RefVal is ZScriptVec3 v3) val = ZScriptValue.FromRef(v3.Clone());
+                else if (val.RefVal is ZScriptVec4 v4) val = ZScriptValue.FromRef(v4.Clone());
+                else if (val.RefVal is ZScriptQuat q) val = ZScriptValue.FromRef(q.Clone());
+            }
+            obj.SetScriptField(field, val);
+        }
+    }
+
+    public override string ToString() => Name;
+}
+
+public class ZScriptObject
+{
+    public int ObjectId { get; }
+    public ZScriptClass Class { get; }
+    public bool IsDestroyed { get; set; }
+    public bool IsDefaultObject { get; set; }
+    public object? NativeHost { get; set; }
+
+    public long[] IntFields { get; }
+    public double[] FloatFields { get; }
+    public string[] StringFields { get; }
+    public object?[] RefFields { get; }
+
+    public ZScriptObject(ZScriptClass cls, int objectId, object? nativeHost = null)
+    {
+        Class = cls;
+        ObjectId = objectId;
+        NativeHost = nativeHost;
+        IntFields = cls.IntFieldCount > 0 ? new long[cls.IntFieldCount] : Array.Empty<long>();
+        FloatFields = cls.FloatFieldCount > 0 ? new double[cls.FloatFieldCount] : Array.Empty<double>();
+        StringFields = cls.StringFieldCount > 0 ? new string[cls.StringFieldCount] : Array.Empty<string>();
+        RefFields = cls.RefFieldCount > 0 ? new object?[cls.RefFieldCount] : Array.Empty<object?>();
+    }
+
+    public ZScriptObject CloneStruct()
+    {
+        var copy = new ZScriptObject(Class, 0, NativeHost);
+        if (IntFields.Length > 0) Array.Copy(IntFields, copy.IntFields, IntFields.Length);
+        if (FloatFields.Length > 0) Array.Copy(FloatFields, copy.FloatFields, FloatFields.Length);
+        if (StringFields.Length > 0) Array.Copy(StringFields, copy.StringFields, StringFields.Length);
+        for (int i = 0; i < RefFields.Length; i++)
+        {
+            copy.RefFields[i] = RefFields[i] switch
+            {
+                ZScriptVec2 v2 => v2.Clone(),
+                ZScriptVec3 v3 => v3.Clone(),
+                ZScriptVec4 v4 => v4.Clone(),
+                ZScriptQuat q => q.Clone(),
+                ZScriptObject nested when nested.Class.IsStruct => nested.CloneStruct(),
+                ZScriptArray arr => CloneArrayShallow(arr),
+                var other => other
+            };
+        }
+        return copy;
+    }
+
+    private static ZScriptArray CloneArrayShallow(ZScriptArray src)
+    {
+        var dst = new ZScriptArray(src.ElementType);
+        dst.CopyFrom(src);
+        return dst;
+    }
+
+    public ZScriptValue GetScriptField(ZScriptFieldInfo field)
+    {
+        if (field.SlotIndex < 0)
+            return ZScriptValue.Null;
+
+        if (field.FixedArrayLength > 0)
+            return ZScriptValue.FromRef(RefFields[field.SlotIndex]);
+
+        return field.Type.RegKind switch
+        {
+            ZScriptRegKind.Int => ZScriptValue.FromInt(IntFields[field.SlotIndex]),
+            ZScriptRegKind.Float => ZScriptValue.FromFloat(FloatFields[field.SlotIndex]),
+            ZScriptRegKind.String => ZScriptValue.FromString(StringFields[field.SlotIndex]),
+            _ => ZScriptValue.FromRef(RefFields[field.SlotIndex])
+        };
+    }
+
+    public void SetScriptField(ZScriptFieldInfo field, ZScriptValue value)
+    {
+        if (field.SlotIndex < 0)
+            return;
+
+        if (field.FixedArrayLength > 0)
+        {
+            RefFields[field.SlotIndex] = value.RefVal;
+            return;
+        }
+
+        switch (field.Type.RegKind)
+        {
+            case ZScriptRegKind.Int:
+                IntFields[field.SlotIndex] = value.AsLong();
+                break;
+            case ZScriptRegKind.Float:
+                FloatFields[field.SlotIndex] = value.AsDouble();
+                break;
+            case ZScriptRegKind.String:
+                StringFields[field.SlotIndex] = value.AsString();
+                break;
+            default:
+                RefFields[field.SlotIndex] = value.RefVal;
+                break;
+        }
+    }
+
+    public override string ToString() => $"{Class.Name}#{ObjectId}";
+}
+
+/// <summary>
+/// Backing host for an Inventory ZScriptObject attached to an Entity's ScriptInventory list.
+/// Separating this from the owner Entity ensures calling Destroy() on an attached Inventory item
+/// only removes/destroys the item and never destroys its owning player or monster.
+/// </summary>
+public sealed class ZScriptAttachedInventory(Helion.World.Entities.Entity owner, int amount, int maxAmount, bool keepDepleted = false)
+{
+    public Helion.World.Entities.Entity Owner { get; set; } = owner;
+    public int Amount { get; set; } = amount;
+    public int MaxAmount { get; set; } = Math.Max(1, maxAmount);
+    public bool KeepDepleted { get; set; } = keepDepleted;
+}
+
+public sealed class ZScriptThinker(ZScriptClass cls, int objectId, object? nativeHost = null) : ZScriptObject(cls, objectId, nativeHost)
+{
+    public const int StatTravelling = 0;
+    public const int StatStatic = 1;
+    public const int StatInfo = 32;
+    public const int StatUser = 70;
+    public const int StatUserMax = 90;
+    public const int StatDefault = 100;
+    public const int MaxStatNum = 128;
+
+    public int StatNum { get; set; } = StatDefault;
+    public bool PostBeginPlayCalled { get; set; }
+}
+
+public sealed class ZScriptThinkerManager
+{
+    private readonly List<ZScriptThinker> m_thinkers = [];
+    private readonly List<ZScriptThinker> m_pendingAdd = [];
+    private bool m_iterating;
+    private int m_nextObjectId = 1;
+
+    public IReadOnlyList<ZScriptThinker> Thinkers => m_thinkers;
+
+    public int AllocateObjectId() => m_nextObjectId++;
+    public void SetNextObjectId(int nextId) { if (nextId > m_nextObjectId) m_nextObjectId = nextId; }
+
+    public void Register(ZScriptThinker thinker)
+    {
+        if (m_iterating)
+            m_pendingAdd.Add(thinker);
+        else
+            m_thinkers.Add(thinker);
+    }
+
+    public static void Destroy(ZScriptThinker thinker, ZScriptVm? vm = null)
+    {
+        if (thinker.IsDestroyed)
+            return;
+
+        thinker.IsDestroyed = true;
+        if (vm != null && thinker.Class.HasCustomOnDestroy)
+        {
+            var onDestroy = thinker.Class.FindMethod("OnDestroy");
+            if (onDestroy != null)
+                vm.InvokeMethod(onDestroy, thinker, ReadOnlySpan<ZScriptValue>.Empty);
+        }
+    }
+
+    public void TickAll(ZScriptVm vm)
+    {
+        m_iterating = true;
+        try
+        {
+            for (int i = 0; i < m_thinkers.Count; i++)
+            {
+                var thinker = m_thinkers[i];
+                if (thinker.IsDestroyed || thinker.NativeHost != null)
+                    continue; // Entity-backed thinkers tick via EntityManager
+
+                if (!thinker.PostBeginPlayCalled)
+                {
+                    thinker.PostBeginPlayCalled = true;
+                    if (thinker.Class.HasCustomPostBeginPlay)
+                    {
+                        var pbp = thinker.Class.FindMethod("PostBeginPlay");
+                        if (pbp != null)
+                            vm.InvokeMethod(pbp, thinker, ReadOnlySpan<ZScriptValue>.Empty);
+                    }
+                }
+
+                if (!thinker.IsDestroyed && thinker.Class.HasCustomTick)
+                {
+                    var tick = thinker.Class.FindMethod("Tick");
+                    if (tick != null)
+                        vm.InvokeMethod(tick, thinker, ReadOnlySpan<ZScriptValue>.Empty);
+                }
+            }
+        }
+        finally
+        {
+            m_iterating = false;
+        }
+
+        if (m_pendingAdd.Count > 0)
+        {
+            m_thinkers.AddRange(m_pendingAdd);
+            m_pendingAdd.Clear();
+        }
+
+        // Sweep destroyed thinkers
+        for (int i = m_thinkers.Count - 1; i >= 0; i--)
+        {
+            if (m_thinkers[i].IsDestroyed)
+                m_thinkers.RemoveAt(i);
+        }
+    }
+
+    public void Clear()
+    {
+        m_thinkers.Clear();
+        m_pendingAdd.Clear();
+    }
+}
+
+public sealed class ZScriptCompiledProgram
+{
+    public ZScriptNameTable Names { get; } = new();
+    public Dictionary<string, ZScriptClass> Classes { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<ZScriptClass> OrderedClasses { get; } = [];
+    public Dictionary<string, ZScriptValue> GlobalConstants { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<ZScriptDiagnostic> Diagnostics { get; } = [];
+
+    public bool HasErrors => Diagnostics.Exists(d => d.Severity == ZScriptDiagnosticSeverity.Error);
+
+    public ZScriptClass? FindClass(string name) => Classes.TryGetValue(name, out var cls) ? cls : null;
+
+    public static ZScriptClass? ResolveReplacement(ZScriptClass? cls)
+    {
+        var cur = cls;
+        int guard = 0;
+        while (cur?.ReplacedBy != null && guard++ < 64)
+            cur = cur.ReplacedBy;
+        return cur;
+    }
+}

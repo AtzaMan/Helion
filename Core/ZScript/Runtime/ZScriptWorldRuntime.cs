@@ -1,0 +1,1755 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using Helion.Geometry.Vectors;
+using Helion.Resources;
+using Helion.Resources.Definitions.ZDoom;
+using Helion.Util;
+using Helion.Util.Loggers;
+using Helion.World;
+using Helion.World.Entities;
+using Helion.World.Entities.Definition;
+using Helion.World.Entities.Definition.States;
+using Helion.World.Entities.Inventories;
+using Helion.World.Entities.Players;
+using Helion.World.Geometry.Lines;
+using Helion.World.Geometry.Sectors;
+using Helion.World.Geometry.Sides;
+using Helion.ZScript.Bindings;
+using NLog;
+
+namespace Helion.ZScript.Runtime;
+
+public sealed class ZScriptPSpriteHost(Player player, int layer)
+{
+    public Player Player { get; } = player;
+    public int Layer { get; } = layer;
+}
+
+public sealed class ZScriptVertexHost(int index, Vec2D position)
+{
+    public int Index { get; } = index;
+    public Vec2D Position { get; } = position;
+}
+
+/// <summary>
+/// Per-world ZScript runtime controller hosted by WorldBase.
+/// Coordinates VM execution, Thinkers, EventHandlers, CVars, Inventory DoEffect, Console bridge,
+/// and Entity ↔ ZScriptObject binding.
+/// </summary>
+public sealed class ZScriptWorldRuntime
+{
+    private static readonly Logger Log = LogManager.GetCurrentClassLogger();
+
+    public IWorld World { get; }
+    public ZScriptCompiledProgram Program { get; }
+    public ZScriptThinkerManager Thinkers { get; }
+    public ZScriptVm Vm { get; }
+    public ZScriptEventManager Events { get; }
+    public ZScriptObject? LevelObject { get; }
+    public ZScriptObject? GameInfoObject { get; }
+    public ZScriptObject? StatusBarObject { get; private set; }
+    public ZScriptObject? SmallFontObject { get; }
+    public ZScriptObject? BigFontObject { get; }
+    public ZScriptObject? ConFontObject { get; }
+    public ZScriptObject? OptionMenuSettingsObject { get; }
+    public ZScriptArray PlayersArray { get; }
+    public ZScriptArray PlayerInGameArray { get; }
+    public bool GlobalFreeze { get; set; }
+    public int LastScreenWidth { get; set; } = 1920;
+    public int LastScreenHeight { get; set; } = 1080;
+    public int LastStatusBarTop { get; set; } = 910;
+    public int StatusBarVirtualWidth { get; set; } = 320;
+    public int StatusBarVirtualHeight { get; set; } = 200;
+    public double StatusBarAlpha { get; set; } = 1.0;
+    public Action<string>? ExternalConsoleCommandHandler { get; set; }
+
+    public const int GraphicTextureHandleBase = 0x4000_0000;
+
+    private readonly Dictionary<string, ZScriptCVar> m_cvars = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> m_menuCVars = new(StringComparer.OrdinalIgnoreCase);
+    private bool m_refreshingDynamicLights;
+    private readonly Dictionary<int, ZScriptObject> m_sectorWrappers = [];
+    private readonly Dictionary<int, ZScriptObject> m_lineWrappers = [];
+    private readonly Dictionary<int, ZScriptObject> m_sideWrappers = [];
+    private readonly Dictionary<int, ZScriptObject> m_vertexWrappers = [];
+    private readonly Dictionary<int, ZScriptObject> m_secPlaneWrappers = [];
+    private readonly Dictionary<int, ZScriptObject> m_playerWrappers = [];
+    private readonly Dictionary<int, ZScriptObject> m_userCmdWrappers = [];
+    private readonly Dictionary<(int PlayerNum, int Layer), ZScriptObject> m_pspriteWrappers = [];
+    private readonly Dictionary<string, ZScriptObject> m_entityDefDefaultObjects = new(StringComparer.OrdinalIgnoreCase);
+    private ZScriptArray? m_sectorsArray;
+    private ZScriptArray? m_linesArray;
+    private ZScriptArray? m_sidesArray;
+    private ZScriptArray? m_verticesArray;
+    private List<ZScriptVertexHost>? m_vertexHosts;
+    private readonly Dictionary<string, ZScriptObject> m_menuDescriptors = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> m_graphicTextureIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<(string Name, int Width, int Height)> m_graphicTextures = [];
+    private readonly ZScriptClass? m_actorClass;
+    private readonly ZScriptClass? m_playerPawnClass;
+    private readonly ZScriptClass? m_inventoryClass;
+    private readonly ZScriptClass? m_weaponClass;
+    private readonly ZScriptClass? m_sectorClass;
+    private readonly ZScriptClass? m_lineClass;
+    private readonly ZScriptClass? m_sideClass;
+    private readonly ZScriptClass? m_vertexClass;
+    private readonly ZScriptClass? m_secPlaneClass;
+    private readonly ZScriptClass? m_playerInfoClass;
+    private readonly ZScriptClass? m_userCmdClass;
+    private readonly ZScriptClass? m_pspriteClass;
+    private readonly ZScriptClass? m_textureIdClass;
+    private readonly ZScriptClass? m_fontClass;
+    private readonly ZScriptClass? m_optionMenuDescClass;
+    private readonly ZScriptClass? m_optionMenuItemCmdClass;
+    private readonly ZScriptClass? m_menuClass;
+    private ZScriptObject? m_currentMenu;
+    private ZScriptMethodInfo? m_statusBarDrawMethod;
+    private ZScriptMethodInfo? m_statusBarTickMethod;
+    private readonly ZScriptValue[] m_statusBarDrawArgs = new ZScriptValue[2];
+    private readonly HashSet<int> m_activeDamageMobjEntities = [];
+    private readonly HashSet<int> m_activeDieEntities = [];
+
+    public bool HasActiveScripts => Events.HasHandlers || Thinkers.Thinkers.Count > 0 || Program.OrderedClasses.Exists(c => !c.IsNative);
+
+    public ZScriptWorldRuntime(IWorld world, ZScriptCompiledProgram program)
+    {
+        World = world;
+        Program = program;
+        Thinkers = new ZScriptThinkerManager();
+        Vm = new ZScriptVm(program, Thinkers)
+        {
+            WorldContext = this,
+            DefaultNativeFieldResolver = TryResolveDefaultNativeField
+        };
+        Events = new ZScriptEventManager(this);
+
+        m_actorClass = program.FindClass("Actor");
+        m_playerPawnClass = program.FindClass("PlayerPawn") ?? m_actorClass;
+        m_inventoryClass = program.FindClass("Inventory") ?? m_actorClass;
+        m_weaponClass = program.FindClass("Weapon") ?? m_inventoryClass;
+        m_sectorClass = program.FindClass("Sector");
+        m_lineClass = program.FindClass("Line");
+        m_sideClass = program.FindClass("Side");
+        m_vertexClass = program.FindClass("Vertex");
+        m_secPlaneClass = program.FindClass("SecPlane");
+        m_playerInfoClass = program.FindClass("PlayerInfo");
+        m_userCmdClass = program.FindClass("UserCmd");
+        m_pspriteClass = program.FindClass("PSprite");
+        m_textureIdClass = program.FindClass("TextureId");
+        m_fontClass = program.FindClass("Font");
+        m_optionMenuDescClass = program.FindClass("OptionMenuDescriptor");
+        m_optionMenuItemCmdClass = program.FindClass("OptionMenuItemCommand");
+        m_menuClass = program.FindClass("Menu");
+
+        var levelCls = program.FindClass("LevelLocals");
+        LevelObject = levelCls?.CreateInstance(0, world);
+
+        var gameInfoCls = program.FindClass("GameInfoStruct");
+        GameInfoObject = gameInfoCls?.CreateInstance(0, world);
+
+        var optSettingsCls = program.FindClass("OptionMenuSettings");
+        OptionMenuSettingsObject = optSettingsCls?.CreateInstance(0, this);
+
+        SmallFontObject = m_fontClass?.CreateInstance(0, Constants.Fonts.Small);
+        BigFontObject = m_fontClass?.CreateInstance(0, Constants.Fonts.LargeHud);
+        ConFontObject = m_fontClass?.CreateInstance(0, Constants.Fonts.Console);
+
+        var playerElemType = m_playerInfoClass != null ? ZScriptType.ForClass(m_playerInfoClass) : ZScriptType.Null;
+        PlayersArray = new ZScriptArray(playerElemType);
+        PlayersArray.Resize(8);
+        PlayerInGameArray = new ZScriptArray(ZScriptType.Bool);
+        PlayerInGameArray.Resize(8);
+
+        InitializeCVars();
+        Events.RegisterFromGameInfo(world.ArchiveCollection.GameInfo.EventHandlers);
+
+        string sbClassName = world.ArchiveCollection.GameInfo.StatusBarClass;
+        if (!string.IsNullOrEmpty(sbClassName))
+        {
+            var sbCls = program.FindClass(sbClassName);
+            if (sbCls != null && sbCls.IsDescendantOf("BaseStatusBar"))
+            {
+                StatusBarObject = sbCls.CreateInstance(Thinkers.AllocateObjectId());
+                var initMethod = sbCls.FindMethod("Init");
+                if (initMethod != null)
+                    SafeInvoke(initMethod, StatusBarObject);
+            }
+        }
+        if (StatusBarObject == null && program.FindClass("BaseStatusBar") is { } baseSb)
+            StatusBarObject = baseSb.CreateInstance(0, world);
+        if (StatusBarObject != null)
+        {
+            m_statusBarDrawMethod = StatusBarObject.Class.FindMethod("Draw");
+            var sbTick = StatusBarObject.Class.FindMethod("Tick");
+            if (sbTick != null && sbTick.NativeImpl == null && sbTick.Bytecode != null)
+                m_statusBarTickMethod = sbTick;
+        }
+    }
+
+    public ZScriptArray GetPlayersArray()
+    {
+        if (World.Player != null)
+            PlayersArray.Set(World.Player.PlayerNumber, ZScriptValue.FromRef(WrapPlayer(World.Player)));
+        return PlayersArray;
+    }
+
+    public ZScriptArray GetPlayerInGameArray()
+    {
+        if (World.Player != null)
+            PlayerInGameArray.Set(World.Player.PlayerNumber, ZScriptValue.FromBool(true));
+        return PlayerInGameArray;
+    }
+
+    public void RestoreStatusBarObject(ZScriptObject obj)
+    {
+        StatusBarObject = obj;
+        m_statusBarDrawMethod = obj.Class.FindMethod("Draw");
+        var sbTick = obj.Class.FindMethod("Tick");
+        m_statusBarTickMethod = sbTick != null && sbTick.NativeImpl == null && sbTick.Bytecode != null ? sbTick : null;
+    }
+
+    public ZScriptObject? GetDefaultObjectForType(ZScriptClass? cls, string? typeName = null)
+    {
+        if (cls != null)
+        {
+            var defObj = Vm.GetDefaultObject(cls);
+            if (defObj.NativeHost == null)
+                defObj.NativeHost = World.EntityManager.DefinitionComposer.GetByName(cls.Name);
+            return defObj;
+        }
+
+        if (string.IsNullOrEmpty(typeName))
+            return null;
+
+        if (Program.FindClass(typeName) is { } foundCls)
+            return GetDefaultObjectForType(foundCls);
+
+        if (m_entityDefDefaultObjects.TryGetValue(typeName, out var cached))
+            return cached;
+
+        var entityDef = World.EntityManager.DefinitionComposer.GetByName(typeName);
+        if (entityDef == null || m_actorClass == null)
+            return null;
+
+        var hostCls = entityDef.IsType("Weapon") ? (m_weaponClass ?? m_actorClass)
+            : entityDef.IsType("Inventory") ? (m_inventoryClass ?? m_actorClass)
+            : entityDef.IsType("PlayerPawn") ? (m_playerPawnClass ?? m_actorClass)
+            : m_actorClass;
+        var proto = hostCls.CreateInstance(0, entityDef);
+        proto.IsDefaultObject = true;
+        m_entityDefDefaultObjects[typeName] = proto;
+        return proto;
+    }
+
+    private ZScriptValue? TryResolveDefaultNativeField(ZScriptObject defaultObj, string fieldName)
+    {
+        EntityDefinition? def = defaultObj.NativeHost as EntityDefinition
+            ?? World.EntityManager.DefinitionComposer.GetByName(defaultObj.Class.Name);
+        if (def == null)
+            return null;
+
+        // Normalize case for fast lookup
+        switch (fieldName.ToLowerInvariant())
+        {
+            case "health": return ZScriptValue.FromInt(def.Properties.Health);
+            case "radius": return ZScriptValue.FromFloat(def.Properties.Radius);
+            case "height": return ZScriptValue.FromFloat(def.Properties.Height);
+            case "mass": return ZScriptValue.FromInt((int)def.Properties.Mass);
+            case "speed": return ZScriptValue.FromFloat(def.Properties.MonsterMovementSpeed > 0 ? def.Properties.MonsterMovementSpeed : def.Properties.MissileMovementSpeed);
+            case "gravity": return ZScriptValue.FromFloat(def.Properties.Gravity);
+            case "alpha": return ZScriptValue.FromFloat(def.Properties.Alpha);
+            case "scale": return ZScriptValue.FromRef(new ZScriptVec2(def.Properties.ScaleX ?? def.Properties.Scale, def.Properties.ScaleY ?? def.Properties.Scale));
+            case "painchance": return ZScriptValue.FromInt(def.Properties.PainChance);
+            case "reactiontime": return ZScriptValue.FromInt(def.Properties.ReactionTime);
+            case "maxtargetrange": return ZScriptValue.FromInt(def.Properties.MaxTargetRange);
+            case "meleerange": return ZScriptValue.FromFloat(def.Properties.MeleeRange);
+            case "damage": return ZScriptValue.FromInt(def.Properties.Damage.Value);
+            case "amount": return ZScriptValue.FromInt(Math.Max(1, def.Properties.Inventory.Amount));
+            case "maxamount": return ZScriptValue.FromInt(Math.Max(1, def.Properties.Inventory.MaxAmount));
+            case "backpackamount": return ZScriptValue.FromInt(def.Properties.Ammo.BackpackAmount);
+            case "backpackmaxamount": return ZScriptValue.FromInt(def.Properties.Ammo.BackpackMaxAmount);
+            case "viewheight": return ZScriptValue.FromFloat(def.Properties.Player.ViewHeight > 0 ? def.Properties.Player.ViewHeight : 41.0);
+            case "jumpz": return ZScriptValue.FromFloat(def.Properties.Player.JumpZ);
+            case "attackzoffset": return ZScriptValue.FromFloat(def.Properties.Player.AttackZOffset);
+            case "bsolid": return ZScriptValue.FromBool(def.Flags.Solid());
+            case "bspecial": return ZScriptValue.FromBool(def.Flags.Special());
+            case "bshootable": return ZScriptValue.FromBool(def.Flags.Shootable());
+            case "bnogravity": return ZScriptValue.FromBool(def.Flags.NoGravity());
+            case "bfloat": return ZScriptValue.FromBool(def.Flags.Float());
+            case "bmissile": return ZScriptValue.FromBool(def.Flags.Missile());
+            case "bcountkill": return ZScriptValue.FromBool(def.Flags.CountKill());
+            case "bcountitem": return ZScriptValue.FromBool(def.Flags.CountItem());
+            case "bismonster": return ZScriptValue.FromBool(def.Flags.IsMonster());
+            case "bfriendly": return ZScriptValue.FromBool(def.Flags.Friendly());
+            case "bboss": return ZScriptValue.FromBool(def.Flags.Boss());
+            case "binvulnerable": return ZScriptValue.FromBool(def.Flags.Invulnerable());
+            case "bnoclip": return ZScriptValue.FromBool(def.Flags.NoClip());
+            case "bnoblood": return ZScriptValue.FromBool(def.Flags.NoBlood());
+            case "bcorpse": return ZScriptValue.FromBool(def.Flags.Corpse());
+            case "bdormant": return ZScriptValue.FromBool(def.Flags.Dormant());
+            case "bbright": return ZScriptValue.FromBool(def.Flags.Bright());
+            case "bpickup": return ZScriptValue.FromBool(def.Flags.Pickup());
+            case "binvisible": return ZScriptValue.FromBool(def.Flags.Invisible());
+            case "bambush": return ZScriptValue.FromBool(def.Flags.Ambush());
+            default: return null;
+        }
+    }
+
+    public int ResolveTextureHandle(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return 0;
+
+        var tm = World.TextureManager;
+        var tex = tm.GetTexture(name, ResourceNamespace.Graphics);
+        if (tex.Index != Constants.NoTextureIndex)
+            return tex.Index;
+        tex = tm.GetTexture(name, ResourceNamespace.Global);
+        if (tex.Index != Constants.NoTextureIndex)
+            return tex.Index;
+        tex = tm.GetTexture(name, ResourceNamespace.Sprites);
+        if (tex.Index != Constants.NoTextureIndex)
+            return tex.Index;
+        tex = tm.GetTexture(name, ResourceNamespace.Textures);
+        if (tex.Index != Constants.NoTextureIndex)
+            return tex.Index;
+
+        if (m_graphicTextureIds.TryGetValue(name, out int existingId))
+            return existingId;
+
+        var retriever = World.ArchiveCollection.ImageRetriever;
+        var img = retriever.Get(name, ResourceNamespace.Graphics);
+        if (img == null && name.Contains('/'))
+            img = retriever.GetByFullPath(name, ResourceNamespace.Graphics)
+               ?? retriever.GetByFullPath(name, ResourceNamespace.Global);
+
+        if (img != null)
+        {
+            int id = GraphicTextureHandleBase + m_graphicTextures.Count;
+            m_graphicTextures.Add((name, img.Width, img.Height));
+            m_graphicTextureIds[name] = id;
+            return id;
+        }
+
+        return 0;
+    }
+
+    public bool TryGetTextureInfo(int handle, out string name, out int width, out int height)
+    {
+        if (handle >= GraphicTextureHandleBase)
+        {
+            int idx = handle - GraphicTextureHandleBase;
+            if ((uint)idx < (uint)m_graphicTextures.Count)
+            {
+                (name, width, height) = m_graphicTextures[idx];
+                return true;
+            }
+        }
+        else if (handle > Constants.NoTextureIndex)
+        {
+            var tm = World.TextureManager;
+            var tex = tm.GetTexture(handle);
+            if (tex.Index != Constants.NoTextureIndex && !string.IsNullOrEmpty(tex.Name))
+            {
+                tm.EnsureTextureImageLoaded(handle);
+                var img = tex.Image ?? World.ArchiveCollection.ImageRetriever.Get(tex.Name, tex.Namespace);
+                name = tex.Name;
+                width = img?.Width ?? 0;
+                height = img?.Height ?? 0;
+                return true;
+            }
+        }
+
+        name = string.Empty;
+        width = 0;
+        height = 0;
+        return false;
+    }
+
+    public ZScriptObject CreateTextureId(int texIndex)
+    {
+        if (m_textureIdClass == null)
+            throw new InvalidOperationException("TextureId class not registered");
+        var obj = m_textureIdClass.CreateInstance(0, texIndex);
+        if (m_textureIdClass.FindField("TexIndex") is { } f)
+            obj.SetScriptField(f, ZScriptValue.FromInt(texIndex));
+        return obj;
+    }
+
+    public ZScriptObject? CreateFont(string fontName) => m_fontClass?.CreateInstance(0, fontName);
+
+    public ZScriptObject? WrapPSprite(Player player, int layer = 1)
+    {
+        if (m_pspriteClass == null) return null;
+        var key = (player.PlayerNumber, layer);
+        if (!m_pspriteWrappers.TryGetValue(key, out var obj))
+        {
+            obj = m_pspriteClass.CreateInstance(0, new ZScriptPSpriteHost(player, layer));
+            m_pspriteWrappers[key] = obj;
+        }
+        return obj;
+    }
+
+    public ZScriptObject? WrapUserCmd(Player player)
+    {
+        if (m_userCmdClass == null) return null;
+        if (!m_userCmdWrappers.TryGetValue(player.PlayerNumber, out var obj))
+        {
+            obj = m_userCmdClass.CreateInstance(0, player);
+            m_userCmdWrappers[player.PlayerNumber] = obj;
+        }
+        return obj;
+    }
+
+    public ZScriptObject? WrapWeapon(Weapon weapon)
+    {
+        if (weapon.ScriptInstance != null)
+            return weapon.ScriptInstance;
+
+        var cls = weapon.Definition.ScriptClass ?? Program.FindClass(weapon.Definition.Name) ?? m_weaponClass;
+        if (cls == null)
+            return null;
+
+        var obj = cls.CreateInstance(Thinkers.AllocateObjectId(), weapon);
+        weapon.ScriptInstance = obj;
+        return obj;
+    }
+
+    public ZScriptObject? GetOrCreateMenuDescriptor(string name)
+    {
+        if (m_optionMenuDescClass == null)
+            return null;
+        if (m_menuDescriptors.TryGetValue(name, out var desc))
+            return desc;
+
+        desc = m_optionMenuDescClass.CreateInstance(0, name);
+        if (m_optionMenuDescClass.FindField("mItems") is { } itemsField &&
+            desc.GetScriptField(itemsField).RefVal is ZScriptArray items &&
+            m_optionMenuItemCmdClass != null)
+        {
+            var cmdItem = m_optionMenuItemCmdClass.CreateInstance(0, this);
+            items.Push(ZScriptValue.FromRef(cmdItem));
+        }
+        m_menuDescriptors[name] = desc;
+        return desc;
+    }
+
+    public ZScriptObject? SetActiveMenu(string name)
+    {
+        var cls = Program.FindClass(name) ?? m_menuClass;
+        m_currentMenu = cls?.CreateInstance(0, name);
+        return m_currentMenu;
+    }
+
+    public ZScriptObject? GetCurrentMenu() => m_currentMenu ??= m_menuClass?.CreateInstance(0, string.Empty);
+    public void CloseCurrentMenu() => m_currentMenu = null;
+
+    public void ExecuteConsoleCommand(string rawCommand)
+    {
+        if (string.IsNullOrWhiteSpace(rawCommand))
+            return;
+
+        foreach (string segment in rawCommand.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            ExecuteSingleConsoleCommand(segment);
+    }
+
+    private void ExecuteSingleConsoleCommand(string cmd)
+    {
+        string[] parts = cmd.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+            return;
+
+        string verb = parts[0];
+        if (verb.Equals("Freeze", StringComparison.OrdinalIgnoreCase))
+        {
+            GlobalFreeze = !GlobalFreeze;
+            return;
+        }
+        if (verb.Equals("PlaySound", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2)
+        {
+            if (World.Player != null)
+                World.SoundManager.CreateSoundOn(World.Player, parts[1], new(World.Player));
+            return;
+        }
+        if (verb.Equals("Take", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2)
+        {
+            int amt = parts.Length >= 3 && int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) ? parsed : 1;
+            if (World.Player != null)
+                TakeScriptInventory(World.Player, parts[1], amt);
+            return;
+        }
+        if (verb.Equals("Give", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2)
+        {
+            int amt = parts.Length >= 3 && int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) ? parsed : 1;
+            if (World.Player != null)
+                GiveScriptInventory(World.Player, parts[1], amt);
+            return;
+        }
+        if (verb.Equals("netevent", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2)
+        {
+            Events.OnNetworkEvent(World.Player?.PlayerNumber ?? 0, parts[1], isManual: true);
+            return;
+        }
+        if (verb.Equals("event", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2)
+        {
+            Events.OnConsoleProcess(World.Player?.PlayerNumber ?? 0, parts[1], isManual: true);
+            return;
+        }
+        if (verb.Equals("i_timescale", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2)
+        {
+            SetOrCreateCVar("i_timescale", CVarInfoType.Float, parts[1]);
+            ExternalConsoleCommandHandler?.Invoke(cmd);
+            return;
+        }
+        if (verb.Equals("sv_infiniteammo", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2)
+        {
+            SetOrCreateCVar("sv_infiniteammo", CVarInfoType.Int, parts[1]);
+            ExternalConsoleCommandHandler?.Invoke(cmd);
+            return;
+        }
+        if (parts.Length == 2 && TryGetCVar(verb, out var existingCvar))
+        {
+            existingCvar.SetString(parts[1]);
+            return;
+        }
+        if (parts.Length == 2 && (double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out _) ||
+            bool.TryParse(parts[1], out _)))
+        {
+            SetOrCreateCVar(verb, CVarInfoType.Float, parts[1]);
+        }
+
+        ExternalConsoleCommandHandler?.Invoke(cmd);
+    }
+
+    // =========================================================================
+    // Unified Entity Inventory Bridge (Player & Monster ZScript Inventory)
+    // =========================================================================
+
+    public bool GiveScriptInventory(Entity target, string itemName, int amount = 1, bool includeNativePlayerInventory = true)
+    {
+        if (string.IsNullOrEmpty(itemName) || amount <= 0 || target.IsDisposed)
+            return false;
+
+        var def = World.EntityManager.DefinitionComposer.GetByName(itemName);
+        var scriptCls = def?.ScriptClass ?? Program.FindClass(itemName);
+
+        // CustomInventory executes its Pickup state immediately on the recipient
+        if (scriptCls != null && scriptCls.IsCustomInventory && def != null)
+        {
+            if (def.States.Labels.TryGetValue("Pickup", out int pickupIdx))
+            {
+                var itemObj = scriptCls.CreateInstance(Thinkers.AllocateObjectId(), target);
+                ExecuteStateChain(target, pickupIdx, itemObj);
+                return true;
+            }
+        }
+        else if (def != null && def.IsType("CustomInventory"))
+        {
+            return World.ExecuteCustomInventoryPickup(target, def);
+        }
+
+        // Weapons on Player
+        if (includeNativePlayerInventory && target is Player player && def != null && def.IsType(EntityDefinitionType.Weapon))
+        {
+            bool gave = player.GiveWeapon(def, giveDefaultAmmo: false, autoSwitch: false);
+            var w = player.Inventory.Weapons.GetWeapon(def.Name);
+            if (w != null)
+            {
+                var wObj = WrapWeapon(w);
+                if (wObj != null)
+                    AttachInventoryObjectToEntity(target, wObj);
+            }
+            return gave || w != null;
+        }
+
+        // Standard Helion player inventory (Ammo, Health, Armor, Powerups, DECORATE tokens)
+        bool addedNative = false;
+        if (includeNativePlayerInventory && target is Player plr && def != null)
+        {
+            if (def.IsType(Helion.World.Entities.Inventories.Inventory.HealthClassName) ||
+                def.IsType(Helion.World.Entities.Inventories.Inventory.ArmorClassName) ||
+                Helion.World.Entities.Inventories.Inventory.IsPowerup(def))
+            {
+                int loops = Math.Clamp(amount, 1, 100);
+                for (int i = 0; i < loops; i++)
+                {
+                    if (plr.GiveItem(def, null, pickupFlash: false))
+                        addedNative = true;
+                }
+            }
+            else
+            {
+                addedNative = plr.GiveItem(def, null, pickupFlash: false, amount: amount);
+            }
+        }
+
+        // Scripted Inventory subclass (IStagger, ObjectMover, Z_SwayMe, kill_doppelganger, etc.)
+        if (scriptCls != null && scriptCls.IsInventory)
+        {
+            int maxAmt = ResolveInventoryMaxAmount(scriptCls, def);
+            bool keepDepleted = scriptCls.TryFindDefaultFieldValue("bKEEPDEPLETED", out var kdVal) && kdVal.AsBool();
+            var existing = FindScriptInventoryObject(target, scriptCls.Name);
+
+            // Allow existing inventory items with custom HandlePickup to intercept incoming pickup
+            if (target.ScriptInventory != null)
+            {
+                for (int i = 0; i < target.ScriptInventory.Count; i++)
+                {
+                    var owned = target.ScriptInventory[i];
+                    if (owned.IsDestroyed || !owned.Class.HasCustomHandlePickup) continue;
+                    if (owned.Class.FindMethod("HandlePickup") is { } hpMethod)
+                    {
+                        var tempItem = scriptCls.CreateInstance(0, new ZScriptAttachedInventory(target, amount, maxAmt, keepDepleted));
+                        var handled = SafeInvokeReturn(hpMethod, owned, ZScriptValue.FromRef(tempItem));
+                        if (handled.AsBool())
+                            return true;
+                    }
+                }
+            }
+
+            if (existing != null)
+            {
+                if (existing.NativeHost is ZScriptAttachedInventory attached)
+                {
+                    if (attached.Amount >= attached.MaxAmount && (def == null || !def.Flags.InventoryAlwaysPickup()))
+                        return false;
+                    attached.Amount = Math.Min(attached.MaxAmount, attached.Amount + amount);
+                    return true;
+                }
+                if (existing.Class.FindField("Amount") is { } amtField && !amtField.IsNative)
+                    existing.SetScriptField(amtField, ZScriptValue.FromInt(existing.GetScriptField(amtField).AsInt() + amount));
+                return true;
+            }
+
+            int clampedAmt = Math.Clamp(amount, 1, maxAmt);
+            var host = new ZScriptAttachedInventory(target, clampedAmt, maxAmt, keepDepleted);
+            var invObj = scriptCls.CreateInstance(Thinkers.AllocateObjectId(), host);
+
+            // Custom TryPickup override can accept or reject pickup
+            if (scriptCls.HasCustomTryPickup && scriptCls.FindMethod("TryPickup") is { } tryPickup)
+            {
+                bool accepted = SafeInvokeReturn(tryPickup, invObj, ZScriptValue.FromRef(GetOrWrapEntity(target))).AsBool();
+                if (!accepted)
+                {
+                    invObj.IsDestroyed = true;
+                    return false;
+                }
+            }
+
+            AttachInventoryObjectToEntity(target, invObj);
+
+            if (scriptCls.HasCustomBeginPlay && scriptCls.FindMethod("BeginPlay") is { } bp)
+                SafeInvoke(bp, invObj);
+            if (scriptCls.HasCustomPostBeginPlay && scriptCls.FindMethod("PostBeginPlay") is { } pbp)
+                SafeInvoke(pbp, invObj);
+            if (scriptCls.FindMethod("AttachToOwner") is { } ato && ato.NativeImpl == null)
+                SafeInvoke(ato, invObj, ZScriptValue.FromRef(GetOrWrapEntity(target)));
+            return true;
+        }
+
+        if (includeNativePlayerInventory && target is not Player)
+            return target.GiveActorInventory(def, itemName, amount);
+
+        return addedNative;
+    }
+
+    private static int ResolveInventoryMaxAmount(ZScriptClass scriptCls, EntityDefinition? def)
+    {
+        if (def != null && def.Properties.Inventory.MaxAmount > 0)
+            return def.Properties.Inventory.MaxAmount;
+        if (scriptCls.TryFindDefaultFieldValue("MaxAmount", out var mv) && mv.AsInt() > 0)
+            return mv.AsInt();
+        return 1;
+    }
+
+    public string? GetScriptPickupMessage(Entity recipient, EntityDefinition pickupDef)
+    {
+        var cls = pickupDef.ScriptClass;
+        if (cls == null || !cls.HasCustomPickupMessage || cls.FindMethod("PickupMessage") is not { } pm)
+            return null;
+        var itemObj = FindScriptInventoryObject(recipient, cls.Name) ?? cls.CreateInstance(0, new ZScriptAttachedInventory(recipient, 1, ResolveInventoryMaxAmount(cls, pickupDef)));
+        string msg = SafeInvokeReturn(pm, itemObj).AsString();
+        return string.IsNullOrEmpty(msg) ? null : msg;
+    }
+
+    public bool UseScriptInventory(Entity user, string itemName)
+    {
+        if (string.IsNullOrEmpty(itemName) || user.IsDisposed)
+            return false;
+        var item = FindScriptInventoryObject(user, itemName);
+        if (item == null || item.IsDestroyed)
+            return false;
+
+        if (item.Class.HasCustomUse && item.Class.FindMethod("Use") is { } useMethod)
+        {
+            bool consumed = SafeInvokeReturn(useMethod, item, ZScriptValue.FromBool(false)).AsBool();
+            if (consumed && !item.IsDestroyed)
+            {
+                if (item.NativeHost is ZScriptAttachedInventory attached)
+                {
+                    attached.Amount--;
+                    if (attached.Amount <= 0 && !attached.KeepDepleted)
+                        RemoveScriptInventory(user, item);
+                    else if (attached.Amount < 0)
+                        attached.Amount = 0;
+                }
+                else
+                {
+                    RemoveScriptInventory(user, item);
+                }
+            }
+            return consumed;
+        }
+        return false;
+    }
+
+    private static void AttachInventoryObjectToEntity(Entity target, ZScriptObject invObj)
+    {
+        target.ScriptInventory ??= [];
+        for (int i = 0; i < target.ScriptInventory.Count; i++)
+        {
+            if (ReferenceEquals(target.ScriptInventory[i], invObj))
+                return;
+        }
+        target.ScriptInventory.Add(invObj);
+    }
+
+    public ZScriptObject? FindScriptInventory(Entity target, string itemName)
+    {
+        if (string.IsNullOrEmpty(itemName) || target.IsDisposed)
+            return null;
+
+        if (target is Player player)
+        {
+            var w = player.Inventory.Weapons.GetWeapon(itemName);
+            if (w != null)
+                return WrapWeapon(w);
+        }
+
+        var found = FindScriptInventoryObject(target, itemName);
+        if (found != null)
+            return found;
+
+        if (target is Player plr && plr.Inventory.HasItem(itemName) && m_inventoryClass != null)
+        {
+            int curAmt = Math.Max(1, plr.Inventory.CheckInventory(itemName));
+            return m_inventoryClass.CreateInstance(0, new ZScriptAttachedInventory(target, curAmt, Math.Max(curAmt, 1)));
+        }
+
+        if (target is not Player && m_inventoryClass != null)
+        {
+            int actorAmt = target.GetActorInventoryCount(itemName);
+            if (actorAmt > 0)
+                return m_inventoryClass.CreateInstance(0, new ZScriptAttachedInventory(target, actorAmt, Math.Max(actorAmt, 1)));
+        }
+
+        return null;
+    }
+
+    private static ZScriptObject? FindScriptInventoryObject(Entity target, string className)
+    {
+        if (target.ScriptInventory == null)
+            return null;
+        for (int i = 0; i < target.ScriptInventory.Count; i++)
+        {
+            var item = target.ScriptInventory[i];
+            if (!item.IsDestroyed && item.Class.IsDescendantOf(className))
+                return item;
+        }
+        return null;
+    }
+
+    public bool TakeScriptInventory(Entity target, string itemName, int amount = 1, bool includeNativePlayerInventory = true)
+    {
+        if (string.IsNullOrEmpty(itemName) || amount <= 0 || target.IsDisposed)
+            return false;
+
+        bool removed = false;
+        if (target.ScriptInventory != null)
+        {
+            int remaining = amount;
+            for (int i = target.ScriptInventory.Count - 1; i >= 0 && remaining > 0; i--)
+            {
+                var item = target.ScriptInventory[i];
+                if (item.IsDestroyed || !item.Class.IsDescendantOf(itemName))
+                    continue;
+
+                if (item.NativeHost is ZScriptAttachedInventory attached)
+                {
+                    int take = Math.Min(attached.Amount, remaining);
+                    attached.Amount -= take;
+                    remaining -= take;
+                    removed = true;
+                    if (attached.Amount <= 0 && !attached.KeepDepleted)
+                        RemoveScriptInventory(target, item);
+                }
+                else
+                {
+                    RemoveScriptInventory(target, item);
+                    remaining--;
+                    removed = true;
+                }
+            }
+        }
+
+        if (includeNativePlayerInventory)
+        {
+            if (target is Player player && player.Inventory.CheckInventory(itemName) > 0)
+            {
+                player.Inventory.Remove(itemName, amount);
+                removed = true;
+            }
+            else if (target is not Player && target.TakeActorInventory(itemName, amount))
+            {
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
+    public void RemoveScriptInventory(Entity target, ZScriptObject item)
+    {
+        if (item.IsDestroyed)
+            return;
+
+        target.ScriptInventory?.Remove(item);
+        if (item.Class.FindMethod("DetachFromOwner") is { } dfo && dfo.NativeImpl == null)
+            SafeInvoke(dfo, item);
+
+        if (target is Player player)
+        {
+            if (item.NativeHost is Weapon w)
+                player.Inventory.Weapons.Remove(w.Definition.Name);
+            else
+                player.Inventory.Remove(item.Class.Name, int.MaxValue);
+        }
+
+        item.IsDestroyed = true;
+    }
+
+    public void DetachAllScriptInventory(Entity target)
+    {
+        if (target.ScriptInventory == null || target.ScriptInventory.Count == 0)
+            return;
+
+        for (int i = target.ScriptInventory.Count - 1; i >= 0; i--)
+        {
+            var item = target.ScriptInventory[i];
+            if (item.IsDestroyed) continue;
+            if (item.Class.FindMethod("DetachFromOwner") is { } dfo && dfo.NativeImpl == null)
+                SafeInvoke(dfo, item);
+            item.IsDestroyed = true;
+        }
+        target.ScriptInventory.Clear();
+    }
+
+    public static int CountScriptInventory(Entity target, string itemName) =>
+        string.IsNullOrEmpty(itemName) ? 0 : CountScriptInventory(target, itemName.AsSpan());
+
+    public static int CountScriptInventory(Entity target, ReadOnlySpan<char> itemName)
+    {
+        if (itemName.IsEmpty || target.IsDisposed)
+            return 0;
+
+        if (target is Player player)
+        {
+            int count = player.Inventory.CheckInventory(itemName);
+            if (count > 0)
+                return count;
+        }
+        else
+        {
+            int count = target.GetActorInventoryCount(itemName);
+            if (count > 0)
+                return count;
+        }
+
+        if (target.ScriptInventory != null)
+        {
+            int total = 0;
+            for (int i = 0; i < target.ScriptInventory.Count; i++)
+            {
+                var item = target.ScriptInventory[i];
+                if (!item.IsDestroyed && item.Class.IsDescendantOf(itemName))
+                    total += item.NativeHost is ZScriptAttachedInventory attached ? attached.Amount : 1;
+            }
+            return total;
+        }
+        return 0;
+    }
+
+    public void TickEntityInventory(Entity entity)
+    {
+        if (entity.ScriptInventory == null || entity.ScriptInventory.Count == 0)
+            return;
+
+        for (int i = entity.ScriptInventory.Count - 1; i >= 0; i--)
+        {
+            if (i >= entity.ScriptInventory.Count)
+                continue;
+            var item = entity.ScriptInventory[i];
+            if (item.IsDestroyed)
+            {
+                entity.ScriptInventory.RemoveAt(i);
+                continue;
+            }
+
+            if (item.Class.HasCustomDoEffect && item.Class.FindMethod("DoEffect") is { } doEffect)
+                SafeInvoke(doEffect, item);
+
+            if (!item.IsDestroyed && item.Class.HasCustomTick && item.Class.FindMethod("Tick") is { } tick)
+                SafeInvoke(tick, item);
+
+            if (item.IsDestroyed)
+            {
+                if (i < entity.ScriptInventory.Count && ReferenceEquals(entity.ScriptInventory[i], item))
+                    entity.ScriptInventory.RemoveAt(i);
+                else
+                    entity.ScriptInventory.Remove(item);
+            }
+        }
+    }
+
+    public void ExecuteStateChain(Entity target, int startFrameIdx, ZScriptObject? invoker = null)
+    {
+        var frames = WorldStatic.Frames;
+        if ((uint)startFrameIdx >= (uint)frames.Count)
+            return;
+
+        int prevFrameIdx = Vm.CurrentStateFrameIndex;
+        try
+        {
+            int idx = startFrameIdx;
+            for (int guard = 0; guard < 128 && (uint)idx < (uint)frames.Count; guard++)
+            {
+                var f = frames[idx];
+                if (f.IsNullFrame)
+                    break;
+
+                Vm.CurrentStateFrameIndex = idx;
+                f.ActionFunction?.Invoke(target);
+                if (f.ScriptAction != null)
+                {
+                    var jump = ExecuteStateAction(target, f.ScriptAction, invoker);
+                    if (jump != null)
+                    {
+                        idx = jump.MasterFrameIndex;
+                        continue;
+                    }
+                }
+
+                if (f.BranchType == Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Stop)
+                    break;
+
+                idx = f.NextFrameIndex;
+            }
+        }
+        finally
+        {
+            Vm.CurrentStateFrameIndex = prevFrameIdx;
+        }
+    }
+
+    private void InitializeCVars()
+    {
+        foreach (var menu in World.ArchiveCollection.Definitions.MenuDef.OptionMenus.Values)
+        {
+            foreach (var item in menu.Items)
+            {
+                if ((item.Kind is MenuDefItemKind.Option or MenuDefItemKind.Slider or MenuDefItemKind.ColorPicker) &&
+                    !string.IsNullOrWhiteSpace(item.CommandOrCVar))
+                {
+                    m_menuCVars.Add(item.CommandOrCVar);
+                }
+            }
+        }
+
+        foreach (var kv in World.ArchiveCollection.Definitions.CVarInfo.Entries)
+        {
+            var entry = kv.Value;
+            string value = entry.DefaultValue;
+            if (World.Config.TryGetSavedCVarValue(entry.Name, out string savedValue))
+                value = savedValue;
+
+            var cvar = new ZScriptCVar(entry, value);
+            if (entry.SaveToUserConfig || m_menuCVars.Contains(entry.Name))
+                cvar.ValueChanged += OnMenuCVarChanged;
+            m_cvars[kv.Key] = cvar;
+        }
+
+        foreach (var (name, value) in World.Config.SavedCVarValues)
+        {
+            if (!m_cvars.ContainsKey(name))
+            {
+                var cvar = new ZScriptCVar(name, CVarInfoType.String, value);
+                if (m_menuCVars.Contains(name))
+                    cvar.ValueChanged += OnMenuCVarChanged;
+                m_cvars[name] = cvar;
+            }
+        }
+
+        if (!m_cvars.ContainsKey("screenblocks"))
+            m_cvars["screenblocks"] = new ZScriptCVar("screenblocks", CVarInfoType.Int, "11");
+        if (!m_cvars.ContainsKey("sv_barrelrespawn"))
+            m_cvars["sv_barrelrespawn"] = new ZScriptCVar("sv_barrelrespawn", CVarInfoType.Bool, "false");
+    }
+
+    private void OnMenuCVarChanged(ZScriptCVar cvar)
+    {
+        World.Config.SetSavedCVarValue(cvar.Name, cvar.StringValue);
+        if (m_menuCVars.Contains(cvar.Name))
+            RefreshActiveScriptDynamicLights();
+    }
+
+    /// <summary>
+    /// General-purpose live CVar refresh for active (non-dormant) ZScript DynamicLight/Spotlight actors:
+    /// re-invokes each light's own ZScript Activate(null) override so CVar-driven mod lights reflect
+    /// menu slider/color/option changes immediately without hardcoding any mod CVar names.
+    /// </summary>
+    private void RefreshActiveScriptDynamicLights()
+    {
+        if (m_refreshingDynamicLights)
+            return;
+
+        var lights = World.EntityManager.DynamicLights;
+        if (lights.Count == 0)
+            return;
+
+        m_refreshingDynamicLights = true;
+        try
+        {
+            for (int i = 0; i < lights.Count; i++)
+            {
+                var entity = lights[i];
+                if (entity.IsDisposed || entity.Flags.Dormant())
+                    continue;
+                if (entity.Definition.ScriptClass == null || entity.Definition.ScriptClass.IsNative)
+                    continue;
+
+                var inst = GetOrWrapEntity(entity);
+                if (inst.Class.FindMethod("Activate") is { } activateMethod && !activateMethod.IsNative)
+                    SafeInvoke(activateMethod, inst, ZScriptValue.Null);
+            }
+        }
+        finally
+        {
+            m_refreshingDynamicLights = false;
+        }
+    }
+
+    public ZScriptCVar? GetCVar(string name) => TryGetCVar(name, out var cvar) ? cvar : null;
+
+    public bool TryGetCVar(ReadOnlySpan<char> name, out ZScriptCVar cvar)
+    {
+        if (m_cvars.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name, out cvar!))
+            return true;
+
+        if (World.Config.GetComponents().GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name, out var comp))
+        {
+            string key = name.ToString();
+            cvar = new ZScriptCVar(key, CVarInfoType.String, comp.Value.ObjectValue.ToString() ?? string.Empty);
+            m_cvars[key] = cvar;
+            return true;
+        }
+
+        cvar = null!;
+        return false;
+    }
+
+    public bool TryGetCVar(string name, out ZScriptCVar cvar)
+    {
+        if (m_cvars.TryGetValue(name, out cvar!))
+            return true;
+
+        // Also allow reading core Helion config values as CVars
+        if (World.Config.GetComponents().TryGetValue(name, out var comp))
+        {
+            cvar = new ZScriptCVar(name, CVarInfoType.String, comp.Value.ObjectValue.ToString() ?? string.Empty);
+            m_cvars[name] = cvar;
+            return true;
+        }
+
+        cvar = null!;
+        return false;
+    }
+
+    public ZScriptCVar SetOrCreateCVar(string name, CVarInfoType type, string value)
+    {
+        if (!m_cvars.TryGetValue(name, out var cvar))
+        {
+            cvar = new ZScriptCVar(name, type, value);
+            if (m_menuCVars.Contains(name))
+                cvar.ValueChanged += OnMenuCVarChanged;
+            m_cvars[name] = cvar;
+            if (m_menuCVars.Contains(name))
+                RefreshActiveScriptDynamicLights();
+        }
+        else
+        {
+            cvar.SetString(value);
+        }
+        return cvar;
+    }
+
+    public ZScriptObject GetOrWrapEntity(Entity entity)
+    {
+        if (entity.ScriptInstance != null)
+            return entity.ScriptInstance;
+
+        var def = entity.Definition;
+        var cls = def?.ScriptClass ?? (def != null ? Program.FindClass(def.Name) : null);
+        if (cls == null || (entity.IsPlayer && !cls.IsDescendantOf("PlayerPawn")))
+            cls = entity.IsPlayer ? m_playerPawnClass! : m_actorClass!;
+
+        if (entity.IsDisposed || def == null)
+        {
+            var disposedObj = cls.CreateInstance(Thinkers.AllocateObjectId(), null);
+            disposedObj.IsDestroyed = true;
+            return disposedObj;
+        }
+
+        var obj = cls.CreateInstance(Thinkers.AllocateObjectId(), entity);
+        entity.ScriptInstance = obj;
+        return obj;
+    }
+
+    public ZScriptObject? WrapSector(Sector sector)
+    {
+        if (m_sectorClass == null) return null;
+        if (!m_sectorWrappers.TryGetValue(sector.Id, out var obj))
+        {
+            obj = m_sectorClass.CreateInstance(0, sector);
+            m_sectorWrappers[sector.Id] = obj;
+        }
+        return obj;
+    }
+
+    public ZScriptObject? WrapLine(Line line)
+    {
+        if (m_lineClass == null) return null;
+        if (!m_lineWrappers.TryGetValue(line.Id, out var obj))
+        {
+            obj = m_lineClass.CreateInstance(0, line);
+            m_lineWrappers[line.Id] = obj;
+        }
+        return obj;
+    }
+
+    public ZScriptObject? WrapSide(Side side)
+    {
+        if (m_sideClass == null) return null;
+        if (!m_sideWrappers.TryGetValue(side.Id, out var obj))
+        {
+            obj = m_sideClass.CreateInstance(0, side);
+            m_sideWrappers[side.Id] = obj;
+        }
+        return obj;
+    }
+
+    public ZScriptObject? WrapSectorPlane(SectorPlane plane)
+    {
+        if (m_secPlaneClass == null) return null;
+        if (!m_secPlaneWrappers.TryGetValue(plane.Id, out var obj))
+        {
+            obj = m_secPlaneClass.CreateInstance(0, plane);
+            m_secPlaneWrappers[plane.Id] = obj;
+        }
+        return obj;
+    }
+
+    public ZScriptObject? WrapVertex(int index, Vec2D pos)
+    {
+        if (m_vertexClass == null) return null;
+        if (!m_vertexWrappers.TryGetValue(index, out var obj))
+        {
+            obj = m_vertexClass.CreateInstance(0, new ZScriptVertexHost(index, pos));
+            m_vertexWrappers[index] = obj;
+        }
+        return obj;
+    }
+
+    public ZScriptArray GetSectorsArray()
+    {
+        if (m_sectorsArray == null)
+        {
+            var elemType = m_sectorClass != null ? ZScriptType.ForClass(m_sectorClass) : ZScriptType.Null;
+            m_sectorsArray = new ZScriptArray(elemType);
+            var sectors = World.Sectors;
+            m_sectorsArray.Reserve(sectors.Count);
+            for (int i = 0; i < sectors.Count; i++)
+                m_sectorsArray.Push(ZScriptValue.FromRef(WrapSector(sectors[i])));
+        }
+        return m_sectorsArray;
+    }
+
+    public ZScriptArray GetLinesArray()
+    {
+        if (m_linesArray == null)
+        {
+            var elemType = m_lineClass != null ? ZScriptType.ForClass(m_lineClass) : ZScriptType.Null;
+            m_linesArray = new ZScriptArray(elemType);
+            var lines = World.Lines;
+            m_linesArray.Reserve(lines.Count);
+            for (int i = 0; i < lines.Count; i++)
+                m_linesArray.Push(ZScriptValue.FromRef(WrapLine(lines[i])));
+        }
+        return m_linesArray;
+    }
+
+    public ZScriptArray GetSidesArray()
+    {
+        if (m_sidesArray == null)
+        {
+            var elemType = m_sideClass != null ? ZScriptType.ForClass(m_sideClass) : ZScriptType.Null;
+            m_sidesArray = new ZScriptArray(elemType);
+            var sides = World.Sides;
+            m_sidesArray.Reserve(sides.Count);
+            for (int i = 0; i < sides.Count; i++)
+                m_sidesArray.Push(ZScriptValue.FromRef(WrapSide(sides[i])));
+        }
+        return m_sidesArray;
+    }
+
+    public ZScriptArray GetVerticesArray()
+    {
+        if (m_verticesArray == null)
+        {
+            EnsureVerticesBuilt();
+            var elemType = m_vertexClass != null ? ZScriptType.ForClass(m_vertexClass) : ZScriptType.Null;
+            m_verticesArray = new ZScriptArray(elemType);
+            m_verticesArray.Reserve(m_vertexHosts!.Count);
+            for (int i = 0; i < m_vertexHosts.Count; i++)
+                m_verticesArray.Push(ZScriptValue.FromRef(WrapVertex(m_vertexHosts[i].Index, m_vertexHosts[i].Position)));
+        }
+        return m_verticesArray;
+    }
+
+    private void EnsureVerticesBuilt()
+    {
+        if (m_vertexHosts != null) return;
+        m_vertexHosts = [];
+        var seen = new Dictionary<(double X, double Y), int>();
+        var lines = World.Lines;
+        for (int i = 0; i < lines.Count; i++)
+        {
+            var seg = lines[i].Segment;
+            var k1 = (seg.Start.X, seg.Start.Y);
+            if (!seen.ContainsKey(k1))
+            {
+                int idx = m_vertexHosts.Count;
+                seen[k1] = idx;
+                m_vertexHosts.Add(new ZScriptVertexHost(idx, seg.Start));
+            }
+            var k2 = (seg.End.X, seg.End.Y);
+            if (!seen.ContainsKey(k2))
+            {
+                int idx = m_vertexHosts.Count;
+                seen[k2] = idx;
+                m_vertexHosts.Add(new ZScriptVertexHost(idx, seg.End));
+            }
+        }
+    }
+
+    public ZScriptObject? WrapLineVertex(Line line, bool end)
+    {
+        EnsureVerticesBuilt();
+        var pos = end ? line.Segment.End : line.Segment.Start;
+        for (int i = 0; i < m_vertexHosts!.Count; i++)
+        {
+            if (m_vertexHosts[i].Position.X == pos.X && m_vertexHosts[i].Position.Y == pos.Y)
+                return WrapVertex(m_vertexHosts[i].Index, pos);
+        }
+        return WrapVertex(end ? line.Id * 2 + 1 : line.Id * 2, pos);
+    }
+
+    public ZScriptObject? WrapPlayer(Player player)
+    {
+        if (m_playerInfoClass == null) return null;
+        if (!m_playerWrappers.TryGetValue(player.PlayerNumber, out var obj))
+        {
+            obj = m_playerInfoClass.CreateInstance(0, player);
+            m_playerWrappers[player.PlayerNumber] = obj;
+        }
+        return obj;
+    }
+
+    public void ActivateEntity(Entity target, Entity? activator)
+    {
+        if (!target.IsDisposed && target.Definition.ScriptClass != null && !target.Definition.ScriptClass.IsNative)
+        {
+            var inst = GetOrWrapEntity(target);
+            if (inst.Class.FindMethod("Activate") is { } method && !method.IsNative)
+            {
+                var actVal = activator != null && !activator.IsDisposed
+                    ? ZScriptValue.FromRef(GetOrWrapEntity(activator))
+                    : ZScriptValue.Null;
+                SafeInvoke(method, inst, actVal);
+                return;
+            }
+        }
+
+        target.Flags.ClearDormant();
+    }
+
+    public void DeActivateEntity(Entity target, Entity? activator)
+    {
+        if (!target.IsDisposed && target.Definition.ScriptClass != null && !target.Definition.ScriptClass.IsNative)
+        {
+            var inst = GetOrWrapEntity(target);
+            if (inst.Class.FindMethod("DeActivate") is { } method && !method.IsNative)
+            {
+                var actVal = activator != null && !activator.IsDisposed
+                    ? ZScriptValue.FromRef(GetOrWrapEntity(activator))
+                    : ZScriptValue.Null;
+                SafeInvoke(method, inst, actVal);
+                return;
+            }
+        }
+
+        target.Flags.SetDormant();
+    }
+
+    public void OnEntityCreated(Entity entity)
+    {
+        if (entity.Definition.ScriptClass != null && !entity.Definition.ScriptClass.IsNative)
+        {
+            var inst = GetOrWrapEntity(entity);
+            if (!entity.IsDisposed && entity.Definition.HasScriptBeginPlay && inst.Class.FindMethod("BeginPlay") is { } bp)
+                SafeInvoke(bp, inst);
+            if (!entity.IsDisposed && entity.Definition.HasScriptPostBeginPlay && inst.Class.FindMethod("PostBeginPlay") is { } pbp)
+                SafeInvoke(pbp, inst);
+        }
+
+        if (!entity.IsDisposed && Events.HasHandlers)
+            Events.OnWorldThingSpawned(entity);
+    }
+
+    public void OnEntityDestroyed(Entity entity)
+    {
+        if (Events.HasHandlers)
+            Events.OnWorldThingDestroyed(entity);
+
+        if (entity.ScriptInstance != null)
+        {
+            if (!entity.IsDisposed && entity.Definition != null && entity.Definition.HasScriptOnDestroy &&
+                entity.ScriptInstance.Class.FindMethod("OnDestroy") is { } od)
+            {
+                SafeInvoke(od, entity.ScriptInstance);
+            }
+            entity.ScriptInstance.IsDestroyed = true;
+        }
+    }
+
+    public void TickEntity(Entity entity)
+    {
+        if (!entity.Definition.HasScriptTickOverride)
+            return;
+
+        var inst = GetOrWrapEntity(entity);
+        var tickMethod = entity.Definition.ScriptTickMethod ??= inst.Class.FindMethod("Tick");
+        if (tickMethod != null)
+            SafeInvoke(tickMethod, inst);
+    }
+
+    public int EvaluateDamageFunction(Entity entity, VmFunction damageFunc)
+    {
+        var inst = GetOrWrapEntity(entity);
+        try
+        {
+            var ret = Vm.InvokeFunction(damageFunc, inst, ReadOnlySpan<ZScriptValue>.Empty);
+            return Math.Max(0, ret.AsInt());
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript DamageFunction abort on '{entity.Definition.Name}': {ex.Message}");
+            return 0;
+        }
+    }
+
+    public EntityFrame? ExecuteStateAction(Entity entity, VmFunction scriptAction, ZScriptObject? invoker = null)
+    {
+        var inst = GetOrWrapEntity(entity);
+        Vm.PendingStateJump = null;
+        try
+        {
+            var ret = Vm.InvokeFunction(scriptAction, inst, ReadOnlySpan<ZScriptValue>.Empty, invoker);
+            if (ret.Kind == ZScriptRegKind.Ref && ret.RefVal is EntityFrame targetFrame)
+                return targetFrame;
+            if (Vm.PendingStateJump is EntityFrame pendingFrame)
+                return pendingFrame;
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript state action abort on '{entity.Definition.Name}': {ex.Message}");
+        }
+        finally
+        {
+            Vm.PendingStateJump = null;
+        }
+        return null;
+    }
+
+    public int ModifyDamage(Entity target, Entity? inflictor, Entity? source, int damage, string? damageType, int flags)
+    {
+        int current = damage;
+        int dmgNameId = Program.Names.Intern(damageType ?? "Normal");
+        ZScriptValue infVal = inflictor != null && !inflictor.IsDisposed ? ZScriptValue.FromRef(GetOrWrapEntity(inflictor)) : ZScriptValue.Null;
+        ZScriptValue srcVal = source != null && !source.IsDisposed ? ZScriptValue.FromRef(GetOrWrapEntity(source)) : ZScriptValue.Null;
+
+        // 1. Active ModifyDamage on attacker's ScriptInventory (passive: false)
+        if (source != null && !source.IsDisposed && source.ScriptInventory != null && source.ScriptInventory.Count > 0)
+        {
+            for (int i = source.ScriptInventory.Count - 1; i >= 0; i--)
+            {
+                if (i >= source.ScriptInventory.Count) continue;
+                var item = source.ScriptInventory[i];
+                if (item.IsDestroyed || !item.Class.HasCustomModifyDamage) continue;
+                if (item.Class.FindMethod("ModifyDamage") is { } m)
+                    current = InvokeModifyDamageItem(m, item, current, dmgNameId, passive: false, infVal, srcVal, flags);
+            }
+        }
+
+        // 2. Passive ModifyDamage and AbsorbDamage on target's ScriptInventory (passive: true)
+        if (!target.IsDisposed && target.ScriptInventory != null && target.ScriptInventory.Count > 0)
+        {
+            for (int i = target.ScriptInventory.Count - 1; i >= 0; i--)
+            {
+                if (i >= target.ScriptInventory.Count) continue;
+                var item = target.ScriptInventory[i];
+                if (item.IsDestroyed) continue;
+                if (item.Class.HasCustomModifyDamage && item.Class.FindMethod("ModifyDamage") is { } m)
+                    current = InvokeModifyDamageItem(m, item, current, dmgNameId, passive: true, infVal, srcVal, flags);
+                if (!item.IsDestroyed && item.Class.HasCustomAbsorbDamage && item.Class.FindMethod("AbsorbDamage") is { } ab)
+                    current = InvokeAbsorbDamageItem(ab, item, current, dmgNameId, infVal, srcVal);
+            }
+        }
+
+        return current;
+    }
+
+    private int InvokeModifyDamageItem(ZScriptMethodInfo method, ZScriptObject item, int damage, int dmgNameId, bool passive, ZScriptValue infVal, ZScriptValue srcVal, int flags)
+    {
+        ZScriptValue[] args =
+        [
+            ZScriptValue.FromInt(damage),
+            ZScriptValue.FromInt(dmgNameId),
+            ZScriptValue.FromInt(damage),
+            ZScriptValue.FromBool(passive),
+            infVal,
+            srcVal,
+            ZScriptValue.FromInt(flags)
+        ];
+        ZScriptValue[] results = new ZScriptValue[4];
+        try
+        {
+            int rc = Vm.InvokeMethodMulti(method, item, args, results);
+            return rc > 0 ? results[0].AsInt() : damage;
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript ModifyDamage abort in {item.Class.Name}: {ex.Message}");
+            return damage;
+        }
+    }
+
+    private int InvokeAbsorbDamageItem(ZScriptMethodInfo method, ZScriptObject item, int damage, int dmgNameId, ZScriptValue infVal, ZScriptValue srcVal)
+    {
+        ZScriptValue[] args =
+        [
+            ZScriptValue.FromInt(damage),
+            ZScriptValue.FromInt(dmgNameId),
+            ZScriptValue.FromInt(damage),
+            infVal,
+            srcVal
+        ];
+        ZScriptValue[] results = new ZScriptValue[4];
+        try
+        {
+            int rc = Vm.InvokeMethodMulti(method, item, args, results);
+            return rc > 0 ? results[0].AsInt() : damage;
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript AbsorbDamage abort in {item.Class.Name}: {ex.Message}");
+            return damage;
+        }
+    }
+
+    public bool IsInsideDamageMobj(Entity entity) => m_activeDamageMobjEntities.Contains(entity.Id);
+    public bool IsInsideDie(Entity entity) => m_activeDieEntities.Contains(entity.Id);
+
+    public bool TryInvokeDamageMobj(Entity target, Entity? inflictor, Entity? source, int damage, string? damageType, int flags, double angle, out int dealtDamage)
+    {
+        dealtDamage = damage;
+        if (target.IsDisposed || !target.Definition.HasScriptDamageMobj || !m_activeDamageMobjEntities.Add(target.Id))
+            return false;
+
+        try
+        {
+            var inst = GetOrWrapEntity(target);
+            if (inst.Class.FindMethod("DamageMobj") is not { } method || method.NativeImpl != null)
+                return false;
+
+            ZScriptValue[] args =
+            [
+                inflictor != null && !inflictor.IsDisposed ? ZScriptValue.FromRef(GetOrWrapEntity(inflictor)) : ZScriptValue.Null,
+                source != null && !source.IsDisposed ? ZScriptValue.FromRef(GetOrWrapEntity(source)) : ZScriptValue.Null,
+                ZScriptValue.FromInt(damage),
+                ZScriptValue.FromInt(Program.Names.Intern(damageType ?? "Normal")),
+                ZScriptValue.FromInt(flags),
+                ZScriptValue.FromFloat(angle)
+            ];
+            dealtDamage = Vm.InvokeMethod(method, inst, args).AsInt();
+            return true;
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript DamageMobj abort on '{target.Definition.Name}': {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            m_activeDamageMobjEntities.Remove(target.Id);
+        }
+    }
+
+    public bool TryInvokeDie(Entity target, Entity? source, Entity? inflictor, int dmgFlags, string? meansOfDeath)
+    {
+        if (target.IsDisposed || !target.Definition.HasScriptDie || !m_activeDieEntities.Add(target.Id))
+            return false;
+
+        try
+        {
+            var inst = GetOrWrapEntity(target);
+            if (inst.Class.FindMethod("Die") is not { } method || method.NativeImpl != null)
+                return false;
+
+            ZScriptValue[] args =
+            [
+                source != null && !source.IsDisposed ? ZScriptValue.FromRef(GetOrWrapEntity(source)) : ZScriptValue.Null,
+                inflictor != null && !inflictor.IsDisposed ? ZScriptValue.FromRef(GetOrWrapEntity(inflictor)) : ZScriptValue.Null,
+                ZScriptValue.FromInt(dmgFlags),
+                ZScriptValue.FromInt(Program.Names.Intern(meansOfDeath ?? "Normal"))
+            ];
+            Vm.InvokeMethod(method, inst, args);
+            return true;
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript Die abort on '{target.Definition.Name}': {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            m_activeDieEntities.Remove(target.Id);
+        }
+    }
+
+    public bool InvokeCanCollideWith(Entity mover, Entity other)
+    {
+        if (mover.Definition.HasScriptCanCollideWith && !mover.IsDisposed && !other.IsDisposed)
+        {
+            var inst = GetOrWrapEntity(mover);
+            if (inst.Class.FindMethod("CanCollideWith") is { } m && m.NativeImpl == null)
+            {
+                ZScriptValue[] args = [ZScriptValue.FromRef(GetOrWrapEntity(other)), ZScriptValue.FromBool(false)];
+                if (!SafeInvokeReturnSpan(m, inst, args).AsBool())
+                    return false;
+            }
+        }
+        if (other.Definition.HasScriptCanCollideWith && !mover.IsDisposed && !other.IsDisposed)
+        {
+            var inst = GetOrWrapEntity(other);
+            if (inst.Class.FindMethod("CanCollideWith") is { } m && m.NativeImpl == null)
+            {
+                ZScriptValue[] args = [ZScriptValue.FromRef(GetOrWrapEntity(mover)), ZScriptValue.FromBool(true)];
+                if (!SafeInvokeReturnSpan(m, inst, args).AsBool())
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    public int InvokeSpecialMissileHit(Entity missile, Entity victim)
+    {
+        if (missile.IsDisposed || victim.IsDisposed || !missile.Definition.HasScriptSpecialMissileHit)
+            return -1;
+        var inst = GetOrWrapEntity(missile);
+        if (inst.Class.FindMethod("SpecialMissileHit") is { } m && m.NativeImpl == null)
+            return SafeInvokeReturn(m, inst, ZScriptValue.FromRef(GetOrWrapEntity(victim))).AsInt();
+        return -1;
+    }
+
+    public void InvokeTouch(Entity item, Entity toucher)
+    {
+        if (item.IsDisposed || toucher.IsDisposed || !item.Definition.HasScriptTouch)
+            return;
+        var inst = GetOrWrapEntity(item);
+        if (inst.Class.FindMethod("Touch") is { } m && m.NativeImpl == null)
+            SafeInvoke(m, inst, ZScriptValue.FromRef(GetOrWrapEntity(toucher)));
+    }
+
+    public bool InvokeUsed(Entity target, Entity user)
+    {
+        if (target.IsDisposed || user.IsDisposed || !target.Definition.HasScriptUsed)
+            return false;
+        var inst = GetOrWrapEntity(target);
+        if (inst.Class.FindMethod("Used") is { } m && m.NativeImpl == null)
+            return SafeInvokeReturn(m, inst, ZScriptValue.FromRef(GetOrWrapEntity(user))).AsBool();
+        return false;
+    }
+
+    public bool InvokeCanRaise(Entity corpse)
+    {
+        if (corpse.IsDisposed || !corpse.Definition.HasScriptCanRaise)
+            return true;
+        var inst = GetOrWrapEntity(corpse);
+        if (inst.Class.FindMethod("CanRaise") is { } m && m.NativeImpl == null)
+            return SafeInvokeReturn(m, inst).AsBool();
+        return true;
+    }
+
+    public void TickWorldPre()
+    {
+        Events.OnWorldTick();
+    }
+
+    public void TickWorldPost()
+    {
+        Thinkers.TickAll(Vm);
+    }
+
+    public void TickUi()
+    {
+        Events.OnUiTick();
+        if (StatusBarObject != null && m_statusBarTickMethod != null)
+            SafeInvoke(m_statusBarTickMethod, StatusBarObject);
+    }
+
+    public void TickWorld()
+    {
+        TickWorldPre();
+        TickWorldPost();
+        TickUi();
+    }
+
+    public void RenderUnderlay(IZScriptScreenDrawer drawer, ZScriptVec3 viewPos, double yawDeg, double pitchDeg, double rollDeg, double fracTic, Entity? camera)
+    {
+        LastScreenWidth = Math.Max(1, drawer.Width);
+        LastScreenHeight = Math.Max(1, drawer.Height);
+        LastStatusBarTop = drawer.StatusBarTop;
+
+        if (!Events.HasRenderUnderlayHandlers)
+            return;
+
+        Vm.UiContext = drawer;
+        try
+        {
+            Events.OnRenderUnderlay(viewPos, yawDeg, pitchDeg, rollDeg, fracTic, camera);
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript UI underlay abort: {ex.Message}");
+        }
+        finally
+        {
+            Vm.UiContext = null;
+        }
+    }
+
+    public void RenderOverlay(IZScriptScreenDrawer drawer, ZScriptVec3 viewPos, double yawDeg, double pitchDeg, double rollDeg, double fracTic, Entity? camera)
+    {
+        LastScreenWidth = Math.Max(1, drawer.Width);
+        LastScreenHeight = Math.Max(1, drawer.Height);
+        LastStatusBarTop = drawer.StatusBarTop;
+
+        if (!Events.HasRenderOverlayHandlers && m_statusBarDrawMethod == null)
+            return;
+
+        Vm.UiContext = drawer;
+        try
+        {
+            if (Events.HasRenderOverlayHandlers)
+                Events.OnRenderOverlay(viewPos, yawDeg, pitchDeg, rollDeg, fracTic, camera);
+            if (StatusBarObject != null && m_statusBarDrawMethod != null)
+            {
+                m_statusBarDrawArgs[0] = ZScriptValue.FromInt(0);
+                m_statusBarDrawArgs[1] = ZScriptValue.FromFloat(fracTic);
+                Vm.InvokeMethod(m_statusBarDrawMethod, StatusBarObject, m_statusBarDrawArgs);
+            }
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript UI overlay abort: {ex.Message}");
+        }
+        finally
+        {
+            Vm.UiContext = null;
+        }
+    }
+
+    private void SafeInvoke(ZScriptMethodInfo method, ZScriptObject target)
+    {
+        try
+        {
+            Vm.InvokeMethod(method, target, ReadOnlySpan<ZScriptValue>.Empty);
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript VM abort in {method.Owner.Name}.{method.Name}: {ex.Message}");
+        }
+    }
+
+    private void SafeInvoke(ZScriptMethodInfo method, ZScriptObject target, ZScriptValue arg0)
+    {
+        try
+        {
+            Vm.InvokeMethod(method, target, MemoryMarshal.CreateReadOnlySpan(ref arg0, 1));
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript VM abort in {method.Owner.Name}.{method.Name}: {ex.Message}");
+        }
+    }
+
+    private ZScriptValue SafeInvokeReturn(ZScriptMethodInfo method, ZScriptObject target)
+    {
+        try
+        {
+            return Vm.InvokeMethod(method, target, ReadOnlySpan<ZScriptValue>.Empty);
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript VM abort in {method.Owner.Name}.{method.Name}: {ex.Message}");
+            return ZScriptValue.Zero;
+        }
+    }
+
+    private ZScriptValue SafeInvokeReturn(ZScriptMethodInfo method, ZScriptObject target, ZScriptValue arg0)
+    {
+        try
+        {
+            return Vm.InvokeMethod(method, target, MemoryMarshal.CreateReadOnlySpan(ref arg0, 1));
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript VM abort in {method.Owner.Name}.{method.Name}: {ex.Message}");
+            return ZScriptValue.Zero;
+        }
+    }
+
+    private ZScriptValue SafeInvokeReturnSpan(ZScriptMethodInfo method, ZScriptObject target, ReadOnlySpan<ZScriptValue> args)
+    {
+        try
+        {
+            return Vm.InvokeMethod(method, target, args);
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript VM abort in {method.Owner.Name}.{method.Name}: {ex.Message}");
+            return ZScriptValue.Zero;
+        }
+    }
+}
