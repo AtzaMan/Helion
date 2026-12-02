@@ -38,14 +38,22 @@ public sealed class Weapons
                     continue;
 
                 var weaponDef = composer.GetByName(weapon);
-                if (weaponDef == null)
-                {
-                    HelionLog.Warn($"Failed to find weapon {weapon}");
+                var exactDef = composer.GetByExactName(weapon);
+                if (weaponDef == null && exactDef == null)
                     continue;
+
+                // Never overwrite an already-assigned weapon definition (e.g. GameInfo "Pistol" resolving via
+                // `replaces Pistol` to PerkPistol after PerkDPlayer already assigned PerkPistol to slot 2 subslot 0).
+                if (weaponDef != null && !m_weaponSlotLookup.ContainsKey(weaponDef.Id))
+                {
+                    m_weaponNames.Add(weapon);
+                    m_weaponSlotLookup[weaponDef.Id] = new(item.Key, subSlot++);
                 }
 
-                m_weaponNames.Add(weapon);
-                m_weaponSlotLookup[weaponDef.Id] = new(item.Key, subSlot++);
+                // Also map the exact unreplaced weapon definition (e.g. vanilla SuperShotgun from an older savegame)
+                // so slot cycling always switches between both shotgun variants.
+                if (exactDef != null && !m_weaponSlotLookup.ContainsKey(exactDef.Id))
+                    m_weaponSlotLookup[exactDef.Id] = new(item.Key, subSlot++);
             }
         }
     }

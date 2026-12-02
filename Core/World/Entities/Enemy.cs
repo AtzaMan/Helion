@@ -38,7 +38,14 @@ public partial class Entity
 
     public void SetEnemyDirection(MoveDir direction) => m_direction = direction;
 
-    public bool ValidEnemyTarget(Entity? entity) => entity != null && !entity.IsDead() && !entity.Flags.Dormant() && !IsFriend(entity);
+    public bool ValidEnemyTarget(Entity? entity)
+    {
+        if (entity == null || entity.IsDead() || entity.Flags.Dormant() || IsFriend(entity))
+            return false;
+        if (!Flags.Friendly() && entity.PlayerObj != null && (entity.Flags.NoTarget() || (entity.PlayerObj.ScriptCheatsMask & 8) != 0))
+            return false;
+        return true;
+    }
 
     public void SetMoveDirection(MoveDir dir) => m_direction = dir;
 
@@ -186,6 +193,11 @@ public partial class Entity
         var target = Target()!;
         double dx = target.Position.X - Position.X;
         double dy = target.Position.Y - Position.Y;
+        if (ScriptFrightened || (target.PlayerObj is { } plr && plr.Inventory.IsPowerupActive(Inventories.Powerups.PowerupType.Frightener)))
+        {
+            dx = -dx;
+            dy = -dy;
+        }
 
         if (dx > 10)
             dir0 = MoveDir.East;

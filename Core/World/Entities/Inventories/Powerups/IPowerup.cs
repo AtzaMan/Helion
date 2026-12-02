@@ -16,6 +16,8 @@ public interface IPowerup
     PowerupEffectType EffectType { get; }
     public int Ticks { get; }
     public int EffectTicks { get; }
+    double GetDamageFactor(string? customDamageType) => 1.0;
+    double GetSpeedMultiplier() => 1.0;
     InventoryTickStatus Tick(Player player);
     void Reset();
     void Destroy();

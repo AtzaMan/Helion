@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Helion.Geometry.Vectors;
 using Helion.Maps.Specials;
 
@@ -11,6 +12,13 @@ public class EntityModel
     public int Id;
     public int ThingId;
     public double AngleRadians;
+    public double? PitchRadians;
+    public double? RollRadians;
+    public double? SpriteAngleRadians;
+    public double? SpriteRotationRadians;
+    public double? ScaleX;
+    public double? ScaleY;
+    public int? RenderFlags;
     public EntityBoxModel Box;
     public double SpawnPointX;
     public double SpawnPointY;
@@ -54,4 +62,7 @@ public class EntityModel
     public int? MinMissileChance;
     public int? MeleeThreshold;
     public SpecialArgs Args;
+    public double? SpotInnerAngle;
+    public double? SpotOuterAngle;
+    public List<InventoryItemModel>? ActorInventory;
 }

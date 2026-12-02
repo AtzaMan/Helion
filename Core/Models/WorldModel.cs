@@ -51,4 +51,6 @@ public class WorldModel
 
     public string? MusicName { get; set; }
     public ReadOnlyMemory<byte> AcsState { get; set; } = ReadOnlyMemory<byte>.Empty;
+    public ReadOnlyMemory<byte> AcsHudState { get; set; } = ReadOnlyMemory<byte>.Empty;
+    public ReadOnlyMemory<byte> ZScriptState { get; set; } = ReadOnlyMemory<byte>.Empty;
 }

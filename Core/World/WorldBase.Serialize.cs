@@ -5,6 +5,7 @@ using Helion.World.Entities;
 using Helion.World.Geometry.Lines;
 using Helion.World.Geometry.Sectors;
 using Helion.World.Special;
+using Helion.ZScript.Serialization;
 using System;
 using System.Linq;
 
@@ -36,10 +37,18 @@ public partial class WorldBase
         s_visitedMaps.Clear();
         s_specialModelData.Clear();
         s_worldModel.AcsState = ReadOnlyMemory<byte>.Empty;
+        s_worldModel.AcsHudState = ReadOnlyMemory<byte>.Empty;
+        s_worldModel.ZScriptState = ReadOnlyMemory<byte>.Empty;
 
         // This may need to change later but don't waste time on maps that don't have ACS
-        if (m_map.HasBehavior)
+        if (m_hasAcsModules)
+        {
             s_worldModel.AcsState = AcsExecutor.GetSaveState();
+            s_worldModel.AcsHudState = AcsExecutor.SaveExtraState();
+        }
+
+        if (ZScriptRuntime != null)
+            s_worldModel.ZScriptState = ZScriptSerializer.Save(ZScriptRuntime);
 
         SetSectorModels(s_sectorModels, s_specialModelData.SectorDamageSpecials, s_sectorLinks);
         SpecialManager.GetSpecialModels(s_specialModelData);

@@ -72,7 +72,7 @@ public sealed class Inventory
     {
         Owner = owner;
         EntityDefinitionComposer = composer;
-        Weapons = new Weapons(this, WorldStatic.World.GameInfo.WeaponSlots, composer);
+        Weapons = new Weapons(this, BuildWeaponSlots(owner, composer), composer);
         ItemsBySpan = Items.GetAlternateLookup<ReadOnlySpan<char>>();
     }
 
@@ -80,13 +80,13 @@ public sealed class Inventory
     {
         Owner = owner;
         EntityDefinitionComposer = composer;
-        Weapons = new Weapons(this, WorldStatic.World.GameInfo.WeaponSlots, composer);
+        Weapons = new Weapons(this, BuildWeaponSlots(owner, composer), composer);
         ItemsBySpan = Items.GetAlternateLookup<ReadOnlySpan<char>>();
 
         for (int i = 0; i < playerModel.Inventory.Items.Count; i++)
         {
             InventoryItemModel item = playerModel.Inventory.Items[i];
-            EntityDefinition? definition = EntityDefinitionComposer.GetByName(item.Name);
+            EntityDefinition? definition = EntityDefinitionComposer.GetByExactName(item.Name);
             if (definition != null)
             {
                 InventoryItem inventoryItem = new(definition, item.Amount);
@@ -97,7 +97,7 @@ public sealed class Inventory
         for (int i = 0; i < playerModel.Inventory.Weapons.Count; i++)
         {
             string weaponName = playerModel.Inventory.Weapons[i];
-            EntityDefinition? definition = EntityDefinitionComposer.GetByName(weaponName);
+            EntityDefinition? definition = EntityDefinitionComposer.GetByExactName(weaponName);
             if (definition != null)
             {
                 if (weaponName.Equals(playerModel.AnimationWeapon, StringComparison.OrdinalIgnoreCase))
@@ -110,7 +110,7 @@ public sealed class Inventory
         for (int i = 0; i < playerModel.Inventory.Powerups.Count; i++)
         {
             var powerupModel = playerModel.Inventory.Powerups[i];
-            EntityDefinition? definition = EntityDefinitionComposer.GetByName(powerupModel.Name);
+            EntityDefinition? definition = EntityDefinitionComposer.GetByExactName(powerupModel.Name);
             if (definition == null)
                 continue;
 
@@ -232,9 +232,9 @@ public sealed class Inventory
             IPowerup powerup = Powerups[i];
             if (powerup.Tick(Owner) == InventoryTickStatus.Destroy)
             {
-                Remove(powerup.EntityDefinition.Name, 1);
                 Powerups.RemoveAt(i);
                 i--;
+                RemoveItem(GetBaseInventoryName(powerup.EntityDefinition));
                 setPriority = true;
             }
 
@@ -258,11 +258,11 @@ public sealed class Inventory
 
         string name = GetBaseInventoryName(definition);
         int maxAmount = definition.Properties.Inventory.MaxAmount;
-        var baseAmmoDef = EntityDefinitionComposer.GetByName(name);
+        var baseAmmoDef = EntityDefinitionComposer.GetAmmoDefinition(name);
         if (baseAmmoDef != null)
             definition = baseAmmoDef;
-        if (definition.IsType(AmmoClassName) && HasItemOfClass(BackPackBaseClassName) && definition.Properties.Ammo.BackpackMaxAmount > maxAmount)
-            maxAmount = definition.Properties.Ammo.BackpackMaxAmount;
+        if (definition.IsType(AmmoClassName))
+            maxAmount = Owner.GetAmmoCapacity(definition);
 
         bool isKey = definition.IsType(KeyClassName);
 
@@ -281,7 +281,7 @@ public sealed class Inventory
         }
         else
         {
-            var findDefinition = EntityDefinitionComposer.GetByName(name);
+            var findDefinition = EntityDefinitionComposer.GetAmmoDefinition(name);
             if (findDefinition == null)
                 return false;
 
@@ -297,8 +297,14 @@ public sealed class Inventory
 
     public bool SetAmount(EntityDefinition definition, int amount)
     {
-        if (!ItemsById.TryGetValue(definition.Id, out InventoryItem? item) || amount < 0)
+        if (amount < 0)
             return false;
+
+        if (!ItemsById.TryGetValue(definition.Id, out InventoryItem? item) &&
+            !Items.TryGetValue(GetBaseInventoryName(definition), out item))
+        {
+            return false;
+        }
 
         item.Amount = amount;
         return true;
@@ -306,40 +312,75 @@ public sealed class Inventory
 
     private void AddPowerup(EntityDefinition definition)
     {
-        if (definition.ParentClassNames.Count == 0)
-            return;
+        PowerupType powerupType = ResolvePowerupType(definition);
+        if (powerupType == PowerupType.None && definition.ParentClassNames.Count > 0)
+        {
+            var parentDef = EntityDefinitionComposer.GetByName(definition.ParentClassNames[^1]);
+            if (parentDef != null)
+                powerupType = ResolvePowerupType(parentDef);
+        }
 
-        var powerupDef = EntityDefinitionComposer.GetByName(definition.ParentClassNames[^1]);
-        if (powerupDef == null)
-            return;
-
-        int index = definition.Name.StartsWith(PowerString, StringComparison.OrdinalIgnoreCase) ? PowerString.Length : 0;
-        DoGivePowerup(powerupDef, definition.Name.AsSpan(index));
+        if (powerupType != PowerupType.None)
+            DoGivePowerup(definition, powerupType, giverDef: null);
     }
 
     private void AddPowerupGiver(EntityDefinition definition)
     {
         var typeKey = definition.Properties.Powerup.Type;
-        if (!PowerupLookup.TryGetValue(typeKey, out var powerupName))
-        {
-            powerupName = PowerString + typeKey;
-            PowerupLookup[typeKey] = powerupName;
-        }
-
-        var powerupDef = EntityDefinitionComposer.GetByName(powerupName);
-        if (powerupDef == null)
+        if (string.IsNullOrEmpty(typeKey))
             return;
 
-        DoGivePowerup(powerupDef, typeKey);
-    }
+        // ZDoom Powerup.Type lookup: try exact class name if it's a Powerup subclass, otherwise prefix "Power".
+        EntityDefinition? powerupDef = EntityDefinitionComposer.GetByName(typeKey);
+        if (powerupDef == null || !powerupDef.IsType(PowerupClassName))
+        {
+            if (!PowerupLookup.TryGetValue(typeKey, out var powerupName))
+            {
+                powerupName = typeKey.StartsWith(PowerString, StringComparison.OrdinalIgnoreCase)
+                    ? typeKey
+                    : PowerString + typeKey;
+                PowerupLookup[typeKey] = powerupName;
+            }
+            var prefixed = EntityDefinitionComposer.GetByName(powerupName);
+            if (prefixed != null && prefixed.IsType(PowerupClassName))
+                powerupDef = prefixed;
+        }
 
-    private void DoGivePowerup(EntityDefinition powerupDef, ReadOnlySpan<char> type)
-    {
-        PowerupType powerupType = GetPowerupType(type);
+        PowerupType powerupType = powerupDef != null
+            ? ResolvePowerupType(powerupDef)
+            : GetPowerupType(typeKey.StartsWith(PowerString, StringComparison.OrdinalIgnoreCase) ? typeKey.AsSpan(PowerString.Length) : typeKey.AsSpan());
+
         if (powerupType == PowerupType.None)
             return;
 
-        IPowerup? existingPowerup = GetPowerup(powerupType);
+        DoGivePowerup(powerupDef ?? definition, powerupType, giverDef: definition);
+    }
+
+    private void DoGivePowerup(EntityDefinition powerupDef, PowerupType powerupType, EntityDefinition? giverDef)
+    {
+        if (powerupType == PowerupType.None)
+            return;
+
+        // PowerDamage and PowerProtection can stack across distinct subclasses (e.g. DoubleDamage + QuadDamage),
+        // while matching the exact class name refreshes its timer. Other powerups deduplicate by PowerupType.
+        IPowerup? existingPowerup = null;
+        if (powerupType is PowerupType.Damage or PowerupType.Protection)
+        {
+            for (int i = 0; i < Powerups.Count; i++)
+            {
+                if (Powerups[i].PowerupType == powerupType &&
+                    Powerups[i].EntityDefinition.Name.Equals(powerupDef.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    existingPowerup = Powerups[i];
+                    break;
+                }
+            }
+        }
+        else
+        {
+            existingPowerup = GetPowerup(powerupType);
+        }
+
         if (existingPowerup != null)
         {
             existingPowerup.Reset();
@@ -347,8 +388,70 @@ public sealed class Inventory
             return;
         }
 
-        Powerups.Add(new PowerupBase(Owner, powerupDef, powerupType));
+        Powerups.Add(new PowerupBase(Owner, powerupDef, powerupType, giverDef));
         SetPriorityPowerupEffects();
+    }
+
+    public static PowerupType ResolvePowerupType(EntityDefinition def)
+    {
+        if (def.IsType("PowerInvulnerable")) return PowerupType.Invulnerable;
+        if (def.IsType("PowerStrength")) return PowerupType.Strength;
+        if (def.IsType("PowerInvisibility")) return PowerupType.Invisibility;
+        if (def.IsType("PowerIronFeet")) return PowerupType.IronFeet;
+        if (def.IsType("PowerTorch")) return PowerupType.Torch;
+        if (def.IsType("PowerLightAmp")) return PowerupType.LightAmp;
+        if (def.IsType("PowerDamage")) return PowerupType.Damage;
+        if (def.IsType("PowerProtection")) return PowerupType.Protection;
+        if (def.IsType("PowerDoubleFiringSpeed")) return PowerupType.DoubleFiringSpeed;
+        if (def.IsType("PowerSpeed")) return PowerupType.Speed;
+        if (def.IsType("PowerInfiniteAmmo")) return PowerupType.InfiniteAmmo;
+        if (def.IsType("PowerRegeneration")) return PowerupType.Regeneration;
+        if (def.IsType("PowerTimeFreezer")) return PowerupType.TimeFreezer;
+        if (def.IsType("PowerBuddha")) return PowerupType.Buddha;
+        if (def.IsType("PowerDrain")) return PowerupType.Drain;
+        if (def.IsType("PowerFlight")) return PowerupType.Flight;
+        if (def.IsType("PowerFrightener")) return PowerupType.Frightener;
+        if (def.IsType("PowerHighJump")) return PowerupType.HighJump;
+        if (def.IsType("PowerMorph")) return PowerupType.Morph;
+        if (def.IsType("PowerScanner")) return PowerupType.Scanner;
+        if (def.IsType("PowerTargeter")) return PowerupType.Targeter;
+        if (def.IsType("PowerWeaponLevel2")) return PowerupType.WeaponLevel2;
+
+        int idx = def.Name.StartsWith(PowerString, StringComparison.OrdinalIgnoreCase) ? PowerString.Length : 0;
+        return GetPowerupType(def.Name.AsSpan(idx));
+    }
+
+    public double GetPowerDamageMultiplier(string? customDamageType)
+    {
+        double mult = 1.0;
+        for (int i = 0; i < Powerups.Count; i++)
+        {
+            if (Powerups[i].PowerupType == PowerupType.Damage)
+                mult *= Powerups[i].GetDamageFactor(customDamageType);
+        }
+        return mult;
+    }
+
+    public double GetPowerProtectionMultiplier(string? customDamageType)
+    {
+        double mult = 1.0;
+        for (int i = 0; i < Powerups.Count; i++)
+        {
+            if (Powerups[i].PowerupType == PowerupType.Protection)
+                mult *= Powerups[i].GetDamageFactor(customDamageType);
+        }
+        return mult;
+    }
+
+    public double GetPowerSpeedMultiplier()
+    {
+        double mult = 1.0;
+        for (int i = 0; i < Powerups.Count; i++)
+        {
+            if (Powerups[i].PowerupType == PowerupType.Speed)
+                mult *= Powerups[i].GetSpeedMultiplier();
+        }
+        return mult;
     }
 
     private static PowerupType GetPowerupType(ReadOnlySpan<char> type)
@@ -386,7 +489,7 @@ public sealed class Inventory
     public static EntityDefinition GetBaseAmmoDef(EntityDefinition ammoDef)
     {
         string name = GetBaseInventoryName(ammoDef);
-        var def = WorldStatic.EntityManager.DefinitionComposer.GetByName(name);
+        var def = WorldStatic.EntityManager.DefinitionComposer.GetAmmoDefinition(name);
         if (def != null)
             return def;
         return ammoDef;
@@ -394,6 +497,9 @@ public sealed class Inventory
 
     public static int GetAmmoGiveAmount(EntityDefinition ammoDef, EntityDefinition baseAmmoDef, EntityDefinition? weaponDef, int amount, EntityFlags? flags)
     {
+        if (ammoDef.Flags.InventoryIgnoreSkill() || baseAmmoDef.Flags.InventoryIgnoreSkill())
+            return amount;
+
         double? multiplier = baseAmmoDef.Properties.Ammo.GetSkillMultiplier(WorldStatic.World.SkillLevel);
 
         int giveAmount = amount;
@@ -484,9 +590,10 @@ public sealed class Inventory
         Weapons.Clear();
     }
 
-    public bool HasItem(EntityDefinition definition) => ItemsById.TryGetValue(definition.Id, out _);
+    public bool HasItem(EntityDefinition definition) =>
+        ItemsById.TryGetValue(definition.Id, out _) || Items.ContainsKey(GetBaseInventoryName(definition));
 
-    public bool HasItem(string name) => Items.ContainsKey(name);
+    public bool HasItem(string name) => TryGetItemByName(name, out _);
 
     public bool HasAnyItem(IEnumerable<string> names)
     {
@@ -510,24 +617,53 @@ public sealed class Inventory
         return false;
     }
 
-    // Returns the amount owned. If it's an owned weapon then 1 is returned.
+    // Returns the amount owned. If it's an owned weapon or active powerup then 1 is returned.
     public int CheckInventory(ReadOnlySpan<char> name)
     {
-        if (ItemsBySpan.TryGetValue(name, out var item))
+        if (name.Equals("BasicArmor", StringComparison.OrdinalIgnoreCase))
+            return Owner.Armor;
+
+        if (TryGetItemByName(name, out var item))
             return item.Amount;
+
+        for (int i = 0; i < Powerups.Count; i++)
+        {
+            if (Powerups[i].EntityDefinition.Name.AsSpan().Equals(name, StringComparison.OrdinalIgnoreCase))
+                return 1;
+        }
 
         var weapon = Weapons.GetWeapon(name);
         return weapon == null ? 0 : 1;
     }
 
-    public int Amount(string name) => Items.TryGetValue(name, out var item) ? item.Amount : 0;
+    public int Amount(string name) => TryGetItemByName(name, out var item) ? item.Amount : 0;
 
     public int Amount(EntityDefinition definition)
     {
-        if (!ItemsById.TryGetValue(definition.Id, out InventoryItem? item))
-            return 0;
+        if (ItemsById.TryGetValue(definition.Id, out InventoryItem? item) ||
+            Items.TryGetValue(GetBaseInventoryName(definition), out item))
+        {
+            return item.Amount;
+        }
 
-        return item.Amount;
+        return 0;
+    }
+
+    private bool TryGetItemByName(ReadOnlySpan<char> name, out InventoryItem item)
+    {
+        if (ItemsBySpan.TryGetValue(name, out item!))
+            return true;
+
+        var def = EntityDefinitionComposer.GetAmmoDefinition(name);
+        if (def != null)
+        {
+            string baseName = GetBaseInventoryName(def);
+            if (Items.TryGetValue(baseName, out item!))
+                return true;
+        }
+
+        item = null!;
+        return false;
     }
 
     public void Remove(ReadOnlySpan<char> name, int amount)
@@ -535,12 +671,32 @@ public sealed class Inventory
         if (amount <= 0)
             return;
 
-        if (ItemsBySpan.TryGetValue(name, out InventoryItem? item))
+        if (name.Equals("BasicArmor", StringComparison.OrdinalIgnoreCase))
+        {
+            Owner.Armor = Math.Max(0, Owner.Armor - amount);
+            if (Owner.Armor <= 0)
+                Owner.ArmorDefinition = null;
+            return;
+        }
+
+        // Also cancel any active powerup matching this name (e.g. TakeInventory("PowerTimeFreezer", 1))
+        for (int i = Powerups.Count - 1; i >= 0; i--)
+        {
+            if (Powerups[i].EntityDefinition.Name.AsSpan().Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                var p = Powerups[i];
+                Powerups.RemoveAt(i);
+                p.Destroy();
+                SetPriorityPowerupEffects();
+            }
+        }
+
+        if (TryGetItemByName(name, out InventoryItem item))
         {
             if (amount < item.Amount)
                 item.Amount -= amount;
             else
-                RemoveItem(name);
+                RemoveItem(GetBaseInventoryName(item.Definition));
 
             if (item.Definition.IsType(KeyClassName))
             {
@@ -556,17 +712,34 @@ public sealed class Inventory
         Weapons.Remove(name);
     }
 
-    public bool CheckAmmo(Weapon weapon, int ammoCount = -1)
+    public bool CheckAmmo(Weapon weapon, int ammoCount = -1) =>
+        CheckAmmo(weapon, altFire: false, ammoCount);
+
+    public bool CheckAmmo(Weapon weapon, bool altFire, int ammoCount = -1)
     {
-        // Inifinite if no ammo type (fist, chainsaw)
-        string ammoType = weapon.Definition.Properties.Weapons.AmmoType;
+        var props = weapon.Definition.Properties.Weapons;
+        if (altFire)
+        {
+            string ammoType2 = props.AmmoType2;
+            int ammoUse2 = props.AmmoUse2;
+            if (string.IsNullOrEmpty(ammoType2) || ammoUse2 <= 0)
+                return true;
+
+            if (ammoCount == -1)
+                ammoCount = Amount(ammoType2);
+
+            return ammoCount >= ammoUse2;
+        }
+
+        // Infinite if no ammo type (fist, chainsaw)
+        string ammoType = props.AmmoType;
         if (ammoType.Length == 0)
             return true;
 
         if (ammoCount == -1)
-            ammoCount = Amount(weapon.Definition.Properties.Weapons.AmmoType);
+            ammoCount = Amount(ammoType);
 
-        return ammoCount >= weapon.Definition.Properties.Weapons.AmmoUse;
+        return ammoCount >= props.AmmoUse;
     }
 
     public List<InventoryItem> GetInventoryItems() => ItemList;
@@ -592,10 +765,72 @@ public sealed class Inventory
         ItemList.Remove(item);
     }
 
+    private static Dictionary<int, List<string>> BuildWeaponSlots(Player owner, EntityDefinitionComposer composer)
+    {
+        var slots = new Dictionary<int, List<string>>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddToSlot(int slotNum, string weaponName)
+        {
+            if (string.IsNullOrWhiteSpace(weaponName) || !seen.Add(weaponName))
+                return;
+            if (!slots.TryGetValue(slotNum, out var list))
+            {
+                list = [];
+                slots[slotNum] = list;
+            }
+            list.Add(weaponName);
+        }
+
+        // Custom mod player classes (e.g. Doom EXP PerkDPlayer) take priority via Player.WeaponSlot,
+        // while vanilla DoomPlayer prioritizes GameInfo.WeaponSlots so ID24 Dehacked slot/priority remaps win.
+        bool preferPlayerSlots = WorldStatic.World.ArchiveCollection.Definitions.DehackedDefinition == null &&
+            !owner.Definition.Name.Equals(Helion.Util.Constants.PlayerClass, StringComparison.OrdinalIgnoreCase);
+
+        if (preferPlayerSlots)
+        {
+            foreach (var playerSlot in owner.Definition.Properties.Player.WeaponSlot)
+            {
+                if (!int.TryParse(playerSlot.Slot, out int slotNum))
+                    continue;
+                foreach (string w in playerSlot.Weapons)
+                    AddToSlot(slotNum, w);
+            }
+        }
+
+        // Merge GameInfo default / Dehacked slots
+        foreach (var kv in WorldStatic.World.GameInfo.WeaponSlots)
+        {
+            foreach (string w in kv.Value)
+                AddToSlot(kv.Key, w);
+        }
+
+        if (!preferPlayerSlots)
+        {
+            foreach (var playerSlot in owner.Definition.Properties.Player.WeaponSlot)
+            {
+                if (!int.TryParse(playerSlot.Slot, out int slotNum))
+                    continue;
+                foreach (string w in playerSlot.Weapons)
+                    AddToSlot(slotNum, w);
+            }
+        }
+
+        // Include custom weapons that declare Weapon.SlotNumber directly (e.g. CryoBow)
+        foreach (var def in composer.GetEntityDefinitions())
+        {
+            if (def.IsType(WeaponClassName) && def.Properties.Weapons.SlotNumber > 0)
+                AddToSlot(def.Properties.Weapons.SlotNumber, def.Name);
+        }
+
+        return slots;
+    }
+
     private void AddItem(EntityDefinition definition, InventoryItem item)
     {
+        string key = GetBaseInventoryName(definition);
         ItemsById.Set(definition.Id, item);
-        Items[definition.Name] = item;
+        Items[key] = item;
         ItemList.Add(item);
         if (definition.IsType(KeyClassName))
             Keys.Add(item);

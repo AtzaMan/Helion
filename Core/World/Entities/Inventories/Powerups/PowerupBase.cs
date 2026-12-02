@@ -20,34 +20,41 @@ public class PowerupBase : IPowerup
     public PowerupEffectType EffectType { get; private set; } = PowerupEffectType.None;
     public int Ticks => m_tics;
     public int EffectTicks => m_effectTics;
+    public void SetEffectTics(int tics) => m_tics = Math.Max(0, tics);
     public readonly Color? PowerupColor;
     public readonly float PowerupAlpha;
 
     private const int BerserkEffectTicks = 766;
 
     private readonly Player m_player;
+    private readonly EntityDefinition? m_giverDef;
     private int m_tics;
     private int m_effectTics;
     private float m_subAlpha;
+    private int m_regenCounter;
+    private bool m_grantedFlight;
 
-    public PowerupBase(Player player, EntityDefinition definition, PowerupType type)
+    public PowerupBase(Player player, EntityDefinition definition, PowerupType type, EntityDefinition? giverDef = null)
     {
         m_player = player;
+        m_giverDef = giverDef;
         EntityDefinition = definition;
         PowerupType = type;
 
-        if (EntityDefinition.Properties.Powerup.Color != null)
+        var colorProp = giverDef?.Properties.Powerup.Color ?? EntityDefinition.Properties.Powerup.Color;
+        if (colorProp != null && !colorProp.Color.Equals("none", StringComparison.OrdinalIgnoreCase))
         {
-            PowerupColor = GetColor(EntityDefinition.Properties.Powerup.Color);
+            PowerupColor = GetColor(colorProp);
             DrawColor = PowerupColor;
-            PowerupAlpha = (float)EntityDefinition.Properties.Powerup.Color.Alpha;
+            PowerupAlpha = (float)colorProp.Alpha;
             DrawAlpha = PowerupAlpha;
         }
 
         SetTics();
         InitType();
 
-        if (EntityDefinition.Properties.Powerup.Colormap != null)
+        var colormapProp = giverDef?.Properties.Powerup.Colormap ?? EntityDefinition.Properties.Powerup.Colormap;
+        if (colormapProp != null)
             EffectType = PowerupEffectType.ColorMap;
         else if (DrawColor.HasValue)
             EffectType = PowerupEffectType.Color;
@@ -89,12 +96,21 @@ public class PowerupBase : IPowerup
         };
     }
 
+    private int GetEffectiveDuration()
+    {
+        if (m_giverDef != null && m_giverDef.Properties.Powerup.Duration != 0)
+            return m_giverDef.Properties.Powerup.Duration;
+        int d = EntityDefinition.Properties.Powerup.Duration;
+        return d != 0 ? d : -30;
+    }
+
     private void SetTics()
     {
-        if (EntityDefinition.Properties.Powerup.Duration < 0)
-            m_tics = -EntityDefinition.Properties.Powerup.Duration * (int)Constants.TicksPerSecond;
+        int duration = GetEffectiveDuration();
+        if (duration < 0)
+            m_tics = -duration * (int)Constants.TicksPerSecond;
         else
-            m_tics = EntityDefinition.Properties.Powerup.Duration;
+            m_tics = duration;
 
         if (PowerupType == PowerupType.Strength)
         {
@@ -105,6 +121,39 @@ public class PowerupBase : IPowerup
         {
             m_effectTics = m_tics;
         }
+    }
+
+    public double GetDamageFactor(string? customDamageType)
+    {
+        double factor = GetFactorFromDef(EntityDefinition, customDamageType);
+        if (Math.Abs(factor - 1.0) > 1e-6)
+            return factor;
+        if (m_giverDef != null)
+            return GetFactorFromDef(m_giverDef, customDamageType);
+        return 1.0;
+    }
+
+    private static double GetFactorFromDef(EntityDefinition def, string? customDamageType)
+    {
+        var factors = def.Properties.DamageFactors;
+        if (factors != null)
+        {
+            if (!string.IsNullOrEmpty(customDamageType) && factors.TryGetValue(customDamageType, out double typed))
+                return typed;
+            if (factors.TryGetValue("Normal", out double normal))
+                return normal;
+        }
+        if (Math.Abs(def.Properties.DamageFactor - 1.0) > 1e-6)
+            return def.Properties.DamageFactor;
+        return 1.0;
+    }
+
+    public double GetSpeedMultiplier()
+    {
+        double speed = m_giverDef != null && m_giverDef.Properties.MonsterMovementSpeed > 0 && Math.Abs(m_giverDef.Properties.MonsterMovementSpeed - 1.0) > 1e-6
+            ? m_giverDef.Properties.MonsterMovementSpeed
+            : EntityDefinition.Properties.MonsterMovementSpeed;
+        return speed > 0 ? speed : 1.5;
     }
 
     private static Color? GetColor(PowerupColor color)
@@ -141,6 +190,22 @@ public class PowerupBase : IPowerup
             DrawColor = null;
         }
 
+        if (PowerupType == PowerupType.Regeneration && !player.IsDead())
+        {
+            m_regenCounter++;
+            if (m_regenCounter >= (int)Constants.TicksPerSecond)
+            {
+                m_regenCounter = 0;
+                double strength = m_giverDef?.Properties.Powerup.Strength > 0
+                    ? m_giverDef.Properties.Powerup.Strength
+                    : EntityDefinition.Properties.Powerup.Strength;
+                int heal = Math.Max(1, (int)Math.Round(strength > 0 ? strength : 5));
+                int maxHealth = Math.Max(player.Properties.Player.MaxHealth, 100);
+                if (player.Health < maxHealth)
+                    player.Health = Math.Min(maxHealth, player.Health + heal);
+            }
+        }
+
         if (m_tics <= 0)
         {
             Destroy();
@@ -167,6 +232,14 @@ public class PowerupBase : IPowerup
         {
             m_player.Flags.SetShadow();
         }
+        else if (PowerupType == PowerupType.Flight)
+        {
+            if (!m_player.Flags.NoGravity())
+            {
+                m_player.Flags.SetNoGravity();
+                m_grantedFlight = true;
+            }
+        }
         else if (PowerupType == PowerupType.Invulnerable)
         {
             EntityDefinition.Properties.Powerup.Color = new PowerupColor("00 00 00");
@@ -178,6 +251,11 @@ public class PowerupBase : IPowerup
     {
         if (PowerupType == PowerupType.Invisibility)
             m_player.Flags.ClearShadow();
+        else if (PowerupType == PowerupType.Flight && m_grantedFlight)
+        {
+            m_player.Flags.ClearNoGravity();
+            m_grantedFlight = false;
+        }
     }
 
     public void Reset()

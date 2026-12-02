@@ -16,7 +16,7 @@ public class PlayerModel : EntityModel
     }
 
     public int Number;
-    public double PitchRadians;
+    public new double PitchRadians;
     public int DamageCount;
     public int BonusCount;
     public int ExtraLight;

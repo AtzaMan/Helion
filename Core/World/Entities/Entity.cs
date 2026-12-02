@@ -21,7 +21,9 @@ using Helion.World.Geometry.Lines;
 using Helion.World.Geometry.Sectors;
 using Helion.World.Physics;
 using Helion.World.Sound;
+using Helion.ZScript.Runtime;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using static Helion.Util.Assertion.Assert;
@@ -43,7 +45,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public const double WaterSinkFactor = 0.125;
     private const double Speed = 47000 / 65536.0;
     protected const int ForceGibDamage = ushort.MaxValue;
-    protected const int KillDamage = ushort.MaxValue - 1;
+    protected internal const int KillDamage = ushort.MaxValue - 1;
     private const int DefaultClosetChaseSpeed = 40;
     public const double FloatSpeed = 4.0;
 
@@ -64,6 +66,244 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public int SubsectorId;
     public FrameState FrameState;
     public double AngleRadians;
+    public double PrevAngleRadians;
+    public double PitchRadians;
+    public double PrevPitchRadians;
+    public double RollRadians;
+    public double PrevRollRadians;
+    public double SpriteAngleRadians;
+    public double SpriteRotationRadians;
+    public Vec2D Scale = Vec2D.One;
+    public Vec2D SpriteOffset;
+    public Vec3D WorldOffset;
+    public int RenderFlags;
+    public int ScriptSpriteIndex = -1;
+    public int ScriptFrame = -1;
+    internal int MoveDirInt { get => (int)m_direction; set => m_direction = (MoveDir)value; }
+    public ZScriptObject? ScriptInstance;
+    public System.Collections.Generic.List<ZScriptObject>? ScriptInventory;
+    public Dictionary<string, double>? ScriptUserVars;
+    public Dictionary<string, Dictionary<int, double>>? ScriptUserArrays;
+    public bool IsSwitchableActive;
+    public int ScriptMassOverride;
+    public double EffectiveMass => ScriptMassOverride > 0 ? ScriptMassOverride : Properties.Mass;
+    public double? ScriptFloatSpeedOverride;
+    public double? ScriptFrictionOverride;
+    public int ScriptDropAmount;
+    public int ScriptDamageOverride = -1;
+    public string? ScriptDamageType;
+    public int ScriptPainThresholdOverride = -1;
+    public int ScriptRipperLevel;
+    public int ScriptRipMin;
+    public int ScriptRipMax;
+    public string? ScriptTeleFogSource;
+    public string? ScriptTeleFogDest;
+    public string? ScriptTranslation;
+    public int WeaponReloadCounter;
+    public int WeaveIndexXY;
+    public int WeaveIndexZ;
+    public int FloatBobPhase;
+
+    public double GetUserVar(string name) =>
+        ScriptUserVars != null && ScriptUserVars.TryGetValue(name, out double v) ? v : 0.0;
+
+    public void SetUserVar(string name, double value)
+    {
+        ScriptUserVars ??= new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        ScriptUserVars[name] = value;
+    }
+
+    public double GetUserArray(string name, int index) =>
+        ScriptUserArrays != null && ScriptUserArrays.TryGetValue(name, out var arr) && arr.TryGetValue(index, out double v) ? v : 0.0;
+
+    public void SetUserArray(string name, int index, double value)
+    {
+        ScriptUserArrays ??= new Dictionary<string, Dictionary<int, double>>(StringComparer.OrdinalIgnoreCase);
+        if (!ScriptUserArrays.TryGetValue(name, out var arr))
+        {
+            arr = new Dictionary<int, double>();
+            ScriptUserArrays[name] = arr;
+        }
+        arr[index] = value;
+    }
+    public uint ScriptShadeColor;
+    public bool ScriptNoDamage;
+    public bool ScriptNoPain;
+    public bool ScriptFrightened;
+    public ZDoomEntityFlags ZDoomFlags;
+    public string? ScriptSpecies;
+    public double? ScriptSpeedOverride;
+    public int ScriptSpawnHealthOverride;
+    public double SpotInnerAngle;
+    public double SpotOuterAngle;
+    public bool LevelStatsCounted;
+    public bool AllowOverlapEscape;
+    public Dictionary<string, int>? ActorInventory;
+
+    public void SetCountItemFlag(bool set)
+    {
+        bool had = Flags.CountItem();
+        if (had == set)
+            return;
+
+        Flags.SetCountItem(set);
+        if (!LevelStatsCounted || World == null || IsDisposed)
+            return;
+
+        if (set)
+            World.LevelStats.TotalItems++;
+        else if (World.LevelStats.TotalItems > 0)
+            World.LevelStats.TotalItems--;
+    }
+
+    public void SetCountKillFlag(bool set)
+    {
+        bool had = Flags.CountKill();
+        if (had == set)
+            return;
+
+        Flags.SetCountKill(set);
+        if (!LevelStatsCounted || World == null || IsDisposed || Flags.Friendly() || IsDead())
+            return;
+
+        if (set)
+            World.LevelStats.TotalMonsters++;
+        else if (World.LevelStats.TotalMonsters > 0)
+            World.LevelStats.TotalMonsters--;
+    }
+
+    public void SetFriendlyFlag(bool set)
+    {
+        bool had = Flags.Friendly();
+        if (had == set)
+            return;
+
+        Flags.SetFriendly(set);
+        if (!LevelStatsCounted || World == null || IsDisposed || !Flags.CountKill() || IsDead())
+            return;
+
+        if (set)
+        {
+            if (World.LevelStats.TotalMonsters > 0)
+                World.LevelStats.TotalMonsters--;
+        }
+        else
+        {
+            World.LevelStats.TotalMonsters++;
+        }
+    }
+
+    public int GetActorInventoryCount(ReadOnlySpan<char> itemName)
+    {
+        if (ActorInventory == null || ActorInventory.Count == 0 || itemName.IsEmpty)
+            return 0;
+
+        var lookup = ActorInventory.GetAlternateLookup<ReadOnlySpan<char>>();
+        if (lookup.TryGetValue(itemName, out int exact))
+            return exact;
+
+        var composer = World?.EntityManager?.DefinitionComposer;
+        if (composer == null)
+            return 0;
+
+        int total = 0;
+        string targetName = itemName.ToString();
+        foreach (var kv in ActorInventory)
+        {
+            var def = composer.GetByName(kv.Key);
+            if (def != null && def.IsType(targetName))
+                total += kv.Value;
+        }
+        return total;
+    }
+
+    public bool GiveActorInventory(EntityDefinition? def, string itemName, int amount)
+    {
+        if (string.IsNullOrEmpty(itemName) || IsDisposed)
+            return false;
+
+        string key = def?.Name ?? itemName;
+        int maxAmount = def != null
+            ? (def.Properties.Inventory.MaxAmount > 0 ? def.Properties.Inventory.MaxAmount : 1)
+            : int.MaxValue;
+        if (amount <= 0)
+            amount = maxAmount;
+
+        ActorInventory ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        ActorInventory.TryGetValue(key, out int current);
+        int next = (int)Math.Min((long)maxAmount, (long)current + amount);
+        if (next <= current && current > 0)
+            return false;
+
+        ActorInventory[key] = next;
+        return true;
+    }
+
+    public bool TakeActorInventory(string itemName, int amount)
+    {
+        if (ActorInventory == null || ActorInventory.Count == 0 || string.IsNullOrEmpty(itemName))
+            return false;
+
+        int takeAmount = amount <= 0 ? int.MaxValue : amount;
+        if (ActorInventory.TryGetValue(itemName, out int exact))
+        {
+            if (takeAmount >= exact)
+                ActorInventory.Remove(itemName);
+            else
+                ActorInventory[itemName] = exact - takeAmount;
+            return true;
+        }
+
+        var composer = World?.EntityManager?.DefinitionComposer;
+        if (composer == null)
+            return false;
+
+        List<string>? toRemove = null;
+        string? toDecrementKey = null;
+        int toDecrementNewVal = 0;
+        int remaining = takeAmount;
+        bool removedAny = false;
+        foreach (var kv in ActorInventory)
+        {
+            if (remaining <= 0)
+                break;
+            var def = composer.GetByName(kv.Key);
+            if (def == null || !def.IsType(itemName))
+                continue;
+
+            removedAny = true;
+            if (remaining >= kv.Value)
+            {
+                remaining -= kv.Value;
+                toRemove ??= [];
+                toRemove.Add(kv.Key);
+            }
+            else
+            {
+                toDecrementKey = kv.Key;
+                toDecrementNewVal = kv.Value - remaining;
+                remaining = 0;
+            }
+        }
+
+        if (toRemove != null)
+        {
+            for (int i = 0; i < toRemove.Count; i++)
+                ActorInventory.Remove(toRemove[i]);
+        }
+        if (toDecrementKey != null)
+            ActorInventory[toDecrementKey] = toDecrementNewVal;
+
+        return removedAny;
+    }
+
+    public void ClearActorInventory()
+    {
+        ActorInventory?.Clear();
+    }
+    private int m_remainingBounces;
+    private bool m_zdoomBounceActive;
+    private bool m_bouncedThisHit;
     public Vec3D Position;
     public Vec3D Velocity;
     public IAudioSource? AudioSource;
@@ -79,6 +319,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public Entity? Tracer() => m_tracer != null && m_tracer.Id == m_tracerId ? m_tracer : null;
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Entity? Owner() => m_owner != null && m_owner.Id == m_ownerId ? m_owner : null;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Entity? Master() => m_master != null && m_master.Id == m_masterId ? m_master : null;
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Entity? OnEntity() => m_onEntity != null && m_onEntity.Id == m_onEntityId ? m_onEntity : null;
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -179,12 +421,14 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     private Entity? m_target;
     private Entity? m_tracer;
     private Entity? m_owner;
+    private Entity? m_master;
     private Entity? m_onEntity;
     private Entity? m_overEntity;
 
     private int m_targetId;
     private int m_tracerId;
     private int m_ownerId;
+    private int m_masterId;
     private int m_onEntityId;
     private int m_overEntityId;
     private int m_lowCeilEntityId;
@@ -221,6 +465,71 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         ReactionTime = Properties.ReactionTime;
 
         AngleRadians = angleRadians;
+        PrevAngleRadians = angleRadians;
+        PitchRadians = 0;
+        PrevPitchRadians = 0;
+        RollRadians = 0;
+        PrevRollRadians = 0;
+        SpriteAngleRadians = 0;
+        SpriteRotationRadians = 0;
+        Scale = new Vec2D(definition.Properties.ScaleX ?? definition.Properties.Scale, definition.Properties.ScaleY ?? definition.Properties.Scale);
+        SpriteOffset = Vec2D.Zero;
+        WorldOffset = Vec3D.Zero;
+        RenderFlags = 0;
+        ScriptSpriteIndex = -1;
+        ScriptFrame = -1;
+        if (ScriptInventory != null && ScriptInventory.Count > 0)
+        {
+            World?.ZScriptRuntime?.DetachAllScriptInventory(this);
+            ScriptInventory.Clear();
+        }
+        if (ScriptInstance != null)
+        {
+            ScriptInstance.IsDestroyed = true;
+            ScriptInstance = null;
+        }
+        ScriptUserVars?.Clear();
+        ScriptUserArrays?.Clear();
+        if (definition.DefaultUserVariables != null)
+        {
+            ScriptUserVars ??= new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in definition.DefaultUserVariables)
+                ScriptUserVars[kv.Key] = kv.Value;
+        }
+        IsSwitchableActive = false;
+        ScriptMassOverride = 0;
+        ScriptFloatSpeedOverride = null;
+        ScriptFrictionOverride = null;
+        ScriptDropAmount = 0;
+        ScriptDamageOverride = -1;
+        ScriptDamageType = null;
+        ScriptPainThresholdOverride = -1;
+        ScriptRipperLevel = 0;
+        ScriptRipMin = 0;
+        ScriptRipMax = 0;
+        ScriptTeleFogSource = null;
+        ScriptTeleFogDest = null;
+        ScriptTranslation = null;
+        WeaponReloadCounter = 0;
+        WeaveIndexXY = 0;
+        WeaveIndexZ = 0;
+        FloatBobPhase = (int)definition.Properties.FloatBobPhase;
+        ScriptShadeColor = 0;
+        ScriptNoDamage = (definition.ZDoomFlags & ZDoomEntityFlags.NoDamage) != 0;
+        ScriptNoPain = (definition.ZDoomFlags & ZDoomEntityFlags.NoPain) != 0;
+        ScriptFrightened = (definition.ZDoomFlags & ZDoomEntityFlags.Frightened) != 0;
+        ZDoomFlags = definition.ZDoomFlags;
+        ScriptSpecies = null;
+        ScriptSpeedOverride = null;
+        ScriptSpawnHealthOverride = 0;
+        SpotInnerAngle = 0;
+        SpotOuterAngle = 0;
+        LevelStatsCounted = false;
+        AllowOverlapEscape = false;
+        ActorInventory?.Clear();
+        m_remainingBounces = definition.Properties.BounceCount;
+        m_zdoomBounceActive = definition.Properties.BounceType != DecorateBounceType.None;
+        m_bouncedThisHit = false;
         Height = definition.Properties.Height;
         Radius = definition.Properties.Radius;
         Position = position;
@@ -247,6 +556,11 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         MeleeThreshold = Properties.MeleeThreshold;
         IsBoomSentient = GetBoomSentient();
 
+        if (definition.Properties.VSpeed != 0.0)
+            Velocity.Z = definition.Properties.VSpeed;
+        if (definition.Properties.StencilColor != 0)
+            ScriptShadeColor = unchecked((uint)definition.Properties.StencilColor);
+
         FrameState = new(FrameStateOptions.DestroyOnStop);
         Args = args;
     }
@@ -267,6 +581,71 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         Health = entityModel.Health;
 
         AngleRadians = entityModel.AngleRadians;
+        PrevAngleRadians = AngleRadians;
+        PitchRadians = entityModel.PitchRadians ?? 0;
+        PrevPitchRadians = PitchRadians;
+        RollRadians = entityModel.RollRadians ?? 0;
+        PrevRollRadians = RollRadians;
+        SpriteAngleRadians = entityModel.SpriteAngleRadians ?? 0;
+        SpriteRotationRadians = entityModel.SpriteRotationRadians ?? 0;
+        Scale = new Vec2D(
+            entityModel.ScaleX ?? definition.Properties.ScaleX ?? definition.Properties.Scale,
+            entityModel.ScaleY ?? definition.Properties.ScaleY ?? definition.Properties.Scale);
+        SpriteOffset = Vec2D.Zero;
+        WorldOffset = Vec3D.Zero;
+        RenderFlags = entityModel.RenderFlags ?? 0;
+        ScriptSpriteIndex = -1;
+        ScriptFrame = -1;
+        if (ScriptInventory != null && ScriptInventory.Count > 0)
+        {
+            World?.ZScriptRuntime?.DetachAllScriptInventory(this);
+            ScriptInventory.Clear();
+        }
+        if (ScriptInstance != null)
+        {
+            ScriptInstance.IsDestroyed = true;
+            ScriptInstance = null;
+        }
+        ScriptUserVars?.Clear();
+        ScriptUserArrays?.Clear();
+        if (definition.DefaultUserVariables != null)
+        {
+            ScriptUserVars ??= new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in definition.DefaultUserVariables)
+                ScriptUserVars[kv.Key] = kv.Value;
+        }
+        IsSwitchableActive = false;
+        ScriptMassOverride = 0;
+        ScriptFloatSpeedOverride = null;
+        ScriptFrictionOverride = null;
+        ScriptDropAmount = 0;
+        ScriptDamageOverride = -1;
+        ScriptDamageType = null;
+        ScriptPainThresholdOverride = -1;
+        ScriptRipperLevel = 0;
+        ScriptRipMin = 0;
+        ScriptRipMax = 0;
+        ScriptTeleFogSource = null;
+        ScriptTeleFogDest = null;
+        ScriptTranslation = null;
+        WeaponReloadCounter = 0;
+        WeaveIndexXY = 0;
+        WeaveIndexZ = 0;
+        FloatBobPhase = (int)definition.Properties.FloatBobPhase;
+        ScriptShadeColor = 0;
+        ScriptNoDamage = (definition.ZDoomFlags & ZDoomEntityFlags.NoDamage) != 0;
+        ScriptNoPain = (definition.ZDoomFlags & ZDoomEntityFlags.NoPain) != 0;
+        ScriptFrightened = (definition.ZDoomFlags & ZDoomEntityFlags.Frightened) != 0;
+        ZDoomFlags = definition.ZDoomFlags;
+        ScriptSpecies = null;
+        ScriptSpeedOverride = null;
+        ScriptSpawnHealthOverride = 0;
+        SpotInnerAngle = entityModel.SpotInnerAngle ?? 0;
+        SpotOuterAngle = entityModel.SpotOuterAngle ?? 0;
+        AllowOverlapEscape = false;
+        m_remainingBounces = definition.Properties.BounceCount;
+        m_zdoomBounceActive = definition.Properties.BounceType != DecorateBounceType.None;
+        m_bouncedThisHit = false;
 
         Position = entityModel.Box.GetCenter();
         Height = entityModel.Box.Height;
@@ -308,6 +687,19 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         MeleeThreshold = entityModel.MeleeThreshold ?? Properties.MeleeThreshold;
         IsBoomSentient = GetBoomSentient();
         Args = entityModel.Args;
+        LevelStatsCounted = false;
+        AllowOverlapEscape = false;
+        ActorInventory?.Clear();
+        if (entityModel.ActorInventory != null && entityModel.ActorInventory.Count > 0)
+        {
+            ActorInventory ??= new Dictionary<string, int>(entityModel.ActorInventory.Count, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < entityModel.ActorInventory.Count; i++)
+            {
+                var item = entityModel.ActorInventory[i];
+                if (!string.IsNullOrEmpty(item.Name) && item.Amount > 0)
+                    ActorInventory[item.Name] = item.Amount;
+            }
+        }
 
         if (entityModel.IsBlood.HasValue && entityModel.IsBlood.Value)
             Definition.Type = EntityType.Blood;
@@ -324,6 +716,13 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         entityModel.Id = Id;
         entityModel.ThingId = ThingId;
         entityModel.AngleRadians = AngleRadians;
+        entityModel.PitchRadians = PitchRadians != 0 ? PitchRadians : null;
+        entityModel.RollRadians = RollRadians != 0 ? RollRadians : null;
+        entityModel.SpriteAngleRadians = SpriteAngleRadians != 0 ? SpriteAngleRadians : null;
+        entityModel.SpriteRotationRadians = SpriteRotationRadians != 0 ? SpriteRotationRadians : null;
+        entityModel.ScaleX = Scale.X != (Definition.Properties.ScaleX ?? Definition.Properties.Scale) ? Scale.X : null;
+        entityModel.ScaleY = Scale.Y != (Definition.Properties.ScaleY ?? Definition.Properties.Scale) ? Scale.Y : null;
+        entityModel.RenderFlags = RenderFlags != 0 ? RenderFlags : null;
         entityModel.SpawnPointX = SpawnPoint.X;
         entityModel.SpawnPointY = SpawnPoint.Y;
         entityModel.SpawnPointZ = SpawnPoint.Z;
@@ -375,6 +774,19 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         entityModel.MeleeThreshold = MeleeThreshold;
         entityModel.IsBlood = Definition.Type == EntityType.Blood;
         entityModel.Args = Args;
+        entityModel.SpotInnerAngle = SpotInnerAngle != 0 ? SpotInnerAngle : null;
+        entityModel.SpotOuterAngle = SpotOuterAngle != 0 ? SpotOuterAngle : null;
+        if (ActorInventory != null && ActorInventory.Count > 0)
+        {
+            var list = new List<InventoryItemModel>(ActorInventory.Count);
+            foreach (var kv in ActorInventory)
+                list.Add(new InventoryItemModel { Name = kv.Key, Amount = kv.Value });
+            entityModel.ActorInventory = list;
+        }
+        else
+        {
+            entityModel.ActorInventory = null;
+        }
         return entityModel;
     }
 
@@ -435,6 +847,13 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     {
         m_owner = entity;
         m_ownerId = entity == null ? 0 : entity.Id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetMaster(Entity? entity)
+    {
+        m_master = entity;
+        m_masterId = entity == null ? 0 : entity.Id;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -548,8 +967,37 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public virtual void Tick()
     {
+        PrevAngleRadians = AngleRadians;
+        PrevPitchRadians = PitchRadians;
+        PrevRollRadians = RollRadians;
         Flags.ClearTeleported();
 
+        if (!IsDisposed && Definition != null && Definition.HasScriptTickOverride)
+        {
+            World.ZScriptRuntime?.TickEntity(this);
+            if (!IsDisposed && ScriptInventory != null && ScriptInventory.Count > 0)
+                World.ZScriptRuntime?.TickEntityInventory(this);
+            return;
+        }
+
+        if (!IsDisposed && ScriptInventory != null && ScriptInventory.Count > 0)
+        {
+            World.ZScriptRuntime?.TickEntityInventory(this);
+            if (IsDisposed)
+                return;
+        }
+
+        TickBaseBehavior();
+    }
+
+    public void TickBaseFromScript()
+    {
+        if (!IsDisposed)
+            TickBaseBehavior();
+    }
+
+    private void TickBaseBehavior()
+    {
         if (Flags.Dormant())
             return;
 
@@ -559,7 +1007,13 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (Flags.BossSpawnShot() && ReactionTime > 0)
             ReactionTime--;
 
-        FrameState.TickEntity(this);
+        var definition = Definition;
+        bool hasNoStateMachine = definition != null &&
+            definition.HasScriptTickOverride &&
+            !definition.SpawnState.HasValue &&
+            definition.States.Labels.Count == 0;
+        if (!hasNoStateMachine)
+            FrameState.TickEntity(this);
 
         if (IsDisposed)
             return;
@@ -635,12 +1089,15 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public void Kill(Entity? source) =>
         Damage(source, Health, false, DamageType.AlwaysApply);
 
-    private void KillInternal(Entity? source, DamageType damageType)
+    public void KillWithDamageType(Entity? source, string? customDamageType)
     {
-        if (Health > 0)
-            Health = 0;
+        if (IsDisposed || IsDead())
+            return;
 
-        bool gib = Health < -Properties.Health;
+        bool isExtreme = !string.IsNullOrEmpty(customDamageType) &&
+            customDamageType.Equals("Extreme", StringComparison.OrdinalIgnoreCase);
+
+        Health = isExtreme ? -Math.Max(1, Properties.Health) - 1 : 0;
         Height = Definition.Properties.Height / 4.0;
         ClosetFlags = ClosetFlags.None;
         Flags.ClearAttacking();
@@ -649,10 +1106,109 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (WorldStatic.MirrorCorpse && IsDead() && Flags.IsMonster() && !Flags.DontMirrorCorpse() && (World.SecondaryRandom.NextByte() & 1) != 0)
             Flags.FlipMirror();
 
+        int stateIdx;
+        bool gib = isExtreme;
+        if (!string.IsNullOrEmpty(customDamageType))
+        {
+            if (isExtreme && Definition.XDeathState.HasValue)
+                stateIdx = Definition.XDeathState.Value;
+            else if (Definition.States.Labels.TryGetValue($"Death.{customDamageType}", out int typedIdx))
+                stateIdx = typedIdx;
+            else if (customDamageType.Equals("Ice", StringComparison.OrdinalIgnoreCase) &&
+                     Definition.States.Labels.TryGetValue("Ice", out int iceIdx))
+                stateIdx = iceIdx;
+            else
+                stateIdx = Definition.DeathState ?? 0;
+        }
+        else
+        {
+            stateIdx = Definition.DeathState ?? 0;
+        }
+
+        if (!IsDisposed)
+            SetDeath(source, DamageType.AlwaysApply, gib);
+
+        if (!IsDisposed)
+        {
+            FrameState.SetFrameIndex(this, stateIdx);
+            if (!IsDisposed)
+                SetDeathRandomizeTicks();
+        }
+    }
+
+    private void KillInternal(Entity? source, DamageType damageType, string? customDamageType = null)
+    {
+        if (Health > 0)
+            Health = 0;
+
+        if (!IsDisposed && Definition.HasScriptDie && World?.ZScriptRuntime != null)
+        {
+            var dmgSrc = source != null && !source.IsDisposed ? (source.Owner() ?? source) : null;
+            if (World.ZScriptRuntime.TryInvokeDie(this, dmgSrc, source, 0, customDamageType))
+                return;
+        }
+
+        ExecuteNativeDie(source, damageType, customDamageType);
+    }
+
+    public void ExecuteNativeDie(Entity? source, DamageType damageType, string? customDamageType = null)
+    {
+        if (Health > 0)
+            Health = 0;
+
+        bool gib = Health < -(Properties.GibHealth > 0 ? Properties.GibHealth : Properties.Health);
+        if (source != null)
+        {
+            if ((source.ZDoomFlags & ZDoomEntityFlags.ExtremeDeath) != 0)
+                gib = true;
+            else if ((source.ZDoomFlags & ZDoomEntityFlags.NoExtremeDeath) != 0)
+                gib = false;
+        }
+        Height = Definition.Properties.DeathHeight ?? (Definition.Properties.Height / 4.0);
+        ClosetFlags = ClosetFlags.None;
+        Flags.ClearAttacking();
+        StealthVisible = true;
+
+        if (WorldStatic.MirrorCorpse && IsDead() && Flags.IsMonster() && !Flags.DontMirrorCorpse() && (World.SecondaryRandom.NextByte() & 1) != 0)
+            Flags.FlipMirror();
+
+        if (!string.IsNullOrEmpty(customDamageType))
+        {
+            if (gib && Definition.States.Labels.TryGetValue($"XDeath.{customDamageType}", out int xTypedIdx))
+            {
+                SetCustomDeathState(source, damageType, xTypedIdx, gib: true);
+                return;
+            }
+            if (Definition.States.Labels.TryGetValue($"Death.{customDamageType}", out int typedIdx))
+            {
+                SetCustomDeathState(source, damageType, typedIdx, gib: false);
+                return;
+            }
+            if (customDamageType.Equals("Ice", StringComparison.OrdinalIgnoreCase) &&
+                (ZDoomFlags & ZDoomEntityFlags.NoIceDeath) == 0 &&
+                Definition.States.Labels.TryGetValue("Ice", out int iceIdx))
+            {
+                SetCustomDeathState(source, damageType, iceIdx, gib: false);
+                return;
+            }
+        }
+
         if (gib && Definition.XDeathState != null)
             SetXDeathState(source, damageType);
         else
             SetDeathState(source, damageType);
+    }
+
+    private void SetCustomDeathState(Entity? source, DamageType damageType, int stateIdx, bool gib)
+    {
+        if (!IsDisposed)
+            SetDeath(source, damageType, gib);
+        if (!IsDisposed)
+        {
+            FrameState.SetFrameIndex(this, stateIdx);
+            if (!IsDisposed)
+                SetDeathRandomizeTicks();
+        }
     }
 
     public void SetSpawnState()
@@ -745,6 +1301,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             Flags.ClearCrushGiblets();
             if (restoreFlags)
                 Flags = Definition.Flags;
+            World?.ZScriptRuntime?.Events.OnWorldThingRevived(this);
         }
     }
 
@@ -786,6 +1343,12 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public string GetSpeciesName()
     {
+        if (!string.IsNullOrEmpty(ScriptSpecies))
+            return ScriptSpecies;
+
+        if (!string.IsNullOrEmpty(Definition.Properties.Species))
+            return Definition.Properties.Species;
+
         if (Definition.MonsterSpeciesDefinition != null)
             return Definition.MonsterSpeciesDefinition.Name;
 
@@ -793,7 +1356,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         EntityDefinition speciesDef = Definition;
         for (int i = 0; i < Definition.ParentClassNames.Count; i++)
         {
-            var def = WorldStatic.EntityManager.DefinitionComposer.GetByName(Definition.ParentClassNames[i]);
+            var def = WorldStatic.EntityManager.DefinitionComposer.GetByExactName(Definition.ParentClassNames[i]);
             if (def == null || !def.Flags.IsMonster())
                 continue;
 
@@ -822,6 +1385,14 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (Properties.ProjectileGroup.HasValue)
             return !ProjectileGroupEquals(Properties.ProjectileGroup, damageSource.Properties.ProjectileGroup);
 
+        if ((source.ZDoomFlags & ZDoomEntityFlags.DontHarmClass) != 0 &&
+            Definition.Name.EqualsIgnoreCase(damageSource.Definition.Name))
+            return false;
+
+        if ((source.ZDoomFlags & ZDoomEntityFlags.DontHarmSpecies) != 0 &&
+            GetSpeciesName().EqualsIgnoreCase(damageSource.GetSpeciesName()))
+            return false;
+
         if (GetSpeciesName().EqualsIgnoreCase(damageSource.GetSpeciesName()) && !Flags.DoHarmSpecies())
             return false;
 
@@ -839,10 +1410,13 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         return thisGroup.NullableEquals(otherGroup);
     }
 
-    public virtual bool Damage(Entity? source, int damage, bool setPainState, DamageType damageType, DamageEntityOptions options = DamageEntityOptions.Default)
+    public virtual bool Damage(Entity? source, int damage, bool setPainState, DamageType damageType, DamageEntityOptions options = DamageEntityOptions.Default, string? customDamageType = null)
     {
-        if (damage <= 0 || Flags.Invulnerable())
+        if (damage <= 0 || Flags.Invulnerable() || ScriptNoDamage)
             return false;
+        int painThreshold = ScriptPainThresholdOverride >= 0 ? ScriptPainThresholdOverride : Properties.PainThreshold;
+        if (ScriptNoPain || (painThreshold > 0 && damage < painThreshold))
+            setPainState = false;
 
         Entity? damageSource = source;
         bool canRetaliate = false;
@@ -886,13 +1460,23 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         if (Health <= 0)
         {
-            KillInternal(source, damageType);
+            KillInternal(source, damageType, customDamageType);
             return true;
         }
-        else if (setPainState && !Flags.Skullfly() && Definition.PainState != null)
+        else if (setPainState && !Flags.Skullfly())
         {
-            Flags.SetJustHit();
-            FrameState.SetFrameIndex(this, Definition.PainState.Value);
+            int? painIdx = null;
+            if (!string.IsNullOrEmpty(customDamageType) &&
+                Definition.States.Labels.TryGetValue($"Pain.{customDamageType}", out int typedPainIdx))
+                painIdx = typedPainIdx;
+            else
+                painIdx = Definition.PainState;
+
+            if (painIdx.HasValue)
+            {
+                Flags.SetJustHit();
+                FrameState.SetFrameIndex(this, painIdx.Value);
+            }
         }
 
         // Skullfly is not turned off here as the original game did not do this
@@ -927,8 +1511,23 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public bool CanBlockEntity(Entity other)
     {
-        if (this == other || Owner() == other || other.Flags.NoClip() || Flags.Ripper())
+        if (this == other || Owner() == other || other.Flags.NoClip() || Flags.Ripper() || Flags.ThruActors() || other.Flags.ThruActors())
             return false;
+
+        if (((ZDoomFlags & ZDoomEntityFlags.ThruGhost) != 0 && (other.ZDoomFlags & ZDoomEntityFlags.Ghost) != 0) ||
+            ((other.ZDoomFlags & ZDoomEntityFlags.ThruGhost) != 0 && (ZDoomFlags & ZDoomEntityFlags.Ghost) != 0))
+            return false;
+
+        if (((ZDoomFlags & ZDoomEntityFlags.ThruSpecies) != 0 || (other.ZDoomFlags & ZDoomEntityFlags.ThruSpecies) != 0) &&
+            GetSpeciesName().EqualsIgnoreCase(other.GetSpeciesName()))
+            return false;
+
+        if (Flags.Missile() && (ZDoomFlags & ZDoomEntityFlags.MThruSpecies) != 0)
+        {
+            var owner = Owner();
+            if (owner != null && owner.GetSpeciesName().EqualsIgnoreCase(other.GetSpeciesName()))
+                return false;
+        }
 
         return Flags.Missile() ? other.Flags.Shootable() || other.Flags.Solid() :
             other.Flags.Solid();
@@ -1078,6 +1677,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public virtual void Hit(in Vec3D velocity)
     {
+        m_bouncedThisHit = false;
+
         if (Flags.Skullfly())
         {
             if (BlockingEntity != null)
@@ -1115,6 +1716,76 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
                 Velocity.Y = bounceVelocity.Y;
             }
         }
+        else if (m_zdoomBounceActive && Flags.Missile())
+        {
+            HandleZDoomBounce(velocity);
+        }
+    }
+
+    private void HandleZDoomBounce(in Vec3D velocity)
+    {
+        if (BlockingSectorPlane != null)
+        {
+            if (World.ArchiveCollection.TextureManager.IsSkyTexture(BlockingSectorPlane.TextureHandle))
+                return;
+
+            if (Properties.BounceCount > 0 && --m_remainingBounces <= 0)
+            {
+                m_zdoomBounceActive = false;
+                return;
+            }
+
+            double factor = Properties.BounceFactor;
+            if (Properties.BounceType is DecorateBounceType.Heretic or DecorateBounceType.HereticCompat)
+            {
+                Velocity = new Vec3D(velocity.X, velocity.Y, -velocity.Z);
+                m_zdoomBounceActive = false;
+                return;
+            }
+
+            Velocity = new Vec3D(velocity.X * factor, velocity.Y * factor, -velocity.Z * factor);
+            if (Velocity.X != 0 || Velocity.Y != 0)
+                AngleRadians = Math.Atan2(Velocity.Y, Velocity.X);
+
+            PlayBounceSound(isWall: false);
+
+            bool isDoomAutoOff = Properties.BounceType is DecorateBounceType.Doom or DecorateBounceType.DoomCompat
+                or DecorateBounceType.Grenade or DecorateBounceType.Classic;
+            if (isDoomAutoOff && !Flags.NoGravity() && (velocity.Z > 0 || Velocity.Z < 3.0))
+                m_zdoomBounceActive = false;
+
+            m_bouncedThisHit = true;
+            return;
+        }
+
+        if (BlockingBlockLineIndex != -1)
+        {
+            if (Properties.BounceCount > 0 && --m_remainingBounces <= 0)
+            {
+                m_zdoomBounceActive = false;
+                return;
+            }
+
+            var bounceVelocity = MathHelper.BounceVelocity(velocity.XY, World.Blockmap.BlockLines[BlockingBlockLineIndex].Segment);
+            double wallFactor = Properties.WallBounceFactor;
+            Velocity.X = bounceVelocity.X * wallFactor;
+            Velocity.Y = bounceVelocity.Y * wallFactor;
+            Velocity.Z = velocity.Z;
+            if (Velocity.X != 0 || Velocity.Y != 0)
+                AngleRadians = Math.Atan2(Velocity.Y, Velocity.X);
+
+            PlayBounceSound(isWall: true);
+            m_bouncedThisHit = true;
+        }
+    }
+
+    private void PlayBounceSound(bool isWall)
+    {
+        string sound = isWall && Properties.WallBounceSound.Length > 0
+            ? Properties.WallBounceSound
+            : Properties.BounceSound;
+        if (sound.Length > 0)
+            WorldStatic.SoundManager.CreateSoundOn(this, sound, new SoundParams(this));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1141,6 +1812,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public bool ShouldDieOnCollision()
     {
+        if (m_bouncedThisHit)
+            return false;
+
         if (Flags.MbfBouncer() && Flags.Missile())
             return BlockingEntity != null || BlockingBlockLineIndex != -1;
 
@@ -1224,15 +1898,11 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (IsDisposed)
             return;
 
+        // Stop any looping sounds (playing, queued, or waiting out-of-range) since they would play indefinitely.
+        World?.SoundManager.StopLoopingSoundsBySource(this);
+
         // The sound has a reference back to this entity to update based on position it can't be reused until the sound is complete.
         WaitSoundDispose = AudioSource != null;
-
-        // If the sound looping then kill it since it will play indefinitely.
-        if (AudioSource != null && AudioSource.AudioDataRef().Loop)
-        {
-            WaitSoundDispose = false;
-            World.SoundManager.StopSoundBySource(this, AudioSource.AudioDataRef().SoundChannelType, AudioSource.AudioDataRef().SoundInfo.Name);
-        }        
 
         Id = int.MinValue;
         IsDisposed = true;
@@ -1253,6 +1923,56 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         m_owner = null;
         m_ownerId = 0;
+        m_master = null;
+        m_masterId = 0;
+        ScriptSpriteIndex = -1;
+        ScriptFrame = -1;
+        if (ScriptInventory != null && ScriptInventory.Count > 0)
+        {
+            World?.ZScriptRuntime?.DetachAllScriptInventory(this);
+            ScriptInventory.Clear();
+        }
+        if (ScriptInstance != null)
+        {
+            ScriptInstance.IsDestroyed = true;
+            ScriptInstance = null;
+        }
+        ScriptUserVars?.Clear();
+        ScriptUserArrays?.Clear();
+        IsSwitchableActive = false;
+        ScriptMassOverride = 0;
+        ScriptFloatSpeedOverride = null;
+        ScriptFrictionOverride = null;
+        ScriptDropAmount = 0;
+        ScriptDamageOverride = -1;
+        ScriptDamageType = null;
+        ScriptPainThresholdOverride = -1;
+        ScriptRipperLevel = 0;
+        ScriptRipMin = 0;
+        ScriptRipMax = 0;
+        ScriptTeleFogSource = null;
+        ScriptTeleFogDest = null;
+        ScriptTranslation = null;
+        WeaponReloadCounter = 0;
+        WeaveIndexXY = 0;
+        WeaveIndexZ = 0;
+        FloatBobPhase = 0;
+        ScriptShadeColor = 0;
+        ScriptNoDamage = false;
+        ScriptNoPain = false;
+        ScriptFrightened = false;
+        ZDoomFlags = ZDoomEntityFlags.None;
+        ScriptSpecies = null;
+        ScriptSpeedOverride = null;
+        ScriptSpawnHealthOverride = 0;
+        SpotInnerAngle = 0;
+        SpotOuterAngle = 0;
+        LevelStatsCounted = false;
+        AllowOverlapEscape = false;
+        ActorInventory?.Clear();
+        m_remainingBounces = 0;
+        m_zdoomBounceActive = false;
+        m_bouncedThisHit = false;
 
         m_onEntity = null;
         m_onEntityId = 0;
@@ -1367,6 +2087,12 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public virtual bool TryClearSound(string sound, SoundChannel channel, out IAudioSource? clearedSound)
     {
+        if (AudioSource != null && AudioSource.AudioDataRef().SoundChannelType != channel)
+        {
+            clearedSound = null;
+            return false;
+        }
+
         clearedSound = AudioSource;
         AudioSource = null;
 

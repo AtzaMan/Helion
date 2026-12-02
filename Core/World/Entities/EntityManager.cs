@@ -44,6 +44,8 @@ public class EntityManager : IDisposable
     public List<Player> RemovedPlayers = [];
     public List<Player> VoodooDolls = [];
     public List<Entity> MusicChangers = [];
+    public List<Entity> Spotlights = [];
+    public List<Entity> DynamicLights = [];
     private readonly LookupArray<Player?> RealPlayersByNumber = new();
     private readonly LookupArray<Entity?> EntityLookup = new(1024);
     private readonly Dictionary<int, LinkableList<Entity>> TidToEntity = [];
@@ -87,6 +89,20 @@ public class EntityManager : IDisposable
 
     public Entity Create(EntityDefinition definition, Vec3D position, double zHeight, double angle, int tid, in SpecialArgs args, bool initSpawn = false, int editorId = -1)
     {
+        if (World.ZScriptRuntime?.Events.HasCheckReplacementHandlers == true)
+        {
+            string? replacementName = World.ZScriptRuntime.Events.CheckReplacement(definition.Name);
+            if (!string.IsNullOrEmpty(replacementName))
+            {
+                var repDef = DefinitionComposer.GetByName(replacementName);
+                if (repDef != null)
+                    definition = repDef;
+            }
+        }
+
+        if (definition.IsType("RandomSpawner"))
+            definition = ResolveRandomSpawnerDefinition(definition) ?? definition;
+
         EntityCount++;
         var sector = World.ToSubsector(position.X, position.Y).Sector;
 
@@ -108,6 +124,46 @@ public class EntityManager : IDisposable
 
         FinishCreatingEntity(entity, zHeight, false, true, initSpawn);
         return entity;
+    }
+
+    private EntityDefinition? ResolveRandomSpawnerDefinition(EntityDefinition spawnerDef)
+    {
+        EntityDefinition current = spawnerDef;
+        for (int depth = 0; depth < 8 && current.IsType("RandomSpawner"); depth++)
+        {
+            var drops = current.Properties.DropItems;
+            if (drops == null || drops.Count == 0)
+                return null;
+
+            int totalWeight = 0;
+            for (int i = 0; i < drops.Count; i++)
+                totalWeight += Math.Max(1, drops[i].Amount);
+
+            int roll = totalWeight > 1 ? World.Random.NextByte() % totalWeight : 0;
+            var chosen = drops[0];
+            int acc = 0;
+            for (int i = 0; i < drops.Count; i++)
+            {
+                acc += Math.Max(1, drops[i].Amount);
+                if (roll < acc)
+                {
+                    chosen = drops[i];
+                    break;
+                }
+            }
+
+            if (chosen.Probability < 255 && World.Random.NextByte() >= chosen.Probability)
+                return null;
+
+            var resolved = DefinitionComposer.GetByName(chosen.ClassName);
+            if (ReferenceEquals(resolved, current))
+                resolved = DefinitionComposer.GetByExactName(chosen.ClassName);
+            if (resolved == null || ReferenceEquals(resolved, current))
+                return null;
+
+            current = resolved;
+        }
+        return current;
     }
 
     private AmbientSound CreateAmbientSound(int id, int thingId, EntityDefinition definition, Vec3D position, double angle, Sector sector, IWorld world, int editorId, SpecialArgs args)
@@ -135,6 +191,9 @@ public class EntityManager : IDisposable
         if (entity.IsDisposed)
             return;
 
+        if (entity.LevelStatsCounted && !World.IsDisposed && entity.Flags.CountItem() && World.LevelStats.TotalItems > 0)
+            World.LevelStats.TotalItems--;
+
         EntityCount--;
 
         RemoveEntityFromThingLookup(entity);
@@ -142,11 +201,18 @@ public class EntityManager : IDisposable
         if (entity.Flags.IsTeleportSpot())
             TeleportSpots.Remove(entity);
 
+        if (entity.Definition.IsSpotlight)
+            Spotlights.Remove(entity);
+
+        if (entity.Definition.IsDynamicLight)
+            DynamicLights.Remove(entity);
+
         if (entity.PlayerObj != null)
             Players.Remove(entity.PlayerObj);
 
         EntityLookup.Set(entity.Id, null);
 
+        World.ZScriptRuntime?.OnEntityDestroyed(entity);
         entity.Dispose();
     }
 
@@ -169,10 +235,31 @@ public class EntityManager : IDisposable
     public Player RespawnPlayer(int playerIndex, Entity spawnSpot) =>
         CreatePlayer(playerIndex, spawnSpot, CreatePlayerOptions.Respawn);
 
+    private EntityDefinition? ResolvePlayerDefinition()
+    {
+        var mapInfoClasses = World.GameInfo.PlayerClasses;
+        for (int i = 0; i < mapInfoClasses.Count; i++)
+        {
+            var def = DefinitionComposer.GetByName(mapInfoClasses[i]);
+            if (def != null)
+                return def;
+        }
+
+        var keyConfClasses = World.ArchiveCollection.Definitions.KeyConf.PlayerClasses;
+        for (int i = 0; i < keyConfClasses.Count; i++)
+        {
+            var def = DefinitionComposer.GetByName(keyConfClasses[i]);
+            if (def != null)
+                return def;
+        }
+
+        return DefinitionComposer.GetByName(Constants.PlayerClass);
+    }
+
     public Player CreatePlayer(int playerIndex, Entity spawnSpot, CreatePlayerOptions options = CreatePlayerOptions.None)
     {
         Player player;
-        EntityDefinition? playerDefinition = DefinitionComposer.GetByName(Constants.PlayerClass);
+        EntityDefinition? playerDefinition = ResolvePlayerDefinition();
         if (playerDefinition == null)
         {
             Log.Error("Missing player definition class {0}, cannot create player {1}", Constants.PlayerClass, playerIndex);
@@ -208,7 +295,7 @@ public class EntityManager : IDisposable
 
     public CameraPlayer CreateCameraPlayer(Entity spawnSpot)
     {
-        EntityDefinition? playerDefinition = DefinitionComposer.GetByName(Constants.PlayerClass);
+        EntityDefinition? playerDefinition = ResolvePlayerDefinition();
         if (playerDefinition == null)
         {
             Log.Error("Missing player definition class {0}, cannot create player", Constants.PlayerClass);
@@ -259,16 +346,18 @@ public class EntityManager : IDisposable
                 continue;
             }
 
+            if (definition.IsType("RandomSpawner"))
+            {
+                definition = ResolveRandomSpawnerDefinition(definition);
+                if (definition == null)
+                    continue;
+            }
+
             if (!definition.SpawnState.HasValue)
                 continue;
 
             if ((World.Config.Game.NoMonsters || World.Config.Game.NoMonstersLevel) && definition.Flags.CountKill())
                 continue;
-
-            if (definition.Flags.CountKill() && !definition.Flags.Friendly())
-                levelStats.TotalMonsters++;
-            if (definition.Flags.CountItem())
-                levelStats.TotalItems++;
 
             var angleRadians = MathHelper.ToRadians(mapThing.Angle);
             var position = mapThing.Position;
@@ -296,6 +385,12 @@ public class EntityManager : IDisposable
                 entity.Flags.SetDormant(mapThing.Flags.Dormant);
             if (mapThing.Health.HasValue)
                 entity.Health = mapThing.Health.Value;
+
+            if (entity.Flags.CountKill() && !entity.Flags.Friendly())
+                levelStats.TotalMonsters++;
+            if (entity.Flags.CountItem())
+                levelStats.TotalItems++;
+            entity.LevelStatsCounted = true;
 
             if (mapThing.Flags.CountSecret)
             {
@@ -336,7 +431,7 @@ public class EntityManager : IDisposable
             var entityModel = worldModel.Entities[i];
             if (entityModel.Id > maxEntityId)
                 maxEntityId = entityModel.Id;
-            var definition = DefinitionComposer.GetByName(entityModel.Name);
+            var definition = DefinitionComposer.GetByExactName(entityModel.Name);
             if (definition == null)
             {
                 Log.Error($"Failed to find entity definition for:{entityModel.Name}");
@@ -453,6 +548,7 @@ public class EntityManager : IDisposable
 
             PostProcessEntity(entity);
             FinalizeEntity(entity, false, initSpawn: false);
+            entity.LevelStatsCounted = true;
             if (setOnGround != null)
                 entity.OnGround = setOnGround.Value;
 
@@ -531,7 +627,7 @@ public class EntityManager : IDisposable
 
     private Player? CreatePlayerFromModel(PlayerModel playerModel, Dictionary<int, EntityModelPair> entities, bool isVoodooDoll)
     {
-        var playerDefinition = DefinitionComposer.GetByName(playerModel.Name);
+        var playerDefinition = DefinitionComposer.GetByExactName(playerModel.Name);
         if (playerDefinition != null)
         {
             var player = new Player();
@@ -611,13 +707,21 @@ public class EntityManager : IDisposable
         FinalizeEntity(entity, checkOnGround, zHeight, initSpawn);
                 
        entity.SpawnPoint = entity.Position;
-        // Vanilla did not execute action functions on creation, it just set the state
-        // Action functions will not execute until Tick() is called
+        // Vanilla did not execute action functions on creation unless ZDoom's NoDelay state keyword is set.
         if (entity.Definition.SpawnState != null)
-            entity.FrameState.SetFrameIndexNoAction(entity, entity.Definition.SpawnState.Value);
+        {
+            int spawnIdx = entity.Definition.SpawnState.Value;
+            if (spawnIdx >= 0 && spawnIdx < WorldStatic.Frames.Count && WorldStatic.Frames[spawnIdx].Properties.NoDelay)
+                entity.FrameState.SetFrameIndex(entity, spawnIdx);
+            else
+                entity.FrameState.SetFrameIndexNoAction(entity, spawnIdx);
+        }
 
         if (entity.Definition.Flags.CountKill() || entity.Definition.Flags.IsMonster())
+        {
             entity.Health = Math.Max((int)(entity.Health * World.SkillDefinition.MonsterHealthFactor), 1);
+            entity.ScriptSpawnHealthOverride = entity.Health;
+        }
 
         if (entity.Definition.Type == EntityType.MusicChanger)
             MusicChangers.Add(entity);
@@ -629,25 +733,41 @@ public class EntityManager : IDisposable
             entity.Flags.FlipMirror();
         }
 
+        if (!initSpawn)
+        {
+            if (entity.Flags.CountKill() && !entity.Flags.Friendly())
+                World.LevelStats.TotalMonsters++;
+            if (entity.Flags.CountItem())
+                World.LevelStats.TotalItems++;
+            entity.LevelStatsCounted = true;
+        }
+
         PostProcessEntity(entity);
+        World.ZScriptRuntime?.OnEntityCreated(entity);
     }
 
     private void PostProcessEntity(Entity entity)
     {
         SpawnLocations.AddPossibleSpawnLocation(entity);
 
-        if (entity.PlayerObj != null && !entity.PlayerObj.IsVooDooDoll)
+        if (entity.PlayerObj != null && !entity.PlayerObj.IsVooDooDoll && entity.ThingId == NoTid)
             AddToThingLookup(entity, 0);
 
         if (entity.Flags.IsTeleportSpot())
             TeleportSpots.AddLast(entity);
+
+        if (entity.Definition.IsSpotlight && !Spotlights.Contains(entity))
+            Spotlights.Add(entity);
+
+        if (entity.Definition.IsDynamicLight && !DynamicLights.Contains(entity))
+            DynamicLights.Add(entity);
 
         EntityLookup.Set(entity.Id, entity);
     }
 
     private void AddToThingLookup(Entity entity, int thingId)
     {
-        if (TidToEntity.TryGetValue(entity.ThingId, out var entities))
+        if (TidToEntity.TryGetValue(thingId, out var entities))
         {
             entity.ThingIdNode = entities.Add(entity);
         }
@@ -703,6 +823,8 @@ public class EntityManager : IDisposable
         RemovedPlayers.Clear();
         VoodooDolls.Clear();
         MusicChangers.Clear();
+        Spotlights.Clear();
+        DynamicLights.Clear();
         RealPlayersByNumber.SetAll(null);
         EntityLookup.SetAll(null);
         TeleportSpots.Clear();

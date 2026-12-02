@@ -10,4 +10,9 @@ internal struct RadiusExplosionData
     public int Radius;
     public int MaxDamage;
     public Thrust Thrust;
+    public bool HurtSource;
+    public int FullDamageDistance;
+    public bool Circular;
+    public bool ZDoomFalloff;
+    public string? DamageType;
 }

@@ -150,9 +150,79 @@ public sealed partial class PhysicsManager
         entity.BlockingBlockLineIndex = -1;
         entity.BlockingSectorPlane = null;
         entity.BlockingSector3D = null;
+        if ((entity.ZDoomFlags & ZDoomEntityFlags.FastProjectile) != 0 && entity.Flags.Missile())
+        {
+            MoveFastProjectile(entity);
+            entity.Flags.ClearIgnoreDropOff();
+            return;
+        }
         MoveXY(entity);
         MoveZ(entity);
         entity.Flags.ClearIgnoreDropOff();
+    }
+
+    private void MoveFastProjectile(Entity entity)
+    {
+        if (entity.IsDisposed)
+            return;
+
+        double vx = entity.Velocity.X;
+        double vy = entity.Velocity.Y;
+        double vz = entity.Velocity.Z;
+        double maxComp = Math.Max(Math.Abs(vx), Math.Max(Math.Abs(vy), Math.Abs(vz)));
+        if (maxComp <= 0.0)
+            return;
+
+        // ZDoom FastProjectile sub-stepping: bypasses MaxMoveXY=30 and prevents tunneling through thin targets/walls.
+        double stepLimit = Math.Max(8.0, Math.Max(entity.Radius * 2.0, 1.0));
+        int steps = Math.Clamp((int)Math.Ceiling(maxComp / stepLimit), 1, 32);
+        double dx = vx / steps;
+        double dy = vy / steps;
+        double dz = vz / steps;
+
+        string? trailName = entity.Definition.Properties.MissileType;
+        var trailDef = !string.IsNullOrEmpty(trailName) ? m_world.EntityManager.DefinitionComposer.GetByName(trailName) : null;
+        int trailStride = steps > 8 ? Math.Max(1, steps / 8) : 1;
+
+        for (int s = 0; s < steps; s++)
+        {
+            if (entity.IsDisposed || !entity.Flags.Missile())
+                break;
+
+            if (trailDef != null && (s % trailStride) == 0)
+            {
+                var trail = m_world.EntityManager.Create(trailDef, entity.Position, 0, entity.AngleRadians, 0, default);
+                trail?.SetOwner(entity.Owner() ?? entity);
+            }
+
+            Vec3D prevVel = entity.Velocity;
+            if (dx != 0.0 || dy != 0.0)
+            {
+                TryMoveXY(entity, entity.Position.X + dx, entity.Position.Y + dy);
+                if (entity.IsDisposed || !entity.Flags.Missile())
+                    break;
+            }
+
+            if (dz != 0.0)
+            {
+                double nextZ = entity.Position.Z + dz;
+                if (nextZ <= entity.HighestFloorZ)
+                {
+                    entity.Position.Z = entity.HighestFloorZ;
+                    entity.BlockingSectorPlane = entity.HighestFloorSector.Floor;
+                    m_world.HandleEntityHit(entity, prevVel, TryMoveData);
+                    break;
+                }
+                if (nextZ + entity.Height >= entity.LowestCeilingZ)
+                {
+                    entity.Position.Z = entity.LowestCeilingZ - entity.Height;
+                    entity.BlockingSectorPlane = entity.LowestCeilingSector.Ceiling;
+                    m_world.HandleEntityHit(entity, prevVel, TryMoveData);
+                    break;
+                }
+                entity.Position.Z = nextZ;
+            }
+        }
     }
 
     public void EntityFallCheck(DynamicArray<Entity> entities)
@@ -1468,6 +1538,20 @@ doneLinkToSectors:
         entity.IntersectSectors.Add(new IntersectSectorNode(centerSector, centerSector.Link(entity)));
     }
 
+    private readonly TryMoveData m_separateTryMove = new();
+    private static readonly double[] SeparateAngleOffsets =
+    [
+        0.0,
+        Math.PI / 8.0, -Math.PI / 8.0,
+        Math.PI / 4.0, -Math.PI / 4.0,
+        Math.PI * 3.0 / 8.0, -Math.PI * 3.0 / 8.0,
+        Math.PI * 0.5, -Math.PI * 0.5,
+        Math.PI * 5.0 / 8.0, -Math.PI * 5.0 / 8.0,
+        Math.PI * 3.0 / 4.0, -Math.PI * 3.0 / 4.0,
+        Math.PI * 7.0 / 8.0, -Math.PI * 7.0 / 8.0,
+        Math.PI
+    ];
+
     public TryMoveData TryMoveXY(Entity entity, double x, double y, Action<Entity, TryMoveData>? onMoveTo = null)
     {
         TryMoveData.Clear();
@@ -1687,17 +1771,44 @@ doneLinkToSectors:
                         // This flag can be modified by dehacked
                         if (overlapsZ && canPickup && nextEntity.Flags.Special())
                         {
-                            if (entity.PlayerObj != null)
+                            if (nextEntity.Definition.HasScriptTouch)
+                                m_world.ZScriptRuntime?.InvokeTouch(nextEntity, entity);
+                            if (!nextEntity.IsDisposed && entity.PlayerObj != null)
                                 m_world.PerformItemPickup(entity, nextEntity);
                             continue;
                         }
 
-                        if (entity.CanBlockEntity(nextEntity) && BlocksEntityZ(entity, nextEntity, tryMove, overlapsZ, m_lineOpening))
+                        if (entity.CanBlockEntity(nextEntity))
                         {
-                            tryMove.Success = false;
-                            entity.BlockingEntity = nextEntity;
-                            tryMove.BlockingEntity = nextEntity;
-                            goto doneIsPositionValid;
+                            // Allow actors that became dynamically solid while trapped in an overlap
+                            // (e.g. sealed closet where no immediate separation space existed) to move
+                            // strictly outward instead of staying permanently welded together.
+                            if ((entity.AllowOverlapEscape || nextEntity.AllowOverlapEscape) &&
+                                !isMissile &&
+                                !nextEntity.Flags.Missile() &&
+                                overlapsZ &&
+                                nextEntity.MidTexLine == null &&
+                                nextEntity.Sector3D == null &&
+                                entity.MidTexLine == null &&
+                                entity.Sector3D == null &&
+                                CanMoveOutOfEntity(entity, nextEntity, x, y, blockDist))
+                            {
+                                continue;
+                            }
+
+                            if (BlocksEntityZ(entity, nextEntity, tryMove, overlapsZ, m_lineOpening))
+                            {
+                                if ((entity.Definition.HasScriptCanCollideWith || nextEntity.Definition.HasScriptCanCollideWith) &&
+                                    m_world.ZScriptRuntime != null &&
+                                    !m_world.ZScriptRuntime.InvokeCanCollideWith(entity, nextEntity))
+                                {
+                                    continue;
+                                }
+                                tryMove.Success = false;
+                                entity.BlockingEntity = nextEntity;
+                                tryMove.BlockingEntity = nextEntity;
+                                goto doneIsPositionValid;
+                            }
                         }
                     }
                 }
@@ -1796,6 +1907,236 @@ doneLinkToSectors:
         return tryMove.Success;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CanMoveOutOfEntity(Entity entity, Entity other, double newX, double newY, double blockDist)
+    {
+        double curDx = entity.Position.X - other.Position.X;
+        double curDy = entity.Position.Y - other.Position.Y;
+        if (Math.Abs(curDx) >= blockDist || Math.Abs(curDy) >= blockDist)
+            return false;
+
+        double stepX = newX - entity.Position.X;
+        double stepY = newY - entity.Position.Y;
+        if (stepX * curDx + stepY * curDy < 0)
+            return false;
+
+        double newDx = newX - other.Position.X;
+        double newDy = newY - other.Position.Y;
+        return (newDx * newDx + newDy * newDy) > (curDx * curDx + curDy * curDy);
+    }
+
+    /// <summary>
+    /// Updates an actor's SOLID flag from dynamic scripting (DECORATE/ZScript/ACS). When a movable actor
+    /// transitions from non-solid to solid while overlapping another solid actor, attempts to nudge it
+    /// to the nearest unobstructed, walkable non-overlapping position so spawned packs don't stand clipped.
+    /// </summary>
+    public void SetSolidDynamic(Entity entity, bool solid)
+    {
+        bool wasSolid = entity.Flags.Solid();
+        entity.Flags.SetSolid(solid);
+        if (!solid)
+        {
+            entity.AllowOverlapEscape = false;
+            return;
+        }
+
+        if (!wasSolid)
+            TrySeparateOnBecomeSolid(entity);
+    }
+
+    private void TrySeparateOnBecomeSolid(Entity entity)
+    {
+        if (m_world.IsDisposed ||
+            entity.IsDisposed ||
+            entity.IsPlayer ||
+            entity.Flags.Pickup() ||
+            entity.Flags.NoClip() ||
+            entity.Flags.NoBlockmap() ||
+            entity.Flags.Missile() ||
+            entity.Flags.Corpse() ||
+            (entity.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0 ||
+            entity.Radius <= 0 ||
+            entity.Height <= 0 ||
+            (!entity.Flags.IsMonster() && entity.MonsterMovementSpeed <= 0))
+        {
+            return;
+        }
+
+        var overlapping = m_dataCache.GetEntityList();
+        BlockmapTraverser.GetSolidEntityIntersections2D(entity, overlapping);
+
+        double repX = 0;
+        double repY = 0;
+        double maxBlockDist = 0;
+        int overlapCount = 0;
+
+        for (int i = overlapping.Length - 1; i >= 0; i--)
+        {
+            var other = overlapping[i];
+            if (other == entity ||
+                other.IsDisposed ||
+                other.MidTexLine != null ||
+                other.Sector3D != null ||
+                !entity.CanBlockEntity(other) ||
+                !entity.OverlapsZ(other))
+                continue;
+
+            overlapCount++;
+            double blockDist = entity.Radius + other.Radius;
+            if (blockDist > maxBlockDist)
+                maxBlockDist = blockDist;
+
+            double dx = entity.Position.X - other.Position.X;
+            double dy = entity.Position.Y - other.Position.Y;
+            double lenSq = dx * dx + dy * dy;
+            if (lenSq > 1e-6)
+            {
+                double invLen = 1.0 / Math.Sqrt(lenSq);
+                repX += dx * invLen;
+                repY += dy * invLen;
+            }
+            else
+            {
+                double fallbackAng = entity.AngleRadians + ((entity.Id * 3) & 7) * (Math.PI * 0.25);
+                repX += Math.Cos(fallbackAng);
+                repY += Math.Sin(fallbackAng);
+            }
+        }
+
+        m_dataCache.FreeEntityList(overlapping);
+        if (overlapCount == 0)
+            return;
+
+        double baseAngle = (repX != 0 || repY != 0)
+            ? Math.Atan2(repY, repX)
+            : entity.AngleRadians + ((entity.Id * 3) & 7) * (Math.PI * 0.25);
+        double origX = entity.Position.X;
+        double origY = entity.Position.Y;
+        double origZ = entity.Position.Z;
+        double maxStep = entity.GetMaxStepHeight();
+        int origBlockingLine = entity.BlockingBlockLineIndex;
+        Entity? origBlockingEntity = entity.BlockingEntity;
+
+        // Pass 1: Prefer staying on the same elevation/stairs without crossing dropoffs or damaging floors.
+        // Pass 2: If a narrow raised pedestal/balcony cannot physically fit all actors, allow stepping down
+        //         onto an open, non-damaging lower floor while still respecting all walls/doors/block lines.
+        // Pass 3: Last-resort step-down if the surrounding floor itself is damaging.
+        if (TryFindAndMoveToSeparationSpot(entity, origX, origY, origZ, baseAngle, maxBlockDist, maxStep, allowDropOff: false, avoidDamagingFloor: true) ||
+            TryFindAndMoveToSeparationSpot(entity, origX, origY, origZ, baseAngle, maxBlockDist, maxStep, allowDropOff: true, avoidDamagingFloor: true) ||
+            TryFindAndMoveToSeparationSpot(entity, origX, origY, origZ, baseAngle, maxBlockDist, maxStep, allowDropOff: true, avoidDamagingFloor: false))
+        {
+            entity.AllowOverlapEscape = false;
+            return;
+        }
+
+        // Completely boxed in (e.g. sealed closet): allow outward separation once space opens.
+        entity.Position.Z = origZ;
+        entity.BlockingBlockLineIndex = origBlockingLine;
+        entity.BlockingEntity = origBlockingEntity;
+        entity.AllowOverlapEscape = true;
+    }
+
+    private bool TryFindAndMoveToSeparationSpot(Entity entity, double origX, double origY, double origZ,
+        double baseAngle, double maxBlockDist, double maxStep, bool allowDropOff, bool avoidDamagingFloor)
+    {
+        ReadOnlySpan<double> ringDistances =
+        [
+            maxBlockDist + 2.0,
+            maxBlockDist * 1.5,
+            maxBlockDist * 2.1,
+            maxBlockDist * 2.75,
+            maxBlockDist * 3.4
+        ];
+        double stepDivisor = Math.Max(entity.Radius * 0.75, 8.0);
+        for (int r = 0; r < ringDistances.Length; r++)
+        {
+            double dist = ringDistances[r];
+            int steps = Math.Max(3, (int)Math.Ceiling(dist / stepDivisor));
+            for (int a = 0; a < SeparateAngleOffsets.Length; a++)
+            {
+                double ang = baseAngle + SeparateAngleOffsets[a];
+                double nx = origX + Math.Cos(ang) * dist;
+                double ny = origY + Math.Sin(ang) * dist;
+
+                // Ensure the straight path from origin to candidate is unobstructed by walls,
+                // closed doors, blocking lines, or impassable vertical ledges.
+                bool pathClear = true;
+                double prevZ = origZ;
+                entity.Flags.ClearSolid();
+                for (int s = 1; s < steps; s++)
+                {
+                    double t = (double)s / steps;
+                    double ix = origX + (nx - origX) * t;
+                    double iy = origY + (ny - origY) * t;
+                    entity.Position.Z = prevZ;
+                    m_separateTryMove.Clear();
+                    if (!IsPositionValid(entity, ix, iy, m_separateTryMove) ||
+                        (!allowDropOff && !entity.CheckDropOff(m_separateTryMove)) ||
+                        m_separateTryMove.HighestFloorZ - prevZ > maxStep ||
+                        (!allowDropOff && prevZ - m_separateTryMove.HighestFloorZ > maxStep))
+                    {
+                        pathClear = false;
+                        break;
+                    }
+                    prevZ = m_separateTryMove.HighestFloorZ;
+                }
+                entity.Flags.SetSolid();
+
+                if (!pathClear)
+                {
+                    entity.Position.Z = origZ;
+                    continue;
+                }
+
+                entity.Position.Z = prevZ;
+                m_separateTryMove.Clear();
+                if (!IsPositionValid(entity, nx, ny, m_separateTryMove) ||
+                    (!allowDropOff && !entity.CheckDropOff(m_separateTryMove)) ||
+                    m_separateTryMove.HighestFloorZ - prevZ > maxStep ||
+                    (!allowDropOff && prevZ - m_separateTryMove.HighestFloorZ > maxStep) ||
+                    (avoidDamagingFloor && m_separateTryMove.Subsector?.Sector.SectorDamageSpecial != null))
+                {
+                    entity.Position.Z = origZ;
+                    continue;
+                }
+
+                double targetZ = (allowDropOff || entity.OnGround || origZ < m_separateTryMove.HighestFloorZ)
+                    ? m_separateTryMove.HighestFloorZ
+                    : origZ;
+                entity.Position.Z = targetZ;
+
+                // Require strictly zero solid-actor overlap at the destination.
+                bool blockedByAnyEntity = false;
+                for (int k = m_separateTryMove.IntersectEntities2D.Length - 1; k >= 0; k--)
+                {
+                    var other = m_separateTryMove.IntersectEntities2D.Data[k];
+                    if (other.MidTexLine != null || other.Sector3D != null)
+                        continue;
+                    if (entity.CanBlockEntity(other) && entity.OverlapsZ(other))
+                    {
+                        blockedByAnyEntity = true;
+                        break;
+                    }
+                }
+                if (blockedByAnyEntity)
+                {
+                    entity.Position.Z = origZ;
+                    continue;
+                }
+
+                entity.UnlinkFromWorld(unlinkBlockmapBlocks: false);
+                entity.Position.X = nx;
+                entity.Position.Y = ny;
+                entity.Position.Z = targetZ;
+                LinkToWorld(entity, m_separateTryMove, checkLastBlock: true);
+                return true;
+            }
+        }
+
+        entity.Position.Z = origZ;
+        return false;
+    }
+
     private static bool BlocksEntityZ(Entity entity, Entity other, TryMoveData tryMove, bool overlapsZ, LineOpening lineOpening)
     {
         if (WorldStatic.InfinitelyTallThings && !entity.Flags.Missile() && !other.Flags.Missile() && other.MidTexLine == null && other.Sector3D == null)
@@ -1839,6 +2180,24 @@ doneLinkToSectors:
         onMoveTo?.Invoke(entity, tryMove);            
 
         LinkToWorld(entity, tryMove, checkLastBlock: true);
+
+        if (entity.AllowOverlapEscape)
+        {
+            bool stillOverlapping = false;
+            for (int i = tryMove.IntersectEntities2D.Length - 1; i >= 0; i--)
+            {
+                var other = tryMove.IntersectEntities2D.Data[i];
+                if (other.MidTexLine != null || other.Sector3D != null)
+                    continue;
+                if (entity.CanBlockEntity(other) && entity.OverlapsZ(other))
+                {
+                    stillOverlapping = true;
+                    break;
+                }
+            }
+            if (!stillOverlapping)
+                entity.AllowOverlapEscape = false;
+        }
 
         if (entity.Flags.Teleport() || entity.Flags.NoClip())
             return;

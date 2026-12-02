@@ -31,4 +31,5 @@ public enum TickCommands
     WeaponGroup2,
     WeaponGroup3,
     WeaponGroup4,
+    AltAttack,
 }

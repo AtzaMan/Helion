@@ -37,6 +37,7 @@ using Helion.World.Sound;
 using Helion.World.Special;
 using Helion.World.Special.Specials;
 using Helion.World.Stats;
+using Helion.ZScript.Runtime;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
@@ -98,6 +99,7 @@ public interface IWorld : IDisposable
     SkillDef SkillDefinition { get; }
     SkillLevel SkillLevel { get; }
     ArchiveCollection ArchiveCollection { get; }
+    ZScriptWorldRuntime? ZScriptRuntime { get; }
     MapInfoDef MapInfo { get; set; }
     GameInfoDef GameInfo { get; }
     LevelStats LevelStats { get; }
@@ -121,6 +123,10 @@ public interface IWorld : IDisposable
     ACS.WorldExecutor AcsExecutor { get; }
     byte[]? Behavior { get; }
     Entity TestClampEntity { get; }
+    double? ScriptAirControl { get; set; }
+    double? ScriptAirFriction { get; set; }
+    void SetMusicVolume(float volume);
+    void ChangeSky(string sky1, string sky2);
 
     void Link(Entity entity);
     void LinkClamped(Entity entity);
@@ -145,17 +151,23 @@ public interface IWorld : IDisposable
         double addAngle = 0, double addPitch = 0, double zOffset = 0);
     void FirePlayerHitscanBullets(Player shooter, int bulletCount, double spreadAngleRadians, double spreadPitchRadians, double pitch, double distance, bool autoAim,
         Func<DamageFuncParams, int>? damageFunc = null, DamageFuncParams damageParams = default);
-    Entity? FireHitscan(Entity shooter, double angle, double pitch, double distance, int damage, HitScanOptions options = HitScanOptions.Default);
+    Entity? FireHitscan(Entity shooter, double angle, double pitch, double distance, int damage,
+        HitScanOptions options = HitScanOptions.Default, EntityDefinition? customPuff = null, bool noRandomPuffZ = false,
+        Vec3F? railColor = null, string? customDamageType = null, double spawnOffsetXY = 0.0, double spawnOffsetZ = 0.0);
     BlockmapIntersect? FireHitScan(Entity shooter, Vec3D start, Vec3D end, double angle, double pitch, double distance, int damage,
-        HitScanOptions options, double tanPitch, ref Vec3D intersect, out Sector? hitSector, out SectorPlane? hitPlane3D);
+        HitScanOptions options, double tanPitch, ref Vec3D intersect, out Sector? hitSector, out SectorPlane? hitPlane3D,
+        EntityDefinition? customPuff = null, bool noRandomPuffZ = false, string? customDamageType = null);
+    Helion.World.Particles.WorldParticleManager Particles { get; }
     bool DamageEntity(Entity target, Entity? source, int damage, DamageType damageType, Thrust thrust = Thrust.HorizontalAndVertical, 
-        Sector? sectorSource = null, DamageEntityOptions options = DamageEntityOptions.Default);
+        Sector? sectorSource = null, DamageEntityOptions options = DamageEntityOptions.Default, string? customDamageType = null);
     void ApplyVelocity(Entity entity, Vec3D velocity);
     bool SetPosition(Entity entity, Vec3D position, bool checkBlocking);
     bool GiveItem(Player player, Entity item, EntityFlags? flags, out EntityDefinition definition, bool pickupFlash = true);
     void PerformItemPickup(Entity entity, Entity item);
     void ClearInventory(Player player);
     bool GiveInventory(Player player, ReadOnlySpan<char> className, int amount);
+    bool ExecuteCustomInventoryPickup(Entity recipient, EntityDefinition def);
+    bool ExecuteCustomInventoryUse(Entity recipient, EntityDefinition def);
     void TakeInventory(Player player, ReadOnlySpan<char> className, int amount);
     void HandleEntityHit(Entity entity, in Vec3D previousVelocity, TryMoveData? tryMove);
     void HandleEntityClipPlane(Entity entity, SectorPlane plane);
@@ -163,7 +175,9 @@ public interface IWorld : IDisposable
     void HandleFinalizeEntityIntersections(Entity entity, TryMoveData? tryMove);
     bool CheckLineOfSight(Entity from, Entity to);
     bool InFieldOfView(Entity from, Entity to, double fieldOfViewRadians);
-    void RadiusExplosion(Entity damageSource, Entity? attackSource, int radius, int maxDamage);
+    void RadiusExplosion(Entity damageSource, Entity? attackSource, int radius, int maxDamage,
+        bool hurtSource = true, int fullDamageDistance = 0, bool thrustless = false, bool circular = false, bool zdoomFalloff = false,
+        string? customDamageType = null);
     SectorMoveStatus MoveSectorZ(double speed, double destZ, SectorMoveSpecial moveSpecial);
     void InvokeSectorMoveStart(SectorPlane sectorPlane);
     void InvokeSectorMove(SectorPlane sectorPlane);

@@ -77,6 +77,45 @@ public class PlayerStatusBar
         return string.Empty;
     }
 
+    public void SetMugshotState(string state)
+    {
+        if (string.IsNullOrEmpty(state))
+            return;
+
+        if (state.Equals("Grin", System.StringComparison.OrdinalIgnoreCase) ||
+            state.Equals("EvilGrin", System.StringComparison.OrdinalIgnoreCase))
+        {
+            NewWeaponFace();
+        }
+        else if (state.Equals("Ouch", System.StringComparison.OrdinalIgnoreCase))
+        {
+            m_priority = 8;
+            m_faceIndex = GetPainOffset() + OuchOffset;
+            m_faceCount = TurnCount;
+        }
+        else if (state.Equals("Rampage", System.StringComparison.OrdinalIgnoreCase) ||
+                 state.Equals("Kill", System.StringComparison.OrdinalIgnoreCase))
+        {
+            m_priority = 6;
+            m_faceIndex = GetPainOffset() + RampageOffset;
+            m_faceCount = TurnCount;
+        }
+        else if (state.Equals("God", System.StringComparison.OrdinalIgnoreCase))
+        {
+            InvulnerableFace();
+            m_faceCount = EvilGrinCount;
+        }
+        else if (state.Equals("Death", System.StringComparison.OrdinalIgnoreCase) ||
+                 state.Equals("XDeath", System.StringComparison.OrdinalIgnoreCase))
+        {
+            DeathFace();
+        }
+        else if (state.Equals("Normal", System.StringComparison.OrdinalIgnoreCase))
+        {
+            LookingFace();
+        }
+    }
+
     private void UpdateFace()
     {
         if (m_priority < 10 && m_player.IsDead())

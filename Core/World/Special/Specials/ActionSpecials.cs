@@ -192,8 +192,18 @@ public static class ActionSpecials
         return success;
     }
 
-    public static bool ThingRemove(IWorld world, in SpecialArgs args)
+    public static bool ThingRemove(Entity? activator, IWorld world, in SpecialArgs args)
     {
+        if (args.Arg0 == 0)
+        {
+            if (activator != null && !activator.IsPlayer && !activator.IsDisposed)
+            {
+                world.EntityManager.Destroy(activator);
+                return true;
+            }
+            return false;
+        }
+
         var removeEntities = world.FindByTid(args.Arg0);
         if (removeEntities.Head != null)
         {
@@ -255,13 +265,13 @@ public static class ActionSpecials
     {
         if (args.Arg0 == 0)
         {
-            activator.Flags.ClearDormant();
+            ActivateEntity(activator, activator, world);
             return true;
         }
 
         var targets = GetActivatorOrEntities(activator, world, args.Arg0);
         for (var target = targets.Current(); target != null; target = targets.Advance())
-            target.Flags.ClearDormant();
+            ActivateEntity(target, activator, world);
 
         return true;
     }
@@ -270,15 +280,49 @@ public static class ActionSpecials
     {
         if (args.Arg0 == 0)
         {
-            activator.Flags.SetDormant();
+            DeActivateEntity(activator, activator, world);
             return true;
         }
 
         var targets = GetActivatorOrEntities(activator, world, args.Arg0);
         for (var target = targets.Current(); target != null; target = targets.Advance())
-            target.Flags.SetDormant();
+            DeActivateEntity(target, activator, world);
 
         return true;
+    }
+
+    private static void ActivateEntity(Entity target, Entity? activator, IWorld world)
+    {
+        if (world.ZScriptRuntime != null && target.Definition.ScriptClass != null)
+        {
+            world.ZScriptRuntime.ActivateEntity(target, activator);
+            return;
+        }
+
+        target.Flags.ClearDormant();
+        if (target.Definition.IsType("SwitchableDecoration"))
+        {
+            target.IsSwitchableActive = true;
+            if (target.Definition.States.Labels.ContainsKey("Active"))
+                target.FrameState.SetState(target, target.Definition, "Active", warn: false);
+        }
+    }
+
+    private static void DeActivateEntity(Entity target, Entity? activator, IWorld world)
+    {
+        if (world.ZScriptRuntime != null && target.Definition.ScriptClass != null)
+        {
+            world.ZScriptRuntime.DeActivateEntity(target, activator);
+            return;
+        }
+
+        target.Flags.SetDormant();
+        if (target.Definition.IsType("SwitchableDecoration"))
+        {
+            target.IsSwitchableActive = false;
+            if (target.Definition.States.Labels.ContainsKey("Inactive"))
+                target.FrameState.SetState(target, target.Definition, "Inactive", warn: false);
+        }
     }
 
     public static bool HealThing(Entity activator, IWorld world, in SpecialArgs args)
@@ -376,6 +420,36 @@ public static class ActionSpecials
         var teleport = new TeleportSpecial(source, null, world, 0, 0, flags);
         teleport.Teleport(destination);
         return true;
+    }
+
+    public static bool ThingThrust(Entity activator, IWorld world, in SpecialArgs args)
+    {
+        double angle = FromByteAngle(args.Arg0);
+        double force = args.Arg1;
+        bool noLimit = args.Arg2 != 0;
+        double dx = Math.Cos(angle) * force;
+        double dy = Math.Sin(angle) * force;
+        const double MaxMove = 30.0;
+
+        bool success = false;
+        var targets = GetActivatorOrEntities(activator, world, args.Arg3);
+        for (var target = targets.Current(); target != null; target = targets.Advance())
+        {
+            if (target.IsDisposed)
+                continue;
+            double nx = target.Velocity.X + dx;
+            double ny = target.Velocity.Y + dy;
+            if (!noLimit)
+            {
+                nx = Math.Clamp(nx, -MaxMove, MaxMove);
+                ny = Math.Clamp(ny, -MaxMove, MaxMove);
+            }
+            target.Velocity.X = nx;
+            target.Velocity.Y = ny;
+            success = true;
+        }
+
+        return success;
     }
 
     public static bool ThingThrustZ(Entity activator, IWorld world, in SpecialArgs args)

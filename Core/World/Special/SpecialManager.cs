@@ -1477,7 +1477,7 @@ public sealed class SpecialManager : ITickable, IDisposable
                 return ActionSpecials.ThingProjectileAimed(args.Entity, m_world, line.Args);
 
             case ZDoomLineSpecialType.ThingIdRemove:
-                return ActionSpecials.ThingRemove(m_world, line.Args);
+                return ActionSpecials.ThingRemove(args.Entity, m_world, line.Args);
 
             case ZDoomLineSpecialType.ThingDestroy:
                 return ActionSpecials.ThingDestroy(m_world, line.Args);
@@ -1514,6 +1514,9 @@ public sealed class SpecialManager : ITickable, IDisposable
 
             case ZDoomLineSpecialType.ThingMove:
                 return ActionSpecials.ThingMove(args.Entity, world, line.Args);
+
+            case ZDoomLineSpecialType.ThingThrust:
+                return ActionSpecials.ThingThrust(args.Entity, world, line.Args);
 
             case ZDoomLineSpecialType.ThrustThingZ:
                 return ActionSpecials.ThingThrustZ(args.Entity, world, line.Args);

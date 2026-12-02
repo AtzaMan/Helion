@@ -125,6 +125,7 @@ public class SinglePlayerWorld : WorldBase
             CreateDamageSpecials(worldModel);
 
             EntityManager.FinalizeFromWorldLoad(result);
+            LoadZScriptState(worldModel);
             SpecialManager.AddSpecialModels(worldModel);
         }
 
@@ -572,8 +573,8 @@ public class SinglePlayerWorld : WorldBase
         if (pixelsMoved.X != 0 || pixelsMoved.Y != 0)
         {
             Vec2F moveDelta = pixelsMoved.Float / (float)Config.Mouse.PixelDivisor;
-            moveDelta.X *= (float)(Config.Mouse.Sensitivity * Config.Mouse.Yaw);
-            moveDelta.Y *= (float)(Config.Mouse.Sensitivity * Config.Mouse.Pitch);
+            moveDelta.X *= (float)(Config.Mouse.Sensitivity * Config.Mouse.Yaw * player.ScriptMouseYawScale);
+            moveDelta.Y *= (float)(Config.Mouse.Sensitivity * Config.Mouse.Pitch * player.ScriptMousePitchScale);
 
             player.AddToYaw(moveDelta.X, true);
 

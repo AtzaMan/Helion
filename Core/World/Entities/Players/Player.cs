@@ -9,6 +9,7 @@ using Helion.Render.Common.World;
 using Helion.Render.OpenGL.Context;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Shader;
 using Helion.Render.OpenGL.Shared;
+using Helion.Resources.Definitions.Decorate.States;
 using Helion.Resources.Definitions.MapInfo;
 using Helion.Resources.Definitions.SoundInfo;
 using Helion.Util;
@@ -56,7 +57,7 @@ public class Player : Entity
     private const int SlowTurnTicks = 6;
     private const double MaxPitch = Camera.MaxPitch;
     public const double WaterJumpSpeed = 3.5;
-    private static readonly PowerupType[] PowerupsWithBrightness = [PowerupType.LightAmp, PowerupType.Invulnerable];
+    private static readonly PowerupType[] PowerupsWithBrightness = [PowerupType.LightAmp, PowerupType.Torch, PowerupType.Invulnerable];
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
     // These are set instantly from mouse movement.
@@ -65,7 +66,6 @@ public class Player : Entity
     public double ViewPitchRadians;
 
     public int PlayerNumber;
-    public double PitchRadians;
     public double PrevAngle;
     public int DamageCount;
     public int BonusCount;
@@ -111,6 +111,28 @@ public class Player : Entity
     public Vec2D WeaponOffset;
     public Vec2D PrevWeaponBobOffset;
     public Vec2D WeaponBobOffset;
+    public bool WeaponFlipX;
+    public int ScriptCheatsMask;
+    public int ScriptUserButtons;
+    public int PrevScriptUserButtons;
+    public int ScriptButtons;
+    public int PrevScriptButtons;
+    public int ScriptForwardMove;
+    public int ScriptSideMove;
+    public double ScriptLastYawInput;
+    public double ScriptLastPitchInput;
+    public double ScriptSpeedMultiplier = 1.0;
+    public double? ScriptJumpZ;
+    public double? ScriptViewHeight;
+    public Dictionary<string, int>? ScriptAmmoCapacities;
+    public double ScriptZoomFactor = 1.0;
+    public double ScriptFov;
+    public bool ScriptHideWeapon;
+    public int ScriptCrosshair;
+    public bool WeaponDisableSwitch;
+    public bool WeaponNoBob;
+    public double ScriptMouseYawScale = 1.0;
+    public double ScriptMousePitchScale = 1.0;
     public WeakEntity Attacker = WeakEntity.Default;
     public WeakEntity CrosshairTarget = WeakEntity.Default;
     public PlayerStatusBar StatusBar;
@@ -121,6 +143,7 @@ public class Player : Entity
     public bool IsSyncVooDoo;
     public bool Refire;
     public bool AttackDown;
+    public bool AltAttackDown;
     public double DeltaViewHeight;
     public double ViewHeight;
     public bool WeaponFlashState;
@@ -162,7 +185,7 @@ public class Player : Entity
 
     public override double ViewZ => m_viewZ;
     public override SoundChannel WeaponSoundChannel => SoundChannel.Weapon;
-    public override bool IsInvulnerable => Flags.Invulnerable() || Inventory.IsPowerupActive(PowerupType.Invulnerable);
+    public override bool IsInvulnerable => Flags.Invulnerable() || Inventory.IsPowerupActive(PowerupType.Invulnerable) || (ScriptCheatsMask & (2 | 131072)) != 0;
     public override bool CanMakeSound() => !IsVooDooDoll;
 
     public Player()
@@ -191,6 +214,22 @@ public class Player : Entity
         PrevWeaponOffset.Y = Constants.WeaponBottom;
 
         StatusBar = new PlayerStatusBar(this);
+        ScriptButtons = 0;
+        PrevScriptButtons = 0;
+        ScriptForwardMove = 0;
+        ScriptSideMove = 0;
+        ScriptLastYawInput = 0;
+        ScriptLastPitchInput = 0;
+        ScriptSpeedMultiplier = 1.0;
+        ScriptJumpZ = null;
+        ScriptViewHeight = null;
+        ScriptAmmoCapacities = null;
+        ScriptZoomFactor = 1.0;
+        ScriptFov = 0;
+        ScriptHideWeapon = false;
+        ScriptMouseYawScale = 1.0;
+        ScriptMousePitchScale = 1.0;
+        AltAttackDown = false;
         SetPlayerInfo();
         SetupEvents();
         ResetAirSupply(false);
@@ -225,10 +264,19 @@ public class Player : Entity
         Inventory = new Inventory(playerModel, this, world.EntityManager.DefinitionComposer);
 
         if (playerModel.ArmorDefinition != null)
-            ArmorDefinition = WorldStatic.EntityManager.DefinitionComposer.GetByName(playerModel.ArmorDefinition);
+            ArmorDefinition = WorldStatic.EntityManager.DefinitionComposer.GetByExactName(playerModel.ArmorDefinition);
 
         if (playerModel.Weapon != null)
             Weapon = Inventory.Weapons.GetWeapon(playerModel.Weapon);
+        if (Weapon != null && WeaponSlot < 0)
+        {
+            var resolvedSlot = Inventory.Weapons.GetWeaponSlot(Weapon.Definition);
+            if (resolvedSlot.Slot >= 0)
+            {
+                WeaponSlot = resolvedSlot.Slot;
+                WeaponSubSlot = resolvedSlot.SubSlot;
+            }
+        }
         if (playerModel.PendingWeapon != null)
             PendingWeapon = Inventory.Weapons.GetWeapon(playerModel.PendingWeapon);
         if (playerModel.AnimationWeapon != null)
@@ -247,6 +295,22 @@ public class Player : Entity
         PrevAngle = AngleRadians;
         m_prevPitch = PitchRadians;
         m_prevViewZ = m_viewZ;
+        ScriptButtons = 0;
+        PrevScriptButtons = 0;
+        ScriptForwardMove = 0;
+        ScriptSideMove = 0;
+        ScriptLastYawInput = 0;
+        ScriptLastPitchInput = 0;
+        ScriptSpeedMultiplier = 1.0;
+        ScriptJumpZ = null;
+        ScriptViewHeight = null;
+        ScriptAmmoCapacities = null;
+        ScriptZoomFactor = 1.0;
+        ScriptFov = 0;
+        ScriptHideWeapon = false;
+        ScriptMouseYawScale = 1.0;
+        ScriptMousePitchScale = 1.0;
+        AltAttackDown = false;
 
         m_viewBob = playerModel.Bob;
         if (playerModel.WeaponBobX.HasValue && playerModel.WeaponBobY.HasValue)
@@ -273,14 +337,33 @@ public class Player : Entity
 
     private void Weapons_WeaponRemoved(object? sender, Weapon removeWeapon)
     {
-        if (ReferenceEquals(Weapon, removeWeapon))
-        {
-            ForceLowerWeapon(setTop: false);
-            ForceSwitchWeapon();
-        }
+        bool wasCurrent = ReferenceEquals(Weapon, removeWeapon) || ReferenceEquals(AnimationWeapon, removeWeapon);
+        bool wasPending = ReferenceEquals(PendingWeapon, removeWeapon);
+        bool wasStopped = removeWeapon.FrameState.Frame.BranchType == ActorStateBranch.Stop;
 
-        if (ReferenceEquals(PendingWeapon, removeWeapon))
+        if (wasCurrent)
         {
+            if (ReferenceEquals(PendingWeapon, removeWeapon))
+                PendingWeapon = null;
+            if (PendingWeapon != null && Inventory.Weapons.OwnsWeapon(PendingWeapon.Definition))
+            {
+                if (wasStopped)
+                    BringupWeapon();
+                else
+                    ForceLowerWeapon(setTop: false);
+            }
+            else
+            {
+                if (!wasStopped)
+                    ForceLowerWeapon(setTop: false);
+                ForceSwitchWeapon();
+                if (wasStopped && PendingWeapon != null)
+                    BringupWeapon();
+            }
+        }
+        else if (wasPending)
+        {
+            PendingWeapon = null;
             ForceLowerWeapon(setTop: false);
             ForceSwitchWeapon();
         }
@@ -395,6 +478,10 @@ public class Player : Entity
 
             ArmorDefinition = player.ArmorDefinition;
             Armor = player.Armor;
+            if (player.ScriptAmmoCapacities != null && player.ScriptAmmoCapacities.Count > 0)
+                ScriptAmmoCapacities = new Dictionary<string, int>(player.ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase);
+            ScriptSpeedMultiplier = player.ScriptSpeedMultiplier;
+            ScriptJumpZ = player.ScriptJumpZ;
         }
 
         base.CopyProperties(entity);
@@ -403,15 +490,44 @@ public class Player : Entity
 
     public void SetDefaultInventory()
     {
-        EntityDefinition? startWeaponDef = null;
+        // First give all non-weapon start items (ammo, tokens, etc.) so weapons see starting ammo immediately
+        var startWeapons = new List<EntityDefinition>();
         foreach (var item in Properties.Player.StartItem)
         {
-            GiveItem(item.Name, item.Amount, out EntityDefinition? definition);
-            if (definition == null)
+            var def = WorldStatic.EntityManager.DefinitionComposer.GetByName(item.Name);
+            if (def == null)
+            {
                 Log.Error($"Invalid player start item: {item.Name}");
-            else if (definition != null && IsWeapon(definition))
-                startWeaponDef = definition;
+                continue;
+            }
+
+            if (IsWeapon(def))
+                startWeapons.Add(def);
+            else
+                GiveItemBase(def, null, false, item.Amount);
         }
+
+        EntityDefinition? startWeaponDef = null;
+        int bestSelectionOrder = int.MaxValue;
+        foreach (var def in startWeapons)
+        {
+            GiveWeapon(def, null, giveDefaultAmmo: false, autoSwitch: false);
+            if (def.Flags.WeaponNoAutoSwitch())
+                continue;
+
+            if (WorldStatic.Dehacked)
+            {
+                startWeaponDef = def;
+            }
+            else if (def.Properties.Weapons.SelectionOrder <= bestSelectionOrder)
+            {
+                bestSelectionOrder = def.Properties.Weapons.SelectionOrder;
+                startWeaponDef = def;
+            }
+        }
+
+        if (startWeaponDef == null && startWeapons.Count > 0)
+            startWeaponDef = startWeapons[^1];
 
         if (startWeaponDef != null)
         {
@@ -428,18 +544,6 @@ public class Player : Entity
         Armor = 0;
 
         m_hasNewWeapon = false;
-    }
-
-    private void GiveItem(string name, int amount, out EntityDefinition? definition)
-    {
-        definition = WorldStatic.EntityManager.DefinitionComposer.GetByName(name);
-        if (definition == null)
-            return;
-
-        if (IsWeapon(definition))
-            GiveWeapon(definition, null, giveDefaultAmmo: false, autoSwitch: false);
-        else
-            GiveItemBase(definition, null, false, amount);
     }
 
     public bool HasNewWeapon() => m_hasNewWeapon;
@@ -566,6 +670,18 @@ public class Player : Entity
         }
 
         PitchRadians = AddPitch(PitchRadians, delta);
+    }
+
+    public void SetScriptPitch(double pitchRadians, bool interpolate, bool clamp = false)
+    {
+        if (clamp)
+            pitchRadians = MathHelper.Clamp(pitchRadians, -MaxPitch, MaxPitch);
+        PitchRadians = pitchRadians;
+        if (!interpolate)
+        {
+            m_prevPitch = pitchRadians;
+            PrevPitchRadians = pitchRadians;
+        }
     }
 
     private static double AddPitch(double pitch, double delta)
@@ -735,6 +851,7 @@ public class Player : Entity
         // and would likely need to add more logic for wrapping around if
         // the player rotates from 359 degrees -> 2 degrees since that will
         // interpolate in the wrong direction.
+        float roll = (float)(PrevRollRadians + t * (RollRadians - PrevRollRadians));
         if (m_interpolateAngle)
         {
             double prev = MathHelper.GetPositiveAngle(PrevAngle);
@@ -751,13 +868,13 @@ public class Player : Entity
 
             float yaw = (float)(prev + t * (current - prev));
             float pitch = (float)(m_prevPitch + t * (playerPitch - m_prevPitch));
-            m_camera.Set(position.Float, originalPos.Float, yaw, pitch);
+            m_camera.Set(position.Float, originalPos.Float, yaw, pitch, roll);
         }
         else
         {
             float yaw = (float)MathHelper.GetPositiveAngle(playerAngle);
             float pitch = (float)(playerPitch);
-            m_camera.Set(position.Float, originalPos.Float, yaw, pitch);
+            m_camera.Set(position.Float, originalPos.Float, yaw, pitch, roll);
         }
 
         return m_camera;
@@ -930,7 +1047,8 @@ public class Player : Entity
 
     public override void ClearSound(IAudioSource audioSource, SoundChannel channel)
     {
-        SoundChannels[(int)channel] = null;
+        if (ReferenceEquals(SoundChannels[(int)channel], audioSource))
+            SoundChannels[(int)channel] = null;
     }
 
     private Vec3D CheckPlaneClip(Vec3D pos, Vec3D prevPos, Vec3D interpolatedPos)
@@ -1003,13 +1121,77 @@ public class Player : Entity
         return TickCommand.AngleTurn != 0 || TickCommand.PitchTurn != 0 || IsDead() || WorldStatic.World.PlayingDemo;
     }
 
+    public int GetAmmoCapacity(EntityDefinition definition)
+    {
+        var baseDef = Inventory.GetBaseAmmoDef(definition);
+        string baseName = Inventory.GetBaseInventoryName(baseDef);
+        if (ScriptAmmoCapacities != null && ScriptAmmoCapacities.TryGetValue(baseName, out int overrideCap))
+            return overrideCap;
+
+        int cap = baseDef.Properties.Inventory.MaxAmount;
+        if (baseDef.IsType(Inventory.AmmoClassName) && Inventory.HasItemOfClass(Inventory.BackPackBaseClassName))
+        {
+            int bpCap = baseDef.Properties.Ammo.BackpackMaxAmount;
+            cap = bpCap > cap ? bpCap : cap * 2;
+        }
+        return cap;
+    }
+
+    public void SetAmmoCapacity(EntityDefinition definition, int amount)
+    {
+        var baseDef = Inventory.GetBaseAmmoDef(definition);
+        string baseName = Inventory.GetBaseInventoryName(baseDef);
+        ScriptAmmoCapacities ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        ScriptAmmoCapacities[baseName] = Math.Max(0, amount);
+    }
+
+    private void UpdateScriptButtons()
+    {
+        PrevScriptButtons = ScriptButtons;
+        int btns = ScriptUserButtons;
+        if (TickCommand.Has(TickCommands.Attack)) btns |= 0x1;
+        if (TickCommand.Has(TickCommands.Use)) btns |= 0x2;
+        if (TickCommand.Has(TickCommands.Jump)) btns |= 0x4;
+        if (TickCommand.Has(TickCommands.Crouch)) btns |= 0x8;
+        if (TickCommand.Has(TickCommands.AltAttack)) btns |= 0x20;
+        if (TickCommand.Has(TickCommands.Speed)) btns |= 0x100;
+        if (TickCommand.Has(TickCommands.Strafe)) btns |= 0x200;
+        if (TickCommand.Has(TickCommands.Right) || TickCommand.SideMoveSpeed > 0) btns |= 0x400;
+        if (TickCommand.Has(TickCommands.Left) || TickCommand.SideMoveSpeed < 0) btns |= 0x800;
+        if (TickCommand.Has(TickCommands.Backward) || TickCommand.ForwardMoveSpeed < 0) btns |= 0x1000;
+        if (TickCommand.Has(TickCommands.Forward) || TickCommand.ForwardMoveSpeed > 0) btns |= 0x2000;
+        if (TickCommand.Has(TickCommands.TurnRight)) btns |= 0x4000;
+        if (TickCommand.Has(TickCommands.TurnLeft)) btns |= 0x8000;
+        if (TickCommand.Has(TickCommands.LookUp)) btns |= 0x10000;
+        if (TickCommand.Has(TickCommands.LookDown)) btns |= 0x20000;
+        ScriptButtons = btns;
+
+        double fwdNorm = ForwardMovementSpeedRun > 0 ? TickCommand.ForwardMoveSpeed / ForwardMovementSpeedRun : 0;
+        double sideNorm = SideMovementSpeedRun > 0 ? TickCommand.SideMoveSpeed / SideMovementSpeedRun : 0;
+        if (fwdNorm == 0)
+        {
+            if (TickCommand.Has(TickCommands.Forward)) fwdNorm = 1.0;
+            else if (TickCommand.Has(TickCommands.Backward)) fwdNorm = -1.0;
+        }
+        if (sideNorm == 0)
+        {
+            if (TickCommand.Has(TickCommands.Right)) sideNorm = 1.0;
+            else if (TickCommand.Has(TickCommands.Left)) sideNorm = -1.0;
+        }
+        ScriptForwardMove = (int)Math.Clamp(Math.Round(fwdNorm * 12800.0), -12800, 12800);
+        ScriptSideMove = (int)Math.Clamp(Math.Round(sideNorm * 12800.0), -12800, 12800);
+    }
+
     public void HandleTickCommand()
     {
+        ScriptLastYawInput = TickCommand.MouseAngle + TickCommand.AngleTurn;
+        ScriptLastPitchInput = TickCommand.MousePitch + TickCommand.PitchTurn;
+        UpdateScriptButtons();
         m_strafeCommand = TickCommand.Has(TickCommands.Strafe);
         if (TickCommand.Has(TickCommands.Use))
             WorldStatic.World.EntityUse(this);
 
-        if (IsDead() || IsFrozen())
+        if (IsDead() || IsFrozen() || (ScriptCheatsMask & 2048) != 0)
             return;
 
         if (TickCommand.AngleTurn != 0 && !m_strafeCommand)
@@ -1018,35 +1200,39 @@ public class Player : Entity
         if (TickCommand.PitchTurn != 0)
             AddToPitch(TickCommand.PitchTurn, false);
 
+        bool propFrozen = (ScriptCheatsMask & 64) != 0; // CF_FROZEN blocks movement/jump but allows look/weapons
         Vec3D movement = Vec3D.Zero;
-        movement += CalculateForwardMovement(TickCommand.ForwardMoveSpeed);
-        movement += CalculateStrafeMovement(TickCommand.SideMoveSpeed);
-
-        if (TickCommand.ForwardMoveSpeed != 0 || TickCommand.SideMoveSpeed != 0)
+        if (!propFrozen)
         {
-            var moveFactor = PhysicsManager.GetMoveFactor(this);
-            movement.X *= moveFactor.Factor;
-            movement.Y *= moveFactor.Factor;
-        }
+            movement += CalculateForwardMovement(TickCommand.ForwardMoveSpeed);
+            movement += CalculateStrafeMovement(TickCommand.SideMoveSpeed);
 
-        if (TickCommand.Has(TickCommands.Jump))
-        {
-            if (Flags.NoGravity())
+            if (TickCommand.ForwardMoveSpeed != 0 || TickCommand.SideMoveSpeed != 0)
             {
-                // This z velocity overrides z movement velocity
-                movement.Z = 0;
-                Velocity.Z = GetForwardMovementSpeed() * 2;
+                var moveFactor = PhysicsManager.GetMoveFactor(this);
+                movement.X *= moveFactor.Factor;
+                movement.Y *= moveFactor.Factor;
             }
-            else
+
+            if (TickCommand.Has(TickCommands.Jump))
             {
-                Jump();
+                if (Flags.NoGravity())
+                {
+                    // This z velocity overrides z movement velocity
+                    movement.Z = 0;
+                    Velocity.Z = GetForwardMovementSpeed() * 2;
+                }
+                else
+                {
+                    Jump();
+                }
             }
         }
 
         if (movement != Vec3D.Zero)
         {
             if (!OnGround && !Flags.NoGravity() && WaterSubmersionLevel == SubmersionLevel.None)
-                movement *= AirControl;
+                movement *= World.ScriptAirControl ?? World.MapInfo.AirControl ?? World.ArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GameDefaults?.AirControl ?? AirControl;
 
             Velocity.X += MathHelper.Clamp(movement.X, -MaxMovement, MaxMovement);
             Velocity.Y += MathHelper.Clamp(movement.Y, -MaxMovement, MaxMovement);
@@ -1354,7 +1540,7 @@ public class Player : Entity
 
         if (IsWeapon(definition))
         {
-            var ammoDef = WorldStatic.EntityManager.DefinitionComposer.GetByName(definition.Properties.Weapons.AmmoType);
+            var ammoDef = WorldStatic.EntityManager.DefinitionComposer.GetAmmoDefinition(definition.Properties.Weapons.AmmoType);
             if (ammoDef == null)
                 return false;
 
@@ -1371,7 +1557,16 @@ public class Player : Entity
                 flags = null;
             }
 
-            return AddAmmo(ammoDef, definition, ammoGive, flags, autoSwitchWeapon);
+            bool gavePrimary = AddAmmo(ammoDef, definition, ammoGive, flags, autoSwitchWeapon);
+            if (!string.IsNullOrEmpty(definition.Properties.Weapons.AmmoType2) &&
+                definition.Properties.Weapons.AmmoGive2 > 0 &&
+                !definition.Properties.Weapons.AmmoType2.Equals(definition.Properties.Weapons.AmmoType, StringComparison.OrdinalIgnoreCase))
+            {
+                var ammoDef2 = WorldStatic.EntityManager.DefinitionComposer.GetAmmoDefinition(definition.Properties.Weapons.AmmoType2);
+                if (ammoDef2 != null)
+                    AddAmmo(ammoDef2, definition, definition.Properties.Weapons.AmmoGive2, flags, autoSwitchWeapon: false);
+            }
+            return gavePrimary;
 
         }
 
@@ -1421,10 +1616,8 @@ public class Player : Entity
 
     private double GetMoveSpeedFactor()
     {
-        if (WaterSubmersionLevel == SubmersionLevel.None)
-            return 1;
-
-        return 0.5;
+        double factor = WaterSubmersionLevel == SubmersionLevel.None ? 1.0 : 0.5;
+        return factor * ScriptSpeedMultiplier * Inventory.GetPowerSpeedMultiplier();
     }
 
     public double GetTurnAngle()
@@ -1655,6 +1848,19 @@ public class Player : Entity
         }
 
         PendingWeapon = weapon;
+        bool instantSwitch = (ScriptCheatsMask & 1024) != 0; // CF_INSTANTWEAPSWITCH
+        bool currentStopped = Weapon != null && Weapon.FrameState.Frame.BranchType == ActorStateBranch.Stop;
+        if (instantSwitch || currentStopped)
+        {
+            BringupWeapon();
+            if (instantSwitch)
+            {
+                SetWeaponTop();
+                AnimationWeapon?.SetReadyState();
+            }
+            return true;
+        }
+
         LowerWeapon(hadWeapon);
         if (!hadWeapon)
             ForceLowerWeapon(setTop: false);
@@ -1683,6 +1889,29 @@ public class Player : Entity
         return true;
     }
 
+    public bool FireAltWeapon()
+    {
+        if (PendingWeapon != null || Weapon == null || !Weapon.ReadyToAltFire || !Weapon.HasAltFire)
+            return false;
+
+        if (!CheckAltAmmo())
+        {
+            if (CheckAmmo())
+                return false;
+            TrySwitchWeapon();
+            return false;
+        }
+
+        SetWeaponTop(resetWeaponBob: !WorldStatic.World.Config.Hud.WeaponFireBob);
+        Weapon.RequestAltFire();
+        SetFireState();
+
+        if (!Weapon.Definition.Flags.WeaponNoAlert())
+            WorldStatic.World.NoiseAlert(this, this);
+
+        return true;
+    }
+
     public void SetFireState()
     {
         if (Weapon == null)
@@ -1702,12 +1931,16 @@ public class Player : Entity
     /// <summary>
     /// Checks if the player's current weapon has enough ammo to fire at least once.
     /// </summary>
-    public bool CheckAmmo()
+    public bool CheckAmmo() => CheckAmmo(altFire: false);
+
+    public bool CheckAltAmmo() => CheckAmmo(altFire: true);
+
+    public bool CheckAmmo(bool altFire)
     {
         if (Weapon == null)
             return false;
 
-        return CheckAmmo(Weapon);
+        return Inventory.CheckAmmo(Weapon, altFire);
     }
 
     /// <summary>
@@ -1721,6 +1954,11 @@ public class Player : Entity
     public bool CanFireWeapon()
     {
         return !IsDead() && Weapon != null && TickCommand.Has(TickCommands.Attack) && CheckAmmo();
+    }
+
+    public bool CanAltFireWeapon()
+    {
+        return !IsDead() && Weapon != null && Weapon.HasAltFire && TickCommand.Has(TickCommands.AltAttack) && CheckAltAmmo();
     }
 
     public void LowerWeapon(bool setTop = true)
@@ -1765,6 +2003,11 @@ public class Player : Entity
 
     public void BringupWeapon()
     {
+        WeaponFlipX = false;
+        ScriptCrosshair = 0;
+        Weapon?.ClearOverlays();
+        AnimationWeapon?.ClearOverlays();
+
         // The Weapon reference exists on clear inventory while lowering the weapon. Need to clear the reference if no longer owned.
         if (PendingWeapon == null && Weapon != null && !Inventory.Weapons.OwnsWeapon(Weapon.Definition))
         {
@@ -1803,9 +2046,18 @@ public class Player : Entity
         Weapon = AnimationWeapon;
     }
 
+    public bool HasInfiniteAmmo()
+    {
+        if ((ScriptCheatsMask & (1048576 | 0x200000)) != 0 || Inventory.IsPowerupActive(PowerupType.InfiniteAmmo))
+            return true;
+        return World.ZScriptRuntime != null &&
+            World.ZScriptRuntime.TryGetCVar("sv_infiniteammo", out var cv) &&
+            cv.IntValue != 0;
+    }
+
     public void DecreaseAmmoCompatibility(int amount = 0)
     {
-        if (Weapon == null)
+        if (Weapon == null || HasInfiniteAmmo())
             return;
 
         // Doom hard coded the decrease amounts for each weapon fire. Have to check if ammo use was changed via dehacked.
@@ -1818,10 +2070,21 @@ public class Player : Entity
 
     public void DecreaseAmmo(int amount)
     {
-        if (Weapon == null)
+        if (Weapon == null || HasInfiniteAmmo())
             return;
 
         Inventory.Remove(Weapon.Definition.Properties.Weapons.AmmoType, amount);
+    }
+
+    public void DecreaseAltAmmo(int amount)
+    {
+        if (Weapon == null || amount <= 0 || HasInfiniteAmmo())
+            return;
+
+        var props = Weapon.Definition.Properties.Weapons;
+        string ammoType = !string.IsNullOrEmpty(props.AmmoType2) ? props.AmmoType2 : props.AmmoType;
+        if (!string.IsNullOrEmpty(ammoType))
+            Inventory.Remove(ammoType, amount);
     }
 
     public void AddAmmo(int amount)
@@ -1833,9 +2096,11 @@ public class Player : Entity
             Inventory.Add(weapon.AmmoTypeDef, amount);
     }
 
-    public override bool Damage(Entity? source, int damage, bool setPainState, DamageType damageType, DamageEntityOptions options = DamageEntityOptions.Default)
+    public override bool Damage(Entity? source, int damage, bool setPainState, DamageType damageType, DamageEntityOptions options = DamageEntityOptions.Default, string? customDamageType = null)
     {
-        if (Inventory.IsPowerupActive(PowerupType.Invulnerable))
+        bool foilInvul = source != null && (source.ZDoomFlags & ZDoomEntityFlags.FoilInvul) != 0;
+        bool godMode2 = (ScriptCheatsMask & 131072) != 0;
+        if (godMode2 || (!foilInvul && (Inventory.IsPowerupActive(PowerupType.Invulnerable) || (ScriptCheatsMask & 2) != 0) && damage < KillDamage))
             return false;
 
         if (Sector.SectorSpecialType == ZDoomSectorSpecialType.DamageEnd && damage >= Health)
@@ -1848,7 +2113,21 @@ public class Player : Entity
                 damage = ApplyArmorDamage(damage);
         }
 
-        bool damageApplied = base.Damage(source, damage, setPainState, damageType, options);
+        bool foilBuddha = source != null && (source.ZDoomFlags & ZDoomEntityFlags.FoilBuddha) != 0;
+        bool buddha = !foilBuddha && ((ScriptCheatsMask & 262144) != 0 || (((ScriptCheatsMask & 32768) != 0 || Inventory.IsPowerupActive(PowerupType.Buddha)) && damage < KillDamage));
+        if (buddha && damage >= Health && Health > 0)
+        {
+            damage = Math.Max(0, Health - 1);
+            if (damage == 0)
+            {
+                // Player is already at 1 HP under PROP_BUDDHA: keep alive at 1 HP so Extra Life triggers cleanly.
+                SetAttacker(source?.Owner() ?? source);
+                PlayPainSound(1);
+                return false;
+            }
+        }
+
+        bool damageApplied = base.Damage(source, damage, setPainState, damageType, options, customDamageType);
         if (damageApplied)
         {
             SetAttacker(source?.Owner() ?? source);
@@ -1934,7 +2213,10 @@ public class Player : Entity
 
             if (WaterSubmersionLevel == SubmersionLevel.None)
             {
-                Velocity.Z = Properties.Player.JumpZ;
+                double jumpZ = ScriptJumpZ ?? Properties.Player.JumpZ;
+                if (Inventory.IsPowerupActive(PowerupType.HighJump))
+                    jumpZ *= 1.5;
+                Velocity.Z = jumpZ;
                 return;
             }    
 
@@ -1944,7 +2226,8 @@ public class Player : Entity
 
     private void SetViewHeight()
     {
-        double playerViewHeight = IsDead() && m_deathTics == 0 ? DeathHeight : Definition.Properties.Player.ViewHeight;
+        double baseViewHeight = ScriptViewHeight ?? Definition.Properties.Player.ViewHeight;
+        double playerViewHeight = IsDead() && m_deathTics == 0 ? DeathHeight : baseViewHeight;
         double halfPlayerViewHeight = playerViewHeight / 2;
 
         if (ViewHeight > playerViewHeight)
