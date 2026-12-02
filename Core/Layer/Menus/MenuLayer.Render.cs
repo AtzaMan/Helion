@@ -12,10 +12,12 @@ using Helion.Render.Common.Renderers;
 using Helion.Render.Common.Textures;
 using Helion.Strings;
 using Helion.Util;
+using Helion.Util.Configs.Extensions;
 using Helion.Util.Extensions;
 using Helion.World.Util;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using static Helion.Render.Common.RenderDimensions;
 
 namespace Helion.Layer.Menus;
@@ -47,6 +49,18 @@ public partial class MenuLayer
             hud.Textures.CreateOrReplaceTexture(StaticMenuImageName, Resources.ResourceNamespace.Graphics, StaticMenuImage);
 
         Animation.Tick();
+        if (m_menus.TryPeek(out Menu? topMenu) && topMenu is ModOptionMenu modMenu)
+        {
+            hud.FillBox((0, 0, hud.Width, hud.Height), Color.Black, alpha: 0.72f);
+            m_mouseMenu.Clear();
+            m_mouseMenu.SetLocked(modMenu.RowLocked);
+            RenderModOptionMenu(hud, modMenu);
+            FinalizeMenuMouse(modMenu, hud.Height / 200f);
+            if (!m_window.GrabCursor)
+                m_mouseMenu.Render(hud);
+            return;
+        }
+
         hud.FillBox((0, 0, hud.Width, hud.Height), Color.Black, alpha: 0.5f);
         hud.DoomVirtualResolution(m_renderVirtualHudAction, hud);
         if (!m_window.GrabCursor)
@@ -121,6 +135,11 @@ public partial class MenuLayer
         if (saveMenu && m_saveGameSummary != null)
             RenderSaveGameDetails(hud);
 
+        FinalizeMenuMouse(menu, scaleHeight);
+    }
+
+    private void FinalizeMenuMouse(Menu menu, float scaleHeight)
+    {
         if (m_resetMouse)
         {
             m_window.SetGrabCursor(false);
@@ -133,11 +152,456 @@ public partial class MenuLayer
             m_mouseMenu.SetMousePosition((m_window.ClientDimension.Width / 2, (int)(16 * scaleHeight)));
         }
 
-        if ((m_forceCheckMouse || m_mouseMenu.MousePositionChanged()) && m_mouseMenu.GetSelectedIndex(out var selectedIndex))
+        if (menu is not ModOptionMenu { IsCapturingKey: true } &&
+            (m_forceCheckMouse || m_mouseMenu.MousePositionChanged()) &&
+            m_mouseMenu.GetSelectedIndex(out var selectedIndex))
         {
             menu.SetComponentIndex(selectedIndex);
             m_forceCheckMouse = false;
-        }        
+        }
+    }
+
+    private void RenderModOptionMenu(IHudRenderContext hud, ModOptionMenu menu)
+    {
+        const string MenuFont = Constants.Fonts.Options;
+
+        int screenW = Math.Max(320, hud.Width);
+        int screenH = Math.Max(200, hud.Height);
+
+        int outerMarginX = Math.Max(16, screenW / 24);
+        int outerMarginY = Math.Max(16, screenH / 28);
+        int maxPanelWidth = Math.Min(screenW - outerMarginX * 2, Math.Max(720, (int)(screenH * 1.48)));
+        int minPanelWidth = Math.Min(maxPanelWidth, Math.Max(480, (int)(screenW * 0.48)));
+        int maxPanelHeight = Math.Max(180, screenH - outerMarginY * 2);
+
+        int rowFontSize = Math.Clamp(
+            m_config.Window.GetMenuMediumFontSize(),
+            Math.Max(14, screenH / 52),
+            Math.Max(18, screenH / 40));
+
+        int padX = Math.Max(16, rowFontSize);
+        int accentBarW = Math.Max(3, rowFontSize / 9);
+        int chevronPadLeft = Math.Max(8, rowFontSize / 3);
+        int chevronGapAfter = Math.Max(10, rowFontSize / 2);
+        int colGap = Math.Max(28, rowFontSize * 2);
+        int scrollBarTrackW = Math.Max(8, rowFontSize / 4);
+        int scrollBarMargin = Math.Max(10, rowFontSize / 3);
+        int maxInnerWidth = Math.Max(200, maxPanelWidth - padX * 2 - scrollBarTrackW - scrollBarMargin);
+
+        // Measure the widest row so we can auto-fit font size and never chop off upgrade names or prices.
+        int chevronGlyphW = hud.MeasureText(">", MenuFont, rowFontSize).Width;
+        int chevronWidth = accentBarW + chevronPadLeft + chevronGlyphW + chevronGapAfter;
+        int maxContentWidth = MeasureMaxModMenuContentWidth(hud, menu, MenuFont, rowFontSize, chevronWidth, colGap);
+        if (maxContentWidth > maxInnerWidth && rowFontSize > 12)
+        {
+            double shrink = maxInnerWidth / (double)maxContentWidth;
+            rowFontSize = Math.Max(12, (int)Math.Floor(rowFontSize * shrink));
+            padX = Math.Max(14, rowFontSize);
+            accentBarW = Math.Max(3, rowFontSize / 9);
+            chevronPadLeft = Math.Max(6, rowFontSize / 3);
+            chevronGapAfter = Math.Max(8, rowFontSize / 2);
+            colGap = Math.Max(20, (int)(rowFontSize * 1.6));
+            chevronGlyphW = hud.MeasureText(">", MenuFont, rowFontSize).Width;
+            chevronWidth = accentBarW + chevronPadLeft + chevronGlyphW + chevronGapAfter;
+            maxInnerWidth = Math.Max(200, maxPanelWidth - padX * 2 - scrollBarTrackW - scrollBarMargin);
+            maxContentWidth = MeasureMaxModMenuContentWidth(hud, menu, MenuFont, rowFontSize, chevronWidth, colGap);
+        }
+
+        int titleFontSize = Math.Clamp((int)Math.Round(rowFontSize * 1.28), rowFontSize + 3, Math.Max(22, screenH / 30));
+        int titleMeasuredWidth = hud.MeasureText(menu.MenuTitle, MenuFont, titleFontSize).Width;
+        if (titleMeasuredWidth > maxInnerWidth && titleFontSize > rowFontSize)
+        {
+            titleFontSize = Math.Max(rowFontSize, (int)Math.Floor(titleFontSize * (maxInnerWidth / (double)titleMeasuredWidth)));
+            titleMeasuredWidth = hud.MeasureText(menu.MenuTitle, MenuFont, titleFontSize).Width;
+        }
+
+        string? resourceSummary = menu.GetFormattedResourceSummary();
+        int metaFontSize = Math.Max(12, (int)Math.Round(rowFontSize * 0.85));
+        int resourceWidth = resourceSummary != null ? hud.MeasureText(resourceSummary, MenuFont, metaFontSize).Width : 0;
+        if (resourceWidth > maxInnerWidth && metaFontSize > 10)
+        {
+            metaFontSize = Math.Max(10, (int)Math.Floor(metaFontSize * (maxInnerWidth / (double)resourceWidth)));
+            resourceWidth = hud.MeasureText(resourceSummary!, MenuFont, metaFontSize).Width;
+        }
+
+        int desiredInnerWidth = Math.Max(maxContentWidth, Math.Max(titleMeasuredWidth, resourceWidth));
+        int panelWidth = Math.Clamp(desiredInnerWidth + padX * 2 + scrollBarTrackW + scrollBarMargin, minPanelWidth, maxPanelWidth);
+
+        int rowTextHeight = Math.Max(rowFontSize, hud.MeasureText("Ag", MenuFont, rowFontSize).Height);
+        int rowHeight = Math.Max(rowTextHeight + 8, (int)Math.Round(rowTextHeight * 1.44));
+        int spacerHeight = Math.Max(6, rowHeight / 2);
+
+        int titleTextHeight = Math.Max(titleFontSize, hud.MeasureText("Ag", MenuFont, titleFontSize).Height);
+        int headerPadTop = Math.Max(14, rowFontSize / 2);
+        int headerPadBottom = Math.Max(10, rowFontSize / 3);
+        int headerHeight = headerPadTop + titleTextHeight + headerPadBottom;
+
+        int resourceBarHeight = 0;
+        if (resourceSummary != null)
+        {
+            int metaTextHeight = Math.Max(metaFontSize, hud.MeasureText("Ag", MenuFont, metaFontSize).Height);
+            resourceBarHeight = metaTextHeight + Math.Max(14, metaFontSize / 2);
+        }
+
+        int hintFontSize = Math.Max(12, (int)Math.Round(rowFontSize * 0.72));
+        int hintTextHeight = Math.Max(hintFontSize, hud.MeasureText("Ag", MenuFont, hintFontSize).Height);
+        int footerHeight = hintTextHeight + Math.Max(16, hintFontSize / 2);
+
+        int listPadY = Math.Max(10, rowFontSize / 3);
+        int chromeHeight = headerHeight + resourceBarHeight + footerHeight + listPadY * 2;
+        int maxListHeight = Math.Max(rowHeight, maxPanelHeight - chromeHeight);
+
+        int totalRowsHeight = 0;
+        for (int i = 0; i < menu.Components.Count; i++)
+            totalRowsHeight += GetModRowHeight(menu.Components[i], rowHeight, spacerHeight);
+
+        int listHeight = Math.Min(totalRowsHeight, maxListHeight);
+        int panelHeight = Math.Min(maxPanelHeight, chromeHeight + listHeight);
+        int panelX = (screenW - panelWidth) / 2;
+        int panelY = (screenH - panelHeight) / 2;
+
+        // Draw Doom EXP themed dark obsidian panel with crimson top accent bar (matches GAMEINFO/ZMAPINFO palette)
+        hud.FillBox((panelX, panelY, panelX + panelWidth, panelY + panelHeight), new Color(14, 14, 16), alpha: 0.94f);
+        hud.BorderBox(new HudBox((panelX, panelY), (panelX + panelWidth, panelY + panelHeight)), new Color(96, 88, 88), 2);
+        int accentH = Math.Max(3, rowFontSize / 10);
+        hud.FillBox((panelX + 2, panelY + 2, panelX + panelWidth - 2, panelY + 2 + accentH), new Color(185, 32, 32), alpha: 0.96f);
+
+        // Title (ZMAPINFO: menufontcolor_title = "Red")
+        Color titleColor = new Color(230, 58, 50);
+        string titleText = hud.GetEllipsesText(menu.MenuTitle, MenuFont, titleFontSize, panelWidth - padX * 2);
+        int titleW = hud.MeasureText(titleText, MenuFont, titleFontSize).Width;
+        hud.Text(titleText, MenuFont, titleFontSize, (panelX + (panelWidth - titleW) / 2, panelY + headerPadTop), color: titleColor, both: Align.TopLeft);
+
+        int curY = panelY + headerHeight;
+        hud.FillBox((panelX + padX, curY, panelX + panelWidth - padX, curY + 1), new Color(84, 76, 76), alpha: 0.78f);
+
+        // Live Doom EXP resource bar (strictly Doom EXP White/Gold/Green palette — no off-theme colors)
+        if (resourceSummary != null && menu.TryGetPlayerResources(out int xp, out int powerNodes, out int keys, out int extraLives))
+        {
+            hud.FillBox((panelX + 2, curY + 1, panelX + panelWidth - 2, curY + resourceBarHeight), new Color(22, 20, 22), alpha: 0.96f);
+            RenderModMenuResourceBar(hud, MenuFont, metaFontSize, panelX + padX, curY + 1, panelWidth - padX * 2, resourceBarHeight - 1, xp, powerNodes, keys, extraLives);
+            curY += resourceBarHeight;
+            hud.FillBox((panelX + padX, curY, panelX + panelWidth - padX, curY + 1), new Color(84, 76, 76), alpha: 0.78f);
+        }
+
+        int listTop = curY + listPadY;
+        int listBottom = panelY + panelHeight - footerHeight - listPadY;
+        int visibleHeight = Math.Max(rowHeight, listBottom - listTop);
+
+        // Synchronize scroll window with the actual number of full rows that fit in this viewport
+        int estimatedVisibleRows = Math.Max(1, visibleHeight / rowHeight);
+        menu.VisibleRowCount = estimatedVisibleRows;
+        menu.EnsureSelectedVisible();
+
+        int start = menu.ScrollOffset;
+        int contentLeft = panelX + padX;
+        int contentRight = panelX + panelWidth - padX - (totalRowsHeight > visibleHeight ? scrollBarTrackW + scrollBarMargin : 0);
+        int labelLeft = contentLeft + chevronWidth;
+        int y = listTop;
+        int renderedCount = 0;
+        int zebraIndex = 0;
+
+        for (int i = start; i < menu.Components.Count; i++)
+        {
+            if (menu.Components[i] is not MenuModRowComponent row)
+                continue;
+
+            int itemH = GetModRowHeight(row, rowHeight, spacerHeight);
+            if (y + itemH > listBottom + 1 && renderedCount > 0)
+                break;
+
+            renderedCount++;
+
+            if (row.IsSpacer)
+            {
+                y += itemH;
+                continue;
+            }
+
+            if (row.IsDivider)
+            {
+                int lineY = y + itemH / 2;
+                hud.FillBox((labelLeft, lineY, contentRight, lineY + 1), new Color(96, 86, 86), alpha: 0.75f);
+                y += itemH;
+                continue;
+            }
+
+            bool isSelected = ReferenceEquals(menu.CurrentComponent, row);
+            bool? canAfford = row.HasParsedCost ? menu.CanAfford(row) : null;
+            int textY = y + (itemH - rowTextHeight) / 2;
+
+            if (isSelected)
+            {
+                hud.FillBox((contentLeft, y, contentRight, y + itemH - 2), new Color(153, 24, 24), alpha: 0.80f);
+                hud.FillBox((contentLeft, y, contentLeft + accentBarW, y + itemH - 2), new Color(240, 198, 76), alpha: 0.98f);
+                hud.Text(">", MenuFont, rowFontSize, (contentLeft + accentBarW + chevronPadLeft, textY), color: new Color(245, 210, 88), both: Align.TopLeft);
+            }
+            else if (row.Action != null)
+            {
+                if ((zebraIndex & 1) == 1)
+                    hud.FillBox((contentLeft, y, contentRight, y + itemH - 2), Color.White, alpha: 0.035f);
+                zebraIndex++;
+            }
+
+            // Right column: Cost badge, Option/Slider/Control value, or Submenu arrow
+            string? rightText = null;
+            Color rightColor = new Color(240, 198, 76);
+
+            if (row.CostBadge != null)
+            {
+                rightText = row.CostBadge;
+                if (row.IsSellItem)
+                {
+                    // Doom EXP terminal green (\cd / BYSCC) for available sell trades; Doom red when unavailable
+                    rightColor = canAfford == false
+                        ? (isSelected ? new Color(255, 180, 165) : new Color(224, 88, 78))
+                        : new Color(118, 214, 108);
+                }
+                else
+                {
+                    // Doom EXP Gold (\cf / menufontcolor_value) when affordable; Doom Red when insufficient resources
+                    rightColor = canAfford == false
+                        ? (isSelected ? new Color(255, 180, 165) : new Color(224, 88, 78))
+                        : new Color(240, 198, 76);
+                }
+            }
+            else if (row.ValueProvider != null)
+            {
+                rightText = row.ValueProvider();
+                rightColor = row.IsControl && menu.IsCapturingKey && isSelected
+                    ? new Color(255, 224, 110)
+                    : rightText.Equals("None", StringComparison.OrdinalIgnoreCase) || rightText.Equals("Off", StringComparison.OrdinalIgnoreCase)
+                        ? new Color(172, 168, 164)
+                        : new Color(240, 198, 76);
+            }
+            else if (row.IsSubmenu)
+            {
+                rightText = ">";
+                rightColor = isSelected ? new Color(245, 210, 88) : new Color(178, 174, 170);
+            }
+
+            int rightPad = Math.Max(10, rowFontSize / 3);
+            int rightTextWidth = 0;
+            if (!string.IsNullOrEmpty(rightText))
+            {
+                rightTextWidth = hud.MeasureText(rightText, MenuFont, rowFontSize).Width;
+                int rightX = Math.Max(labelLeft + colGap, contentRight - rightPad - rightTextWidth);
+                hud.Text(rightText, MenuFont, rowFontSize, (rightX, textY), color: rightColor, both: Align.TopLeft);
+            }
+
+            // Left column: Primary label (never truncated unless screen is extremely narrow)
+            int drawLabelX = row.IsHeader ? contentLeft + accentBarW + chevronPadLeft : labelLeft;
+            int maxLabelWidth = rightTextWidth > 0
+                ? Math.Max(80, (contentRight - rightPad - rightTextWidth) - drawLabelX - colGap)
+                : Math.Max(80, contentRight - rightPad - drawLabelX);
+
+            Color labelColor;
+            if (isSelected)
+                labelColor = new Color(255, 234, 140);
+            else if (row.IsSectionHeader)
+                labelColor = new Color(228, 66, 56);
+            else if (row.IsHeader)
+                labelColor = new Color(196, 192, 188);
+            else if (canAfford == false)
+                labelColor = new Color(198, 194, 190);
+            else
+                labelColor = Color.White;
+
+            string displayLabel = hud.GetEllipsesText(row.DisplayLabel, MenuFont, rowFontSize, maxLabelWidth);
+            hud.Text(displayLabel, MenuFont, rowFontSize, (drawLabelX, textY), color: labelColor, both: Align.TopLeft);
+
+            if (row.IsSectionHeader)
+            {
+                int underY = y + itemH - 3;
+                hud.FillBox((drawLabelX, underY, contentRight - rightPad, underY + 1), new Color(210, 52, 46), alpha: 0.45f);
+            }
+
+            if (row.Action != null)
+            {
+                var rowBox = new Box2I((contentLeft, y), (contentRight, y + itemH - 2));
+                m_mouseMenu.Add(rowBox, i);
+            }
+
+            if (isSelected)
+                m_previousSelectedComponent = row;
+
+            y += itemH;
+        }
+
+        // Scrollbar when list overflows viewport
+        bool needsScroll = start > 0 || start + renderedCount < menu.Components.Count;
+        if (needsScroll && menu.Components.Count > 0)
+        {
+            int trackX = panelX + panelWidth - padX - scrollBarTrackW;
+            int trackY = listTop;
+            int trackH = Math.Max(20, listBottom - listTop);
+            hud.FillBox((trackX, trackY, trackX + scrollBarTrackW, trackY + trackH), new Color(36, 34, 36), alpha: 0.9f);
+
+            int visibleForBar = Math.Max(1, renderedCount);
+            int thumbH = Math.Clamp((int)Math.Round(trackH * (visibleForBar / (double)menu.Components.Count)), Math.Max(18, rowHeight / 2), trackH);
+            int maxScroll = Math.Max(1, menu.Components.Count - visibleForBar);
+            double ratio = Math.Clamp(start / (double)maxScroll, 0.0, 1.0);
+            int thumbY = trackY + (int)Math.Round((trackH - thumbH) * ratio);
+            hud.FillBox((trackX, thumbY, trackX + scrollBarTrackW, thumbY + thumbH), new Color(168, 160, 160), alpha: 0.92f);
+        }
+
+        // Footer bar with crisp context-sensitive controls hint
+        int footerTop = panelY + panelHeight - footerHeight;
+        hud.FillBox((panelX + padX, footerTop, panelX + panelWidth - padX, footerTop + 1), new Color(84, 76, 76), alpha: 0.78f);
+
+        string footerHint;
+        Color footerColor = new Color(176, 172, 168);
+        if (menu.CurrentComponent is MenuModRowComponent { IsControl: true })
+        {
+            footerHint = menu.IsCapturingKey
+                ? "Press any key to bind   |   Esc: Cancel"
+                : !string.IsNullOrEmpty((menu.CurrentComponent as MenuModRowComponent)?.Tooltip)
+                    ? (menu.CurrentComponent as MenuModRowComponent)!.Tooltip!
+                    : "Enter: Rebind   |   Backspace / Del: Unbind   |   Esc: Back";
+            if (menu.IsCapturingKey)
+                footerColor = new Color(245, 210, 88);
+        }
+        else if (menu.CurrentComponent is MenuModRowComponent { Tooltip: { Length: > 0 } tooltip })
+        {
+            footerHint = tooltip;
+            footerColor = new Color(240, 216, 136);
+        }
+        else if (menu.CurrentComponent is MenuModRowComponent { IsSlider: true })
+        {
+            footerHint = "Left / Right (Hold or Shift: Fast)   |   Up / Down: Navigate   |   Esc: Back";
+        }
+        else if (menu.CurrentComponent is MenuModRowComponent { LeftAction: not null })
+        {
+            footerHint = "Left / Right: Change   |   Up / Down / Wheel: Navigate   |   Esc: Back";
+        }
+        else
+        {
+            footerHint = needsScroll
+                ? "Enter / Click: Select   |   Up / Down / Wheel: Scroll   |   Esc: Back"
+                : "Enter / Click: Select   |   Up / Down: Navigate   |   Esc: Back";
+        }
+
+        footerHint = hud.GetEllipsesText(footerHint, MenuFont, hintFontSize, panelWidth - padX * 2);
+        int hintW = hud.MeasureText(footerHint, MenuFont, hintFontSize).Width;
+        int hintY = footerTop + (footerHeight - hintTextHeight) / 2;
+        hud.Text(footerHint, MenuFont, hintFontSize, (panelX + (panelWidth - hintW) / 2, hintY), color: footerColor, both: Align.TopLeft);
+    }
+
+    private static int GetModRowHeight(IMenuComponent component, int rowHeight, int spacerHeight) =>
+        component is MenuModRowComponent { IsSpacer: true } or MenuModRowComponent { IsDivider: true }
+            ? spacerHeight
+            : rowHeight;
+
+    private static int MeasureMaxModMenuContentWidth(
+        IHudRenderContext hud,
+        ModOptionMenu menu,
+        string font,
+        int fontSize,
+        int chevronWidth,
+        int colGap)
+    {
+        int maxWidth = 0;
+        int rightPad = Math.Max(10, fontSize / 3);
+        for (int i = 0; i < menu.Components.Count; i++)
+        {
+            if (menu.Components[i] is not MenuModRowComponent row || row.IsSpacer || row.IsDivider)
+                continue;
+
+            int leftW = hud.MeasureText(row.DisplayLabel, font, fontSize).Width;
+            int rightW = 0;
+            if (row.CostBadge != null)
+                rightW = hud.MeasureText(row.CostBadge, font, fontSize).Width;
+            else if (row.ValueProvider != null)
+                rightW = hud.MeasureText(row.ValueProvider(), font, fontSize).Width;
+            else if (row.IsSubmenu)
+                rightW = hud.MeasureText(">", font, fontSize).Width;
+
+            int totalW = (row.IsHeader ? Math.Max(6, chevronWidth / 2) : chevronWidth) +
+                         leftW +
+                         (rightW > 0 ? colGap + rightW : 0) +
+                         rightPad;
+            if (totalW > maxWidth)
+                maxWidth = totalW;
+        }
+
+        return maxWidth;
+    }
+
+    private static void RenderModMenuResourceBar(
+        IHudRenderContext hud,
+        string font,
+        int fontSize,
+        int leftX,
+        int topY,
+        int availWidth,
+        int barHeight,
+        int xp,
+        int powerNodes,
+        int keys,
+        int extraLives)
+    {
+        // Strictly use Doom EXP's own HUD/menu colors:
+        // labels in crisp neutral light-gray (White/Silver), values in Doom EXP Gold (\cf / menufontcolor_value = Gold).
+        const string XpLabel = "XP: ";
+        const string NodesLabel = "Power Nodes: ";
+        const string KeysLabel = "Keys: ";
+        const string LivesLabel = "Extra Lives: ";
+        const string Sep = "   |   ";
+
+        string xpVal = xp.ToString("N0", CultureInfo.InvariantCulture);
+        string nodesVal = powerNodes.ToString("N0", CultureInfo.InvariantCulture);
+        string keysVal = keys.ToString("N0", CultureInfo.InvariantCulture);
+        string? livesVal = extraLives > 0 ? extraLives.ToString("N0", CultureInfo.InvariantCulture) : null;
+
+        int sepW = hud.MeasureText(Sep, font, fontSize).Width;
+        int xpLabelW = hud.MeasureText(XpLabel, font, fontSize).Width;
+        int xpValW = hud.MeasureText(xpVal, font, fontSize).Width;
+        int nodesLabelW = hud.MeasureText(NodesLabel, font, fontSize).Width;
+        int nodesValW = hud.MeasureText(nodesVal, font, fontSize).Width;
+        int keysLabelW = hud.MeasureText(KeysLabel, font, fontSize).Width;
+        int keysValW = hud.MeasureText(keysVal, font, fontSize).Width;
+        int livesLabelW = livesVal != null ? hud.MeasureText(LivesLabel, font, fontSize).Width : 0;
+        int livesValW = livesVal != null ? hud.MeasureText(livesVal, font, fontSize).Width : 0;
+
+        int totalW = xpLabelW + xpValW + sepW + nodesLabelW + nodesValW + sepW + keysLabelW + keysValW +
+                     (livesVal != null ? sepW + livesLabelW + livesValW : 0);
+        int textH = Math.Max(fontSize, hud.MeasureText("Ag", font, fontSize).Height);
+        int y = topY + (barHeight - textH) / 2;
+        int x = leftX + Math.Max(0, (availWidth - totalW) / 2);
+
+        Color labelColor = new Color(196, 192, 188);
+        Color valueColor = new Color(240, 198, 76);
+        Color sepColor = new Color(108, 100, 100);
+
+        hud.Text(XpLabel, font, fontSize, (x, y), color: labelColor, both: Align.TopLeft);
+        x += xpLabelW;
+        hud.Text(xpVal, font, fontSize, (x, y), color: valueColor, both: Align.TopLeft);
+        x += xpValW;
+
+        hud.Text(Sep, font, fontSize, (x, y), color: sepColor, both: Align.TopLeft);
+        x += sepW;
+
+        hud.Text(NodesLabel, font, fontSize, (x, y), color: labelColor, both: Align.TopLeft);
+        x += nodesLabelW;
+        hud.Text(nodesVal, font, fontSize, (x, y), color: valueColor, both: Align.TopLeft);
+        x += nodesValW;
+
+        hud.Text(Sep, font, fontSize, (x, y), color: sepColor, both: Align.TopLeft);
+        x += sepW;
+
+        hud.Text(KeysLabel, font, fontSize, (x, y), color: labelColor, both: Align.TopLeft);
+        x += keysLabelW;
+        hud.Text(keysVal, font, fontSize, (x, y), color: valueColor, both: Align.TopLeft);
+        x += keysValW;
+
+        if (livesVal != null)
+        {
+            hud.Text(Sep, font, fontSize, (x, y), color: sepColor, both: Align.TopLeft);
+            x += sepW;
+            hud.Text(LivesLabel, font, fontSize, (x, y), color: labelColor, both: Align.TopLeft);
+            x += livesLabelW;
+            hud.Text(livesVal, font, fontSize, (x, y), color: valueColor, both: Align.TopLeft);
+        }
     }
 
     private static void DrawText(IHudRenderContext hud, MenuTextComponent text, ref int offsetY)
@@ -180,14 +644,14 @@ public partial class MenuLayer
         if (renderTitleText)
         {
             const int FontSize = 12;
-            const int TextOffsetX = 48;
+            int textOffsetX = isLegacyMenu && image.OffsetX > 0 ? image.OffsetX : 48;
             Dimension textDimensions = hud.MeasureText(image.Title, Constants.Fonts.Small, FontSize);
-            hud.Text(image.Title, Constants.Fonts.Small, FontSize, (TextOffsetX, drawY), both: image.ImageAlign);
+            hud.Text(image.Title, Constants.Fonts.Small, FontSize, (textOffsetX, drawY), both: image.ImageAlign);
             offsetY += textDimensions.Height + 2;
-            drawArea = new((TextOffsetX, drawY), (TextOffsetX + StaticMenuWidth, drawY + textDimensions.Height));
+            drawArea = new((textOffsetX, drawY), (textOffsetX + StaticMenuWidth, drawY + textDimensions.Height));
 
             if (isSelected)
-                DrawSelectedImage(hud, image, drawY, TextOffsetX);
+                DrawSelectedImage(hud, image, drawY, textOffsetX);
             return;
         }
 

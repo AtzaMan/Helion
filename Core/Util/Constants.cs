@@ -164,7 +164,11 @@ public static class Constants
         public const string Deselect = "Deselect";
         public const string Select = "Select";
         public const string Fire = "Fire";
+        public const string Hold = "Hold";
+        public const string AltFire = "AltFire";
+        public const string AltHold = "AltHold";
         public const string Flash = "Flash";
+        public const string AltFlash = "AltFlash";
         public const string Pickup = "Pickup";
     }
 
@@ -218,6 +222,8 @@ public static class Constants
         public const string Crouch = "Crouch";
         [Input(InputType.Movement)]
         public const string Attack = "Attack";
+        [Input(InputType.Movement, "Alt Attack")]
+        public const string AltAttack = "AltAttack";
         [Input(InputType.Movement)]
         public const string Use = "Use";
         [Input(InputType.Movement)]

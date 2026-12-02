@@ -294,12 +294,12 @@ public class KeyBindingSection : IOptionSection
                     m_currentRow = rowIndex;
             }
 
-            if (input.ConsumePressOrContinuousHold(Key.Up) || input.ConsumePressOrContinuousHold(Key.DPadUp))
+            if (input.ConsumePressOrMenuHold(Key.Up) || input.ConsumePressOrMenuHold(Key.DPadUp))
             {
                 m_soundManager.PlayStaticSound(MenuSounds.Cursor);
                 m_currentRow = m_currentRow > 0 ? (m_currentRow - 1) : m_commandToKeys.Count;
             }
-            if (input.ConsumePressOrContinuousHold(Key.Down) || input.ConsumePressOrContinuousHold(Key.DPadDown))
+            if (input.ConsumePressOrMenuHold(Key.Down) || input.ConsumePressOrMenuHold(Key.DPadDown))
             {
                 m_soundManager.PlayStaticSound(MenuSounds.Cursor);
                 m_currentRow = (m_currentRow + 1) % (m_commandToKeys.Count + 1);

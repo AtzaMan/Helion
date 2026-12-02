@@ -209,6 +209,7 @@ public class GameLayerManager : IGameLayerManager
                 break;
             case WorldLayer layer:
                 Remove(WorldLayer);
+                m_config.Keys.ClearTransientRebinds();
                 WorldLayer = layer;
                 WorldLayer.World.OnTick += World_OnTick;
                 m_quickSaveTicks = 0;
@@ -280,11 +281,31 @@ public class GameLayerManager : IGameLayerManager
             RemoveAnimatedLayer(layer);
     }
 
+    public Key ActiveBindKey { get; private set; } = Key.Unknown;
+    public string? ActiveBindBaseCommand { get; private set; }
+
     public void SubmitConsoleText(string text)
     {
         m_console.ClearInputText();
         m_console.AddInput(text);
         m_console.SubmitInputText();
+    }
+
+    public void SubmitConsoleText(string text, Key bindKey, string baseCommand)
+    {
+        Key prevKey = ActiveBindKey;
+        string? prevBase = ActiveBindBaseCommand;
+        ActiveBindKey = bindKey;
+        ActiveBindBaseCommand = baseCommand;
+        try
+        {
+            SubmitConsoleText(text);
+        }
+        finally
+        {
+            ActiveBindKey = prevKey;
+            ActiveBindBaseCommand = prevBase;
+        }
     }
 
     public List<string> GetConsoleSubmittedInput() => m_console.SubmittedInput;
@@ -601,6 +622,17 @@ public class GameLayerManager : IGameLayerManager
     public void RemoveMenu()
     {
         MenuLayer?.Animation.AnimateOut();
+    }
+
+    public bool OpenModMenu(string menuName)
+    {
+        if (!m_archiveCollection.Definitions.MenuDef.OptionMenus.ContainsKey(menuName))
+            return false;
+
+        if (MenuLayer == null)
+            CreateMenuLayer();
+
+        return MenuLayer?.OpenModMenu(menuName) ?? false;
     }
 
     private void CreateMenuLayer()

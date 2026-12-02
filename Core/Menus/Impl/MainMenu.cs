@@ -8,6 +8,7 @@ using Helion.Layer.Options;
 using Helion.Menus.Base;
 using Helion.Render.Common.Enums;
 using Helion.Resources.Archives.Collection;
+using Helion.Resources.Definitions.ZDoom;
 using Helion.Resources.IWad;
 using Helion.Util;
 using Helion.Util.Configs;
@@ -43,11 +44,60 @@ public class MainMenu : Menu
         List<IMenuComponent> components =
         [
             new MenuImageComponent("M_DOOM", offsetX: 94, paddingTopY: 2, imageAlign: Align.TopLeft, addToOffsetY: false),
-            CreateMenuOption("M_NGAME", OffsetX, offsetY, CreateNewGameMenu()),
-            CreateMenuOption("M_OPTION", OffsetX, PaddingY, CreateOptionsLayer()),
-            CreateMenuOption("M_LOADG", OffsetX, PaddingY, () => new SaveMenu(m_parent, window, config, Console, soundManager, ArchiveCollection, saveManager, screenshotGenerator, false, false, false)),
-            CreateMenuOption("M_SAVEG", OffsetX, PaddingY, CreateSaveMenu(saveManager, screenshotGenerator))
+            CreateMenuOption("M_NGAME", OffsetX, offsetY, CreateNewGameMenu())
         ];
+
+        // Surface custom MENUDEF MainMenu entries (e.g. Doom EXP's M_BUY -> BuyMenu)
+        if (archiveCollection.Definitions.MenuDef.ListMenus.TryGetValue("MainMenu", out var customMainItems))
+        {
+            foreach (var item in customMainItems)
+            {
+                if (IsBuiltInMainMenuTarget(item.TargetMenu))
+                    continue;
+                if (!archiveCollection.Definitions.MenuDef.OptionMenus.ContainsKey(item.TargetMenu))
+                    continue;
+
+                string target = item.TargetMenu;
+                string patch = item.IsPatch ? item.PatchOrText : string.Empty;
+                string title = item.IsPatch ? item.TargetMenu : item.PatchOrText;
+                components.Add(new MenuImageComponent(
+                    patch, OffsetX, PaddingY, "M_SKULL1", "M_SKULL2",
+                    CreateModMenuAction(target),
+                    imageAlign: Align.TopLeft,
+                    overrideY: MenuItemHeight,
+                    title: title,
+                    upscaleWithText: true));
+            }
+        }
+
+        components.Add(CreateMenuOption("M_OPTION", OffsetX, PaddingY, CreateOptionsLayer()));
+
+        // Surface AddOptionMenu "OptionsMenu" mod settings submenus (e.g. "Doom Exp Settings")
+        if (archiveCollection.Definitions.MenuDef.OptionMenus.TryGetValue("OptionsMenu", out var extraOptions))
+        {
+            foreach (var item in extraOptions.Items)
+            {
+                if (item.Kind != MenuDefItemKind.Submenu || string.IsNullOrEmpty(item.CommandOrCVar))
+                    continue;
+                if (!archiveCollection.Definitions.MenuDef.OptionMenus.ContainsKey(item.CommandOrCVar))
+                    continue;
+
+                string target = item.CommandOrCVar;
+                string label = item.Label.StartsWith('$')
+                    ? archiveCollection.Language.GetMessage(item.Label)
+                    : item.Label;
+                components.Add(new MenuImageComponent(
+                    string.Empty, OffsetX, PaddingY, "M_SKULL1", "M_SKULL2",
+                    CreateModMenuAction(target),
+                    imageAlign: Align.TopLeft,
+                    overrideY: MenuItemHeight,
+                    title: label,
+                    upscaleWithText: true));
+            }
+        }
+
+        components.Add(CreateMenuOption("M_LOADG", OffsetX, PaddingY, () => new SaveMenu(m_parent, window, config, Console, soundManager, ArchiveCollection, saveManager, screenshotGenerator, false, false, false)));
+        components.Add(CreateMenuOption("M_SAVEG", OffsetX, PaddingY, CreateSaveMenu(saveManager, screenshotGenerator)));
 
         if (archiveCollection.Definitions.MapInfoDefinition.GameDefinition.DrawReadThis)
             components.Add(CreateMenuOption("M_RDTHIS", OffsetX, PaddingY, ShowReadThis()));
@@ -56,6 +106,27 @@ public class MainMenu : Menu
         Components = Components.AddRange(components);
 
         SetToFirstActiveComponent();
+    }
+
+    private static bool IsBuiltInMainMenuTarget(string target) =>
+        target.EqualsIgnoreCase("PlayerclassMenu") ||
+        target.EqualsIgnoreCase("EpisodeMenu") ||
+        target.EqualsIgnoreCase("SkillMenu") ||
+        target.EqualsIgnoreCase("NewGameMenu") ||
+        target.EqualsIgnoreCase("OptionsMenu") ||
+        target.EqualsIgnoreCase("LoadGameMenu") ||
+        target.EqualsIgnoreCase("SaveGameMenu") ||
+        target.EqualsIgnoreCase("ReadThisMenu") ||
+        target.EqualsIgnoreCase("QuitMenu");
+
+    private Func<Menu?> CreateModMenuAction(string menuName)
+    {
+        return () =>
+        {
+            if (ArchiveCollection.Definitions.MenuDef.OptionMenus.TryGetValue(menuName, out var def))
+                return new ModOptionMenu(m_parent, Window, Config, Console, SoundManager, ArchiveCollection, def);
+            return null;
+        };
     }
 
     private static MenuImageComponent CreateMenuOption(string image, int offsetX, int paddingY, Func<Menu?> action)

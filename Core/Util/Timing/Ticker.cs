@@ -17,7 +17,14 @@ public class Ticker
     private readonly long m_stopwatchTicksPerGametick;
     private readonly Stopwatch m_stopwatch = new();
     private long m_lastTickSeen;
-    private long m_tickAccumulation;
+    private double m_tickAccumulation;
+    private double m_timeScale = 1.0;
+
+    public double TimeScale
+    {
+        get => m_timeScale;
+        set => m_timeScale = double.IsFinite(value) ? Math.Clamp(value, 0.05, 10.0) : 1.0;
+    }
 
     /// <summary>
     /// Creates a new ticker that creates the following ticks per second.
@@ -80,10 +87,11 @@ public class Ticker
     /// <returns>The results since the last invocation.</returns>
     public TickerInfo GetTickerInfo()
     {
-        m_tickAccumulation += m_stopwatch.ElapsedTicks - m_lastTickSeen;
-        m_lastTickSeen = m_stopwatch.ElapsedTicks;
+        long now = m_stopwatch.ElapsedTicks;
+        m_tickAccumulation += (now - m_lastTickSeen) * m_timeScale;
+        m_lastTickSeen = now;
 
-        double tickFractionUnit = (double)m_tickAccumulation / m_stopwatchTicksPerGametick;
+        double tickFractionUnit = m_tickAccumulation / m_stopwatchTicksPerGametick;
         int ticks = (int)Math.Floor(tickFractionUnit);
         float fraction = (float)(tickFractionUnit - ticks);
 
@@ -105,10 +113,7 @@ public class Ticker
 
     private void RemoveExcessTicks(int ticks)
     {
-        while (ticks > 0)
-        {
-            m_tickAccumulation -= m_stopwatchTicksPerGametick;
-            ticks--;
-        }
+        if (ticks > 0)
+            m_tickAccumulation -= (double)ticks * m_stopwatchTicksPerGametick;
     }
 }

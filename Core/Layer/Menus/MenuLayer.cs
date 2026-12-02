@@ -86,6 +86,55 @@ public partial class MenuLayer : IGameLayer, IAnimationLayer
         m_menus.Push(message);
     }
 
+    public bool OpenModMenu(string menuName)
+    {
+        if (!m_archiveCollection.Definitions.MenuDef.OptionMenus.TryGetValue(menuName, out var def))
+            return false;
+
+        var modMenu = new ModOptionMenu(this, m_window, m_config, m_console, m_soundManager, m_archiveCollection, def);
+        if (m_menus.Count > 0 && m_menus.Peek() is ModOptionMenu)
+            m_menus.Pop();
+        PushMenu(modMenu);
+        return true;
+    }
+
+    public void ExecuteModCommand(string rawCommand)
+    {
+        if (rawCommand.Trim().Equals("AutoHUD", StringComparison.OrdinalIgnoreCase))
+        {
+            m_console.SubmitInputText("AutoHUD");
+            return;
+        }
+
+        var expanded = m_archiveCollection.Definitions.KeyConf.ExpandCommands(rawCommand);
+        foreach (string cmd in expanded)
+        {
+            if (string.IsNullOrWhiteSpace(cmd))
+                continue;
+
+            int space = cmd.IndexOf(' ');
+            string verb = space >= 0 ? cmd[..space] : cmd;
+            string arg = space >= 0 ? cmd[(space + 1)..].Trim() : string.Empty;
+
+            if (verb.Equals("CloseMenu", StringComparison.OrdinalIgnoreCase))
+            {
+                Manager.RemoveMenu();
+                continue;
+            }
+
+            if (verb.Equals("openmenu", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(arg))
+            {
+                OpenModMenu(arg);
+                continue;
+            }
+
+            if (verb.Equals("wait", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            m_console.SubmitInputText(cmd);
+        }
+    }
+
     public void Close()
     {
         Animation.AnimateOut();

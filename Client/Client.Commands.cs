@@ -109,6 +109,435 @@ public partial class Client
         world.Summon(world.Player, def, options);
     }
 
+    [ConsoleCommand("netevent", "Dispatches a ZScript EventHandler NetworkProcess event")]
+    private void NetEvent(ConsoleCommandEventArgs args)
+    {
+        if (m_layerManager.WorldLayer == null || args.Args.Count < 1)
+            return;
+
+        var world = m_layerManager.WorldLayer.World;
+        world.ZScriptRuntime?.Events.OnNetworkEvent(world.Player.PlayerNumber, args.Args[0], isManual: true);
+    }
+
+    [ConsoleCommand("pukename", "Executes a named ACS script")]
+    private void PukeName(ConsoleCommandEventArgs args)
+    {
+        if (m_layerManager.WorldLayer == null || args.Args.Count < 1)
+            return;
+
+        var world = m_layerManager.WorldLayer.World;
+        string scriptName = args.Args[0];
+        uint[] scriptArgs = new uint[Math.Min(4, Math.Max(0, args.Args.Count - 1))];
+        for (int i = 0; i < scriptArgs.Length; i++)
+        {
+            if (int.TryParse(args.Args[i + 1], out int parsed))
+                scriptArgs[i] = unchecked((uint)parsed);
+        }
+
+        var threadInfo = Helion.ACS.WorldExecutor.CreateThreadInfoData(world.Player, null, true);
+        world.AcsExecutor.ScriptStart(scriptName, 0, (uint)world.MapInfo.LevelNumber, scriptArgs, threadInfo);
+    }
+
+    [ConsoleCommand("puke", "Executes a numbered ACS script")]
+    private void Puke(ConsoleCommandEventArgs args)
+    {
+        if (m_layerManager.WorldLayer == null || args.Args.Count < 1)
+            return;
+
+        if (!int.TryParse(args.Args[0], out int scriptNum))
+            return;
+
+        var world = m_layerManager.WorldLayer.World;
+        uint[] scriptArgs = new uint[Math.Min(4, Math.Max(0, args.Args.Count - 1))];
+        for (int i = 0; i < scriptArgs.Length; i++)
+        {
+            if (int.TryParse(args.Args[i + 1], out int parsed))
+                scriptArgs[i] = unchecked((uint)parsed);
+        }
+
+        var threadInfo = Helion.ACS.WorldExecutor.CreateThreadInfoData(world.Player, null, true);
+        world.AcsExecutor.ScriptStart(unchecked((uint)scriptNum), 0, (uint)world.MapInfo.LevelNumber, scriptArgs, threadInfo);
+    }
+
+    [ConsoleCommand("openmenu", "Opens a MENUDEF OptionMenu by name")]
+    private void OpenMenuCommand(ConsoleCommandEventArgs args)
+    {
+        if (args.Args.Count < 1)
+            return;
+        m_layerManager.OpenModMenu(args.Args[0]);
+    }
+
+    [ConsoleCommand("closemenu", "Closes the active menu")]
+    private void CloseMenuCommand(ConsoleCommandEventArgs args)
+    {
+        m_layerManager.RemoveMenu();
+    }
+
+    [ConsoleCommand("give", "Gives an inventory item or weapon to the player")]
+    private void GiveCommand(ConsoleCommandEventArgs args)
+    {
+        if (m_layerManager.WorldLayer == null || args.Args.Count < 1)
+            return;
+
+        var world = m_layerManager.WorldLayer.World;
+        int amount = args.Args.Count > 1 && int.TryParse(args.Args[1], out int a) ? a : 1;
+        world.GiveInventory(world.Player, args.Args[0], amount);
+        world.ZScriptRuntime?.GiveScriptInventory(world.Player, args.Args[0], amount, includeNativePlayerInventory: false);
+    }
+
+    [ConsoleCommand("take", "Takes an inventory item from the player")]
+    private void TakeCommand(ConsoleCommandEventArgs args)
+    {
+        if (m_layerManager.WorldLayer == null || args.Args.Count < 1)
+            return;
+
+        var world = m_layerManager.WorldLayer.World;
+        int amount = args.Args.Count > 1 && int.TryParse(args.Args[1], out int a) ? a : 1;
+        world.TakeInventory(world.Player, args.Args[0], amount);
+        world.ZScriptRuntime?.TakeScriptInventory(world.Player, args.Args[0], amount, includeNativePlayerInventory: false);
+    }
+
+    [ConsoleCommand("playsound", "Plays a logical sound by name")]
+    private void PlaySoundCommand(ConsoleCommandEventArgs args)
+    {
+        if (args.Args.Count < 1)
+            return;
+        m_soundManager.PlayStaticSound(args.Args[0]);
+    }
+
+    private sealed class PendingCommandSequence
+    {
+        public readonly Queue<string> Commands = new();
+        public int WaitTicks;
+    }
+
+    private readonly List<PendingCommandSequence> m_pendingCommandSequences = [];
+
+    private void ClearPendingCommandSequences() => m_pendingCommandSequences.Clear();
+
+    private void EnqueueCommandSequence(List<string> commands)
+    {
+        if (commands.Count == 0)
+            return;
+
+        for (int i = 0; i < commands.Count; i++)
+        {
+            string cmd = commands[i].Trim();
+            if (cmd.Length == 0)
+                continue;
+
+            if (TryParseWaitCommand(cmd, out int waitTicks))
+            {
+                if (i + 1 < commands.Count)
+                {
+                    var seq = new PendingCommandSequence { WaitTicks = Math.Max(1, waitTicks) };
+                    for (int j = i + 1; j < commands.Count; j++)
+                    {
+                        string rem = commands[j].Trim();
+                        if (rem.Length > 0)
+                            seq.Commands.Enqueue(rem);
+                    }
+                    if (seq.Commands.Count > 0)
+                        m_pendingCommandSequences.Add(seq);
+                }
+                return;
+            }
+
+            m_console.SubmitInputText(cmd);
+        }
+    }
+
+    private void TickPendingCommandSequences(int ticks)
+    {
+        if (m_pendingCommandSequences.Count == 0)
+            return;
+
+        for (int i = m_pendingCommandSequences.Count - 1; i >= 0; i--)
+        {
+            var seq = m_pendingCommandSequences[i];
+            seq.WaitTicks -= ticks;
+            if (seq.WaitTicks > 0)
+                continue;
+
+            while (seq.Commands.Count > 0)
+            {
+                string cmd = seq.Commands.Dequeue();
+                if (TryParseWaitCommand(cmd, out int nextWait))
+                {
+                    seq.WaitTicks = Math.Max(1, nextWait);
+                    break;
+                }
+
+                m_console.SubmitInputText(cmd);
+            }
+
+            if (seq.Commands.Count == 0)
+                m_pendingCommandSequences.RemoveAt(i);
+        }
+    }
+
+    private static bool TryParseWaitCommand(string cmd, out int waitTicks)
+    {
+        waitTicks = 1;
+        if (cmd.Equals("wait", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (cmd.Length > 5 && cmd.StartsWith("wait ", StringComparison.OrdinalIgnoreCase))
+        {
+            var arg = cmd.AsSpan(5).Trim();
+            if (int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+                waitTicks = Math.Max(1, parsed);
+            return true;
+        }
+        return false;
+    }
+
+    [ConsoleCommand("wait", "Delays subsequent commands in a KEYCONF alias sequence by N ticks")]
+    private static void WaitCommand(ConsoleCommandEventArgs args)
+    {
+    }
+
+    [ConsoleCommand("i_timescale", "Sets simulation time scale multiplier (default 1.0)")]
+    private void TimeScaleCommand(ConsoleCommandEventArgs args)
+    {
+        if (args.Args.Count < 1)
+        {
+            HelionLog.Info($"i_timescale is {m_ticker.TimeScale.ToString("G", CultureInfo.InvariantCulture)}");
+            return;
+        }
+
+        if (Parsing.TryParseDouble(args.Args[0], out double scale))
+        {
+            m_ticker.TimeScale = scale;
+            m_layerManager.WorldLayer?.World.ZScriptRuntime?.SetOrCreateCVar(
+                "i_timescale", Helion.Resources.Definitions.ZDoom.CVarInfoType.Float,
+                m_ticker.TimeScale.ToString("G", CultureInfo.InvariantCulture));
+        }
+    }
+
+    [ConsoleCommand("sv_infiniteammo", "Toggles infinite ammo (0/1)")]
+    private void InfiniteAmmoCommand(ConsoleCommandEventArgs args)
+    {
+        var rt = m_layerManager.WorldLayer?.World.ZScriptRuntime;
+        if (args.Args.Count < 1)
+        {
+            int cur = rt?.GetCVar("sv_infiniteammo")?.IntValue ?? 0;
+            HelionLog.Info($"sv_infiniteammo is {cur}");
+            return;
+        }
+
+        if (ConsoleEvalValue.TryParseNumber(args.Args[0], out double val))
+        {
+            string str = Math.Abs(val) >= 1e-9 ? "1" : "0";
+            rt?.SetOrCreateCVar("sv_infiniteammo", Helion.Resources.Definitions.ZDoom.CVarInfoType.Int, str);
+        }
+    }
+
+    [ConsoleCommand("freeze", "Toggles global actor time freeze")]
+    private void FreezeCommand(ConsoleCommandEventArgs args)
+    {
+        var rt = m_layerManager.WorldLayer?.World.ZScriptRuntime;
+        if (rt != null)
+            rt.GlobalFreeze = !rt.GlobalFreeze;
+    }
+
+    [ConsoleCommand("fov", "Sets the player's field of view (0 resets to config default)")]
+    private void FovCommand(ConsoleCommandEventArgs args)
+    {
+        var player = m_layerManager.WorldLayer?.World.Player;
+        if (args.Args.Count < 1)
+        {
+            double current = player != null && player.ScriptFov > 0 ? player.ScriptFov : m_config.Render.FieldOfView.Value;
+            HelionLog.Info($"fov is {current.ToString("G", CultureInfo.InvariantCulture)}");
+            return;
+        }
+
+        if (!Parsing.TryParseDouble(args.Args[0], out double fov))
+            return;
+
+        if (player != null)
+        {
+            player.ScriptFov = fov <= 0 ? 0 : Math.Clamp(fov, 5.0, 170.0);
+        }
+        else if (fov >= 60.0)
+        {
+            m_config.Render.FieldOfView.Set(fov);
+        }
+    }
+
+    [ConsoleCommand("r_drawplayersprites", "Toggles rendering of first-person player weapon sprites")]
+    private void DrawPlayerSpritesCommand(ConsoleCommandEventArgs args)
+    {
+        var player = m_layerManager.WorldLayer?.World.Player;
+        if (args.Args.Count < 1)
+        {
+            int visible = player == null || !player.ScriptHideWeapon ? 1 : 0;
+            HelionLog.Info($"r_drawplayersprites is {visible}");
+            return;
+        }
+
+        if (player == null)
+            return;
+
+        if (ConsoleEvalValue.TryParseNumber(args.Args[0], out double val))
+            player.ScriptHideWeapon = Math.Abs(val) < 1e-9;
+    }
+
+    [ConsoleCommand("eval", "Evaluates a prefix expression and optionally stores the result in a variable")]
+    private void EvalCommand(ConsoleCommandEventArgs args)
+    {
+        if (args.Args.Count < 1)
+            return;
+
+        if (!ConsoleExpressionEvaluator.TryEvaluate(args.Args, ResolveEvalVariable, out var result, out string? targetVar))
+            return;
+
+        if (!string.IsNullOrEmpty(targetVar))
+        {
+            ApplyEvalVariable(targetVar, result);
+        }
+        else
+        {
+            HelionLog.Info(result.Text);
+        }
+    }
+
+    private string? ResolveEvalVariable(string name)
+    {
+        var player = m_layerManager.WorldLayer?.World.Player;
+        if (player != null)
+        {
+            if (name.Equals("m_yaw", StringComparison.OrdinalIgnoreCase))
+                return (m_config.Mouse.Yaw.Value * player.ScriptMouseYawScale).ToString("G15", CultureInfo.InvariantCulture);
+            if (name.Equals("m_pitch", StringComparison.OrdinalIgnoreCase))
+                return (m_config.Mouse.Pitch.Value * player.ScriptMousePitchScale).ToString("G15", CultureInfo.InvariantCulture);
+            if (name.Equals("fov", StringComparison.OrdinalIgnoreCase))
+                return (player.ScriptFov > 0 ? player.ScriptFov : m_config.Render.FieldOfView.Value).ToString("G15", CultureInfo.InvariantCulture);
+            if (name.Equals("r_drawplayersprites", StringComparison.OrdinalIgnoreCase))
+                return player.ScriptHideWeapon ? "0" : "1";
+        }
+
+        if (m_config.TryGetComponent(name, out ConfigComponent? component))
+        {
+            object obj = component.Value.ObjectValue;
+            if (obj is bool b)
+                return b ? "1" : "0";
+            if (obj is IFormattable formattable)
+                return formattable.ToString("G15", CultureInfo.InvariantCulture);
+            return obj.ToString();
+        }
+
+        var rt = m_layerManager.WorldLayer?.World.ZScriptRuntime;
+        var zcvar = rt?.GetCVar(name);
+        if (zcvar != null)
+            return zcvar.StringValue;
+
+        if (m_archiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var cvarEntry))
+            return cvarEntry.DefaultValue;
+
+        return "0";
+    }
+
+    private void ApplyEvalVariable(string name, ConsoleEvalValue value)
+    {
+        var player = m_layerManager.WorldLayer?.World.Player;
+        if (player != null)
+        {
+            if (name.Equals("m_yaw", StringComparison.OrdinalIgnoreCase))
+            {
+                double baseYaw = m_config.Mouse.Yaw.Value;
+                if (Math.Abs(baseYaw) > 1e-6)
+                    player.ScriptMouseYawScale = Math.Clamp(value.AsNumber() / baseYaw, 0.01, 100.0);
+                return;
+            }
+            if (name.Equals("m_pitch", StringComparison.OrdinalIgnoreCase))
+            {
+                double basePitch = m_config.Mouse.Pitch.Value;
+                if (Math.Abs(basePitch) > 1e-6)
+                    player.ScriptMousePitchScale = Math.Clamp(value.AsNumber() / basePitch, 0.01, 100.0);
+                return;
+            }
+            if (name.Equals("fov", StringComparison.OrdinalIgnoreCase))
+            {
+                double fov = value.AsNumber();
+                player.ScriptFov = fov <= 0 ? 0 : Math.Clamp(fov, 5.0, 170.0);
+                return;
+            }
+            if (name.Equals("r_drawplayersprites", StringComparison.OrdinalIgnoreCase))
+            {
+                player.ScriptHideWeapon = Math.Abs(value.AsNumber()) < 1e-9;
+                return;
+            }
+        }
+
+        if (m_config.TryGetComponent(name, out ConfigComponent? component) && !component.Attribute.Legacy)
+        {
+            component.Value.Set(value.Text);
+            return;
+        }
+
+        var rt = m_layerManager.WorldLayer?.World.ZScriptRuntime;
+        if (m_archiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var cvarEntry))
+        {
+            cvarEntry.DefaultValue = value.Text;
+            if (rt != null)
+            {
+                var cv = rt.GetCVar(name);
+                if (cv != null)
+                    cv.SetString(value.Text);
+                else
+                    rt.SetOrCreateCVar(name, cvarEntry.Type, value.Text);
+            }
+            return;
+        }
+
+        var existingCvar = rt?.GetCVar(name);
+        existingCvar?.SetString(value.Text);
+    }
+
+    [ConsoleCommand("rebind", "Rebinds the currently triggered key to another command for this session")]
+    private void RebindCommand(ConsoleCommandEventArgs args)
+    {
+        if (m_layerManager.ActiveBindKey == Helion.Window.Input.Key.Unknown ||
+            string.IsNullOrEmpty(m_layerManager.ActiveBindBaseCommand))
+        {
+            HelionLog.Info("Rebind cannot be used from the console");
+            return;
+        }
+
+        if (args.Args.Count < 1)
+            return;
+
+        string newCommand = args.Args.Count == 1 ? args.Args[0] : string.Join(' ', args.Args);
+        m_config.Keys.SetTransientRebind(m_layerManager.ActiveBindKey, m_layerManager.ActiveBindBaseCommand, newCommand);
+    }
+
+    [ConsoleCommand("remove", "Removes all non-player entities matching the specified class name")]
+    private void RemoveActorsCommand(ConsoleCommandEventArgs args)
+    {
+        if (m_layerManager.WorldLayer == null || args.Args.Count < 1)
+            return;
+
+        var world = m_layerManager.WorldLayer.World;
+        string className = args.Args[0];
+        List<Helion.World.Entities.Entity>? toRemove = null;
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (e.IsPlayer)
+                continue;
+            if (e.Definition.Name.Equals(className, StringComparison.OrdinalIgnoreCase) || e.Definition.IsType(className))
+            {
+                toRemove ??= [];
+                toRemove.Add(e);
+            }
+        }
+
+        if (toRemove != null)
+        {
+            for (int i = 0; i < toRemove.Count; i++)
+                world.EntityManager.Destroy(toRemove[i]);
+        }
+    }
+
     [ConsoleCommand("setpos", "Sets the player's position (x y z). Ex setpos 100 100 0")]
     private void SetPosition(ConsoleCommandEventArgs args)
     {
@@ -761,8 +1190,90 @@ public partial class Client
         if (TryHandleConsoleCommand(args))
             return;
 
+        if (TryHandleModAliasOrCVar(args))
+            return;
+
         if (!Constants.BaseCommands.Contains(args.Command) && !Constants.InGameCommands.Contains(args.Command))
             HelionLog.Warn($"No such command or config variable: {args.Command}");
+    }
+
+    private bool TryHandleModAliasOrCVar(ConsoleCommandEventArgs args)
+    {
+        if (args.Command.Equals("AutoHUD", StringComparison.OrdinalIgnoreCase))
+        {
+            m_config.Hud.AutoScale.Set(true);
+            CalculateHudScale();
+            string msg = $"Auto Fit HUD enabled (HUD Scale: {m_config.Hud.Scale.Value}).";
+            HelionLog.Info(msg);
+            if (m_layerManager.WorldLayer != null)
+                m_layerManager.WorldLayer.World.DisplayMessage(msg);
+            return true;
+        }
+
+        if (args.Command.Equals("hud_scale", StringComparison.OrdinalIgnoreCase) ||
+            args.Command.Equals("uiscale", StringComparison.OrdinalIgnoreCase) ||
+            args.Command.Equals("con_scaletext", StringComparison.OrdinalIgnoreCase) ||
+            args.Command.Equals("hud_althudscale", StringComparison.OrdinalIgnoreCase) ||
+            args.Command.Equals("st_scale", StringComparison.OrdinalIgnoreCase))
+        {
+            if (args.Args.Count >= 1 && Parsing.TryParseDouble(args.Args[0], out double scaleVal))
+            {
+                if (scaleVal <= 0)
+                {
+                    m_config.Hud.AutoScale.Set(true);
+                    CalculateHudScale();
+                }
+                else
+                {
+                    m_config.Hud.AutoScale.Set(false);
+                    m_config.Hud.Scale.Set(Math.Clamp(scaleVal, 1.0, 6.0));
+                }
+            }
+            return true;
+        }
+
+        if (args.Command.StartsWith("gl_", StringComparison.OrdinalIgnoreCase) ||
+            args.Command.StartsWith("vid_", StringComparison.OrdinalIgnoreCase) ||
+            args.Command.StartsWith("r_", StringComparison.OrdinalIgnoreCase) ||
+            args.Command.StartsWith("menu_resolution_", StringComparison.OrdinalIgnoreCase) ||
+            args.Command.Equals("crosshairscale", StringComparison.OrdinalIgnoreCase) ||
+            args.Command.Equals("hud_aspectscale", StringComparison.OrdinalIgnoreCase) ||
+            args.Command.Equals("show_messages", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (m_archiveCollection.Definitions.KeyConf.Aliases.TryGetValue(args.Command, out string? aliasBody))
+        {
+            var expanded = m_archiveCollection.Definitions.KeyConf.ExpandCommands(aliasBody);
+            EnqueueCommandSequence(expanded);
+            return true;
+        }
+
+        if (m_archiveCollection.Definitions.CVarInfo.Entries.TryGetValue(args.Command, out var cvarEntry))
+        {
+            var rt = m_layerManager.WorldLayer?.World.ZScriptRuntime;
+            if (args.Args.Empty())
+            {
+                string val = rt?.GetCVar(args.Command)?.StringValue ?? cvarEntry.DefaultValue;
+                HelionLog.Info($"{args.Command} is {val}");
+                return true;
+            }
+
+            string newVal = args.Args[0];
+            cvarEntry.DefaultValue = newVal;
+            if (rt != null)
+            {
+                var cv = rt.GetCVar(args.Command);
+                if (cv != null)
+                    cv.SetString(newVal);
+                else
+                    rt.SetOrCreateCVar(args.Command, cvarEntry.Type, newVal);
+            }
+            return true;
+        }
+
+        return false;
     }
 
     private bool TryHandleCheatCommand(ConsoleCommandEventArgs args)
@@ -1039,8 +1550,6 @@ public partial class Client
 
         var worldLayer = result.WorldLayer;
         var mapInfoDef = worldLayer.CurrentMap;
-        if (!m_globalData.VisitedMaps.Contains(mapInfoDef))
-            m_globalData.VisitedMaps.Add(mapInfoDef);
         RegisterWorldEvents(worldLayer);
 
         m_layerManager.Add(worldLayer);

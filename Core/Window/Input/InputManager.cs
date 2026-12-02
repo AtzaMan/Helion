@@ -38,12 +38,30 @@ public class InputManager : IInputManager
     public DynamicArray<Key> GetPrevDownKeys() => m_prevDownKeys;
     public DynamicArray<InputKey> GetEvents() => m_events;
 
+    public int KeyRepeatDelayMs { get; private set; } = KeyboardRepeatSettings.DefaultDelayMs;
+    public int KeyRepeatIntervalMs { get; private set; } = KeyboardRepeatSettings.DefaultIntervalMs;
+    public int MenuRepeatIntervalMs { get; private set; } = KeyboardRepeatSettings.ComputeMenuIntervalMs(KeyboardRepeatSettings.DefaultIntervalMs);
+
     public IGameControlAdapter? AnalogAdapter { get; set; }
 
     public InputManager()
     {
         m_consumableInput = new ConsumableInput(this);
         m_prevKeyDown = Key.Unknown;
+        RefreshKeyboardRepeatSettings();
+    }
+
+    public void RefreshKeyboardRepeatSettings()
+    {
+        KeyboardRepeatSettings.QuerySystemSettings(out int delayMs, out int intervalMs);
+        SetKeyboardRepeatSettings(delayMs, intervalMs);
+    }
+
+    public void SetKeyboardRepeatSettings(int delayMs, int intervalMs)
+    {
+        KeyRepeatDelayMs = Math.Clamp(delayMs, 50, 2000);
+        KeyRepeatIntervalMs = Math.Clamp(intervalMs, 16, 1000);
+        MenuRepeatIntervalMs = KeyboardRepeatSettings.ComputeMenuIntervalMs(KeyRepeatIntervalMs);
     }
 
     public void SetKeyDown(Key key)
@@ -141,12 +159,14 @@ public class InputManager : IInputManager
         }
     }
 
-    public bool IsKeyContinuousHold(Key key)
+    public bool IsKeyContinuousHold(Key key) => IsKeyContinuousHold(key, KeyRepeatIntervalMs);
+
+    public bool IsKeyContinuousHold(Key key, int repeatIntervalMs)
     {
         if (m_prevKeyDown != key)
             return false;
 
-        if (m_keyHold.ElapsedMilliseconds > 700 && m_keyDelay.ElapsedMilliseconds > 20)
+        if (m_keyHold.ElapsedMilliseconds >= KeyRepeatDelayMs && m_keyDelay.ElapsedMilliseconds >= repeatIntervalMs)
         {
             m_keyDelay.Restart();
             return true;

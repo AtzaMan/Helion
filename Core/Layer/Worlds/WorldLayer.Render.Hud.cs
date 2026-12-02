@@ -31,6 +31,8 @@ using Helion.World.Entities.Inventories.Powerups;
 using Helion.World.Entities.Players;
 using Helion.World.Geometry.Sectors;
 using Helion.World.StatusBar;
+using Helion.ZScript.Runtime;
+using Helion.ZScript.UI;
 using System;
 using System.Collections.Generic;
 using static Helion.Render.Common.RenderDimensions;
@@ -57,6 +59,8 @@ public partial class WorldLayer
     private const string FixedNumberFont = Constants.Fonts.SmallGrayFixedWidthNumbers;
     private int m_padding = 4;
     private int m_hudPaddingX;
+    private int m_lastCrosshairId = -1;
+    private string m_lastCrosshairPatch = string.Empty;
     private float m_scale = 1.0f;
     private float m_hudAlpha = 0.5f;
     private int m_infoFontSize = DebugFontSize;
@@ -89,15 +93,25 @@ public partial class WorldLayer
     private readonly RenderStat[] m_renderStats;
 
     private readonly List<StringSlice> m_lineWrapStrings = [];
+    private ZScriptHudScreenDrawer? m_zscriptScreenDrawer;
+    private readonly ZScriptVec3 m_zscriptViewPos = new();
 
     private void DrawHud(HudRenderContext hudContext, IHudRenderContext hud, bool automapVisible)
     {
+        if (m_config.Hud.AutoScale.Value)
+        {
+            int autoRatio = Math.Max((int)Math.Ceiling(hud.Dimension.Height / 400.0), 1);
+            if (Math.Abs(m_config.Hud.Scale.Value - autoRatio) > 0.01)
+                m_config.Hud.Scale.Set(autoRatio);
+        }
+
         m_scale = (float)m_config.Hud.Scale.Value;
         m_hudAlpha = 1f - (float)m_config.Hud.Transparency.Value;
         m_infoFontSize = Math.Max((int)(m_scale * DebugFontSize), 16);
         m_mapHeaderFontSize = Math.Max((int)(m_scale * MapFontSize), 20);
         m_padding = (int)(4 * m_scale);
         m_viewport = hud.Dimension;
+        World.AcsExecutor.Hud.SetScreenSize(hud.Dimension.Width, hud.Dimension.Height, m_scale);
 
         StatusBarLayoutDef? activeSbarLayout = GetActiveStatusBarLayout();
 
@@ -130,9 +144,91 @@ public partial class WorldLayer
 
             DrawBspStats(hud);
 
-            DrawBottomHud(hud, automapVisible, activeSbarLayout);
+            var sbarInfo = World.ArchiveCollection.Definitions.SBarInfo;
+            bool isHiddenLayout = activeSbarLayout != null &&
+                                  activeSbarLayout.Name.Equals(StatusBarDefinition.HiddenLayoutName, StringComparison.OrdinalIgnoreCase);
+            bool isMinimalLayout = activeSbarLayout == null ||
+                                   activeSbarLayout.Name.Equals(StatusBarDefinition.MinimalLayoutName, StringComparison.OrdinalIgnoreCase);
+            bool isClassicStatusBar = !isHiddenLayout && activeSbarLayout != null && !activeSbarLayout.FullscreenRender;
+            int statusBarHeight = sbarInfo.HasNormal ? sbarInfo.Height : 32;
+            int statusBarTop = isClassicStatusBar
+                ? hud.Dimension.Height - (int)(statusBarHeight * (hud.Dimension.Height / 200.0))
+                : hud.Dimension.Height;
+
+            if (World.ZScriptRuntime != null && World.ZScriptRuntime.TryGetCVar("screenblocks", out var sbCVar))
+            {
+                int desiredBlocks = isHiddenLayout ? 12 : (isClassicStatusBar ? 10 : 11);
+                if (sbCVar.IntValue != desiredBlocks)
+                    sbCVar.SetInt(desiredBlocks);
+            }
+
+            if (World.ZScriptRuntime != null && World.ZScriptRuntime.Events.HasRenderUnderlayHandlers)
+            {
+                World.ZScriptRuntime.ExternalConsoleCommandHandler ??= cmd => m_console.SubmitInputText(cmd);
+                var cam = World.GetCameraPlayer();
+                if (m_zscriptScreenDrawer == null)
+                    m_zscriptScreenDrawer = new ZScriptHudScreenDrawer(hud, statusBarTop, World.ZScriptRuntime);
+                else
+                    m_zscriptScreenDrawer.Reset(hud, statusBarTop, World.ZScriptRuntime);
+                m_zscriptViewPos.X = cam.Position.X;
+                m_zscriptViewPos.Y = cam.Position.Y;
+                m_zscriptViewPos.Z = cam.Position.Z;
+                World.ZScriptRuntime.RenderUnderlay(
+                    m_zscriptScreenDrawer,
+                    m_zscriptViewPos,
+                    cam.AngleRadians * ZScriptMath.RadToDeg,
+                    -cam.PitchRadians * ZScriptMath.RadToDeg,
+                    cam.RollRadians * ZScriptMath.RadToDeg,
+                    m_lastTickInfo.Fraction,
+                    cam);
+            }
+
+            bool useFullscreenSbar = sbarInfo.HasFullscreen && !automapVisible && !isHiddenLayout && isMinimalLayout;
+            bool useNormalSbar = sbarInfo.HasNormal && isClassicStatusBar;
+            if (useFullscreenSbar)
+            {
+                sbarInfo.RenderFullscreen(hud, World, World.GetCameraPlayer(), m_scale);
+            }
+            else if (useNormalSbar)
+            {
+                if (sbarInfo.HasFullscreen && !automapVisible)
+                    sbarInfo.RenderVisorOnly(hud, World, World.GetCameraPlayer(), m_scale);
+                sbarInfo.RenderNormal(hud, World, World.GetCameraPlayer());
+            }
+            else
+            {
+                if (sbarInfo.HasFullscreen && !automapVisible && !isHiddenLayout)
+                    sbarInfo.RenderVisorOnly(hud, World, World.GetCameraPlayer(), m_scale);
+                DrawBottomHud(hud, automapVisible, activeSbarLayout);
+            }
             
             DrawHudEffects(hud);
+            if (World.AcsExecutor.Hud.HasActiveContent)
+            {
+                bool fullAutomap = automapVisible && !m_config.Hud.AutoMap.Overlay;
+                bool overlayAutomap = automapVisible && m_config.Hud.AutoMap.Overlay;
+                World.AcsExecutor.Hud.Render(hud, m_scale, fullAutomap, overlayAutomap);
+            }
+            if (World.ZScriptRuntime != null && (World.ZScriptRuntime.Events.HasRenderOverlayHandlers || World.ZScriptRuntime.StatusBarObject != null))
+            {
+                World.ZScriptRuntime.ExternalConsoleCommandHandler ??= cmd => m_console.SubmitInputText(cmd);
+                var cam = World.GetCameraPlayer();
+                if (m_zscriptScreenDrawer == null)
+                    m_zscriptScreenDrawer = new ZScriptHudScreenDrawer(hud, statusBarTop, World.ZScriptRuntime);
+                else
+                    m_zscriptScreenDrawer.Reset(hud, statusBarTop, World.ZScriptRuntime);
+                m_zscriptViewPos.X = cam.Position.X;
+                m_zscriptViewPos.Y = cam.Position.Y;
+                m_zscriptViewPos.Z = cam.Position.Z;
+                World.ZScriptRuntime.RenderOverlay(
+                    m_zscriptScreenDrawer,
+                    m_zscriptViewPos,
+                    cam.AngleRadians * ZScriptMath.RadToDeg,
+                    -cam.PitchRadians * ZScriptMath.RadToDeg,
+                    cam.RollRadians * ZScriptMath.RadToDeg,
+                    m_lastTickInfo.Fraction,
+                    cam);
+            }
             hud.DrawPalette(false);
 
             bool hasCenteredMessage = false;
@@ -513,7 +609,7 @@ public partial class WorldLayer
     
     private void DrawWeapon(IHudRenderContext hud, HudRenderContext hudContext)
     {
-        if (!WorldStatic.World.DrawHud)
+        if (!WorldStatic.World.DrawHud || Player.ScriptHideWeapon)
             return;
 
         if (Player.AnimationWeapon != null)
@@ -534,6 +630,15 @@ public partial class WorldLayer
             if (Player.AnimationWeapon.FlashState.Frame.BranchType != ActorStateBranch.Stop)
                 DrawHudWeapon(hud, Player.AnimationWeapon.FlashState, yOffset, flash: true);
 
+            if (Player.AnimationWeapon.Overlays != null && Player.AnimationWeapon.Overlays.Count > 0)
+            {
+                foreach (var ov in Player.AnimationWeapon.Overlays.Values)
+                {
+                    if (!ov.Frame.IsNullFrame && !ov.Frame.IsInvisible && ov.Frame.BranchType != ActorStateBranch.Stop)
+                        DrawHudWeapon(hud, ov, yOffset, flash: true);
+                }
+            }
+
             hudContext.DrawColorMap = false;
             hudContext.DrawFuzz = false;
         }
@@ -551,6 +656,11 @@ public partial class WorldLayer
     private void DrawHudWeapon(IHudRenderContext hud, in FrameState frameState, int yOffset, bool flash)
     {
         if (Player.IsChaseCamera())
+            return;
+
+        // Skip 2D weapon sprite when rendered as a 3D HUD voxel model in the world perspective pass
+        if (m_config.Render.Voxels &&
+            World.ArchiveCollection.Voxels.GetVoxel(frameState.Frame.SpriteIndex, frameState.Frame.Frame) != null)
             return;
 
         string sprite = GetHudWeaponSpriteString(frameState, flash);
@@ -597,7 +707,7 @@ public partial class WorldLayer
         offset = TranslateDoomOffset(offset);
         var hudBox = GetInterpolatePlayerWeaponBox(hud, handle, offset);
 
-        hud.Image(sprite, hudBox, color: lightLevelColor, colorMapIndex: colorMapIndex, resourceNamespace: SpriteLookupNamespace, brightmap: brightmap);
+        hud.Image(sprite, hudBox, color: lightLevelColor, colorMapIndex: colorMapIndex, resourceNamespace: SpriteLookupNamespace, brightmap: brightmap, flipX: Player.WeaponFlipX);
     }
 
     private HudBox GetInterpolatePlayerWeaponBox(IHudRenderContext hud, IRenderableTextureHandle handle, Vec2I offset)
@@ -694,27 +804,14 @@ public partial class WorldLayer
         int HalfWidth = Math.Max(Width / 2, 1);
         int Length = (int)(5 * m_scale * m_config.Hud.CrosshairScale.Value);
 
-        Color color;
         var target = Player.CrosshairTarget.Get();
         bool hasTarget = target != null;
         bool shouldShrink = m_config.Hud.CrosshairTargetShrink.Value && hasTarget;
         int crosshairLength = shouldShrink ? (int)(Length * 0.8f) : Length;
-
-        if (m_config.Hud.CrosshairHealthIndicator.Value)
-        {
-            // If the crosshair color and crosshair target color are not the same, then the player clearly wants it to change color
-            // if we've detected a target.  Else, render a health indicator using hue angle (240 is blue, 120 green, 0 red).
-            color = hasTarget && m_config.Hud.CrosshairColor != m_config.Hud.CrosshairTargetColor
-                ? ToColor(m_config.Hud.CrosshairTargetColor.Value)
-                : GetPlayerHealthColor(Player);                
-        }
-        else
-        {
-            color = hasTarget ? ToColor(m_config.Hud.CrosshairTargetColor.Value) : ToColor(m_config.Hud.CrosshairColor);
-        }
-
-        if (m_config.Hud.CrosshairTargetHealthIndicator.Value && target != null)
-            color = GetEnemyTargetColor(target);
+        bool scriptHealthGradient = World.ZScriptRuntime != null &&
+            World.ZScriptRuntime.TryGetCVar("crosshairhealth", out var chHealthCvar) &&
+            chHealthCvar.IntValue > 0;
+        Color color = ComputeCrosshairColor(m_config.Hud, Player, target, scriptHealthGradient);
 
         int totalCrosshairLength = crosshairLength * 2;
         if (Width == 1)
@@ -722,6 +819,13 @@ public partial class WorldLayer
 
         Vec2I center = m_viewport.Vector / 2;
         center -= HudView.GetViewPortOffset(GetActiveStatusBarLayout(), m_viewport);
+
+        // General-purpose ZDoom custom weapon crosshairs (A_SetCrosshair / Weapon.Crosshair -> XHAIRB<n> / XHAIRS<n>)
+        int customCrosshairId = Player.ScriptCrosshair > 0
+            ? Player.ScriptCrosshair
+            : (Player.Weapon?.Definition.Properties.Weapons.Crosshair ?? 0);
+        if (customCrosshairId > 0 && TryDrawCustomCrosshair(hud, customCrosshairId, center, shouldShrink, color))
+            return;
 
         Vec2I horizontal = center - new Vec2I(crosshairLength, HalfWidth);
         Vec2I vertical = center - new Vec2I(HalfWidth, crosshairLength);
@@ -766,14 +870,79 @@ public partial class WorldLayer
         }
     }
 
+    private bool TryDrawCustomCrosshair(IHudRenderContext hud, int crosshairId, Vec2I center, bool shouldShrink, Color color)
+    {
+        if (crosshairId != m_lastCrosshairId)
+        {
+            m_lastCrosshairId = crosshairId;
+            string bigName = $"XHAIRB{crosshairId}";
+            if (hud.Textures.TryGet(bigName, out _, ResourceNamespace.Undefined))
+            {
+                m_lastCrosshairPatch = bigName;
+            }
+            else
+            {
+                string smallName = $"XHAIRS{crosshairId}";
+                m_lastCrosshairPatch = hud.Textures.TryGet(smallName, out _, ResourceNamespace.Undefined)
+                    ? smallName
+                    : string.Empty;
+            }
+        }
+
+        if (string.IsNullOrEmpty(m_lastCrosshairPatch) ||
+            !hud.Textures.TryGet(m_lastCrosshairPatch, out var handle, ResourceNamespace.Undefined))
+            return false;
+
+        double scaleFactor = Math.Max(0.25, m_config.Hud.CrosshairScale.Value) * Math.Max(1.0, m_scale * 0.5);
+        if (shouldShrink)
+            scaleFactor *= 0.85;
+
+        int drawW = Math.Max(4, (int)Math.Round(handle.Dimension.Width * scaleFactor));
+        int drawH = Math.Max(4, (int)Math.Round(handle.Dimension.Height * scaleFactor));
+        int x0 = center.X - drawW / 2;
+        int y0 = center.Y - drawH / 2;
+        float alpha = 1f - (float)m_config.Hud.CrosshairTransparency;
+        hud.Image(m_lastCrosshairPatch, new HudBox((x0, y0), (x0 + drawW, y0 + drawH)),
+            resourceNamespace: ResourceNamespace.Undefined, color: color, alpha: alpha);
+        return true;
+    }
+
+    public static Color ComputeCrosshairColor(ConfigHud hudConfig, Player player, Entity? target, bool scriptHealthGradient = false)
+    {
+        bool hasTarget = target != null;
+        Color color;
+        if (hudConfig.CrosshairHealthIndicator.Value || scriptHealthGradient)
+        {
+            // If the crosshair color and crosshair target color are not the same, then the player clearly wants it to change color
+            // if we've detected a target.  Else, render a health indicator using hue angle (240 is blue, 120 green, 0 red).
+            color = hasTarget && hudConfig.CrosshairColor != hudConfig.CrosshairTargetColor
+                ? ToColor(hudConfig.CrosshairTargetColor.Value)
+                : GetPlayerHealthColor(player);
+        }
+        else
+        {
+            color = hasTarget ? ToColor(hudConfig.CrosshairTargetColor.Value) : ToColor(hudConfig.CrosshairColor);
+        }
+
+        if (hudConfig.CrosshairTargetHealthIndicator.Value && target != null)
+            color = GetEnemyTargetColor(target);
+
+        return color;
+    }
+
     private static Color GetPlayerHealthColor(Player player)
     {
-        return Color.FromHSV((int)(Math.Clamp(player.Health, 0, 200) * 1.2f), 100, 100);
+        int baseMaxHealth = Math.Max(100, player.Properties.Health);
+        float normalized = Math.Clamp(player.Health / (float)(baseMaxHealth * 2), 0f, 1f);
+        return Color.FromHSV((int)(normalized * 240f), 100, 100);
     }
 
     private static Color GetEnemyTargetColor(Entity entity)
     {
-        var normalizedHealth = Math.Clamp(entity.Health / (float)entity.Properties.Health, 0f, 1f);
+        int maxHealth = entity.ScriptSpawnHealthOverride > 0
+            ? entity.ScriptSpawnHealthOverride
+            : entity.Properties.Health;
+        var normalizedHealth = Math.Clamp(entity.Health / (float)Math.Max(1, maxHealth), 0f, 1f);
         // Scale health so that lower health enemies can show red
         var scale = MathF.Pow(normalizedHealth, 0.4f);
         return Color.FromHSV((int)(normalizedHealth * 120f * scale), 100, 100);
@@ -871,6 +1040,31 @@ public partial class WorldLayer
                     renderMessageLength = StringBuffer.StringLength(m_renderMessageBufferString);
                 }
 
+                if (Helion.ACS.AcsHudState.HasZDoomFormatting(renderMessageString))
+                {
+                    var coloredLines = Helion.ACS.AcsHudState.ParseColoredLines(renderMessageString, Color.Red);
+                    int scaledFontSize = (int)(fontSize * m_scale);
+                    for (int li = 0; li < coloredLines.Count; li++)
+                    {
+                        var runs = coloredLines[li];
+                        int curX = LeftOffset + m_hudPaddingX;
+                        int lineH = scaledFontSize;
+                        for (int ri = 0; ri < runs.Count; ri++)
+                        {
+                            string seg = runs[ri].Text;
+                            if (seg.Length == 0)
+                                continue;
+                            hud.Text(seg, Constants.Fonts.SmallGray, fontSize, (curX, offsetY + slideOffsetY),
+                                out Dimension drawArea, window: Align.TopLeft, color: runs[ri].Color, scale: m_scale, alpha: msg.Alpha * m_hudAlpha);
+                            curX += drawArea.Width;
+                            if (drawArea.Height > lineH)
+                                lineH = drawArea.Height;
+                        }
+                        offsetY += lineH + MessageSpacing;
+                    }
+                    continue;
+                }
+
                 hud.LineWrap(renderMessageString, SmallHudFont, fontSize, (int)width, m_lineWrapStrings, out int _, length: renderMessageLength);
 
                 foreach (var line in m_lineWrapStrings)
@@ -926,6 +1120,40 @@ public partial class WorldLayer
         float alpha = CalculateFade(timeSinceMessage);
         
         int yPos = m_viewport.Height / 3;
+
+        if (Helion.ACS.AcsHudState.HasZDoomFormatting(centerMsg.Message))
+        {
+            var coloredLines = Helion.ACS.AcsHudState.ParseColoredLines(centerMsg.Message, Color.White);
+            for (int li = 0; li < coloredLines.Count; li++)
+            {
+                var runs = coloredLines[li];
+                int totalW = 0;
+                int lineH = m_infoFontSize;
+                for (int ri = 0; ri < runs.Count; ri++)
+                {
+                    if (runs[ri].Text.Length > 0)
+                    {
+                        var dim = hud.MeasureText(runs[ri].Text, Constants.Fonts.SmallGray, m_infoFontSize);
+                        totalW += dim.Width;
+                        if (dim.Height > lineH)
+                            lineH = dim.Height;
+                    }
+                }
+                int curX = Math.Max(2, (m_viewport.Width - totalW) / 2);
+                for (int ri = 0; ri < runs.Count; ri++)
+                {
+                    string seg = runs[ri].Text;
+                    if (seg.Length == 0)
+                        continue;
+                    int segW = hud.MeasureText(seg, Constants.Fonts.SmallGray, m_infoFontSize).Width;
+                    if (!string.IsNullOrWhiteSpace(seg))
+                        hud.Text(seg, Constants.Fonts.SmallGray, m_infoFontSize, (curX, yPos), color: runs[ri].Color, alpha: alpha * m_hudAlpha);
+                    curX += segW;
+                }
+                yPos += lineH + MessageSpacing;
+            }
+            return;
+        }
 
         hud.LineWrap(centerMsg.Message, SmallHudFont, m_infoFontSize, m_viewport.Width, m_lineWrapStrings, out _);
 

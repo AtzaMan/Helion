@@ -30,6 +30,7 @@ public partial class WorldLayer
         (Input.Jump,          TickCommands.Jump),
         (Input.Crouch,        TickCommands.Crouch),
         (Input.Attack,        TickCommands.Attack),
+        (Input.AltAttack,     TickCommands.AltAttack),
         (Input.Run,           TickCommands.Speed),
         (Input.Strafe,        TickCommands.Strafe),
         (Input.CenterView,    TickCommands.CenterView),
@@ -147,7 +148,16 @@ public partial class WorldLayer
         if (BaseCommands.Contains(cmd.Command))
             return false;
 
-        m_parent.SubmitConsoleText(cmd.Command);
+        if (cmd.Command.Equals("+User1", StringComparison.OrdinalIgnoreCase) ||
+            cmd.Command.Equals("+User2", StringComparison.OrdinalIgnoreCase) ||
+            cmd.Command.Equals("+User3", StringComparison.OrdinalIgnoreCase) ||
+            cmd.Command.Equals("+User4", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string effectiveCommand = World.Config.Keys.ResolveTransientRebind(cmd.Key, cmd.Command);
+        m_parent.SubmitConsoleText(effectiveCommand, cmd.Key, cmd.Command);
         return true;
     }
 
@@ -268,6 +278,16 @@ public partial class WorldLayer
         }
 
         cmd.WeaponScroll = weaponScroll;
+        Player.PrevScriptUserButtons = Player.ScriptUserButtons;
+        int userBtns = 0;
+        if (m_config.Keys.IsCommandKeyDown("+Reload", input)) userBtns |= 64;
+        if (m_config.Keys.IsCommandKeyDown("+Zoom", input)) userBtns |= 128;
+        if (m_config.Keys.IsCommandKeyDown("+User1", input)) userBtns |= 0x200000;
+        if (m_config.Keys.IsCommandKeyDown("+User2", input)) userBtns |= 0x400000;
+        if (m_config.Keys.IsCommandKeyDown("+User3", input)) userBtns |= 0x800000;
+        if (m_config.Keys.IsCommandKeyDown("+User4", input)) userBtns |= 0x1000000;
+        Player.ScriptUserButtons = userBtns;
+
         int yMove = input.GetMouseMove().Y;
         if (!m_config.Mouse.Look && m_config.Mouse.ForwardBackwardSpeed > 0 && yMove != 0)
             cmd.ForwardMoveSpeed += yMove * (m_config.Mouse.ForwardBackwardSpeed / 128);

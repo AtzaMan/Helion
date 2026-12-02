@@ -104,4 +104,20 @@ public interface IConfigKeyMapping
     /// <param name="key">Input key</param>
     /// <returns>True if input belongs to a game controller, false otherwise.</returns>
     bool IsControllerInput(Key key);
+
+    /// <summary>
+    /// Sets a transient (session-only, never persisted to config.ini) command override for a bound key
+    /// (used by ZDoom's `rebind` toggle command, e.g. zoomin <-> zoomout).
+    /// </summary>
+    void SetTransientRebind(Key key, string baseCommand, string newCommand);
+
+    /// <summary>
+    /// Resolves any active transient rebind for a key and its persistent base command.
+    /// </summary>
+    string ResolveTransientRebind(Key key, string baseCommand);
+
+    /// <summary>
+    /// Clears all session-only transient rebinds (e.g. on map load / new game).
+    /// </summary>
+    void ClearTransientRebinds();
 }

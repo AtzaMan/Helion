@@ -142,9 +142,9 @@ public class IwadSelectionLayer : IGameLayer
             OnIwadSelected?.Invoke(this, new(iwad, pwad));
         }
 
-        if (input.ConsumePressOrContinuousHold(Key.Down))
+        if (input.ConsumePressOrMenuHold(Key.Down))
             m_selectedIndex = ++m_selectedIndex % m_iwadData.Count;
-        if (input.ConsumePressOrContinuousHold(Key.Up))
+        if (input.ConsumePressOrMenuHold(Key.Up))
             --m_selectedIndex;
 
         if (m_selectedIndex < 0)

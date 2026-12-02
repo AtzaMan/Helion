@@ -21,6 +21,7 @@ public interface IConsumableInput
     bool ConsumeKeyDown(Key key);
     bool ConsumeKeyPressed(Key key);
     bool ConsumePressOrContinuousHold(Key key);
+    bool ConsumePressOrMenuHold(Key key);
     bool HasAnyKeyPressed();
     ReadOnlySpan<char> ConsumeTypedCharacters();
     Vec2I ConsumeMouseMove();

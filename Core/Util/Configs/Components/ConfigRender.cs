@@ -175,6 +175,14 @@ public class ConfigRender : ConfigElement<ConfigRender>
     [OptionMenu(OptionSectionType.Render, "Sprite Transparency")]
     public readonly ConfigValue<bool> SpriteTransparency = new(true);
 
+    [ConfigInfo("Enable 3D KVX voxel model rendering when voxel packs are loaded.")]
+    [OptionMenu(OptionSectionType.Render, "Voxel Models")]
+    public readonly ConfigValue<bool> Voxels = new(true);
+
+    [ConfigInfo("Enable parallax occlusion mapping on walls and flats when GLDEFS heightmap materials are loaded.")]
+    [OptionMenu(OptionSectionType.Render, "Parallax Mapping")]
+    public readonly ConfigValue<bool> ParallaxMapping = new(true);
+
     [ConfigInfo("Render sprites emulating software sprite clipping. May slow down rendering.")]
     [OptionMenu(OptionSectionType.Render, "Emulate Vanilla Rendering", spacer: true)]
     public readonly ConfigValue<bool> VanillaRender = new(false);

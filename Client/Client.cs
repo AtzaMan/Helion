@@ -86,6 +86,15 @@ public partial class Client : IDisposable, IInputManagement
     private bool m_updateEmulateInvul;
     private bool m_renderStateDelay;
     private uint m_minTimerResolution = 1;
+    private nint m_mmcssHandle;
+    private long m_lastFrameEndTicks;
+    private int m_lastGc0;
+    private int m_lastGc1;
+    private int m_lastGc2;
+    private long m_lastTotalAllocatedBytes;
+    private double m_lastFrameDrawMs;
+    private double m_lastFrameSwapMs;
+    private double m_lastFrameLimitMs;
     private OnLoadMapComplete? m_onLoadMapComplete;
     private LoadMapResult? m_loadMapResult;
     private QueueLoadMapParams? m_queueMapLoad;
@@ -154,6 +163,8 @@ public partial class Client : IDisposable, IInputManagement
 
         m_consoleCommands.RegisterMethodsOrThrow(this);
         m_console.OnConsoleCommandEvent += Console_OnCommand;
+        EnsureDefaultAltAttackBinding();
+        m_archiveCollection.Definitions.KeyConf.ApplyDefaultBinds(m_config.Keys);
         m_window.RenderFrame += Window_MainLoop;
         m_window.FramebufferResize += Window_FramebufferResize;
 
@@ -165,6 +176,23 @@ public partial class Client : IDisposable, IInputManagement
         m_profiler.TimeThresholdTriggered += Profiler_TimeThresholdTriggered;
         m_config.Window.ColorMode.OnChanged += ColorMode_OnChanged;
         m_config.Render.VanillaRender.OnChanged += VanillaRender_OnChanged;
+    }
+
+    private void EnsureDefaultAltAttackBinding()
+    {
+        var mapping = m_config.Keys.GetKeyMapping();
+        bool hasAltAttack = false;
+        bool hasMouseRight = false;
+        for (int i = 0; i < mapping.Count; i++)
+        {
+            if (mapping[i].Command.Equals(Constants.Input.AltAttack, StringComparison.OrdinalIgnoreCase))
+                hasAltAttack = true;
+            if (mapping[i].Key == Helion.Window.Input.Key.MouseRight)
+                hasMouseRight = true;
+        }
+
+        if (!hasAltAttack && !hasMouseRight)
+            m_config.Keys.Add(Helion.Window.Input.Key.MouseRight, Constants.Input.AltAttack);
     }
 
     private void VanillaRender_OnChanged(object? sender, bool e) =>
@@ -219,6 +247,18 @@ public partial class Client : IDisposable, IInputManagement
 
             if (!WinNative.TimeBeginPeriod(m_minTimerResolution))
                 HelionLog.Error("TimeBeginPeriod error");
+
+            m_mmcssHandle = WinNative.EnableGamesMultimediaClass();
+            if (m_mmcssHandle == 0)
+            {
+                try
+                {
+                    System.Threading.Thread.CurrentThread.Priority = System.Threading.ThreadPriority.AboveNormal;
+                }
+                catch
+                {
+                }
+            }
         }
     }
 
@@ -365,7 +405,10 @@ public partial class Client : IDisposable, IInputManagement
     private void RunLogic()
     {
         m_profiler.Logic.Start();
-        m_layerManager.RunLogic(m_ticker.GetTickerInfo());
+        var tickerInfo = m_ticker.GetTickerInfo();
+        m_layerManager.RunLogic(tickerInfo);
+        if (tickerInfo.Ticks > 0)
+            TickPendingCommandSequences(tickerInfo.Ticks);
         m_profiler.Logic.Stop();
     }
 
@@ -397,12 +440,15 @@ public partial class Client : IDisposable, IInputManagement
 
         m_profiler.Render.Total.Start();
 
+        long tDraw0 = Stopwatch.GetTimestamp();
         PerformRender();
         HandleScreenshot();
+        long tDraw1 = Stopwatch.GetTimestamp();
 
         m_profiler.Render.SwapBuffers.Start();
         m_window.SwapBuffers();
         m_profiler.Render.SwapBuffers.Stop();
+        long tSwap1 = Stopwatch.GetTimestamp();
 
         m_profiler.Render.FlushPipeline.Start();
         if (m_config.Render.ForcePipelineFlush)
@@ -413,7 +459,14 @@ public partial class Client : IDisposable, IInputManagement
 
         m_profiler.Render.Total.Stop();
 
+        long tLimit0 = Stopwatch.GetTimestamp();
         m_frameLimiter.Limit(m_window.MaxFps);
+        long tLimit1 = Stopwatch.GetTimestamp();
+
+        double invFreqMs = 1000.0 / Stopwatch.Frequency;
+        m_lastFrameDrawMs = (tDraw1 - tDraw0) * invFreqMs;
+        m_lastFrameSwapMs = (tSwap1 - tDraw1) * invFreqMs;
+        m_lastFrameLimitMs = (tLimit1 - tLimit0) * invFreqMs;
     }
 
     private void CheckStateChanges()
@@ -442,7 +495,13 @@ public partial class Client : IDisposable, IInputManagement
 
     private void Window_MainLoop(FrameEventArgs frameEventArgs)
     {
+        long tStart = Stopwatch.GetTimestamp();
+        double invFreqMs = 1000.0 / Stopwatch.Frequency;
+        double betweenMs = m_lastFrameEndTicks != 0 ? (tStart - m_lastFrameEndTicks) * invFreqMs : 0;
+
         m_window.JoystickAdapter.Poll();
+        long tJoy = Stopwatch.GetTimestamp();
+
         m_profiler.ResetTimers();
         m_profiler.Global.Start();
 
@@ -451,13 +510,41 @@ public partial class Client : IDisposable, IInputManagement
         CheckLoadMapComplete();
         CheckForErrorsIfDebug();
 
+        long tLogic0 = Stopwatch.GetTimestamp();
         RunLogic();
+        long tLogic1 = Stopwatch.GetTimestamp();
+
         Render();
 
+        long tSound0 = Stopwatch.GetTimestamp();
         m_soundManager.Update();
+        long tEnd = Stopwatch.GetTimestamp();
 
         m_profiler.Global.Stop();
         m_profiler.MarkFrameFinished();
+
+        double thresholdMs = m_config.Developer.ProfilerTimeTrigger.Value;
+        if (thresholdMs > 0)
+        {
+            double totalFrameMs = m_lastFrameEndTicks != 0 ? (tEnd - m_lastFrameEndTicks) * invFreqMs : (tEnd - tStart) * invFreqMs;
+            int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
+            long alloc = GC.GetTotalAllocatedBytes(precise: false);
+            if (totalFrameMs >= thresholdMs && m_layerManager.WorldLayer != null && m_lastFrameEndTicks != 0)
+            {
+                double joyMs = (tJoy - tStart) * invFreqMs;
+                double logicMs = (tLogic1 - tLogic0) * invFreqMs;
+                double soundMs = (tEnd - tSound0) * invFreqMs;
+                Log.Info(
+                    FormattableString.Invariant(
+                        $"Frame Spike dt={totalFrameMs:F1}ms | between={betweenMs:F1} joy={joyMs:F1} logic={logicMs:F1} draw={m_lastFrameDrawMs:F1} swap={m_lastFrameSwapMs:F1} limit={m_lastFrameLimitMs:F1} sound={soundMs:F1} | GC=(+{g0 - m_lastGc0}/+{g1 - m_lastGc1}/+{g2 - m_lastGc2}) alloc={(alloc - m_lastTotalAllocatedBytes) / 1024.0:F0}KB | vsync={m_config.Render.VSync.Value}(iv={m_window.EffectiveSwapInterval}) maxfps={m_window.MaxFps}"));
+            }
+            m_lastGc0 = g0;
+            m_lastGc1 = g1;
+            m_lastGc2 = g2;
+            m_lastTotalAllocatedBytes = alloc;
+        }
+
+        m_lastFrameEndTicks = tEnd;
     }
 
     private void CheckLoadFilesComplete()
@@ -482,6 +569,8 @@ public partial class Client : IDisposable, IInputManagement
         if (m_queueMapLoad == null)
             return;
 
+        ClearPendingCommandSequences();
+        m_ticker.TimeScale = 1.0;
         GCUtil.SetDefaultLatencyMode();
 
         var load = m_queueMapLoad;
@@ -554,6 +643,8 @@ public partial class Client : IDisposable, IInputManagement
 
         // Note: StaticDataApplier happens through this start and needs to happen before UpdateToNewWorld
         worldLayer.World.Start(m_loadMapResult.WorldModel);
+        if (!m_globalData.VisitedMaps.Contains(worldLayer.CurrentMap))
+            m_globalData.VisitedMaps.Add(worldLayer.CurrentMap);
 
         m_window.Renderer.UpdateToNewWorld(worldLayer.World);
         m_layerManager.LockInput = false;
@@ -657,8 +748,13 @@ public partial class Client : IDisposable, IInputManagement
         if (m_disposed)
             return;
 
+        m_frameLimiter.Dispose();
         if (OperatingSystem.IsWindows())
+        {
+            WinNative.DisableGamesMultimediaClass(m_mmcssHandle);
+            m_mmcssHandle = 0;
             WinNative.TimeEndPeriod(m_minTimerResolution);
+        }
 
         PackageDemo();
 

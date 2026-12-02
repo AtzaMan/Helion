@@ -25,6 +25,7 @@ public class FileConfig : Config
     public const string IniFile = "config.ini";
     public const string EngineSectionName = "engine";
     public const string KeysSectionName = "keys";
+    public const string CVarsSectionName = "cvars";
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
     private readonly string m_filePath;
@@ -132,7 +133,7 @@ public class FileConfig : Config
         // If a file existed, and it didn't change after we loaded it, then
         // we don't want to force a pointless write. However if desired, this
         // can be forcefully overridden.
-        bool changed = CheckAnyBindingsChanged();
+        bool changed = CheckAnyBindingsChanged() || SavedCVarValuesChanged;
         if (!m_noFileExistedWhenRead && !changed && !alwaysWrite)
         {
             Log.Trace($"Not writing config to {filePath} since nothing changed");
@@ -150,6 +151,7 @@ public class FileConfig : Config
             bool success = true;
             success &= AddEngineFields(iniData);
             success &= AddKeyFields(iniData);
+            success &= AddCVarFields(iniData);
 
             if (success)
             {
@@ -159,6 +161,7 @@ public class FileConfig : Config
                     Directory.CreateDirectory(dirPath);
 
                 parser.WriteFile(filePath, iniData);
+                ClearSavedCVarValuesChanged();
             }
 
             KeyMapping.ClearChanged();
@@ -215,6 +218,21 @@ public class FileConfig : Config
 
             return true;
         }
+
+        bool AddCVarFields(IniData data)
+        {
+            if (!data.Sections.Add(CVarsSectionName))
+            {
+                Log.Error("Failed to add cvars section header when writing config");
+                return false;
+            }
+
+            KeyDataCollection section = data[CVarsSectionName];
+            foreach (var (name, value) in SavedCVarValues)
+                section[name] = value;
+
+            return true;
+        }
     }
 
     private void ReadConfigFrom(string path, bool addDefaultsIfNew)
@@ -236,6 +254,7 @@ public class FileConfig : Config
             IniData iniData = parser.ReadFile(path);
 
             ReadEngineValues(iniData);
+            ReadCVarValues(iniData);
             bool keyValuesNeedSave = !ReadKeyValues(iniData);
 
             // Allow the user to un-bind as many keys as they want, but make sure they
@@ -277,6 +296,12 @@ public class FileConfig : Config
                 if (status != ConfigSetResult.Set && status != ConfigSetResult.Unchanged)
                     Log.Error($"Unable to parse and set {identifier} with {keyData.Value} (reason: {status})");
             }
+        }
+
+        void ReadCVarValues(IniData iniData)
+        {
+            foreach (KeyData keyData in iniData.Sections[CVarsSectionName])
+                SetSavedCVarValue(keyData.KeyName, keyData.Value);
         }
 
         bool ReadKeyValues(IniData iniData)

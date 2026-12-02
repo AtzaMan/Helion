@@ -357,4 +357,51 @@ public class InputManagerTest
         inputManager.Poll(true);
         inputManager.IsKeyContinuousHold(Key.A).Should().BeFalse();
     }
+
+    [Fact(DisplayName = "Windows keyboard repeat settings convert SPI delay/speed and pace menu navigation")]
+    public void KeyboardRepeatSettingsConversionsAndMenuCadence()
+    {
+        KeyboardRepeatSettings.ConvertWindowsDelayToMs(0).Should().Be(250);
+        KeyboardRepeatSettings.ConvertWindowsDelayToMs(1).Should().Be(500);
+        KeyboardRepeatSettings.ConvertWindowsDelayToMs(2).Should().Be(750);
+        KeyboardRepeatSettings.ConvertWindowsDelayToMs(3).Should().Be(1000);
+
+        KeyboardRepeatSettings.ConvertWindowsSpeedToIntervalMs(0).Should().Be(400);
+        KeyboardRepeatSettings.ConvertWindowsSpeedToIntervalMs(31).Should().Be(33);
+
+        // Windows default 30 Hz (33 ms) scales to ~83 ms (~12 items/sec) for discrete menu navigation
+        KeyboardRepeatSettings.ComputeMenuIntervalMs(33).Should().Be(83);
+        KeyboardRepeatSettings.ComputeMenuIntervalMs(63).Should().Be(158);
+        KeyboardRepeatSettings.ComputeMenuIntervalMs(400).Should().Be(400);
+
+        InputManager inputManager = new();
+        inputManager.KeyRepeatDelayMs.Should().BeInRange(250, 1000);
+        inputManager.KeyRepeatIntervalMs.Should().BeInRange(33, 400);
+        inputManager.MenuRepeatIntervalMs.Should().BeGreaterThanOrEqualTo(KeyboardRepeatSettings.MinMenuIntervalMs);
+
+        inputManager.SetKeyboardRepeatSettings(delayMs: 120, intervalMs: 33);
+        inputManager.KeyRepeatDelayMs.Should().Be(120);
+        inputManager.KeyRepeatIntervalMs.Should().Be(33);
+        inputManager.MenuRepeatIntervalMs.Should().Be(83);
+
+        inputManager.SetKeyDown(Key.Down);
+        var first = inputManager.Poll(true);
+        first.ConsumePressOrMenuHold(Key.Down).Should().BeTrue("initial tap always steps immediately");
+        inputManager.ProcessedKeys();
+
+        Thread.Sleep(150);
+        var held = inputManager.Poll(true);
+        held.ConsumePressOrMenuHold(Key.Down).Should().BeTrue("held key fires after OS repeat delay");
+        inputManager.ProcessedKeys();
+
+        // Immediately polling again before MenuRepeatIntervalMs (83 ms) must not repeat yet
+        var tooSoon = inputManager.Poll(true);
+        tooSoon.ConsumePressOrMenuHold(Key.Down).Should().BeFalse("menu hold must wait for MenuRepeatIntervalMs before next step");
+        inputManager.ProcessedKeys();
+
+        Thread.Sleep(95);
+        var nextStep = inputManager.Poll(true);
+        nextStep.ConsumePressOrMenuHold(Key.Down).Should().BeTrue("menu hold steps again after MenuRepeatIntervalMs");
+        inputManager.ProcessedKeys();
+    }
 }

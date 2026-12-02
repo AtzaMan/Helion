@@ -18,7 +18,17 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
 
     public bool Changed { get; private set; }
     private readonly List<KeyCommandItem> m_commands = [];
+    private readonly Dictionary<(Key Key, string BaseCommand), string> m_transientRebinds = new(new TransientRebindKeyComparer());
     public bool NoKeysBound => m_commands.Count == 0;
+
+    private sealed class TransientRebindKeyComparer : IEqualityComparer<(Key Key, string BaseCommand)>
+    {
+        public bool Equals((Key Key, string BaseCommand) x, (Key Key, string BaseCommand) y) =>
+            x.Key == y.Key && string.Equals(x.BaseCommand, y.BaseCommand, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((Key Key, string BaseCommand) obj) =>
+            HashCode.Combine(obj.Key, StringComparer.OrdinalIgnoreCase.GetHashCode(obj.BaseCommand));
+    }
 
     private static readonly (Key key, string command)[] DefaultBindingsByKey =
     [
@@ -39,6 +49,7 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
         (Key.C,             Constants.Input.Crouch),
         (Key.Backtick,      Constants.Input.Console),
         (Key.MouseLeft,     Constants.Input.Attack),
+        (Key.MouseRight,    Constants.Input.AltAttack),
         (Key.ControlLeft,   Constants.Input.Attack),
         (Key.ControlRight,  Constants.Input.Attack),
         (Key.One,           Constants.Input.WeaponSlot1),
@@ -96,6 +107,7 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
         Log.Trace("Resetting key bindings to defaults");
 
         m_commands.Clear();
+        m_transientRebinds.Clear();
 
         foreach ((Key key, string action) in DefaultBindingsByKey)
         {
@@ -137,6 +149,7 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
         }
 
         Changed = true;
+        m_transientRebinds.Remove((key, command));
         m_commands.Add(new(key, command));
         return true;
     }
@@ -144,6 +157,7 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
     public bool Remove(Key key)
     {
         int removed = m_commands.RemoveAll(x => x.Key == key);
+        ClearTransientRebindsForKey(key);
         Changed = removed > 0;
         return removed > 0;
     }
@@ -162,6 +176,7 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
             break;
         }
 
+        m_transientRebinds.Remove((key, command));
         if (removed)
             Changed = true;
         return removed;
@@ -274,6 +289,7 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
     public void UnbindAll(Key key)
     {
         int removed = m_commands.RemoveAll(x => x.Key == key);
+        ClearTransientRebindsForKey(key);
         Changed |= removed > 0;
     }
 
@@ -282,10 +298,77 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
     public void ReloadDefaults(string command)
     {
         m_commands.RemoveAll(x => x.Command == command);
+        ClearTransientRebindsForCommand(command);
         foreach ((Key key, _) in DefaultBindingsByKey.Where(binding => binding.command == command))
         {
             Add(key, command);
         }
         Changed = true;
+    }
+
+    public void SetTransientRebind(Key key, string baseCommand, string newCommand)
+    {
+        if (key == Key.Unknown || string.IsNullOrWhiteSpace(baseCommand) || string.IsNullOrWhiteSpace(newCommand))
+            return;
+
+        if (baseCommand.Equals(newCommand, StringComparison.OrdinalIgnoreCase))
+            m_transientRebinds.Remove((key, baseCommand));
+        else
+            m_transientRebinds[(key, baseCommand)] = newCommand;
+    }
+
+    public string ResolveTransientRebind(Key key, string baseCommand)
+    {
+        if (m_transientRebinds.Count == 0)
+            return baseCommand;
+
+        return m_transientRebinds.TryGetValue((key, baseCommand), out string? rebound) ? rebound : baseCommand;
+    }
+
+    public void ClearTransientRebinds()
+    {
+        m_transientRebinds.Clear();
+    }
+
+    private void ClearTransientRebindsForKey(Key key)
+    {
+        if (m_transientRebinds.Count == 0)
+            return;
+
+        List<(Key, string)>? toRemove = null;
+        foreach (var k in m_transientRebinds.Keys)
+        {
+            if (k.Key == key)
+            {
+                toRemove ??= [];
+                toRemove.Add(k);
+            }
+        }
+        if (toRemove != null)
+        {
+            foreach (var k in toRemove)
+                m_transientRebinds.Remove(k);
+        }
+    }
+
+    private void ClearTransientRebindsForCommand(string command)
+    {
+        if (m_transientRebinds.Count == 0)
+            return;
+
+        List<(Key, string)>? toRemove = null;
+        foreach (var k in m_transientRebinds.Keys)
+        {
+            if (k.BaseCommand.Equals(command, StringComparison.OrdinalIgnoreCase))
+            {
+                toRemove ??= [];
+                toRemove.Add(k);
+            }
+        }
+        if (toRemove != null)
+        {
+            foreach (var k in toRemove)
+                m_transientRebinds.Remove(k);
+        }
     }
 }

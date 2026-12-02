@@ -39,6 +39,10 @@ public class Config : ConfigElement<Config>, IConfig
     public IConfigAliasMapping Aliases { get; }
     protected readonly ConfigKeyMapping KeyMapping = new();
     protected readonly Dictionary<string, ConfigComponent> Components = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> m_savedCVarValues = new(StringComparer.OrdinalIgnoreCase);
+
+    public IReadOnlyDictionary<string, string> SavedCVarValues => m_savedCVarValues;
+    public bool SavedCVarValuesChanged { get; private set; }
 
     public bool ShouldInterpolateMouse() => Mouse.Interpolate.Value || Game.Chase.Value;
 
@@ -100,6 +104,7 @@ public class Config : ConfigElement<Config>, IConfig
     {
         foreach (ConfigComponent configComponent in Components.Values)
             configComponent.Value.Changed = false;
+        ClearSavedCVarValuesChanged();
     }
 
     [Conditional("DEBUG")]
@@ -117,6 +122,21 @@ public class Config : ConfigElement<Config>, IConfig
     }
 
     public Dictionary<string, ConfigComponent> GetComponents() => Components;
+
+    public bool TryGetSavedCVarValue(string name, out string value) =>
+        m_savedCVarValues.TryGetValue(name, out value!);
+
+    public void SetSavedCVarValue(string name, string value)
+    {
+        if (m_savedCVarValues.TryGetValue(name, out string? current) && current == value)
+            return;
+
+        m_savedCVarValues[name] = value;
+        SavedCVarValuesChanged = true;
+    }
+
+    public void ClearSavedCVarValuesChanged() =>
+        SavedCVarValuesChanged = false;
 
     public void ApplyConfiguration(IList<ConfigValueModel> configValues)
     {

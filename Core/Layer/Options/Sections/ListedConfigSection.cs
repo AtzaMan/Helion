@@ -126,6 +126,7 @@ public class ListedConfigSection : IOptionSection
     {
         var configValue = m_configValues[m_currentRowIndex];
         configValue.CfgValue.Set(configValue.CfgValue.ObjectDefaultValue);
+        SetDisableStates();
     }
 
     public void ResetSectionDefaults()
@@ -139,6 +140,7 @@ public class ListedConfigSection : IOptionSection
 
             configValue.CfgValue.Set(configValue.CfgValue.ObjectDefaultValue);
         }
+        SetDisableStates();
     }
 
     public void HandleInput(IConsumableInput input)
@@ -166,9 +168,9 @@ public class ListedConfigSection : IOptionSection
                     m_currentRowIndex = rowIndex;
             }
 
-            if (input.ConsumePressOrContinuousHold(Key.Up) || input.ConsumePressOrContinuousHold(Key.DPadUp))
+            if (input.ConsumePressOrMenuHold(Key.Up) || input.ConsumePressOrMenuHold(Key.DPadUp))
                 AdvanceToValidRow(-1);
-            if (input.ConsumePressOrContinuousHold(Key.Down) || input.ConsumePressOrContinuousHold(Key.DPadDown))
+            if (input.ConsumePressOrMenuHold(Key.Down) || input.ConsumePressOrMenuHold(Key.DPadDown))
                 AdvanceToValidRow(1);
 
             if ((input.ConsumeKeyPressed(Key.R) || input.ConsumeKeyPressed(Key.Delete)) &&
@@ -842,6 +844,7 @@ public class ListedConfigSection : IOptionSection
 
     public void OnShow()
     {
+        SetDisableStates();
         InvokeRowChange();
     }
 

@@ -65,11 +65,20 @@ public class ConsumableInput : IConsumableInput
         return false;
     }
 
-    public bool ConsumePressOrContinuousHold(Key key)
+    public bool ConsumePressOrContinuousHold(Key key) =>
+        ConsumePressOrContinuousHoldInternal(key, Manager.KeyRepeatIntervalMs);
+
+    public bool ConsumePressOrMenuHold(Key key) =>
+        ConsumePressOrContinuousHoldInternal(key, Manager.MenuRepeatIntervalMs);
+
+    private bool ConsumePressOrContinuousHoldInternal(Key key, int repeatIntervalMs)
     {
+        if (m_allConsumed || m_inputDownConsumed.ContainsKey(key))
+            return false;
+
         if (Manager.IsKeyDown(key))
         {
-            bool hold = Manager.IsKeyContinuousHold(key);
+            bool hold = Manager.IsKeyContinuousHold(key, repeatIntervalMs);
             bool consumed = ConsumeKeyPressed(key);
             if (!consumed)
                 m_inputDownConsumed.Add(key);

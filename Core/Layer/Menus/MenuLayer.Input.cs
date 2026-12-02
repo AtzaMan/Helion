@@ -37,9 +37,10 @@ public partial class MenuLayer
                 m_menus.Pop();
         }
 
+        bool wasCapturingKey = menu is ModOptionMenu { IsCapturingKey: true };
         menu.HandleInput(input);
 
-        if (MenuNotChanged(menu))
+        if (MenuNotChanged(menu) && !wasCapturingKey && menu is not ModOptionMenu { IsCapturingKey: true })
             HandleInputForMenu(menu, input);
 
         // Consume all remaining input--when menu layer is on top, users are not expecting input to fall through into other layers.
@@ -62,10 +63,18 @@ public partial class MenuLayer
 
     private void HandleInputForMenu(Menu menu, IConsumableInput input)
     {
-        if (input.ConsumeKeyPressed(Key.Up) || input.ConsumeKeyPressed(Key.DPadUp))
+        if (input.ConsumePressOrMenuHold(Key.Up) || input.ConsumePressOrMenuHold(Key.DPadUp))
+        {
             menu.MoveToPreviousComponent();
-        if (input.ConsumeKeyPressed(Key.Down) || input.ConsumeKeyPressed(Key.DPadDown))
+            if (menu is ModOptionMenu modMenuUp)
+                modMenuUp.EnsureSelectedVisible();
+        }
+        if (input.ConsumePressOrMenuHold(Key.Down) || input.ConsumePressOrMenuHold(Key.DPadDown))
+        {
             menu.MoveToNextComponent();
+            if (menu is ModOptionMenu modMenuDown)
+                modMenuDown.EnsureSelectedVisible();
+        }
 
         if ((input.ConsumeKeyPressed(Key.Enter) || input.ConsumeKeyPressed(Key.ButtonA) || input.ConsumeKeyPressed(Key.MouseLeft)) && menu.CurrentComponent?.Action != null)
         {

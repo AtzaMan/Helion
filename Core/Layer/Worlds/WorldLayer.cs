@@ -127,10 +127,15 @@ public partial class WorldLayer : IGameLayerParent
         World.LevelExiting += World_LevelExiting;
         World.WorldPaused += World_WorldPaused;
         World.PlayerMessage += World_PlayerMessage;
+        if (World.ZScriptRuntime != null)
+            World.ZScriptRuntime.ExternalConsoleCommandHandler = cmd => m_console.SubmitInputText(cmd);
     }
     
     private void World_PlayerMessage(object? sender, PlayerMessageEvent e)
     {
+        if (e.Args.SuppressHudDraw)
+            return;
+
         if (e.Args.IsCentered)
             m_console.AddMessage(e.Args.Message, e.Args.IsCentered);
         else

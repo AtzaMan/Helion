@@ -70,6 +70,8 @@ public partial class Client
                 return;
             }
 
+            m_audioSystem.PreloadSounds();
+
             if (m_commandLineArgs.Skill.HasValue)
                 SetSkill(m_commandLineArgs.Skill.Value);
 

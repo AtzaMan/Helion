@@ -133,7 +133,7 @@ public class HelionConsole : Target
             return;
 
         CacheSubmittedInput(inputText);
-        OnConsoleCommandEvent?.Invoke(this, new ConsoleCommandEventArgs(inputText));
+        SubmitInputText(inputText);
     }
 
     /// <summary>
@@ -145,6 +145,26 @@ public class HelionConsole : Target
     {
         if (command.Empty())
             return;
+
+        if (command.Contains(';'))
+        {
+            int start = 0;
+            bool inQuotes = false;
+            for (int i = 0; i <= command.Length; i++)
+            {
+                bool atEnd = i == command.Length;
+                if (!atEnd && command[i] == '"')
+                    inQuotes = !inQuotes;
+                if (atEnd || (!inQuotes && command[i] == ';'))
+                {
+                    string part = command[start..i].Trim();
+                    if (!part.Empty())
+                        OnConsoleCommandEvent?.Invoke(this, new ConsoleCommandEventArgs(part));
+                    start = i + 1;
+                }
+            }
+            return;
+        }
 
         OnConsoleCommandEvent?.Invoke(this, new ConsoleCommandEventArgs(command));
     }

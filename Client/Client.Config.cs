@@ -40,6 +40,7 @@ public partial class Client
 
         CalculateHudScale();
         SetLogGC(m_config.Developer.LogGC);
+        ProfilerTimeTrigger_OnChanged(null, m_config.Developer.ProfilerTimeTrigger);
     }
 
     private void ProfilerTimeTrigger_OnChanged(object? sender, double milliseconds)
@@ -76,12 +77,11 @@ public partial class Client
         if (!m_config.Developer.LogGC)
             return;
 
-        var eventMessage = $"GC Event {m_stopwatch.Elapsed}";
+        var eventMessage = $"GC Event {m_stopwatch.Elapsed} (Gen0={GC.CollectionCount(0)} Gen1={GC.CollectionCount(1)} Gen2={GC.CollectionCount(2)})";
+        Log.Info(eventMessage);
         var world = m_layerManager.WorldLayer?.World;
         if (world != null)
             world.DisplayMessage(world.Player, null, eventMessage, true);
-        else
-            Log.Info(eventMessage);
     }
 
     private void CalculateHudScale()
@@ -89,7 +89,10 @@ public partial class Client
         if (!m_config.Hud.AutoScale)
             return;
 
-        int ratio = Math.Max((int)Math.Ceiling(m_window.ClientSize.Y / 400.0), 1);
+        int height = m_config.Window.Virtual.Enable.Value
+            ? m_config.Window.Virtual.Dimension.Value.Height
+            : m_window.ClientSize.Y;
+        int ratio = Math.Max((int)Math.Ceiling(height / 400.0), 1);
         m_config.Hud.Scale.Set(ratio);
     }
 

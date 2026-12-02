@@ -49,6 +49,11 @@ public interface IConfig
 
     Dictionary<string, ConfigComponent> GetComponents();
     void ApplyConfiguration(IList<ConfigValueModel> configValues);
+    IReadOnlyDictionary<string, string> SavedCVarValues { get; }
+    bool SavedCVarValuesChanged { get; }
+    bool TryGetSavedCVarValue(string name, out string value);
+    void SetSavedCVarValue(string name, string value);
+    void ClearSavedCVarValuesChanged();
 
     List<(IConfigValue, OptionMenuAttribute, ConfigInfoAttribute)> GetAllConfigFields();
 

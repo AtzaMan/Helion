@@ -39,6 +39,7 @@ public class Window : GameWindow, IWindow
 
     public Renderer Renderer { get; private set; }
     public int MaxFps { get; private set; }
+    public int EffectiveSwapInterval { get; private set; }
     private readonly IConfig m_config;
 
     public IInputManager InputManager => m_inputManager;
@@ -60,6 +61,8 @@ public class Window : GameWindow, IWindow
     }
 
     private bool m_firstResizeEvent = true;
+    private bool m_loggedAdaptiveVsyncFallback;
+    private CursorState m_cachedCursorState;
     private DateTime m_windowStateUpdateTimestamp;
     private readonly bool m_isLinuxWayland = OperatingSystem.IsLinux() && GLFW.GetPlatform() == Platform.Wayland;
     private readonly bool m_isLinuxX11 = OperatingSystem.IsLinux() && GLFW.GetPlatform() == Platform.X11;
@@ -89,7 +92,8 @@ public class Window : GameWindow, IWindow
         m_fpsTracker = tracker;
         m_profiler = profiler;
 
-        CursorState = config.Mouse.Focus ? CursorState.Grabbed : CursorState.Hidden;
+        m_cachedCursorState = config.Mouse.Focus ? CursorState.Grabbed : CursorState.Hidden;
+        CursorState = m_cachedCursorState;
         Renderer = new(this, config, archiveCollection, tracker, profiler.Render);
 
         KeyDown += Window_KeyDown;
@@ -131,6 +135,9 @@ public class Window : GameWindow, IWindow
 
     private void Window_FocusedChanged(FocusedChangedEventArgs e)
     {
+        if (e.IsFocused)
+            m_inputManager.RefreshKeyboardRepeatSettings();
+
         if (IsWindowsBorderlessFullscreen)
             AlwaysOnTop = e.IsFocused;
     }
@@ -382,9 +389,17 @@ public class Window : GameWindow, IWindow
         return windowMonitors[index].Handle;
     }
 
-    public void SetGrabCursor(bool set) => CursorState = set ? CursorState.Grabbed : CursorState.Hidden;
+    public void SetGrabCursor(bool set)
+    {
+        var desired = set ? CursorState.Grabbed : CursorState.Hidden;
+        if (m_cachedCursorState == desired)
+            return;
 
-    public bool GrabCursor => CursorState == CursorState.Grabbed;
+        m_cachedCursorState = desired;
+        CursorState = desired;
+    }
+
+    public bool GrabCursor => m_cachedCursorState == CursorState.Grabbed;
 
     private void Window_KeyUp(KeyboardKeyEventArgs args)
     {
@@ -460,18 +475,67 @@ public class Window : GameWindow, IWindow
         JoystickAdapter.SmoothingThreshold = (float)e;
     }
 
+    private static bool SupportsHardwareAdaptiveVsync() =>
+        GLFW.ExtensionSupported("WGL_EXT_swap_control_tear") ||
+        GLFW.ExtensionSupported("GLX_EXT_swap_control_tear");
+
+    private static bool ShouldUseAdaptiveVsyncForNvidiaWindows() =>
+        OperatingSystem.IsWindows() &&
+        !string.IsNullOrEmpty(GLInfo.Vendor) &&
+        GLInfo.Vendor.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) &&
+        GLFW.ExtensionSupported("WGL_EXT_swap_control_tear");
+
+    private static int GetDefaultVsyncMaxFps(int refreshRate, int effectiveSwapInterval)
+    {
+        if (effectiveSwapInterval != -1 || refreshRate < 90)
+            return refreshRate;
+
+        // Keep high-refresh adaptive VSync slightly below the scanout ceiling (~3.3%, e.g. 232 on 240 Hz,
+        // 139 on 144 Hz, 116 on 120 Hz) so the driver swapchain flip queue stays drained instead of hitting
+        // periodic multi-vblank backpressure stalls on Windows NVIDIA / VRR displays.
+        int headroom = Math.Max(3, (int)Math.Round(refreshRate / 30.0));
+        return Math.Max(60, refreshRate - headroom);
+    }
+
     private void SetSyncMode(int maxFps, RenderVsyncMode vsync)
     {
         switch (vsync)
         {
             case RenderVsyncMode.Off:
                 VSync = VSyncMode.Off;
+                GLFW.SwapInterval(0);
+                EffectiveSwapInterval = 0;
                 break;
             case RenderVsyncMode.On:
-                VSync = VSyncMode.On;
+                if (ShouldUseAdaptiveVsyncForNvidiaWindows())
+                {
+                    VSync = VSyncMode.Off;
+                    GLFW.SwapInterval(-1);
+                    EffectiveSwapInterval = -1;
+                    if (!m_loggedAdaptiveVsyncFallback)
+                    {
+                        m_loggedAdaptiveVsyncFallback = true;
+                        Log.Info("Using hardware adaptive swap control (GLFW.SwapInterval(-1) via WGL_EXT_swap_control_tear) for VSync on Windows NVIDIA.");
+                    }
+                }
+                else
+                {
+                    VSync = VSyncMode.On;
+                    EffectiveSwapInterval = 1;
+                }
                 break;
             case RenderVsyncMode.Adaptive:
-                VSync = VSyncMode.Adaptive;
+                if (SupportsHardwareAdaptiveVsync())
+                {
+                    VSync = VSyncMode.Off;
+                    GLFW.SwapInterval(-1);
+                    EffectiveSwapInterval = -1;
+                }
+                else
+                {
+                    VSync = VSyncMode.Adaptive;
+                    EffectiveSwapInterval = 1;
+                }
                 break;
             default:
                 break;
@@ -484,7 +548,7 @@ public class Window : GameWindow, IWindow
         {
             _ = GetMonitors(out MonitorData? current);
             MaxFps = current?.RefreshRate > 0 && vsync != RenderVsyncMode.Off
-                ? current.RefreshRate
+                ? GetDefaultVsyncMaxFps(current.RefreshRate, EffectiveSwapInterval)
                 : 0;
             return;
         }

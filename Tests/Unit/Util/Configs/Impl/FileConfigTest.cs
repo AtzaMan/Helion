@@ -62,6 +62,30 @@ public class FileConfigTest
         contentAfter.Should().Contain(FileConfig.KeysSectionName);
     }
 
+    [Fact(DisplayName = "Saved mod CVars round-trip through the config file")]
+    public void SavedCVarValuesRoundTrip()
+    {
+        string tempPath = GetTempFilePath();
+        FileConfig fileConfig = new(tempPath, false);
+        fileConfig.SetSavedCVarValue("xp_storetoken", "true");
+        fileConfig.Write().Should().BeTrue();
+
+        FileConfig reloaded = new(tempPath, false);
+        reloaded.TryGetSavedCVarValue("xp_storetoken", out string value).Should().BeTrue();
+        value.Should().Be("true");
+    }
+
+    [Fact(DisplayName = "Config without a cvars section still loads")]
+    public void ConfigWithoutCVarSectionStillLoads()
+    {
+        string tempPath = GetTempFilePath();
+        File.WriteAllText(tempPath, $"[{FileConfig.EngineSectionName}]\n[{FileConfig.KeysSectionName}]\n");
+
+        FileConfig fileConfig = new(tempPath, false);
+
+        fileConfig.SavedCVarValues.Should().BeEmpty();
+    }
+
     [Fact(DisplayName = "Writing config file with no changes leads to no writing")]
     public void WritingFailsIfNoChanges()
     {

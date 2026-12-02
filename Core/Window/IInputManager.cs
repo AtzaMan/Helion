@@ -25,7 +25,12 @@ public interface IInputManager
     void ClearMouse();
     void ProcessedKeys();
     void ProcessedMouseMovement();
+    int KeyRepeatDelayMs { get; }
+    int KeyRepeatIntervalMs { get; }
+    int MenuRepeatIntervalMs { get; }
+    void RefreshKeyboardRepeatSettings();
     bool IsKeyContinuousHold(Key key);
+    bool IsKeyContinuousHold(Key key, int repeatIntervalMs);
     void GetPressedKeys(DynamicArray<Key> pressedKeys);
     IConsumableInput Poll(bool pollKeys);
 }

@@ -183,7 +183,7 @@ public class StatusBarRenderer
             if (ammoName == null)
                 continue;
 
-            var def = composer.GetByName(ammoName);
+            var def = composer.GetAmmoDefinition(ammoName);
             if (def == null)
                 continue;
 
