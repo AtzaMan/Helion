@@ -1,0 +1,613 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.IO;
+using FluentAssertions;
+using Helion.Geometry;
+using Helion.Geometry.Boxes;
+using Helion.Geometry.Segments;
+using Helion.Geometry.Vectors;
+using Helion.Graphics;
+using Helion.Graphics.Fonts;
+using Helion.Graphics.Geometry;
+using Helion.Render.Common;
+using Helion.Render.Common.Enums;
+using Helion.Render.Common.Renderers;
+using Helion.Render.Common.Textures;
+using Helion.Render.OpenGL.Texture;
+using Helion.Render.OpenGL.Texture.Fonts;
+using Helion.Resources;
+using Helion.Resources.Archives.Collection;
+using Helion.Resources.Definitions.Zdoom;
+using Helion.Resources.Definitions.ZDoom;
+using Helion.Resources.IWad;
+using Helion.Tests.Unit.GameAction;
+using Helion.World.Entities.Inventories;
+using Helion.ZScript.Runtime;
+using Helion.ZScript.UI;
+using Xunit;
+
+namespace Helion.Tests.Unit.ZScript;
+
+[Collection("GameActions")]
+public class ZDoomHudSystemTests
+{
+    private sealed class MockTextureHandle(Dimension dim, Vec2I offset) : IRenderableTextureHandle
+    {
+        public int Index => 0;
+        public Box2I Area => ((0, 0), (dim.Width, dim.Height));
+        public Box2F UV => ((0, 0), (1, 1));
+        public Dimension Dimension => dim;
+        public Vec2I Offset => offset;
+    }
+
+    private sealed class ArchiveTextureManagerProxy(ArchiveCollection archives, bool synthesizeMissing = false) : IRendererTextureManager
+    {
+        public bool TryGetImage(string name, [NotNullWhen(true)] out Image? image, ResourceNamespace? specificNamespace = null, int upscalingFactor = 1, BrightmapDefinition? brightmap = null)
+        {
+            if (specificNamespace is { } ns && ns != ResourceNamespace.Undefined)
+            {
+                image = archives.ImageRetriever.GetOnly(name, ns);
+                if (image != null)
+                    return true;
+            }
+
+            image = archives.ImageRetriever.GetOnly(name, ResourceNamespace.Global)
+                 ?? archives.ImageRetriever.GetOnly(name, ResourceNamespace.Graphics)
+                 ?? archives.ImageRetriever.GetOnly(name, ResourceNamespace.Sprites)
+                 ?? archives.ImageRetriever.GetOnly(name, ResourceNamespace.Textures)
+                 ?? archives.ImageRetriever.GetOnly(name, ResourceNamespace.Flats);
+            return image != null;
+        }
+
+        public bool TryGet(string name, [NotNullWhen(true)] out IRenderableTextureHandle? handle, ResourceNamespace? specificNamespace = null, int upscalingFactor = 1, BrightmapDefinition? brightmap = null)
+        {
+            if (TryGetImage(name, out var img, specificNamespace, upscalingFactor, brightmap))
+            {
+                handle = new MockTextureHandle(img.Dimension, img.Offset);
+                return true;
+            }
+            if (synthesizeMissing && !string.IsNullOrEmpty(name))
+            {
+                handle = new MockTextureHandle((32, 32), Vec2I.Zero);
+                return true;
+            }
+            handle = null;
+            return false;
+        }
+
+        public IEnumerable<string> GetNames(ResourceNamespace specificNamespace) => [];
+        public IRenderableTextureHandle CreateOrReplaceTexture(string name, ResourceNamespace resourceNamespace, Image image, bool repeatY = true) => new MockTextureHandle(image.Dimension, image.Offset);
+        public void RemoveTexture(string name, ResourceNamespace resourceNamespace) { }
+        public void RegisterTexture(string name, IRenderableTextureHandle handle, ResourceNamespace resourceNamespace) { }
+        public bool CreateTextureArray(Span<Texture> textures, TextureContext textureContext, TextureFlags textureFlags, Dimension dimension, bool addToTextureTracker) => false;
+        public void Dispose() { }
+    }
+
+    internal sealed class CapturingHudContextProxy(ArchiveCollection archives, int width = 1920, int height = 1080, bool synthesizeMissingTextures = false) : IHudRenderContext
+    {
+        private readonly ArchiveTextureManagerProxy m_textures = new(archives, synthesizeMissingTextures);
+
+        public List<(string Texture, Vec2F[] Positions, Vec2F[] Uvs, int[] Indices, Color? Color, float Alpha)> TriangleDraws { get; } = [];
+        public List<(string Image, HudBox Box, Color? Color, float Alpha)> ImageDraws { get; } = [];
+        public List<(string Text, string Font, int FontSize, Vec2I Origin, Color? Color, float Alpha)> TextDraws { get; } = [];
+        public List<(Dimension Dim, ResolutionScale? Scale, float? AspectRatio)> VirtualDimensionsPushed { get; } = [];
+        public int VirtualPopCount { get; private set; }
+
+        public Dimension Dimension => (width, height);
+        public Dimension WindowDimension => (width, height);
+        public IRendererTextureManager Textures => m_textures;
+        public ArchiveCollection ArchiveCollection => archives;
+
+        public void Clear(Color color, float alpha = 1.0f) { }
+        public void Clear(Box2I box, Color color, float alpha = 1.0f) { }
+        public void Point(Vec2I point, Color color, Align window = Align.TopLeft, float alpha = 1.0f) { }
+        public void Points(Vec2I[] points, Color color, Align window = Align.TopLeft, float alpha = 1.0f) { }
+        public void Line(Seg2D seg, Color color, Align window = Align.TopLeft) { }
+        public void Lines(Seg2D[] segs, Color color, Align window = Align.TopLeft) { }
+        public void DrawBox(HudBox box, Color color, Align window = Align.TopLeft, Align anchor = Align.TopLeft, float alpha = 1.0f) { }
+        public void DrawBoxes(HudBox[] boxes, Color color, Align window = Align.TopLeft, Align anchor = Align.TopLeft, float alpha = 1.0f) { }
+        public void FillBox(HudBox box, Color color, Align window = Align.TopLeft, Align anchor = Align.TopLeft, float alpha = 1.0f) { }
+        public void FillBoxes(HudBox[] boxes, Color color, Align window = Align.TopLeft, Align anchor = Align.TopLeft, float alpha = 1.0f) { }
+        public void BorderBox(HudBox box, Color color, int size) { }
+
+        public void Image(string texture, HudBox area, out HudBox drawArea, Align window = Align.TopLeft, Align anchor = Align.TopLeft, Align? both = null, ResourceNamespace resourceNamespace = ResourceNamespace.Undefined, Color? color = null, float scale = 1.0f, float alpha = 1.0f, int colorMapIndex = 0, int upscalingFactor = 1, BrightmapDefinition? brightmap = null, ImageBox2I? crop = null, bool flipX = false)
+        {
+            drawArea = area;
+            ImageDraws.Add((texture, area, color, alpha));
+        }
+
+        public void Image(string texture, Vec2I origin, out HudBox drawArea, Align window = Align.TopLeft, Align anchor = Align.TopLeft, Align? both = null, ResourceNamespace resourceNamespace = ResourceNamespace.Undefined, Color? color = null, float scale = 1.0f, float alpha = 1.0f, int colorMapIndex = 0, int upscalingFactor = 1, BrightmapDefinition? brightmap = null, ImageBox2I? crop = null, bool flipX = false)
+        {
+            drawArea = new HudBox(origin, origin + (16, 16));
+            ImageDraws.Add((texture, drawArea, color, alpha));
+        }
+
+        public void TexturedTriangles(string texture, Vec2F[] positions, Vec2F[] uvs, int[] indices, ResourceNamespace resourceNamespace = ResourceNamespace.Global, Color? color = null, float alpha = 1.0f)
+        {
+            TriangleDraws.Add((texture, positions, uvs, indices, color, alpha));
+        }
+
+        public void Text(RenderableString str, Vec2I origin, Align window = Align.TopLeft, Align anchor = Align.TopLeft, Align? both = null, float alpha = 1) { }
+
+        public void Text(ReadOnlySpan<char> text, string font, int fontSize, Vec2I origin, out Dimension drawArea, TextAlign textAlign = TextAlign.Left, Align window = Align.TopLeft, Align anchor = Align.TopLeft, Align? both = null, int maxWidth = int.MaxValue, int maxHeight = int.MaxValue, Color? color = null, float scale = 1.0f, float alpha = 1.0f)
+        {
+            string s = text.ToString();
+            drawArea = MeasureText(s, font, fontSize, maxWidth, maxHeight, scale);
+            TextDraws.Add((s, font, fontSize, origin, color, alpha));
+        }
+
+        public Dimension MeasureText(ReadOnlySpan<char> text, string font, int fontSize, int maxWidth = int.MaxValue, int maxHeight = int.MaxValue, float scale = 1.0f) =>
+            new(Math.Max(1, text.Length * Math.Max(4, fontSize / 2)), Math.Max(1, fontSize));
+
+        public int GetFontMaxHeight(string font) => archives.GetFont(font)?.MaxHeight ?? 8;
+        public void PushVirtualDimension(Dimension dimension, ResolutionScale? scale = null, float? aspectRatio = null)
+        {
+            VirtualDimensionsPushed.Add((dimension, scale, aspectRatio));
+        }
+        public void PopVirtualDimension()
+        {
+            VirtualPopCount++;
+        }
+        public void PushAlpha(float alpha) { }
+        public void PopAlpha() { }
+        public void Offset(Vec2I offset, Action action) => action();
+        public void AddOffset(Vec2I offset, Action action) => action();
+        public void PushOffset(Vec2I offset) { }
+        public void AddOffset(Vec2I offset) { }
+        public void PopOffset() { }
+        public Vec2I GetOffset() => Vec2I.Zero;
+        public void DrawPalette(bool set) { }
+        public void DrawColorMap(bool set) { }
+        public void DrawHud() { }
+        public void Dispose() { }
+    }
+
+    private static byte[] BuildSyntheticFon2(int charHeight, int charWidth, bool constantWidth, byte shadingType, byte firstChar, byte lastChar)
+    {
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+        bw.Write((byte)'F'); bw.Write((byte)'O'); bw.Write((byte)'N'); bw.Write((byte)'2');
+        bw.Write((ushort)charHeight);
+        bw.Write(firstChar);
+        bw.Write(lastChar);
+        bw.Write((byte)(constantWidth ? 1 : 0));
+        bw.Write(shadingType);
+        bw.Write((byte)2); // 3 palette entries (0=transparent, 1=black outline, 2=bright red)
+        bw.Write((byte)0); // flags
+
+        int numChars = lastChar - firstChar + 1;
+        if (constantWidth)
+            bw.Write((ushort)charWidth);
+        else
+            for (int i = 0; i < numChars; i++) bw.Write((ushort)charWidth);
+
+        // Palette: 0=(0,255,255) transparent, 1=(0,0,0) outline, 2=(200,0,0) pure red
+        bw.Write((byte)0); bw.Write((byte)255); bw.Write((byte)255);
+        bw.Write((byte)0); bw.Write((byte)0); bw.Write((byte)0);
+        bw.Write((byte)200); bw.Write((byte)0); bw.Write((byte)0);
+
+        // RLE pixels per glyph: 1st pixel outline (1), remaining pixels red (2)
+        int totalPx = charWidth * charHeight;
+        for (int i = 0; i < numChars; i++)
+        {
+            bw.Write((sbyte)0); // literal 1 pixel
+            bw.Write((byte)1);  // outline
+            int rem = totalPx - 1;
+            while (rem > 0)
+            {
+                int run = Math.Min(rem, 127);
+                bw.Write((sbyte)(-(run - 1)));
+                bw.Write((byte)2);
+                rem -= run;
+            }
+        }
+        return ms.ToArray();
+    }
+
+    [Fact(DisplayName = "FON2 loader normalizes translatable luminance, preserves FixedWidth, mirrors case, and uses zero Glyph.Offset")]
+    public void Fon2LoaderNormalizesLuminanceMirrorsCaseAndPreservesFixedWidth()
+    {
+        byte[] data = BuildSyntheticFon2(charHeight: 9, charWidth: 7, constantWidth: true, shadingType: 0, firstChar: (byte)' ', lastChar: (byte)'Z');
+        var font = ZDoomFontLoader.TryLoadBinaryFont("TESTMONO", data);
+
+        font.Should().NotBeNull();
+        font!.MaxHeight.Should().Be(9);
+        font.FixedWidth.Should().Be(7);
+
+        // Uppercase exists and has zero screen rendering offset (not atlas coordinates!)
+        font.TryGet('A', out var upperA).Should().BeTrue();
+        upperA.Offset.Should().Be(Vec2I.Zero);
+        upperA.Area.Width.Should().Be(7);
+        upperA.Area.Height.Should().Be(9);
+
+        // Lowercase is mirrored cleanly from uppercase for uppercase-only FON2 fonts
+        font.TryGet('a', out var lowerA).Should().BeTrue();
+        lowerA.UV.Should().Be(upperA.UV);
+        lowerA.Offset.Should().Be(Vec2I.Zero);
+
+        // Luminance normalization: palette[1] outline stays black (0,0,0), palette[2] red becomes white-tintable (255,255,255)
+        Color outlinePx = font.Image.GetPixel(upperA.Area.Min.X, upperA.Area.Min.Y);
+        Color bodyPx = font.Image.GetPixel(upperA.Area.Min.X + 1, upperA.Area.Min.Y);
+        outlinePx.Should().Be(Color.Black);
+        bodyPx.Should().Be(Color.White);
+    }
+
+    [Fact(DisplayName = "ALTHUDCF parses item/health/armor icons and integrates with SBARINFO ammo icon resolution")]
+    public void AltHudCfParsesIconsAndIntegratesWithSBarInfo()
+    {
+        const string altHudCf = """
+            Health MYMEDA0
+            Armor MYARMA0
+            CustomFuel FUELA0
+            %CustomCore BCAMA0
+            Clip CLIPA0
+            Clip 0
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(AltHudCfParsesIconsAndIntegratesWithSBarInfo),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false);
+
+        try
+        {
+            var def = world.ArchiveCollection.Definitions.AltHudCf;
+            def.Parse(altHudCf);
+            def.HealthIcon.Should().Be("MYMEDA0");
+            def.ArmorIcon.Should().Be("MYARMA0");
+            def.TryGetIcon("CustomFuel", out string fuelIcon).Should().BeTrue();
+            fuelIcon.Should().Be("FUELA0");
+            def.TryGetIcon("CustomCore", out string coreIcon).Should().BeTrue();
+            coreIcon.Should().Be("BCAMA0");
+            def.TryGetIcon("Clip", out _).Should().BeFalse("`Clip 0` must remove the mapping");
+
+            SBarInfoDefinition.ResolveAmmoIcon(world, "CustomFuel").Should().Be("FUELA0");
+            SBarInfoDefinition.ResolveAmmoIcon(world, "CustomCore").Should().Be("BCAMA0");
+            SBarInfoDefinition.ResolveAmmoIcon(world, "Shell").Should().Be("SHELA0");
+        }
+        finally
+        {
+            world.ArchiveCollection.Definitions.AltHudCf.ItemIcons.Clear();
+        }
+    }
+
+    [Fact(DisplayName = "SBARINFO parses normal+fullscreen bars and evaluates runtime conditions (usesammo, ininventory, ifhealth, else)")]
+    public void SBarInfoParsesNormalAndFullscreenWithRuntimeConditions()
+    {
+        const string sbarText = """
+            height 32;
+            resolution 640, 360;
+            monospacefonts true, "0";
+
+            statusbar fullscreen, fullscreenoffsets
+            {
+                ifCVarInt test_visor, 1
+                {
+                    drawimage "STBAR", 0, 0, none, 640, 360, forcescale;
+                }
+                usesammo
+                {
+                    drawnumber 4, BIGFONT, White, ammo1, drawshadow, -25, -20;
+                }
+                else
+                {
+                    drawstring SMALLFONT, Gold, "MELEE", -25, -20;
+                }
+                ifhealth 50%
+                {
+                    drawbar "STBAR", "STBAR", health, horizontal, 10, -10;
+                }
+                ininventory BlueCard
+                {
+                    drawimage "STKEYS0", -10, 10;
+                }
+            }
+
+            statusbar normal
+            {
+                drawimage "STBAR", 0, 168;
+                drawnumber 3, HUDFONT_DOOM, Untranslated, health, 90, 171;
+                drawnumber 3, INDEXFONT, gold, ammo Clip, 288, 173;
+                drawnumber 3, INDEXFONT, gold, ammocapacity Clip, 314, 173;
+                drawswitchableimage keyslot 2 && 5, "nullimage", "STKEYS0", "STKEYS3", "STKEYS6", 239, 171;
+                drawswitchableimage weaponslot 2, "STGNUM2", "STYSNUM2", 111, 172;
+                drawselectedinventory alternateonempty, INDEXFONT, 143, 168
+                {
+                    drawmugshot 5, 143, 168;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(SBarInfoParsesNormalAndFullscreenWithRuntimeConditions),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false);
+
+        var sbar = new SBarInfoDefinition();
+        sbar.Parse(sbarText);
+        sbar.Height.Should().Be(32);
+        sbar.ResolutionWidth.Should().Be(640);
+        sbar.ResolutionHeight.Should().Be(360);
+        sbar.MonospaceFonts.Should().BeTrue();
+        sbar.MonospaceChar.Should().Be('0');
+        sbar.HasFullscreen.Should().BeTrue();
+        sbar.HasNormal.Should().BeTrue();
+
+        var ammoNumCmd = sbar.FullscreenCommands.Find(c => c.Kind == SBarDrawKind.Number && c.ImageOrValue == "ammo1")!;
+        var meleeStrCmd = sbar.FullscreenCommands.Find(c => c.Kind == SBarDrawKind.String && c.ImageOrValue == "MELEE")!;
+        var healthBarCmd = sbar.FullscreenCommands.Find(c => c.Kind == SBarDrawKind.Bar)!;
+        var blueKeyImgCmd = sbar.FullscreenCommands.Find(c => c.Kind == SBarDrawKind.Image && c.ImageOrValue == "STKEYS0")!;
+
+        // Player starts holding Pistol (uses ammo), full health (100 >= 50%), no BlueCard
+        SBarInfoDefinition.EvaluateConditions(ammoNumCmd, world, world.Player).Should().BeTrue();
+        SBarInfoDefinition.EvaluateConditions(meleeStrCmd, world, world.Player).Should().BeFalse("else branch of usesammo must be false when weapon uses ammo");
+        SBarInfoDefinition.EvaluateConditions(healthBarCmd, world, world.Player).Should().BeTrue();
+        SBarInfoDefinition.EvaluateConditions(blueKeyImgCmd, world, world.Player).Should().BeFalse();
+
+        // Lower health below 50% and give BlueCard
+        world.Player.Health = 30;
+        var blueKeyDef = world.EntityManager.DefinitionComposer.GetByName("BlueCard")!;
+        world.Player.GiveItem(blueKeyDef, null, pickupFlash: false);
+        SBarInfoDefinition.EvaluateConditions(healthBarCmd, world, world.Player).Should().BeFalse();
+        SBarInfoDefinition.EvaluateConditions(blueKeyImgCmd, world, world.Player).Should().BeTrue();
+
+        // Verify normal status bar commands parsed cleanly including alternateonempty mugshot and switchable images
+        sbar.NormalCommands.Should().Contain(c => c.Kind == SBarDrawKind.Number && c.ImageOrValue == "ammo" && c.SecondaryImageOrValue == "Clip");
+        sbar.NormalCommands.Should().Contain(c => c.Kind == SBarDrawKind.Number && c.ImageOrValue == "ammocapacity" && c.SecondaryImageOrValue == "Clip");
+        sbar.NormalCommands.Should().Contain(c => c.Kind == SBarDrawKind.SwitchableImage && c.SwitchMode == "keyslot" && c.SwitchSlot1 == 2 && c.SwitchSlot2 == 5);
+        sbar.NormalCommands.Should().Contain(c => c.Kind == SBarDrawKind.SwitchableImage && c.SwitchMode == "weaponslot" && c.SwitchSlot1 == 2);
+        var selInv = sbar.NormalCommands.Find(c => c.Kind == SBarDrawKind.SelectedInventory)!;
+        selInv.AlternateOnEmpty.Should().BeTrue();
+        selInv.AlternateCommands.Should().Contain(c => c.Kind == SBarDrawKind.MugShot && c.X == 143 && c.Y == 168);
+
+        // Exercise RenderNormal and RenderFullscreen end-to-end against a capturing HUD context
+        var hud = new CapturingHudContextProxy(world.ArchiveCollection, synthesizeMissingTextures: true);
+        sbar.RenderNormal(hud, world, world.Player);
+        hud.VirtualDimensionsPushed.Should().ContainSingle(v =>
+            v.Dim.Width == 640 && v.Dim.Height == 360 &&
+            v.Scale == ResolutionScale.Center &&
+            v.AspectRatio.HasValue && Math.Abs(v.AspectRatio.Value - Helion.Util.Constants.DoomVirtualAspectRatio) < 0.001f,
+            "normal status bar must render graphics and text inside the same 4:3 Doom virtual coordinate space");
+        hud.VirtualPopCount.Should().Be(1);
+        hud.ImageDraws.Should().Contain(d => d.Image.Equals("STBAR", StringComparison.OrdinalIgnoreCase));
+        hud.ImageDraws.Should().Contain(d => d.Image.Equals("STKEYS0", StringComparison.OrdinalIgnoreCase));
+        hud.ImageDraws.Should().Contain(d => d.Image.Equals("STYSNUM2", StringComparison.OrdinalIgnoreCase));
+        hud.TextDraws.Should().NotBeEmpty();
+        // Text inside virtual space uses native font height (not raw screen-pixel height) so horizontal aspect scaling matches STBAR
+        hud.TextDraws.Should().OnlyContain(t => t.FontSize <= 24);
+    }
+
+    [Fact(DisplayName = "Weapon.Crosshair property works in ZScript and A_SetCrosshair resets on weapon switch")]
+    public void CustomWeaponCrosshairWorksAndResetsOnSwitch()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class CrosshairTestRifle : Weapon
+            {
+                Default
+                {
+                    Weapon.SlotNumber 4;
+                    Weapon.Crosshair 77;
+                }
+                States
+                {
+                Ready:
+                    PISG A 1 A_WeaponReady;
+                    Loop;
+                Deselect:
+                    PISG A 1 A_Lower;
+                    Loop;
+                Select:
+                    PISG A 1 A_Raise;
+                    Loop;
+                Fire:
+                    PISG A 1 A_SetCrosshair(19);
+                    Goto Ready;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(CustomWeaponCrosshairWorksAndResetsOnSwitch),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(zscript, "crosshair_weapon.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rifleDef = world.EntityManager.DefinitionComposer.GetByName("CrosshairTestRifle")!;
+        rifleDef.Properties.Weapons.Crosshair.Should().Be(77);
+
+        world.Player.ScriptCrosshair = 19;
+        world.Player.GiveWeapon(rifleDef, giveDefaultAmmo: false, autoSwitch: false);
+        var rifle = world.Player.Inventory.Weapons.GetWeapon("CrosshairTestRifle")!;
+        world.Player.PendingWeapon = rifle;
+        world.Player.BringupWeapon();
+
+        // Switching weapons resets script crosshair override so the new weapon's Weapon.Crosshair (77) applies cleanly
+        world.Player.ScriptCrosshair.Should().Be(0);
+        world.Player.Weapon!.Definition.Properties.Weapons.Crosshair.Should().Be(77);
+
+        // Verify crosshair color gradient scale across player health, enemy target health, and ZDoom crosshairhealth CVar
+        var hudCfg = world.Config.Hud;
+        hudCfg.CrosshairHealthIndicator.Set(true);
+        hudCfg.CrosshairTargetHealthIndicator.Set(false);
+        hudCfg.CrosshairColor.Set(Helion.Util.Configs.Components.CrossColor.Green);
+        hudCfg.CrosshairTargetColor.Set(Helion.Util.Configs.Components.CrossColor.Green);
+
+        world.Player.Health = 200;
+        var blue = Helion.Layer.Worlds.WorldLayer.ComputeCrosshairColor(hudCfg, world.Player, null);
+        blue.B.Should().BeGreaterThan(200);
+        blue.R.Should().BeLessThan(30);
+
+        world.Player.Health = 100;
+        var green = Helion.Layer.Worlds.WorldLayer.ComputeCrosshairColor(hudCfg, world.Player, null);
+        green.G.Should().BeGreaterThan(200);
+        green.R.Should().BeLessThan(30);
+
+        world.Player.Health = 50;
+        var yellow = Helion.Layer.Worlds.WorldLayer.ComputeCrosshairColor(hudCfg, world.Player, null);
+        yellow.R.Should().BeGreaterThan(200);
+        yellow.G.Should().BeGreaterThan(200);
+
+        world.Player.Health = 5;
+        var red = Helion.Layer.Worlds.WorldLayer.ComputeCrosshairColor(hudCfg, world.Player, null);
+        red.R.Should().BeGreaterThan(200);
+        red.G.Should().BeLessThan(60);
+
+        // Enemy target health gradient respects ScriptSpawnHealthOverride
+        hudCfg.CrosshairTargetHealthIndicator.Set(true);
+        var impDef = world.EntityManager.DefinitionComposer.GetByName("DoomImp")!;
+        var imp = world.EntityManager.Create(impDef, world.Player.Position + new Vec3D(64, 0, 0), 0, 0, 0, default);
+        imp.ScriptSpawnHealthOverride = 200;
+        imp.Health = 200;
+        var fullTarget = Helion.Layer.Worlds.WorldLayer.ComputeCrosshairColor(hudCfg, world.Player, imp);
+        fullTarget.G.Should().BeGreaterThan(200);
+        imp.Health = 10;
+        var lowTarget = Helion.Layer.Worlds.WorldLayer.ComputeCrosshairColor(hudCfg, world.Player, imp);
+        lowTarget.R.Should().BeGreaterThan(200);
+        lowTarget.G.Should().BeLessThan(60);
+
+        // ZDoom crosshairhealth CVar activates player health gradient even when Helion's toggle is off
+        hudCfg.CrosshairHealthIndicator.Set(false);
+        hudCfg.CrosshairTargetHealthIndicator.Set(false);
+        world.Player.Health = 50;
+        var scriptGrad = Helion.Layer.Worlds.WorldLayer.ComputeCrosshairColor(hudCfg, world.Player, null, scriptHealthGradient: true);
+        scriptGrad.Should().Be(yellow);
+    }
+
+    [Fact(DisplayName = "ZScript Screen.DrawShape keeps Shape2D vertices in physical screen space even when DTA_VirtualWidth is passed")]
+    public void ZScriptDrawShapeKeepsPhysicalScreenCoordinates()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class ShapeOverlayHandler : EventHandler
+            {
+                override void RenderOverlay(RenderEvent e)
+                {
+                    let sh = new("Shape2D");
+                    sh.PushCoord((0, 0));
+                    sh.PushCoord((1, 0));
+                    sh.PushCoord((0, 1));
+                    sh.PushCoord((1, 1));
+                    sh.PushTriangle(0, 3, 1);
+                    sh.PushTriangle(0, 2, 3);
+                    // Physical screen coordinates around center of 1920x1080 (like DmgDirHandler!)
+                    sh.PushVertex((920, 500));
+                    sh.PushVertex((1000, 500));
+                    sh.PushVertex((920, 580));
+                    sh.PushVertex((1000, 580));
+                    Screen.DrawShape(TexMan.CheckForTexture("STBAR", 0), true, sh,
+                        DTA_Alpha, 0.75,
+                        DTA_VirtualWidth, 960, DTA_VirtualHeight, 540, DTA_KeepRatio, true);
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(ZScriptDrawShapeKeepsPhysicalScreenCoordinates),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.GameInfo.EventHandlers.Add("ShapeOverlayHandler");
+                archives.Definitions.AddZScriptSource(zscript, "shape_overlay.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        try
+        {
+            var hud = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080);
+            var drawer = new ZScriptHudScreenDrawer(hud, 1080, world.ZScriptRuntime!);
+            world.ZScriptRuntime!.RenderOverlay(drawer, new ZScriptVec3(0, 0, 0), 0, 0, 0, 0, world.Player);
+
+            hud.TriangleDraws.Should().ContainSingle();
+            var draw = hud.TriangleDraws[0];
+            draw.Alpha.Should().BeApproximately(0.75f, 0.01f);
+            draw.Positions.Should().HaveCount(4);
+            // Vertices must stay at physical (920..1000, 500..580), NOT doubled to (1840..2000, 1000..1160)
+            draw.Positions[0].X.Should().BeApproximately(920f, 0.5f);
+            draw.Positions[0].Y.Should().BeApproximately(500f, 0.5f);
+            draw.Positions[3].X.Should().BeApproximately(1000f, 0.5f);
+            draw.Positions[3].Y.Should().BeApproximately(580f, 0.5f);
+        }
+        finally
+        {
+            world.GameInfo.EventHandlers.Remove("ShapeOverlayHandler");
+        }
+    }
+
+    [Fact(DisplayName = "GLTexture finalizer and DeferDispose queue GL deletions safely without invoking OpenGL off-thread")]
+    public void GlTextureFinalizerAndDeferDisposeNeverInvokeOpenGlOffThread()
+    {
+        Helion.Render.OpenGL.Texture.GLTexture.DrainDeferredDeletes();
+        try
+        {
+            // 1. Explicit DeferDispose suppresses finalizer and enqueues owned texture ID (including heightmap child)
+            var heightmap = new Helion.Render.OpenGL.Texture.Legacy.GLLegacyTexture(
+                textureId: 9001, name: "TestHeightmap", dimension: (16, 16), offset: default,
+                ns: ResourceNamespace.Textures, target: OpenTK.Graphics.OpenGL.TextureTarget.Texture2DArray,
+                transparentPixelCount: 0, ownsTexture: true);
+            var owned = new Helion.Render.OpenGL.Texture.Legacy.GLLegacyTexture(
+                textureId: 9002, name: "TestOwned", dimension: (32, 32), offset: default,
+                ns: ResourceNamespace.Undefined, target: OpenTK.Graphics.OpenGL.TextureTarget.Texture2DArray,
+                transparentPixelCount: 0, ownsTexture: true)
+            {
+                HeightmapArrayTexture = heightmap
+            };
+            var nonOwned = new Helion.Render.OpenGL.Texture.Legacy.GLLegacyTexture(
+                textureId: 9003, name: "TestSubImage", dimension: (32, 32), offset: default,
+                ns: ResourceNamespace.Undefined, target: OpenTK.Graphics.OpenGL.TextureTarget.Texture2DArray,
+                transparentPixelCount: 0, ownsTexture: false);
+
+            owned.DeferDispose();
+            nonOwned.DeferDispose();
+            Helion.Render.OpenGL.Texture.GLTexture.PendingDeferredDeleteCount.Should().Be(2,
+                "owned texture and owned heightmap must enqueue deferred deletion while non-owning sub-images must not");
+
+            // 2. Letting an undisposed GLTexture finalize on the GC finalizer thread must NOT crash with 0xC0000005
+            AllocateOrphanedTexture();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            var drained = new List<int>();
+            Helion.Render.OpenGL.Texture.GLTexture.DrainDeferredDeletes(id => drained.Add(id));
+            drained.Should().BeEquivalentTo([9001, 9002, 9004],
+                "DeferDispose and GC finalization must enqueue owned texture IDs safely instead of calling GL.DeleteTexture on the GC thread");
+        }
+        finally
+        {
+            Helion.Render.OpenGL.Texture.GLTexture.DrainDeferredDeletes();
+        }
+
+        static void AllocateOrphanedTexture()
+        {
+            _ = new Helion.Render.OpenGL.Texture.Legacy.GLLegacyTexture(
+                textureId: 9004, name: "Orphaned", dimension: (16, 16), offset: default,
+                ns: ResourceNamespace.Undefined, target: OpenTK.Graphics.OpenGL.TextureTarget.Texture2DArray,
+                transparentPixelCount: 0, ownsTexture: true);
+        }
+    }
+}

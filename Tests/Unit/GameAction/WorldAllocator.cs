@@ -149,12 +149,14 @@ public static class WorldAllocator
         if (StaticWorld == null)
             return false;
 
-        if (cacheWorld && existingWorld != null && resourceZip.EqualsIgnoreCase(LastResource) && fileName.EqualsIgnoreCase(LastFileName) &&
+        if (cacheWorld && existingWorld != null && ReferenceEquals(WorldStatic.World, existingWorld) &&
+            resourceZip.EqualsIgnoreCase(LastResource) && fileName.EqualsIgnoreCase(LastFileName) &&
             mapName.EqualsIgnoreCase(LastMapName) && testKey.EqualsIgnoreCase(LastTestKey))
             return true;
 
         StaticWorld.ArchiveCollection.Dispose();
         StaticWorld.Dispose();
+        StaticWorld.GlobalData.Dispose();
         return false;
     }
 }

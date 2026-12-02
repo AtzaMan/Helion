@@ -17,7 +17,7 @@ namespace Helion.Tests.Unit.GameAction
             var startBarrel = GameActions.GetEntity(World, 40);
             startBarrel.Damage(Player, startBarrel.Health, false, DamageType.AlwaysApply);
 
-            GameActions.TickWorld(World, () => { return barrels.Any(x => !x.IsDead()); }, () => { });
+            GameActions.TickWorld(World, () => GameActions.GetSectorEntities(World, 38, "ExplosiveBarrel").Any(x => !x.IsDead()), () => { });
         }
 
         [Fact(DisplayName = "Barrel explosion from crush")]
