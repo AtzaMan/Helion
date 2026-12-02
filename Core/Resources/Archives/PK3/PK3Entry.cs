@@ -18,13 +18,22 @@ public class PK3Entry : Entry
 
     public override byte[] ReadData()
     {
-        using var stream = ZipEntry.Open();
-        var entryLength = ZipEntry.Length;
-        byte[] data = new byte[entryLength];
-        int writeLength = 0;
-        while (writeLength < entryLength)
-            writeLength += stream.Read(data, writeLength, data.Length - writeLength);
-        return data;
+        lock (Parent.SyncRoot)
+        {
+            Parent.ThrowIfDisposed();
+            using var stream = ZipEntry.Open();
+            var entryLength = ZipEntry.Length;
+            byte[] data = new byte[entryLength];
+            int writeLength = 0;
+            while (writeLength < entryLength)
+            {
+                int bytesRead = stream.Read(data, writeLength, data.Length - writeLength);
+                if (bytesRead == 0)
+                    break;
+                writeLength += bytesRead;
+            }
+            return data;
+        }
     }
 
     public override byte[] ReadDataAsync()
@@ -34,11 +43,15 @@ public class PK3Entry : Entry
 
     public override Stream GetStream()
     {
-        return ZipEntry.Open();
+        return new MemoryStream(ReadData(), writable: false);
     }
 
     public override void ExtractToFile(string path)
     {
-        ZipEntry.ExtractToFile(path, true);
+        lock (Parent.SyncRoot)
+        {
+            Parent.ThrowIfDisposed();
+            ZipEntry.ExtractToFile(path, true);
+        }
     }
 }

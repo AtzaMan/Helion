@@ -10,6 +10,13 @@ using Helion.Util.Parser;
 
 namespace Helion.Resources.Definitions.Zdoom;
 
+public sealed class ParallaxMaterialDefinition
+{
+    public string TargetName { get; set; } = string.Empty;
+    public string HeightmapPath { get; set; } = string.Empty;
+    public float Scale { get; set; } = 0.4f;
+}
+
 public class BrightmapDefinitions
 {
     public List<BrightmapDefinition> Flats { get; set; } = [];
@@ -26,8 +33,24 @@ public class BrightmapDefinitions
 public class GldefsDefinition
 {
     public readonly BrightmapDefinitions BrightMaps = new();
+    public readonly Dictionary<string, ParallaxMaterialDefinition> ParallaxWallMaterials = new(StringComparer.OrdinalIgnoreCase);
+    public readonly Dictionary<string, ParallaxMaterialDefinition> ParallaxFlatMaterials = new(StringComparer.OrdinalIgnoreCase);
+    public readonly Dictionary<string, ParallaxMaterialDefinition> ParallaxAnyMaterials = new(StringComparer.OrdinalIgnoreCase);
+    public bool HasParallaxMaterials => ParallaxAnyMaterials.Count > 0;
     // TODO: implement rendering
     public readonly Dictionary<string, SkyboxDefinition> Skyboxes = new(StringComparer.OrdinalIgnoreCase);
+
+    public ParallaxMaterialDefinition? FindParallaxMaterial(string textureName, ResourceNamespace ns)
+    {
+        if (!HasParallaxMaterials || string.IsNullOrEmpty(textureName))
+            return null;
+
+        if (ns == ResourceNamespace.Flats && ParallaxFlatMaterials.TryGetValue(textureName, out var flatMat))
+            return flatMat;
+        if (ns == ResourceNamespace.Textures && ParallaxWallMaterials.TryGetValue(textureName, out var wallMat))
+            return wallMat;
+        return ParallaxAnyMaterials.TryGetValue(textureName, out var anyMat) ? anyMat : null;
+    }
 
     private readonly Stack<string> m_includeStack = new();
     private IWadBaseType m_iwadType;
@@ -76,15 +99,32 @@ public class GldefsDefinition
 
             while (!parser.IsDone())
             {
+                int startLine = parser.GetCurrentLine();
                 string defType = parser.ConsumeString();
                 if (defType.EqualsIgnoreCase("#include"))
                     ParseInclude(entry, parser);
                 else if (defType.EqualsIgnoreCase("brightmap"))
                     ParseBrightmapBlock(entry, parser);
+                else if (defType.EqualsIgnoreCase("material"))
+                    ParseMaterialBlock(parser);
                 else if (defType.EqualsIgnoreCase("skybox"))
                     ParseSkyboxBlock(entry, parser);
-                else if (!parser.IsDone())
-                    parser.ConsumeLine();
+                else
+                {
+                    // Skip remaining tokens on the same line, plus any following { ... } block (e.g., Object / PointLight / FlickerLight)
+                    while (!parser.IsDone() && parser.GetCurrentLine() == startLine && !parser.Peek('{') && !parser.Peek('}'))
+                        parser.ConsumeString();
+                    if (!parser.IsDone() && parser.ConsumeIf("{"))
+                    {
+                        int depth = 1;
+                        while (!parser.IsDone() && depth > 0)
+                        {
+                            string t = parser.ConsumeString();
+                            if (t == "{") depth++;
+                            else if (t == "}") depth--;
+                        }
+                    }
+                }
             }
         }
         finally
@@ -135,6 +175,79 @@ public class GldefsDefinition
                 return;
             }
         }
+    }
+
+    private void ParseMaterialBlock(SimpleParser parser)
+    {
+        if (parser.IsDone()) return;
+        string targetKind = parser.ConsumeString(); // texture | flat | sprite
+        if (parser.IsDone()) return;
+        string targetName = parser.ConsumeString();
+        if (parser.IsDone() || !parser.ConsumeIf("{"))
+            return;
+
+        string? heightPath = null;
+        float scale = 0.4f;
+        int depth = 1;
+        while (!parser.IsDone() && depth > 0)
+        {
+            string tok = parser.ConsumeString();
+            if (tok == "{")
+            {
+                depth++;
+                continue;
+            }
+            if (tok == "}")
+            {
+                depth--;
+                continue;
+            }
+
+            if (depth == 1 && tok.EqualsIgnoreCase("texture"))
+            {
+                // GZDoom custom shader texture binding: texture heightTex "materials/heightTex/walls/ASHWALL2.png"
+                if (parser.IsDone()) break;
+                string slotName = parser.ConsumeString();
+                if (parser.IsDone()) break;
+                string texPath = parser.ConsumeString();
+                if (slotName.EqualsIgnoreCase("heightTex") ||
+                    slotName.EqualsIgnoreCase("displacement") ||
+                    slotName.EqualsIgnoreCase("parallaxmap") ||
+                    slotName.EqualsIgnoreCase("heightmap"))
+                {
+                    heightPath = texPath;
+                }
+            }
+            else if (depth == 1 && tok.EqualsIgnoreCase("displacement"))
+            {
+                if (!parser.IsDone())
+                    heightPath = parser.ConsumeString();
+            }
+            else if (depth == 1 && (tok.EqualsIgnoreCase("displacement_scale") || tok.EqualsIgnoreCase("parallaxscale")))
+            {
+                if (!parser.IsDone() && float.TryParse(parser.ConsumeString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float parsedScale))
+                    scale = parsedScale;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(heightPath) || string.IsNullOrWhiteSpace(targetName))
+            return;
+
+        var mat = new ParallaxMaterialDefinition
+        {
+            TargetName = targetName,
+            HeightmapPath = heightPath,
+            Scale = scale
+        };
+
+        bool isFlat = targetKind.EqualsIgnoreCase("flat") || heightPath.Contains("/flats/", StringComparison.OrdinalIgnoreCase);
+        bool isWall = heightPath.Contains("/walls/", StringComparison.OrdinalIgnoreCase);
+
+        if (isFlat)
+            ParallaxFlatMaterials[targetName] = mat;
+        if (isWall || !isFlat)
+            ParallaxWallMaterials[targetName] = mat;
+        ParallaxAnyMaterials[targetName] = mat;
     }
 
     private void ParseSkyboxBlock(Entry entry, SimpleParser parser)

@@ -48,6 +48,8 @@ public class Wad : Archive
         ["C_END"] = ResourceNamespace.Global,
         ["CC_START"] = ResourceNamespace.Colormaps,
         ["CC_END"] = ResourceNamespace.Global,
+        ["VX_START"] = ResourceNamespace.Voxels,
+        ["VX_END"] = ResourceNamespace.Global,
     };
 
     public Wad(IEntryPath path, IIndexGenerator indexGenerator) : base(path)

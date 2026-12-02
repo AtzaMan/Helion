@@ -25,12 +25,17 @@ using Helion.Resources.Definitions.SoundInfo;
 using Helion.Resources.Definitions.StatusBar;
 using Helion.Resources.Definitions.Texture;
 using Helion.Resources.Definitions.Zdoom;
+using Helion.Resources.Definitions.ZDoom;
 using Helion.Resources.IWad;
 using Helion.Util.Configs.Components;
 using Helion.Util.Container;
 using Helion.Util.Extensions;
 using Helion.Util.Parser;
 using Helion.World.Entities.Definition;
+using Helion.World.Entities.Definition.Composer;
+using Helion.ZScript.Bindings;
+using Helion.ZScript.Compiler;
+using Helion.ZScript.Runtime;
 using NLog;
 using static Helion.Util.Assertion.Assert;
 
@@ -77,6 +82,20 @@ public class DefinitionEntries
     /// <inheritdoc cref="Zdoom.GldefsDefinition"/>
     public readonly GldefsDefinition GldefsDefinition = new();
 
+    public readonly CVarInfoDefinition CVarInfo = new();
+    public readonly MenuDefDefinition MenuDef = new();
+    public readonly KeyConfDefinition KeyConf = new();
+    public readonly LoadAcsDefinition LoadAcs = new();
+    public readonly SBarInfoDefinition SBarInfo = new();
+    public readonly AltHudCfDefinition AltHudCf = new();
+    public readonly VoxelDefDefinition VoxelDef = new();
+    public ZScriptCompiledProgram? ZScriptProgram { get; private set; }
+    private readonly List<Entry> m_zscriptEntries = [];
+    private readonly List<(string Source, string FileName)> m_extraZScriptSources = [];
+
+    public void AddZScriptSource(string source, string fileName = "inline.zs") =>
+        m_extraZScriptSources.Add((source, fileName));
+
     public RetroBrightmapsDefinition? RetroBrightmapsDefinition;
 
     public PnamesTextureXCollection PnamesTextureXCollection => m_pnamesTextureXCollection;
@@ -114,6 +133,7 @@ public class DefinitionEntries
         m_entryNameToAction["COMPATIBILITY"] = entry => Compatibility.AddDefinitions(entry);
         m_entryNameToAction["DECORATE"] = entry => ParseDecorate(entry);
         m_entryNameToAction["FONTS"] = entry => Fonts.AddFontDefinitions(entry);
+        m_entryNameToAction["FONTDEFS"] = entry => Fonts.AddZDoomFontDefs(entry);
         m_entryNameToAction["SNDINFO"] = entry => ParseEntry(ParseSoundInfo, entry);
         m_entryNameToAction["LANGUAGE"] = entry => ParseEntry(ParseLanguage, entry);
         m_entryNameToAction["LANGUAGECOMPAT"] = entry => ParseEntry(ParseLanguageCompatibility, entry);
@@ -133,6 +153,56 @@ public class DefinitionEntries
         m_entryNameToAction["GLDEFS"] = ParseGldefs;
         m_entryNameToAction["DOOMDEFS"] = ParseGldefs;
         m_entryNameToAction["BRGHTMPS"] = ParseRetroBrightmaps;
+        m_entryNameToAction["ZSCRIPT"] = entry => m_zscriptEntries.Add(entry);
+        m_entryNameToAction["CVARINFO"] = entry => CVarInfo.Parse(entry);
+        m_entryNameToAction["MENUDEF"] = entry => MenuDef.Parse(entry);
+        m_entryNameToAction["KEYCONF"] = entry => KeyConf.Parse(entry);
+        m_entryNameToAction["LOADACS"] = entry => LoadAcs.Parse(entry);
+        m_entryNameToAction["SBARINFO"] = entry => SBarInfo.Parse(entry);
+        m_entryNameToAction["ALTHUDCF"] = entry => AltHudCf.Parse(entry);
+        m_entryNameToAction["VOXELDEF"] = entry => VoxelDef.Parse(entry);
+    }
+
+    public void CompileZScript(EntityDefinitionComposer composer)
+    {
+        var compiler = new ZScriptCompiler(prog =>
+        {
+            ZScriptNativeRegistry.RegisterAll(prog);
+            ZScriptNativeRegistry.RegisterCVarInfoGlobals(prog, CVarInfo);
+        });
+
+        // Compile built-in Helion ZScript stdlib first if present in Assets
+        var builtIn = m_archiveCollection.FindEntryByPath("ZScript/zscript.zs");
+        if (builtIn != null)
+            compiler.AddSource(builtIn.ReadDataAsString(), builtIn.Path.FullPath, ResolveZScriptInclude);
+
+        foreach (var entry in m_zscriptEntries)
+        {
+            // Skip duplicate if root zscript.zs was already compiled as built-in
+            if (builtIn != null && entry == builtIn)
+                continue;
+            compiler.AddSource(entry.ReadDataAsString(), entry.Path.FullPath, ResolveZScriptInclude);
+        }
+
+        foreach (var (src, fileName) in m_extraZScriptSources)
+            compiler.AddSource(src, fileName, ResolveZScriptInclude);
+
+        ZScriptProgram = compiler.Compile();
+        foreach (var diag in ZScriptProgram.Diagnostics)
+        {
+            if (diag.Severity == ZScriptDiagnosticSeverity.Error)
+                Log.Error(diag.ToString());
+            else
+                Log.Warn(diag.ToString());
+        }
+
+        ZScriptEntityBridge.RegisterZScriptActors(ZScriptProgram, composer, EntityFrameTable, compiler);
+    }
+
+    private string? ResolveZScriptInclude(string path)
+    {
+        var entry = m_archiveCollection.Entries.FindByPath(path);
+        return entry?.ReadDataAsString();
     }
 
     private void ParseRetroBrightmaps(Entry entry)
@@ -325,21 +395,50 @@ public class DefinitionEntries
 
     public void Finalize(ArchiveCollection archiveCollection)
     {
-        AddFinalizeEntry(archiveCollection, "PNAMES", m_pnamesTextureXCollection.AddPnames);
-        AddFinalizeEntry(archiveCollection, "TEXTURE1", m_pnamesTextureXCollection.AddTextureX);
-        AddFinalizeEntry(archiveCollection, "TEXTURE2", m_pnamesTextureXCollection.AddTextureX);
-        AddFinalizeEntry(archiveCollection, "TEXTURE3", m_pnamesTextureXCollection.AddTextureX);
+        // Pair each archive's TEXTURE1/2/3 with its own PNAMES (or the latest preceding archive's PNAMES),
+        // matching UZDoom so a later archive with a partial/stray PNAMES.lmp and no TEXTUREx cannot corrupt IWAD walls.
+        Pnames? activePnames = null;
+        foreach (var archive in archiveCollection.AllArchives)
+        {
+            Entry? pnamesEntry = null;
+            Entry? texture1Entry = null;
+            Entry? texture2Entry = null;
+            Entry? texture3Entry = null;
+
+            foreach (var entry in archive.Entries)
+            {
+                string name = entry.Path.Name;
+                if (name.EqualsIgnoreCase("PNAMES"))
+                    pnamesEntry = entry;
+                else if (name.EqualsIgnoreCase("TEXTURE1"))
+                    texture1Entry = entry;
+                else if (name.EqualsIgnoreCase("TEXTURE2"))
+                    texture2Entry = entry;
+                else if (name.EqualsIgnoreCase("TEXTURE3"))
+                    texture3Entry = entry;
+            }
+
+            if (pnamesEntry != null)
+            {
+                var parsed = m_pnamesTextureXCollection.AddPnames(pnamesEntry);
+                if (parsed != null)
+                    activePnames = parsed;
+            }
+
+            if (activePnames != null)
+            {
+                if (texture1Entry != null)
+                    m_pnamesTextureXCollection.AddTextureX(texture1Entry, activePnames);
+                if (texture2Entry != null)
+                    m_pnamesTextureXCollection.AddTextureX(texture2Entry, activePnames);
+                if (texture3Entry != null)
+                    m_pnamesTextureXCollection.AddTextureX(texture3Entry, activePnames);
+            }
+        }
 
         CreateImageDefinitionsFrom(archiveCollection, m_pnamesTextureXCollection);
 
         RetroBrightmapsDefinition?.CreateTextureBrightMaps(m_archiveCollection);
-    }
-
-    private static void AddFinalizeEntry(ArchiveCollection archiveCollection, string name, Action<Entry> action)
-    {
-        var entry = archiveCollection.FindEntry(name);
-        if (entry != null)
-            action(entry);
     }
 
     public void BuildTranslationColorMaps(DataEntries dataEntries)
@@ -635,13 +734,19 @@ public class DefinitionEntries
 
     private void CreateImageDefinitionsFrom(ArchiveCollection archiveCollection, PnamesTextureXCollection collection)
     {
-        var processed = new HashSet<string>();
-
-        if (collection.Valid)
+        if (collection.PairedTextures.Count > 0)
         {
-            // Note: We don't handle multiple pnames. I am not sure how they're
-            // handled, it might be 'one pnames to textureX' when more than one
-            // pnames exist. If so, the logic will need to change here a bit.
+            foreach (var (textureX, pnames) in collection.PairedTextures)
+            {
+                var processedInLump = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var textureDefinitions = textureX.ToTextureDefinitions(pnames);
+                foreach (var def in textureDefinitions)
+                    ProcessTextureDefinition(archiveCollection, processedInLump, def);
+            }
+        }
+        else if (collection.Valid)
+        {
+            var processed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var pnames = collection.Pnames.First();
             Precondition(!collection.Pnames.Empty(), "Expecting pnames to exist when reading TextureX definitions");
             foreach (var textureX in collection.TextureX)
@@ -652,6 +757,7 @@ public class DefinitionEntries
             }
         }
 
+        var processedTx = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var archive in archiveCollection.Archives)
         {
             if (archive is not Wad wadArchive)
@@ -663,7 +769,7 @@ public class DefinitionEntries
                 var name = textureEntry.Path.Name;
                 var component = new TextureDefinitionComponent(name, Vec2I.Zero);
                 var def = new TextureDefinition(name, (0, 0), ns, [component], isAutoImageTexture: true);
-                ProcessTextureDefinition(archiveCollection, processed, def);
+                ProcessTextureDefinition(archiveCollection, processedTx, def);
             }
         }
     }

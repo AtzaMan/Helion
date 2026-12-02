@@ -43,6 +43,9 @@ public class Tokenizer
 
     private static bool IsNumber(char c) => c >= '0' && c <= '9';
 
+    private static bool IsHexDigit(char c) =>
+        (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+
     private static bool IsPrintableCharacter(char c) => c >= 32 && c <= 126;
 
     private static bool IsEscapableStringChar(char c) => c == '"' || c == '\\';
@@ -71,10 +74,27 @@ public class Tokenizer
             throw new ParserException(m_lineNumber, m_lineCharOffset, m_textIndex, "Expected character after escaping in a string");
 
         char nextChar = m_text[m_textIndex + 1];
-        if (!IsEscapableStringChar(nextChar))
-            throw new ParserException(m_lineNumber, m_lineCharOffset + 1, m_textIndex + 1, "Expecting an escaped quote to follow a backslash in a string");
+        if (nextChar == '\n' || nextChar == '\r')
+            throw new ParserException(m_lineNumber, m_lineCharOffset + 1, m_textIndex + 1, "Expecting an escaped character to follow a backslash in a string");
 
-        innerStringBuilder.Append(nextChar);
+        if (nextChar == '"' || nextChar == '\\')
+        {
+            innerStringBuilder.Append(nextChar);
+        }
+        else if (nextChar == 'n')
+        {
+            innerStringBuilder.Append('\n');
+        }
+        else if (nextChar == 't')
+        {
+            innerStringBuilder.Append('\t');
+        }
+        else
+        {
+            // Preserve ZDoom color escapes like \cg, \c[Orange], etc.
+            innerStringBuilder.Append('\\');
+            innerStringBuilder.Append(nextChar);
+        }
         m_textIndex++;
         m_lineCharOffset++;
     }
@@ -147,6 +167,30 @@ public class Tokenizer
         bool isFloat = false;
         int startCharOffset = m_textIndex;
         int startLineCharOffset = m_lineCharOffset;
+
+        if (m_text[m_textIndex] == '0' && m_textIndex + 2 < m_text.Length &&
+            (m_text[m_textIndex + 1] == 'x' || m_text[m_textIndex + 1] == 'X') &&
+            IsHexDigit(m_text[m_textIndex + 2]))
+        {
+            int hexEnd = m_textIndex + 2;
+            while (hexEnd < m_text.Length && IsHexDigit(m_text[hexEnd]))
+                hexEnd++;
+
+            if (hexEnd >= m_text.Length || !IsIdentifier(m_text[hexEnd]))
+            {
+                string hexDigits = m_text.Substring(m_textIndex + 2, hexEnd - (m_textIndex + 2));
+                if (ulong.TryParse(hexDigits, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out ulong hexVal))
+                {
+                    string decText = ((int)unchecked((uint)hexVal)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    m_tokens.Add(new Token(m_lineNumber, startLineCharOffset, startCharOffset, decText, TokenType.Integer));
+                    int consumed = hexEnd - m_textIndex;
+                    m_textIndex += consumed - 1;
+                    m_lineCharOffset += consumed - 1;
+                    return;
+                }
+            }
+        }
+
         StringBuilder numberBuilder = new StringBuilder();
 
         while (m_textIndex < m_text.Length)
@@ -285,6 +329,10 @@ public class Tokenizer
                     m_identifierBuilder.Append(c);
                 else
                     ConsumeNumber();
+            }
+            else if (!BuildingIdentifier && c == '.' && m_textIndex + 1 < m_text.Length && IsNumber(m_text[m_textIndex + 1]))
+            {
+                ConsumeNumber();
             }
             else if (IsSymbol(c))
             {

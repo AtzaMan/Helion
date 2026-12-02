@@ -25,6 +25,7 @@ using Helion.Resources.Definitions.ZDoom;
 using Helion.Resources.Images;
 using Helion.Resources.IWad;
 using Helion.Resources.Textures;
+using Helion.Resources.Voxels;
 using Helion.Util;
 using Helion.Util.Bytes;
 using Helion.Util.Configs;
@@ -91,6 +92,7 @@ public class ArchiveCollection : IResources, IPathResolver
     public bool BrightMapFetched;
 
     public DehackedDefinition? Dehacked => Definitions.DehackedDefinition;
+    public VoxelManager Voxels { get; private set; } = new();
     public ArchiveCollectionEntries Entries = new();
     public DataEntries Data = new();
     public DefinitionEntries Definitions;
@@ -276,6 +278,24 @@ public class ArchiveCollection : IResources, IPathResolver
             return ttfFont;
         }
 
+        // Fallback to ZDoom binary FON2 / FON1 font lumps (e.g. fonts/<name>.lmp, <name>.fon2, or <name>)
+        var fontEntry = FindEntryByPath($"fonts/{name}.lmp")
+                     ?? FindEntryByPath($"fonts/{name}.fon2")
+                     ?? FindEntryByPath($"fonts/{name}.fon1")
+                     ?? FindEntryByPath($"fonts/{name}")
+                     ?? FindEntryByPath($"{name}.fon2")
+                     ?? FindEntryByPath($"{name}.fon1")
+                     ?? Entries.FindByName(name);
+        if (fontEntry != null)
+        {
+            var binFont = ZDoomFontLoader.TryLoadBinaryFont(name, fontEntry.ReadData());
+            if (binFont != null)
+            {
+                m_fonts[name] = binFont;
+                return binFont;
+            }
+        }
+
         return null;
     }
 
@@ -363,19 +383,22 @@ public class ArchiveCollection : IResources, IPathResolver
             ProcessAndIndexEntries([assetsArchive]);
 
         LoadAssetsForIwad(iwadArchive, m_archives);
-        ProcessAndIndexEntries(m_archives.Where(x => x.ArchiveType != ArchiveType.Assets));
         IWadType = GetIWadInfo().IWadBaseType;
+        ApplyGameFilters(m_archives, IWadType);
+        ProcessAndIndexEntries(m_archives.Where(x => x.ArchiveType != ArchiveType.Assets));
 
         // Only apply assets when loading with IWAD/files.
         // This step needs to be skipped on the initial load since we are keeping the assets archive/entries.
         if (loadDefaultAssets && !IsAssetsOnly())
         {
             // Load all definitions - Even if a map doesn't load them there are cases where they are needed (backpack ammo etc)
-            EntityDefinitionComposer.LoadAllDefinitions();       
+            EntityDefinitionComposer.LoadAllDefinitions();
+            Definitions.CompileZScript(EntityDefinitionComposer);
             if (dehackedPatch != null && !LoadDehackedPatch(dehackedPatch))
                 return false;            
             ApplyDehackedPatch();
             EntityFrameTable.AddCustomFrames();
+            Voxels.Load(this);
             SetCustomKeyColors();
 
             if (iwad != null || files.Any())
@@ -394,6 +417,7 @@ public class ArchiveCollection : IResources, IPathResolver
         Entries = new();
         Data = new();
         Definitions = new(this, m_config.Compatibility);
+        Voxels = new();
     }
 
     private bool IsAssetsOnly() => m_archives.Count == 1 && m_archives[0].ArchiveType == ArchiveType.Assets;
@@ -565,9 +589,9 @@ public class ArchiveCollection : IResources, IPathResolver
             dehackedApplier.Apply(Definitions.DehackedDefinition, Definitions, EntityDefinitionComposer);
 
             foreach (var ammo in Definitions.DehackedDefinition.AmmoNames)
-                EntityDefinitionComposer.GetByName(ammo)?.Properties.Inventory.IgnoreAmmoDroppedModifier = true;
+                EntityDefinitionComposer.GetAmmoDefinition(ammo)?.Properties.Inventory.IgnoreAmmoDroppedModifier = true;
             foreach (var ammo in Definitions.DehackedDefinition.AmmoDoubleNames)
-                EntityDefinitionComposer.GetByName(ammo)?.Properties.Inventory.IgnoreAmmoDroppedModifier = true;
+                EntityDefinitionComposer.GetAmmoDefinition(ammo)?.Properties.Inventory.IgnoreAmmoDroppedModifier = true;
 
             Definitions.DehackedDefinition.FinalizeData();
         }
@@ -607,6 +631,86 @@ public class ArchiveCollection : IResources, IPathResolver
 
         return archive;
     }
+
+    private static void ApplyGameFilters(List<Archive> archives, IWadBaseType iwadType)
+    {
+        ReadOnlySpan<string> activeFilters = GetActivePk3Filters(iwadType);
+        foreach (var archive in archives)
+        {
+            if (archive.ArchiveType == ArchiveType.Assets || archive.ArchiveType == ArchiveType.IWAD || archive is Wad)
+                continue;
+
+            bool hasAnyFilterEntry = false;
+            for (int i = 0; i < archive.Entries.Count; i++)
+            {
+                if (archive.Entries[i].Path.FullPath.StartsWith("filter/", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasAnyFilterEntry = true;
+                    break;
+                }
+            }
+
+            if (!hasAnyFilterEntry)
+                continue;
+
+            var baseEntries = new List<Entry>(archive.Entries.Count);
+            var filteredByRank = new List<Entry>[activeFilters.Length];
+            for (int r = 0; r < activeFilters.Length; r++)
+                filteredByRank[r] = [];
+
+            foreach (var entry in archive.Entries)
+            {
+                string fullPath = entry.Path.FullPath;
+                if (!fullPath.StartsWith("filter/", StringComparison.OrdinalIgnoreCase))
+                {
+                    baseEntries.Add(entry);
+                    continue;
+                }
+
+                // Parse filter/<filterName>/<restPath>
+                int secondSlash = fullPath.IndexOf('/', 7);
+                if (secondSlash <= 7 || secondSlash + 1 >= fullPath.Length)
+                    continue;
+
+                ReadOnlySpan<char> filterName = fullPath.AsSpan(7, secondSlash - 7);
+                int matchRank = -1;
+                for (int r = 0; r < activeFilters.Length; r++)
+                {
+                    if (filterName.Equals(activeFilters[r], StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchRank = r;
+                        break;
+                    }
+                }
+
+                if (matchRank < 0)
+                    continue;
+
+                string virtualPath = fullPath.Substring(secondSlash + 1);
+                var promotedNs = Archive.NamespaceFromPath(virtualPath);
+                entry.Namespace = promotedNs;
+                entry.Path = EntryPath.CreatePathedEntry(virtualPath, promotedNs);
+                filteredByRank[matchRank].Add(entry);
+            }
+
+            archive.Entries.Clear();
+            archive.Entries.AddRange(baseEntries);
+            for (int r = 0; r < filteredByRank.Length; r++)
+                archive.Entries.AddRange(filteredByRank[r]);
+        }
+    }
+
+    private static string[] GetActivePk3Filters(IWadBaseType iwadType) => iwadType switch
+    {
+        IWadBaseType.Doom2 => ["doom", "doom.id", "doom.id.doom2", "doom.id.doom2.commercial"],
+        IWadBaseType.Plutonia => ["doom", "doom.id", "doom.id.doom2", "doom.id.doom2.plutonia"],
+        IWadBaseType.TNT => ["doom", "doom.id", "doom.id.doom2", "doom.id.doom2.tnt"],
+        IWadBaseType.Doom1 => ["doom", "doom.id", "doom.id.doom1", "doom.id.doom1.ultimate", "doom.id.doom1.registered"],
+        IWadBaseType.Heretic => ["heretic", "heretic.shadow"],
+        IWadBaseType.Hexen => ["hexen"],
+        IWadBaseType.ChexQuest => ["chex", "chex.chex1"],
+        _ => ["doom", "doom.id", "doom.id.doom2", "doom.id.doom2.commercial"]
+    };
 
     private void ProcessAndIndexEntries(IEnumerable<Archive> archives)
     {

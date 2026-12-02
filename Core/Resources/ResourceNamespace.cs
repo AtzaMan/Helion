@@ -16,5 +16,6 @@ public enum ResourceNamespace
     Sprites,
     Textures,
     Colormaps,
-    Brightmaps
+    Brightmaps,
+    Voxels
 }

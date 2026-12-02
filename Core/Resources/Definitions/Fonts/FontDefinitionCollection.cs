@@ -31,6 +31,13 @@ public class FontDefinitionCollection
 
         foreach (FontDefinition fontDefinition in parser.Definitions)
             if (fontDefinition.IsValid())
-                m_definitions.Add(fontDefinition.Name, fontDefinition);
+                m_definitions[fontDefinition.Name] = fontDefinition;
+    }
+
+    internal void AddZDoomFontDefs(Entry entry)
+    {
+        foreach (FontDefinition fontDefinition in Helion.Graphics.Fonts.ZDoomFontLoader.ParseZDoomFontDefs(entry.ReadDataAsString()))
+            if (fontDefinition.IsValid())
+                m_definitions[fontDefinition.Name] = fontDefinition;
     }
 }

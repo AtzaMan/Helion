@@ -29,36 +29,47 @@ public class PnamesTextureXCollection
     public readonly List<TextureX> TextureX = new List<TextureX>();
 
     /// <summary>
+    /// Per-archive paired TextureX and Pnames definitions in archive load order.
+    /// </summary>
+    public readonly List<(TextureX TextureX, Pnames Pnames)> PairedTextures = new();
+
+    /// <summary>
     /// True if it is safe to read the pnames/textureX since both entries
     /// have been parsed, false otherwise. Note that this being true does
     /// not imply the data is not malformed.
     /// </summary>
-    public bool Valid => Pnames.Count > 0 && TextureX.Count > 0;
+    public bool Valid => (Pnames.Count > 0 && TextureX.Count > 0) || PairedTextures.Count > 0;
 
     /// <summary>
     /// Reads the entry as a Pnames lump. Does nothing on failure.
     /// </summary>
     /// <param name="entry">The entry to read.</param>
-    public void AddPnames(Entry entry)
+    public Pnames? AddPnames(Entry entry)
     {
         Pnames? pnames = Texture.Pnames.From(entry.ReadData());
         if (pnames != null)
             Pnames.Add(pnames);
         else
             Log.Warn("Unable to parse Pnames from {0}", entry.Path);
+        return pnames;
     }
 
     /// <summary>
     /// Reads the entry as a TextureX lump. Does nothing on failure.
     /// </summary>
     /// <param name="entry">The entry to read.</param>
-    public void AddTextureX(Entry entry)
+    public TextureX? AddTextureX(Entry entry, Pnames? pairedPnames = null)
     {
         TextureX? textureX = Texture.TextureX.From(entry.ReadData());
         if (textureX != null)
+        {
             TextureX.Add(textureX);
+            if (pairedPnames != null)
+                PairedTextures.Add((textureX, pairedPnames));
+        }
         else
             Log.Warn("Unable to parse TextureX from {0}", entry.Path);
+        return textureX;
     }
 
     public bool HasPatch(ReadOnlySpan<char> name)

@@ -6,6 +6,7 @@ namespace Helion.Resources.Definitions.MapInfo;
 public partial class MapInfoDefinition
 {
     private static readonly string GameInfoName = "gameinfo";
+    private static readonly string GameDefaultsName = "gamedefaults";
     private static readonly string ClearEpisodesName = "clearepisodes";
     private static readonly string EpisodeName = "episode";
     private static readonly string ClusterName = "cluster";
@@ -19,6 +20,7 @@ public partial class MapInfoDefinition
     private static readonly HashSet<string> HighLevelNames = new(StringComparer.OrdinalIgnoreCase)
     {
         GameInfoName,
+        GameDefaultsName,
         ClearEpisodesName,
         EpisodeName,
         ClusterName,
@@ -51,6 +53,21 @@ public partial class MapInfoDefinition
     private static readonly string GameChatSoundName = "ChatSound";
     private static readonly string GameAdvisoryTimeName = "AdvisoryTime";
     private static readonly string GameTelefogHeightName = "TelefogHeight";
+    private static readonly string GameEventHandlersName = "EventHandlers";
+    private static readonly string GameAddEventHandlersName = "AddEventHandlers";
+    private static readonly string GameStatusBarClassName = "StatusBarClass";
+    private static readonly string GamePlayerClassesName = "PlayerClasses";
+    private static readonly string GameAddPlayerClassesName = "AddPlayerClasses";
+    private static readonly string GameMenuFontColorTitleName = "menufontcolor_title";
+    private static readonly string GameMenuFontColorLabelName = "menufontcolor_label";
+    private static readonly string GameMenuFontColorValueName = "menufontcolor_value";
+    private static readonly string GameMenuFontColorActionName = "menufontcolor_action";
+    private static readonly string GameMenuFontColorHeaderName = "menufontcolor_header";
+    private static readonly string GameMenuFontColorHighlightName = "menufontcolor_highlight";
+    private static readonly string GameMenuFontColorSelectionName = "menufontcolor_selection";
+    private static readonly string GameDimColorName = "dimcolor";
+    private static readonly string GameDimAmountName = "dimamount";
+    private static readonly string GameForceKillScriptsName = "ForceKillScripts";
 
 
     private static readonly HashSet<string> GameInfoNames = new(StringComparer.OrdinalIgnoreCase)
@@ -76,6 +93,21 @@ public partial class MapInfoDefinition
         GameChatSoundName,
         GameAdvisoryTimeName,
         GameTelefogHeightName,
+        GameEventHandlersName,
+        GameAddEventHandlersName,
+        GameStatusBarClassName,
+        GamePlayerClassesName,
+        GameAddPlayerClassesName,
+        GameMenuFontColorTitleName,
+        GameMenuFontColorLabelName,
+        GameMenuFontColorValueName,
+        GameMenuFontColorActionName,
+        GameMenuFontColorHeaderName,
+        GameMenuFontColorHighlightName,
+        GameMenuFontColorSelectionName,
+        GameDimColorName,
+        GameDimAmountName,
+        GameForceKillScriptsName,
 
     };
 
@@ -107,6 +139,7 @@ public partial class MapInfoDefinition
     private static readonly string MapEndPicName = "endpic";
     private static readonly string MapAuthorName = "author";
     private static readonly string AirSupplyName = "airsupply";
+    private static readonly string AirControlName = "aircontrol";
 
 
     private static readonly HashSet<string> MapNames = new(StringComparer.OrdinalIgnoreCase)
@@ -126,6 +159,8 @@ public partial class MapInfoDefinition
         MapExitPicName,
         MapEndPicName,
         MapAuthorName,
+        AirSupplyName,
+        AirControlName,
     };
 
     private static readonly string ClusterEnterTextName = "entertext";
@@ -161,7 +196,7 @@ public partial class MapInfoDefinition
     private static readonly string Skill_Name = "Name";
     private static readonly string Skill_PlayerClassNameName = "PlayerClassName";
     private static readonly string Skill_PicNameName = "PicName";
-    private static readonly string Skill_TextColorName = "TextColorName";
+    private static readonly string Skill_TextColorName = "TextColor";
     private static readonly string Skill_EasyBossBrainName = "EasyBossBrain";
     private static readonly string Skill_EasyKeyName = "EasyKey";
     private static readonly string Skill_FastMonstersName = "FastMonsters";
@@ -248,6 +283,7 @@ public partial class MapInfoDefinition
         { "nojump",                 new MapOptionSet { Option = MapOptions.NoJump, Value = true } },
         { "allowjump",              new MapOptionSet { Option = MapOptions.NoJump, Value = false } },
         { "nocrouch",               new MapOptionSet { Option = MapOptions.NoCrouch, Value = true } },
+        { "allowcrouch",            new MapOptionSet { Option = MapOptions.NoCrouch, Value = false } },
         { "allowcouch",             new MapOptionSet { Option = MapOptions.NoCrouch, Value = false } },
         { "nofreelook",             new MapOptionSet { Option = MapOptions.NoFreelook, Value = true } },
         { "allowfreelook",          new MapOptionSet { Option = MapOptions.NoFreelook, Value = false } },

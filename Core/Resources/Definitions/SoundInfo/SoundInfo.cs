@@ -13,6 +13,7 @@ public class SoundInfo
     public int PitchShift { get; set; }
     public int Limit { get; set; }
     public float PitchSet { get; set; }
+    public float Volume { get; set; } = 1.0f;
 
     public SoundInfo(string name, string entry, int pitchShift, bool playerEntry = false, bool random = false)
     {

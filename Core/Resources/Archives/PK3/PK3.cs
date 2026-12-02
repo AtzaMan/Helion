@@ -11,8 +11,10 @@ namespace Helion.Resources.Archives;
 /// </summary>
 public class PK3 : Archive, IDisposable
 {
+    internal readonly object SyncRoot = new();
     private readonly ZipArchive m_zipArchive;
     private readonly IIndexGenerator m_indexGenerator;
+    private bool m_disposed;
 
     public PK3(IEntryPath path, IIndexGenerator indexGenerator) : base(path)
     {
@@ -21,9 +23,17 @@ public class PK3 : Archive, IDisposable
         Pk3EntriesFromData();
     }
 
+    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(m_disposed, this);
+
     public override void Dispose()
     {
-        m_zipArchive.Dispose();
+        lock (SyncRoot)
+        {
+            if (m_disposed)
+                return;
+            m_disposed = true;
+            m_zipArchive.Dispose();
+        }
         GC.SuppressFinalize(this);
     }
 

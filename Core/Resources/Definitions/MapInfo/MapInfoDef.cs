@@ -42,6 +42,7 @@ public class MapInfoDef : ICloneable
     public ClusterDef? ClusterDef { get; set; }
     public bool IsEndGame => EndGame != null || MapInfo.EndGameMaps.Contains(Next);
     public int AirSupply { get; set; } = 20 * (int)Constants.TicksPerSecond;
+    public double? AirControl { get; set; }
 
     public bool HasOption(MapOptions option) => m_levelOptions[(int)option];
     public void SetOption(MapOptions option, bool set)
@@ -82,6 +83,8 @@ public class MapInfoDef : ICloneable
 
             BossActions = [.. BossActions],
             ClusterDef = ClusterDef,
+            AirSupply = AirSupply,
+            AirControl = AirControl,
         };
     }
 

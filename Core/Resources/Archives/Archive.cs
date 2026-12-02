@@ -31,8 +31,11 @@ public abstract class Archive : IDisposable
         { "TEXTURES", ResourceNamespace.Textures },
         { "PATCHES", ResourceNamespace.Textures },
         { "COLORMAPS", ResourceNamespace.Colormaps },
-        { "BRIGHTMAPS", ResourceNamespace.Brightmaps }
+        { "BRIGHTMAPS", ResourceNamespace.Brightmaps },
+        { "VOXELS", ResourceNamespace.Voxels }
     };
+
+    internal static ResourceNamespace NamespaceFromPath(ReadOnlySpan<char> path) => NamespaceFromEntryPath(path);
 
     protected static ResourceNamespace NamespaceFromEntryPath(ReadOnlySpan<char> path)
     {

@@ -58,7 +58,10 @@ public class SoundInfoDefinition
         if (!LookupInternal(name, out var sndInfo))
             return null;
 
-        if (sndInfo.Random && m_randomLookupBySpan.TryGetValue(name, out var sounds) && sounds.Count > 0)
+        if (sndInfo.Random &&
+            (m_randomLookupBySpan.TryGetValue(name, out var sounds) ||
+             m_randomLookup.TryGetValue(sndInfo.Name, out sounds)) &&
+            sounds.Count > 0)
         {
             name = sounds[random.NextByte() % sounds.Count];
             if (LookupInternal(name, out sndInfo))
@@ -78,6 +81,38 @@ public class SoundInfoDefinition
     }
 
     public bool GetSound(string name, out SoundInfo? soundInfo) => m_lookup.TryGetValue(name, out soundInfo);
+
+    /// <summary>
+    /// Returns true if <paramref name="playingName"/> matches <paramref name="requestedName"/> directly,
+    /// via a $alias, or as a member of a $random sound group.
+    /// </summary>
+    public bool MatchesSound(string requestedName, string playingName)
+    {
+        if (playingName.Equals(requestedName, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!m_lookup.TryGetValue(requestedName, out var target))
+            return false;
+
+        if (playingName.Equals(target.Name, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (target.Random &&
+            (m_randomLookup.TryGetValue(requestedName, out var sounds) ||
+             m_randomLookup.TryGetValue(target.Name, out sounds)))
+        {
+            for (int i = 0; i < sounds.Count; i++)
+            {
+                if (playingName.Equals(sounds[i], StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (m_lookup.TryGetValue(sounds[i], out var sub) &&
+                    playingName.Equals(sub.Name, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        return false;
+    }
 
     public void Parse(string data)
     {
@@ -158,7 +193,7 @@ public class SoundInfoDefinition
         else if (type.EqualsIgnoreCase("$singular"))
             ParseIgnore(parser, 1);
         else if (type.EqualsIgnoreCase("$volume"))
-            ParseIgnore(parser, 2);
+            ParseVolume(parser);
         else
            ThrowParserException(parser, "Bad command. {type}");
     }
@@ -252,12 +287,27 @@ public class SoundInfoDefinition
             soundInfo.PitchSet = (float)pitch;
     }
 
-    private static void ParsePlayerAlias(SimpleParser parser)
+    private void ParseVolume(SimpleParser parser)
+    {
+        string key = parser.ConsumeString();
+        float volume = Math.Clamp((float)parser.ConsumeDouble(), 0f, 1f);
+        if (m_lookup.TryGetValue(key, out SoundInfo? soundInfo))
+            soundInfo.Volume = volume;
+    }
+
+    private void ParsePlayerAlias(SimpleParser parser)
     {
         var playerClass = parser.ConsumeStringSpan();
         var gender = parser.ConsumeStringSpan();
         var logicalName = parser.ConsumeStringSpan();
-        var otherLogicalSound = parser.ConsumeStringSpan();
+        var otherLogicalSound = parser.ConsumeString();
+
+        string key = $"{playerClass}/{gender}/{logicalName}";
+        if (m_playerCompatLookup.TryGetValue(key, out string? playerCompat))
+            key = playerCompat;
+
+        if (m_lookup.TryGetValue(otherLogicalSound, out SoundInfo? soundInfo))
+            m_lookup[key] = soundInfo;
     }
 
     private static void ParseRolloff(SimpleParser parser)

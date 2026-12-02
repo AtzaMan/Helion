@@ -177,6 +177,9 @@ public partial class TextureManager : ITickable
 
     public SpriteDefinition? GetSpriteDefinition(int spriteIndex)
     {
+        if (spriteIndex < 0)
+            return null;
+
         if (spriteIndex >= SpriteDefinitions.Length || SpriteDefinitions[spriteIndex] == null)
         {
             var newSpriteDef = CreateSpriteDefinition(spriteIndex);

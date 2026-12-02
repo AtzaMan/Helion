@@ -24,6 +24,7 @@ public class MapInfo
     public IReadOnlyList<ClusterDef> Clusters => m_clusters.AsReadOnly();
     public IReadOnlyList<SkillDef> Skills => m_skills.AsReadOnly();
     public MapInfoDef? DefaultMap { get; private set; }
+    public MapInfoDef? GameDefaults { get; private set; }
 
     private readonly List<EpisodeDef> m_episodes = [];
     private readonly List<MapInfoDef> m_maps = [];
@@ -103,15 +104,17 @@ public class MapInfo
         if (mapInfoDef != null)
             return mapInfoDef;
 
-        if (DefaultMap == null)
+        var fallback = DefaultMap ?? GameDefaults;
+        if (fallback == null)
             return new MapInfoDef() { MapName = mapName.ToUpperInvariant() };
 
-        mapInfoDef = (MapInfoDef)DefaultMap.Clone();
+        mapInfoDef = (MapInfoDef)fallback.Clone();
         mapInfoDef.MapName = mapName.ToUpperInvariant();
         return mapInfoDef;
     }
 
     public void SetDefaultMap(MapInfoDef? map) => DefaultMap = map;
+    public void SetGameDefaults(MapInfoDef? map) => GameDefaults = map;
     public FindMapResult GetNextMap(MapInfoDef map) => GetMap(map.Next);
     public FindMapResult GetNextSecretMap(MapInfoDef map) => map.SecretNext != "" ? GetMap(map.SecretNext) : GetMap(map.Next);
     public ClusterDef? GetCluster(int clusterNumber) => m_clusters.FirstOrDefault(c => c.ClusterNum == clusterNumber);

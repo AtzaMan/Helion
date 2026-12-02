@@ -10,7 +10,7 @@ public abstract class Entry
     /// <summary>
     /// The path within some archive to this entry.
     /// </summary>
-    public IEntryPath Path { get; }
+    public IEntryPath Path { get; internal set; }
 
     public abstract Archive Parent { get; }
 

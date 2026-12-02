@@ -26,5 +26,17 @@ public class GameInfoDef
     public bool IntermissionCounter { get; set; } = true;
     public int AdvisoryTime { get; set; }
     public int TelefogHeight { get; set; }
-
+    public List<string> EventHandlers { get; set; } = [];
+    public string StatusBarClass { get; set; } = string.Empty;
+    public List<string> PlayerClasses { get; set; } = [];
+    public string MenuFontColorTitle { get; set; } = string.Empty;
+    public string MenuFontColorLabel { get; set; } = string.Empty;
+    public string MenuFontColorValue { get; set; } = string.Empty;
+    public string MenuFontColorAction { get; set; } = string.Empty;
+    public string MenuFontColorHeader { get; set; } = string.Empty;
+    public string MenuFontColorHighlight { get; set; } = string.Empty;
+    public string MenuFontColorSelection { get; set; } = string.Empty;
+    public string DimColor { get; set; } = string.Empty;
+    public double? DimAmount { get; set; }
+    public bool ForceKillScripts { get; set; }
 }

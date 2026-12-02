@@ -45,7 +45,7 @@ public class SpriteDefinition
     }
 
     public SpriteRotation? GetSpriteRotation(int frame, uint rotation) =>
-        Rotations[frame, rotation];
+        (uint)frame < MaxFrames && rotation < MaxRotations ? Rotations[frame, rotation] : null;
 
     private void CreateRotations(Entry entry, IImageRetriever imageRetriever, ArchiveCollection archiveCollection, int frame, int rotation, bool mirror)
     {

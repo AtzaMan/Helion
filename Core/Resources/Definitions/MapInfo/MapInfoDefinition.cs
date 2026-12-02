@@ -38,6 +38,8 @@ public partial class MapInfoDefinition
                 ParseInclude(pathResolver, parser);
             else if (item.Equals(GameInfoName, StringComparison.OrdinalIgnoreCase))
                 ParseGameInfo(parser, GameDefinition);
+            else if (item.Equals(GameDefaultsName, StringComparison.OrdinalIgnoreCase))
+                MapInfo.SetGameDefaults(ParseMapDef(parser, false, MapInfo.GameDefaults));
             else if (item.Equals(ClearEpisodesName, StringComparison.OrdinalIgnoreCase))
                 MapInfo.ClearEpisodes();
             else if (item.Equals(EpisodeName, StringComparison.OrdinalIgnoreCase))
@@ -166,7 +168,7 @@ public partial class MapInfoDefinition
             }
             else if (MapOptionsLookup.TryGetValue(item, out MapOptionSet? set))
             {
-                bool setValue = true;
+                bool setValue = set.Value;
                 if (parser.ConsumeIf("="))
                     setValue = parser.ConsumeString() != "0";
                 mapDef.SetOption(set.Option, setValue);
@@ -292,6 +294,8 @@ public partial class MapInfoDefinition
                 mapDef.SuckTime = existing.SuckTime;
             if (mapDef.AirSupply == 0)
                 mapDef.AirSupply = existing.AirSupply;
+            if (!mapDef.AirControl.HasValue)
+                mapDef.AirControl = existing.AirControl;
             if (!mapDef.HasOptions())
                 mapDef.SetOptions(existing);
         }
@@ -349,6 +353,8 @@ public partial class MapInfoDefinition
             mapDef.Author = parser.ConsumeString();
         else if (item.EqualsIgnoreCase(AirSupplyName))
             mapDef.AirSupply = parser.ConsumeInteger();
+        else if (item.EqualsIgnoreCase(AirControlName))
+            mapDef.AirControl = parser.ConsumeDouble();
     }
 
     private static void WarnMissing(string def, string item, int line) =>
@@ -612,6 +618,36 @@ public partial class MapInfoDefinition
                     gameDef.AdvisoryTime = parser.ConsumeInteger();
                 else if (item.Equals(GameTelefogHeightName, StringComparison.OrdinalIgnoreCase))
                     gameDef.TelefogHeight = parser.ConsumeInteger();
+                else if (item.Equals(GameEventHandlersName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.EventHandlers = GetStringList(parser);
+                else if (item.Equals(GameAddEventHandlersName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.EventHandlers.AddRange(GetStringList(parser));
+                else if (item.Equals(GameStatusBarClassName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.StatusBarClass = parser.ConsumeString();
+                else if (item.Equals(GamePlayerClassesName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.PlayerClasses = GetStringList(parser);
+                else if (item.Equals(GameAddPlayerClassesName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.PlayerClasses.AddRange(GetStringList(parser));
+                else if (item.Equals(GameMenuFontColorTitleName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.MenuFontColorTitle = parser.ConsumeString();
+                else if (item.Equals(GameMenuFontColorLabelName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.MenuFontColorLabel = parser.ConsumeString();
+                else if (item.Equals(GameMenuFontColorValueName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.MenuFontColorValue = parser.ConsumeString();
+                else if (item.Equals(GameMenuFontColorActionName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.MenuFontColorAction = parser.ConsumeString();
+                else if (item.Equals(GameMenuFontColorHeaderName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.MenuFontColorHeader = parser.ConsumeString();
+                else if (item.Equals(GameMenuFontColorHighlightName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.MenuFontColorHighlight = parser.ConsumeString();
+                else if (item.Equals(GameMenuFontColorSelectionName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.MenuFontColorSelection = parser.ConsumeString();
+                else if (item.Equals(GameDimColorName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.DimColor = parser.ConsumeString();
+                else if (item.Equals(GameDimAmountName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.DimAmount = parser.ConsumeDouble();
+                else if (item.Equals(GameForceKillScriptsName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.ForceKillScripts = parser.ConsumeBool();
                 else if (m_parseWeapons && item.Equals(GameWeaponSlotName, StringComparison.OrdinalIgnoreCase))
                     ParseWeaponSlot(gameDef, parser);
             }

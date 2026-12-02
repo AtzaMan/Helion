@@ -202,8 +202,52 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
     }
 
     // Forces helion graphics like the options background, and brightmaps, to always be true color
+    private static bool IsZDoomCrosshairLump(string name) =>
+        name.Length > 6 &&
+        char.IsAsciiDigit(name[6]) &&
+        (name.StartsWith("XHAIRB", StringComparison.OrdinalIgnoreCase) ||
+         name.StartsWith("XHAIRS", StringComparison.OrdinalIgnoreCase));
+
     private static bool AlwaysTrueColor(Entry entry) =>
-        entry.Path.Name.StartsWith("helion", StringComparison.Ordinal) || entry.Namespace == ResourceNamespace.Brightmaps;
+        entry.Path.Name.StartsWith("helion", StringComparison.Ordinal) ||
+        entry.Namespace == ResourceNamespace.Brightmaps ||
+        IsZDoomCrosshairLump(entry.Path.Name);
+
+    private static void NormalizeCrosshairTintMask(Image image)
+    {
+        var pixels = image.Pixels;
+        int maxChannel = 0;
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            uint argb = pixels[i];
+            if ((argb >> 24) == 0)
+                continue;
+            int r = (int)((argb >> 16) & 0xFF);
+            int g = (int)((argb >> 8) & 0xFF);
+            int b = (int)(argb & 0xFF);
+            int peak = Math.Max(r, Math.Max(g, b));
+            if (peak > maxChannel)
+                maxChannel = peak;
+        }
+
+        if (maxChannel <= 0)
+            return;
+
+        double invMax = 255.0 / maxChannel;
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            uint argb = pixels[i];
+            uint a = argb & 0xFF000000u;
+            if (a == 0)
+                continue;
+            int r = (int)((argb >> 16) & 0xFF);
+            int g = (int)((argb >> 8) & 0xFF);
+            int b = (int)(argb & 0xFF);
+            int peak = Math.Max(r, Math.Max(g, b));
+            uint v = (uint)Math.Clamp((int)Math.Round(peak * invMax), 0, 255);
+            pixels[i] = a | (v << 16) | (v << 8) | v;
+        }
+    }
 
     private Image? ImageFromEntry(Entry entry, bool cacheEntry = true, GetImageOptions options = GetImageOptions.Default, byte[]? colorTranslation = null)
     {
@@ -274,6 +318,9 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
 
         if (image == null)
             return null;
+
+        if (IsZDoomCrosshairLump(entry.Path.Name))
+            NormalizeCrosshairTintMask(image);
 
         if (entry.Namespace == ResourceNamespace.Sprites)
             SetSpriteOffset(image);
