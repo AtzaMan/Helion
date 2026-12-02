@@ -348,6 +348,8 @@ Helion.AppImage
 Helion*.deb
 appimagetool-x86_64.AppImage
 
-# Local scratch files and user WADs
+# Local scratch files, user WADs, and custom SoundFonts
 .scratch/
 Wads/
+Client/SoundFonts/*.sf2
+!Client/SoundFonts/Default.sf2
