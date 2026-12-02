@@ -258,7 +258,7 @@ public class WorldSoundManager : SoundManager, ITickable
             ref var audioData = ref node.AudioDataRef();
             if (node.IsFinished())
             {
-                audioData.SoundSource.TryClearSound(audioData.SoundInfo.Name, SoundChannel.Default, out _);
+                audioData.SoundSource.TryClearSound(audioData.SoundInfo.Name, audioData.SoundChannelType, out _);
                 PlayingSounds.RemoveAndFree(node, m_world.DataCache);
                 node = nextNode;
                 continue;

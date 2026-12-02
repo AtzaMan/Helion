@@ -80,8 +80,8 @@ public class OpenALAudioSource : IAudioSource
 
         if (audioData.OffsetSeconds > 0)
         {
-            var channels = AL.GetBuffer(m_sourceId, ALGetBufferi.Channels);
-            var bitsPerSample = AL.GetBuffer(m_sourceId, ALGetBufferi.Bits);
+            var channels = AL.GetBuffer(buffer.BufferId, ALGetBufferi.Channels);
+            var bitsPerSample = AL.GetBuffer(buffer.BufferId, ALGetBufferi.Bits);
 
             var offset = audioData.OffsetSeconds;
             var totalDuration = buffer.Bytes / Math.Max(buffer.SampleRate * channels * (bitsPerSample / 8f), 1);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Helion.Audio.Impl.Components;
 using Helion.Geometry.Vectors;
@@ -24,6 +25,7 @@ public class OpenALAudioSourceManager : IAudioSourceManager
     private readonly ArchiveCollection m_archiveCollection;
     private readonly List<OpenALAudioSource> m_sources = [];
     private readonly Dictionary<string, OpenALBuffer> m_nameToBuffer = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> m_missingSounds = new(StringComparer.OrdinalIgnoreCase);
     private readonly DynamicArray<int> m_playGroup = new();
     private readonly IConfig m_config;
 
@@ -140,22 +142,73 @@ public class OpenALAudioSourceManager : IAudioSourceManager
         m_playGroup.Clear();
     }
 
+    public static Entry? FindSoundEntry(ArchiveCollection archiveCollection, string sound)
+    {
+        var entry = archiveCollection.Entries.FindByNamespace(sound, ResourceNamespace.Sounds);
+        if (entry != null)
+            return entry;
+
+        if (sound.Contains('/') || sound.Contains('\\') || sound.Contains('.'))
+        {
+            string normalized = sound.Replace('\\', '/').TrimStart('/');
+            entry = archiveCollection.FindEntryByPath(normalized);
+            if (entry != null)
+                return entry;
+
+            string shortName = Path.GetFileNameWithoutExtension(normalized);
+            if (!string.IsNullOrEmpty(shortName))
+            {
+                entry = archiveCollection.Entries.FindByNamespace(shortName, ResourceNamespace.Sounds);
+                if (entry != null)
+                    return entry;
+
+                entry = archiveCollection.Entries.FindByName(shortName);
+                if (entry != null)
+                    return entry;
+            }
+        }
+
+        return null;
+    }
+
     private OpenALBuffer? GetBuffer(string sound, bool logErrors = true)
     {
         if (m_nameToBuffer.TryGetValue(sound, out OpenALBuffer? existingBuffer))
             return existingBuffer;
 
-        var entry = m_archiveCollection.Entries.FindByNamespace(sound, ResourceNamespace.Sounds);
-        if (entry == null)
+        if (m_missingSounds.Contains(sound))
+            return null;
+
+        if (AudioSystem.TryTakePredecodedPcm(sound, out var predecoded))
         {
+            var predecodedBuffer = OpenALBuffer.CreateFromDecoded(in predecoded);
+            m_nameToBuffer[sound] = predecodedBuffer;
+            return predecodedBuffer;
+        }
+
+        if (AudioSystem.IsKnownMissingSound(sound))
+        {
+            m_missingSounds.Add(sound);
             if (logErrors && m_config.Audio.LogErrors)
                 Log.Warn("Cannot find sound: {0}", sound);
             return null;
         }
 
-        var buffer = OpenALBuffer.Create(entry.ReadData(), out string? error);
+        var entry = FindSoundEntry(m_archiveCollection, sound);
+        if (entry == null)
+        {
+            m_missingSounds.Add(sound);
+            AudioSystem.MarkMissingSound(sound);
+            if (logErrors && m_config.Audio.LogErrors)
+                Log.Warn("Cannot find sound: {0}", sound);
+            return null;
+        }
+
+        var buffer = OpenALBuffer.Create(entry.ReadDataAsync(), out string? error);
         if (buffer == null)
         {
+            m_missingSounds.Add(sound);
+            AudioSystem.MarkMissingSound(sound);
             if (error != null && logErrors && m_config.Audio.LogErrors)
                 Log.Warn($"Error playing sound {sound}: {error}");
             return null;

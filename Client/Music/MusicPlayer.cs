@@ -358,6 +358,22 @@ public class MusicPlayer : IMusicPlayer
         m_disposed = true;
     }
 
+    private float m_volumeMultiplier = 1.0f;
+
+    public float VolumeMultiplier
+    {
+        get => m_volumeMultiplier;
+        set
+        {
+            float clamped = Math.Clamp(value, 0.0f, 1.0f);
+            if (Math.Abs(m_volumeMultiplier - clamped) > 1e-4f)
+            {
+                m_volumeMultiplier = clamped;
+                SetVolume();
+            }
+        }
+    }
+
     public void SetVolume()
     {
         m_zMusicPlayer.Volume = CalcVolume();
@@ -365,9 +381,10 @@ public class MusicPlayer : IMusicPlayer
 
     private float CalcVolume()
     {
-        if (m_isMidi && m_configAudio.Synthesizer.Value == Synth.FluidSynth)
-            return (float)m_configAudio.FluidSynthVolumeNormalized;
-        return (float)m_configAudio.DefaultMusicVolumeNormalized * 0.5f;
+        float baseVol = (m_isMidi && m_configAudio.Synthesizer.Value == Synth.FluidSynth)
+            ? (float)m_configAudio.FluidSynthVolumeNormalized
+            : (float)m_configAudio.DefaultMusicVolumeNormalized * 0.5f;
+        return baseVol * m_volumeMultiplier;
     }
 
     public bool Enabled

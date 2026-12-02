@@ -151,16 +151,203 @@ public class SoundManager : IDisposable
 
     public void StopSoundBySource(ISoundSource source, SoundChannel channel, string sound)
     {
-        if (!source.TryClearSound(sound, channel, out IAudioSource? clearedSound))
-            return;
-
-        if (clearedSound != null)
+        bool cleared = source.TryClearSound(sound, channel, out IAudioSource? clearedSound);
+        if (cleared && clearedSound != null)
         {
             StopSound(clearedSound, m_soundsToPlay);
             StopSound(clearedSound, PlayingSounds);
         }
 
+        if (cleared || string.IsNullOrEmpty(sound))
+        {
+            StopSoundsBySourceAndChannel(source, channel, sound, m_soundsToPlay);
+            StopSoundsBySourceAndChannel(source, channel, sound, PlayingSounds);
+            StopWaitingSoundsBySourceAndChannel(source, channel, sound, m_waitingLoopSounds);
+        }
+    }
+
+    private void StopSoundsBySourceAndChannel(ISoundSource source, SoundChannel channel, string sound, SoundList audioSources)
+    {
+        var node = audioSources.Head;
+        while (node != null)
+        {
+            var next = node.Next;
+            ref var data = ref node.AudioDataRef();
+            if (ReferenceEquals(data.SoundSource, source) &&
+                data.SoundChannelType == channel &&
+                (string.IsNullOrEmpty(sound) || data.SoundInfo.Name.Equals(sound, StringComparison.OrdinalIgnoreCase)))
+            {
+                node.Stop();
+                audioSources.RemoveAndFree(node, ArchiveCollection.DataCache);
+            }
+            node = next;
+        }
+    }
+
+    private void StopWaitingSoundsBySourceAndChannel(ISoundSource source, SoundChannel channel, string sound, WaitingSoundList waitingSounds)
+    {
+        LinkedListNode<WaitingSound>? node = waitingSounds.First;
+        while (node != null)
+        {
+            var nextNode = node.Next;
+            ref readonly var waiting = ref node.ValueRef;
+            if (ReferenceEquals(source, waiting.SoundSource) &&
+                waiting.SoundParams.Channel == channel &&
+                (string.IsNullOrEmpty(sound) || waiting.SoundInfo.Name.Equals(sound, StringComparison.OrdinalIgnoreCase)))
+            {
+                waitingSounds.Free(node, ArchiveCollection.DataCache);
+            }
+            node = nextNode;
+        }
+    }
+
+    public void StopAllSoundsBySource(ISoundSource source)
+    {
+        for (int ch = 0; ch < Constants.MaxSoundChannels; ch++)
+            StopSoundBySource(source, (SoundChannel)ch, string.Empty);
+
+        StopSoundsBySourceList(source, m_soundsToPlay);
+        StopSoundsBySourceList(source, PlayingSounds);
         StopSound(source, m_waitingLoopSounds);
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="source"/> already has a sound playing, queued to play,
+    /// or waiting to resume in range on <paramref name="channel"/> (optionally matching <paramref name="sound"/>).
+    /// </summary>
+    public bool IsSourcePlayingSound(ISoundSource source, SoundChannel channel, string? sound = null)
+    {
+        if (HasMatchingSound(source, channel, sound, m_soundsToPlay, checkFinished: false))
+            return true;
+        if (HasMatchingSound(source, channel, sound, PlayingSounds, checkFinished: true))
+            return true;
+        return HasMatchingWaitingSound(source, channel, sound, m_waitingLoopSounds);
+    }
+
+    private bool HasMatchingSound(ISoundSource source, SoundChannel channel, string? sound, SoundList audioSources, bool checkFinished)
+    {
+        var soundDef = ArchiveCollection.Definitions.SoundInfo;
+        var node = audioSources.Head;
+        while (node != null)
+        {
+            if (!checkFinished || !node.IsFinished())
+            {
+                ref var data = ref node.AudioDataRef();
+                if (ReferenceEquals(data.SoundSource, source) &&
+                    data.SoundChannelType == channel &&
+                    (string.IsNullOrEmpty(sound) || soundDef.MatchesSound(sound, data.SoundInfo.Name)))
+                {
+                    return true;
+                }
+            }
+            node = node.Next;
+        }
+        return false;
+    }
+
+    private bool HasMatchingWaitingSound(ISoundSource source, SoundChannel channel, string? sound, WaitingSoundList waitingSounds)
+    {
+        var soundDef = ArchiveCollection.Definitions.SoundInfo;
+        LinkedListNode<WaitingSound>? node = waitingSounds.First;
+        while (node != null)
+        {
+            ref readonly var waiting = ref node.ValueRef;
+            if (ReferenceEquals(waiting.SoundSource, source) &&
+                waiting.SoundParams.Channel == channel &&
+                (string.IsNullOrEmpty(sound) || soundDef.MatchesSound(sound, waiting.SoundInfo.Name)))
+            {
+                return true;
+            }
+            node = node.Next;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Stops all looping sounds (playing, queued, or waiting out-of-range) owned by <paramref name="source"/>
+    /// while leaving any non-looping one-shot sounds untouched.
+    /// </summary>
+    public void StopLoopingSoundsBySource(ISoundSource source)
+    {
+        StopLoopingSoundsInList(source, m_soundsToPlay);
+        StopLoopingSoundsInList(source, PlayingSounds);
+        StopSound(source, m_waitingLoopSounds);
+    }
+
+    private void StopLoopingSoundsInList(ISoundSource source, SoundList audioSources)
+    {
+        var node = audioSources.Head;
+        while (node != null)
+        {
+            var next = node.Next;
+            ref var data = ref node.AudioDataRef();
+            if (data.Loop && ReferenceEquals(data.SoundSource, source))
+            {
+                source.ClearSound(node, data.SoundChannelType);
+                node.Stop();
+                audioSources.RemoveAndFree(node, ArchiveCollection.DataCache);
+            }
+            node = next;
+        }
+    }
+
+    private void StopSoundsBySourceList(ISoundSource source, SoundList audioSources)
+    {
+        var node = audioSources.Head;
+        while (node != null)
+        {
+            var next = node.Next;
+            if (ReferenceEquals(node.AudioDataRef().SoundSource, source))
+            {
+                node.Stop();
+                audioSources.RemoveAndFree(node, ArchiveCollection.DataCache);
+            }
+            node = next;
+        }
+    }
+
+    public void SetSoundVolumeBySource(ISoundSource source, SoundChannel channel, float volume, bool allChannels = false)
+    {
+        float clamped = Math.Clamp(volume, 0f, 1f);
+        SetSoundVolumeInList(source, channel, clamped, allChannels, m_soundsToPlay);
+        SetSoundVolumeInList(source, channel, clamped, allChannels, PlayingSounds);
+    }
+
+    private static void SetSoundVolumeInList(ISoundSource source, SoundChannel channel, float volume, bool allChannels, SoundList list)
+    {
+        var node = list.Head;
+        while (node != null)
+        {
+            ref var data = ref node.AudioDataRef();
+            if (ReferenceEquals(data.SoundSource, source) && (allChannels || data.SoundChannelType == channel))
+            {
+                data.Volume = volume;
+                node.SetGain(volume);
+            }
+            node = node.Next;
+        }
+    }
+
+    public void SetSoundPitchBySource(ISoundSource source, SoundChannel channel, float pitch, bool allChannels = false)
+    {
+        float clamped = Math.Clamp(pitch, 0.05f, 8.0f);
+        SetSoundPitchInList(source, channel, clamped, allChannels, m_soundsToPlay);
+        SetSoundPitchInList(source, channel, clamped, allChannels, PlayingSounds);
+    }
+
+    private static void SetSoundPitchInList(ISoundSource source, SoundChannel channel, float pitch, bool allChannels, SoundList list)
+    {
+        var node = list.Head;
+        while (node != null)
+        {
+            ref var data = ref node.AudioDataRef();
+            if (ReferenceEquals(data.SoundSource, source) && (allChannels || data.SoundChannelType == channel))
+            {
+                node.Pitch = pitch;
+                node.SetPitch(pitch);
+            }
+            node = node.Next;
+        }
     }
 
     protected void StopSound(IAudioSource audioSource, SoundList audioSources)
@@ -432,6 +619,8 @@ public class SoundManager : IDisposable
             return null;
 
         SetSoundParams(source, soundInfo, ref soundParams);
+        if (soundInfo.Volume != 1f)
+            soundParams.Volume = Math.Clamp(soundParams.Volume * soundInfo.Volume, 0f, 1f);
 
         var gametick = GetGameTick();
         var priority = GetPriority(source, soundInfo, soundParams);

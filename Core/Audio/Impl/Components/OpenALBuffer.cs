@@ -6,6 +6,26 @@ using static Helion.Util.Assertion.Assert;
 
 namespace Helion.Audio.Impl.Components;
 
+public readonly struct DecodedAudioPcm
+{
+    public readonly int SampleRate;
+    public readonly ALFormat Format;
+    public readonly byte[] Data;
+    public readonly int Offset;
+    public readonly int Length;
+
+    public DecodedAudioPcm(int sampleRate, ALFormat format, byte[] data, int offset, int length)
+    {
+        SampleRate = sampleRate;
+        Format = format;
+        Data = data;
+        Offset = offset;
+        Length = length;
+    }
+
+    public Span<byte> AsSpan() => Data.AsSpan(Offset, Length);
+}
+
 public class OpenALBuffer : IDisposable
 {
     public int BufferId;
@@ -19,7 +39,6 @@ public class OpenALBuffer : IDisposable
         SampleRate = sampleRate;
         Bytes = sampleData.Length;
         OpenALDebug.End("Creating buffer");
-        // Note: We only support DMX sounds currently!
         OpenALDebug.Start("Setting buffer data");
         AL.BufferData<byte>(BufferId, format, sampleData, sampleRate);
         OpenALDebug.End("Setting buffer data");
@@ -31,29 +50,45 @@ public class OpenALBuffer : IDisposable
         ReleaseUnmanagedResources();
     }
 
-    public static OpenALBuffer? Create(byte[] data, out string? error)
+    public static bool TryDecode(byte[] data, out DecodedAudioPcm decoded, out string? error)
     {
+        decoded = default;
         error = null;
         if (data.Length == 0)
-            return null;
+            return false;
 
-        if (IsWave(data) && TryReadWav(data, out var wavFormat, out var sampleData) && GetFormat(wavFormat, out var format, out error))
+        if (IsWave(data) && TryReadWav(data, out var wavFormat, out byte[] wavSamples) && GetFormat(wavFormat, out var format, out error))
         {
-            return new(wavFormat.SampleRate, sampleData, format);
+            decoded = new DecodedAudioPcm(wavFormat.SampleRate, format, wavSamples, 0, wavSamples.Length);
+            return true;
         }
-        else if (IsDoomSound(data) && TryReadDoomSound(data, out var sampleRate, out sampleData, out error))
+
+        if (IsDoomSound(data) && TryReadDoomSound(data, out var sampleRate, out int sampleOffset, out int sampleLength, out error))
         {
-            return new(sampleRate, sampleData, ALFormat.Mono8);
+            decoded = new DecodedAudioPcm(sampleRate, ALFormat.Mono8, data, sampleOffset, sampleLength);
+            return true;
         }
-        else 
-        if (TryConvertThroughZMusic(data, out sampleRate, out var stereo, out var sampleType, out var convertedData) &&
+
+        if (TryConvertThroughZMusic(data, out sampleRate, out var stereo, out var sampleType, out byte[] convertedData) &&
             GetFormat(stereo, sampleType, out format, out error))
         {
-            return new(sampleRate, convertedData, format);
+            decoded = new DecodedAudioPcm(sampleRate, format, convertedData, 0, convertedData.Length);
+            return true;
         }
 
         error ??= "Unsupported format.";
-        return null;
+        return false;
+    }
+
+    public static OpenALBuffer CreateFromDecoded(in DecodedAudioPcm decoded) =>
+        new(decoded.SampleRate, decoded.AsSpan(), decoded.Format);
+
+    public static OpenALBuffer? Create(byte[] data, out string? error)
+    {
+        if (!TryDecode(data, out var decoded, out error))
+            return null;
+
+        return CreateFromDecoded(in decoded);
     }
 
     private static bool GetFormat(bool stereo, SampleType sampleType, out ALFormat format, out string? error)

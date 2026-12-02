@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -7,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Helion.Audio.Impl.Components;
 using Helion.Resources.Archives.Collection;
+using Helion.Resources.Definitions.SoundInfo;
 using Helion.Util.Configs;
 using Helion.Util.Extensions;
 using Helion.Util.Loggers;
@@ -18,6 +20,7 @@ namespace Helion.Audio.Impl;
 
 public class OpenALAudioSystem : IAudioSystem
 {
+    private const long MaxPredecodedPcmBytes = 256L * 1024 * 1024;
     private static bool PrintedALInfo;
 
     private readonly IConfig m_config;
@@ -29,6 +32,11 @@ public class OpenALAudioSystem : IAudioSystem
     private readonly HashSet<OpenALAudioSourceManager> m_sourceManagers = new();
 
     private readonly CancellationTokenSource m_cancelTask = new();
+    private readonly ConcurrentDictionary<string, DecodedAudioPcm> m_predecodedPcm = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> m_missingPredecodedSounds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object m_preloadLock = new();
+    private Task? m_preloadTask;
+    private bool m_preloadStarted;
     private OpenALDevice? m_alDevice;
     private OpenALContext? m_alContext;
     private string m_currentDeviceName;
@@ -198,8 +206,125 @@ public class OpenALAudioSystem : IAudioSystem
         PerformDispose();
     }
 
+    public void PreloadSounds()
+    {
+        if (!m_archiveCollection.Loaded || m_cancelTask.IsCancellationRequested)
+            return;
+
+        lock (m_preloadLock)
+        {
+            if (m_preloadStarted)
+                return;
+
+            m_preloadStarted = true;
+            m_preloadTask = Task.Factory.StartNew(
+                PreloadSoundsWorker,
+                m_cancelTask.Token,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
+        }
+    }
+
+    internal bool TryTakePredecodedPcm(string sound, out DecodedAudioPcm decoded) =>
+        m_predecodedPcm.TryRemove(sound, out decoded);
+
+    internal bool IsKnownMissingSound(string sound) =>
+        m_missingPredecodedSounds.ContainsKey(sound);
+
+    internal void MarkMissingSound(string sound) =>
+        m_missingPredecodedSounds.TryAdd(sound, 0);
+
+    private void PreloadSoundsWorker()
+    {
+        try
+        {
+            try
+            {
+                Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+            }
+            catch
+            {
+                // Platform may disallow lowering thread priority.
+            }
+
+            var sw = Stopwatch.StartNew();
+            var allSounds = new List<SoundInfo>();
+            m_archiveCollection.Definitions.SoundInfo.GetSounds(allSounds);
+            if (allSounds.Count == 0)
+                return;
+
+            var uniqueEntries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var entryNames = new List<string>(allSounds.Count);
+            for (int i = 0; i < allSounds.Count; i++)
+            {
+                string entryName = allSounds[i].EntryName;
+                if (!string.IsNullOrWhiteSpace(entryName) && uniqueEntries.Add(entryName))
+                    entryNames.Add(entryName);
+            }
+
+            long totalPcmBytes = 0;
+            int decodedCount = 0;
+            int missingCount = 0;
+
+            for (int i = 0; i < entryNames.Count; i++)
+            {
+                if (m_cancelTask.IsCancellationRequested)
+                    return;
+
+                string entryName = entryNames[i];
+                if (m_predecodedPcm.ContainsKey(entryName) || m_missingPredecodedSounds.ContainsKey(entryName))
+                    continue;
+
+                var entry = OpenALAudioSourceManager.FindSoundEntry(m_archiveCollection, entryName);
+                if (entry == null)
+                {
+                    m_missingPredecodedSounds.TryAdd(entryName, 0);
+                    missingCount++;
+                    continue;
+                }
+
+                byte[] rawData = entry.ReadDataAsync();
+                if (!OpenALBuffer.TryDecode(rawData, out var decoded, out _))
+                {
+                    m_missingPredecodedSounds.TryAdd(entryName, 0);
+                    missingCount++;
+                    continue;
+                }
+
+                if (totalPcmBytes + decoded.Length > MaxPredecodedPcmBytes)
+                    break;
+
+                if (m_predecodedPcm.TryAdd(entryName, decoded))
+                {
+                    totalPcmBytes += decoded.Length;
+                    decodedCount++;
+                }
+            }
+
+            sw.Stop();
+            if (!m_cancelTask.IsCancellationRequested && (decodedCount > 0 || missingCount > 0))
+            {
+                m_log.Info(
+                    $"Pre-decoded {decodedCount} sounds ({totalPcmBytes / (1024.0 * 1024.0):F1} MB PCM, {missingCount} missing) in {sw.Elapsed.TotalMilliseconds:F0} ms");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (Exception ex)
+        {
+            m_log.Warn($"Sound pre-decode interrupted: {ex.Message}");
+        }
+    }
+
     public IAudioSourceManager CreateContext()
     {
+        if (m_archiveCollection.Loaded)
+            PreloadSounds();
+
         OpenALAudioSourceManager sourceManager = new (this, m_archiveCollection, m_config);
         m_sourceManagers.Add(sourceManager);
         SetVolume(m_config.Audio.SoundVolume);
@@ -209,6 +334,15 @@ public class OpenALAudioSystem : IAudioSystem
     public void Dispose()
     {
         m_cancelTask.Cancel();
+        try
+        {
+            m_preloadTask?.Wait(TimeSpan.FromSeconds(2));
+        }
+        catch
+        {
+        }
+        m_predecodedPcm.Clear();
+        m_missingPredecodedSounds.Clear();
         GC.SuppressFinalize(this);
         PerformDispose();
     }

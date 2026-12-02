@@ -51,4 +51,10 @@ public interface IAudioSystem : IDisposable
     /// The music player.
     /// </summary>
     IMusicPlayer Music { get; }
+
+    /// <summary>
+    /// Begins asynchronously pre-decoding loaded sound resources off the main thread
+    /// so first-time sound playback does not stall gameplay frames.
+    /// </summary>
+    void PreloadSounds() { }
 }

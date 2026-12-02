@@ -1,7 +1,8 @@
-using Helion.Util.Container;
 using NAudio.Wave;
 using System;
+using System.Buffers;
 using System.IO;
+using System.Runtime.InteropServices;
 using ZMusicWrapper;
 
 namespace Helion.Audio;
@@ -38,9 +39,22 @@ public static class AudioHelper
 
     public static bool TryReadDoomSound(byte[] data, out int sampleRate, out Span<byte> sampleData, out string? error)
     {
+        if (!TryReadDoomSound(data, out sampleRate, out int sampleOffset, out int sampleLength, out error))
+        {
+            sampleData = [];
+            return false;
+        }
+
+        sampleData = new Span<byte>(data, sampleOffset, sampleLength);
+        return true;
+    }
+
+    public static bool TryReadDoomSound(byte[] data, out int sampleRate, out int sampleOffset, out int sampleLength, out string? error)
+    {
         error = "Invalid Doom sound.";
         sampleRate = 0;
-        sampleData = [];
+        sampleOffset = 0;
+        sampleLength = 0;
 
         if (data.Length < MinRequiredDmxLength)
             return false;
@@ -54,14 +68,28 @@ public static class AudioHelper
             return false;
 
         int numSamples = ReadInt32(data, ref offset);
-        if (data.Length < DataBeforeSamplesSize + numSamples - DmxPadding)
+        if (numSamples < 0 || data.Length < DataBeforeSamplesSize + numSamples - DmxPadding)
             return false;
 
-        sampleData = new Span<byte>(data, offset, numSamples);
+        sampleOffset = offset;
+        sampleLength = numSamples;
+        error = null;
         return true;
     }
 
     public static bool TryReadWav(byte[] data, out WavFormat format, out Span<byte> sampleData)
+    {
+        if (!TryReadWav(data, out format, out byte[] buffer))
+        {
+            sampleData = [];
+            return false;
+        }
+
+        sampleData = buffer;
+        return true;
+    }
+
+    public static bool TryReadWav(byte[] data, out WavFormat format, out byte[] sampleData)
     {
         format = default;
 
@@ -86,43 +114,99 @@ public static class AudioHelper
         }
     }
 
-    private static readonly byte[] m_buffer = new byte[32768];
+    private static readonly object s_zmusicLock = new();
+    private static readonly byte[] s_zmusicDecodeBuffer = new byte[32768];
 
-    public static unsafe bool TryConvertThroughZMusic(byte[] data, out int sampleRate, out bool stereo, out SampleType sampleType, out Span<byte> convertedData)
+    public static bool TryConvertThroughZMusic(byte[] data, out int sampleRate, out bool stereo, out SampleType sampleType, out Span<byte> convertedData)
     {
-        using var decoder = new ZSoundDecoder(data);
-        if (decoder.SampleRate == 0)
+        if (!TryConvertThroughZMusic(data, out sampleRate, out stereo, out sampleType, out byte[] buffer))
         {
             convertedData = default;
-            sampleRate = 0;
-            stereo = false;
-            sampleType = default;
             return false;
         }
 
-        var stream = new DynamicArray<byte>(32768 * 16, arrayPool: true);
-        while (true)
-        {
-            int length = decoder.DecodeRead(m_buffer);
-            if (length <= 0)
-                break;
-            stream.Add(m_buffer.AsSpan(0, length));
-        }
-
-        if (stream.Length == 0)
-        {
-            convertedData = default;
-            sampleRate = 0;
-            stereo = false;
-            sampleType = default;
-            return false;
-        }
-
-        sampleRate = decoder.SampleRate;
-        stereo = decoder.Stereo;
-        sampleType = decoder.SampleType;
-        convertedData = stream.Data.AsSpan(0, stream.Length);
+        convertedData = buffer;
         return true;
+    }
+
+    public static bool TryConvertThroughZMusic(byte[] data, out int sampleRate, out bool stereo, out SampleType sampleType, out byte[] convertedData)
+    {
+        if (data.Length == 0)
+        {
+            convertedData = [];
+            sampleRate = 0;
+            stereo = false;
+            sampleType = default;
+            return false;
+        }
+
+        lock (s_zmusicLock)
+        {
+            // ZMusicWrapper.ZSoundDecoder passes isstatic=true to native CreateDecoder and unpins `data`
+            // as soon as the constructor returns. Pin `data` for the full decoder lifetime so GC compaction
+            // or collection cannot invalidate the native pointer during DecodeRead/Dispose.
+            var pinnedData = GCHandle.Alloc(data, GCHandleType.Pinned);
+            try
+            {
+                using var decoder = new ZSoundDecoder(data);
+                if (decoder.SampleRate == 0)
+                {
+                    convertedData = [];
+                    sampleRate = 0;
+                    stereo = false;
+                    sampleType = default;
+                    return false;
+                }
+
+                byte[] rented = ArrayPool<byte>.Shared.Rent(32768 * 16);
+                int totalLength = 0;
+                try
+                {
+                    while (true)
+                    {
+                        int length = decoder.DecodeRead(s_zmusicDecodeBuffer);
+                        if (length <= 0)
+                            break;
+
+                        if (totalLength + length > rented.Length)
+                        {
+                            int newSize = Math.Max(rented.Length * 2, totalLength + length);
+                            byte[] grown = ArrayPool<byte>.Shared.Rent(newSize);
+                            Buffer.BlockCopy(rented, 0, grown, 0, totalLength);
+                            ArrayPool<byte>.Shared.Return(rented);
+                            rented = grown;
+                        }
+
+                        Buffer.BlockCopy(s_zmusicDecodeBuffer, 0, rented, totalLength, length);
+                        totalLength += length;
+                    }
+
+                    if (totalLength == 0)
+                    {
+                        convertedData = [];
+                        sampleRate = 0;
+                        stereo = false;
+                        sampleType = default;
+                        return false;
+                    }
+
+                    sampleRate = decoder.SampleRate;
+                    stereo = decoder.Stereo;
+                    sampleType = decoder.SampleType;
+                    convertedData = GC.AllocateUninitializedArray<byte>(totalLength);
+                    Buffer.BlockCopy(rented, 0, convertedData, 0, totalLength);
+                    return true;
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rented);
+                }
+            }
+            finally
+            {
+                pinnedData.Free();
+            }
+        }
     }
 
     private static ushort ReadUInt16(byte[] data, ref int offset)

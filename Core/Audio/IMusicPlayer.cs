@@ -23,6 +23,15 @@ public interface IMusicPlayer : IDisposable
     void SetVolume();
 
     /// <summary>
+    /// Runtime script multiplier (0..1) applied on top of the user's configured music volume (e.g. ACS SetMusicVolume).
+    /// </summary>
+    float VolumeMultiplier
+    {
+        get => 1.0f;
+        set { }
+    }
+
+    /// <summary>
     /// The data to play.
     /// </summary>
     /// <param name="entry">The entry containing the music data.</param>
