@@ -30,8 +30,6 @@ using Helion.World;
 using Helion.World.Entities.Players;
 using Helion.World.Save;
 using NLog;
-using NLog.Config;
-using NLog.Filters;
 using OpenTK.Audio.OpenAL;
 using OpenTK.Windowing.Common;
 using OpenTK.Windowing.Desktop;
@@ -101,6 +99,8 @@ public partial class Client : IDisposable, IInputManagement
     private OnLoadMapComplete? m_onLoadMapComplete;
     private LoadMapResult? m_loadMapResult;
     private QueueLoadMapParams? m_queueMapLoad;
+    private int m_lastLogicGameTick = -1;
+    private bool m_updateDisplayTimer;
 
     record struct VersionTest(int Major, int Minor);
     private static readonly VersionTest[] Versions =
@@ -416,7 +416,24 @@ public partial class Client : IDisposable, IInputManagement
         m_layerManager.RunLogic(tickerInfo);
         if (tickerInfo.Ticks > 0)
             TickPendingCommandSequences(tickerInfo.Ticks);
-        m_profiler.Logic.Stop();
+        m_updateDisplayTimer = ShouldUpdateLogicTimer();
+        m_profiler.Logic.Stop(m_updateDisplayTimer);
+    }
+
+    // Only update the display timer if the game tick has changed while the world is running.
+    // Entity tick timers are update on game ticks so this makes the logic total and global total make more sense since they would be out of sync on frames not during a game tick.
+    private bool ShouldUpdateLogicTimer()
+    {
+        if (m_layerManager.WorldLayer == null)
+            return true;
+
+        if (m_lastLogicGameTick != m_layerManager.WorldLayer.World.GameTicker)
+        {
+            m_lastLogicGameTick = m_layerManager.WorldLayer.World.GameTicker;
+            return true;
+        }
+
+        return false;
     }
 
     private void PerformRender()
@@ -527,7 +544,7 @@ public partial class Client : IDisposable, IInputManagement
         m_soundManager.Update();
         long tEnd = Stopwatch.GetTimestamp();
 
-        m_profiler.Global.Stop();
+        m_profiler.Global.Stop(m_updateDisplayTimer);
         m_profiler.MarkFrameFinished();
 
         double thresholdMs = m_config.Developer.ProfilerTimeTrigger.Value;
@@ -702,7 +719,7 @@ public partial class Client : IDisposable, IInputManagement
         var worldLayer = result.WorldLayer;
         var mapInfoDef = worldLayer.CurrentMap;
 
-        string title = $"Auto: {mapInfoDef.GetMapNameWithPrefix(worldLayer.World.ArchiveCollection.Language)}";
+        var title = $"{mapInfoDef.GetMapNameWithPrefix(worldLayer.World.ArchiveCollection.Language)}";
         var saveGameEvent = await m_saveGameManager.WriteNewSaveGameAsync(worldLayer.World, title, m_screenshotGenerator, SaveGameType.Auto);
         if (saveGameEvent.Success)
         {

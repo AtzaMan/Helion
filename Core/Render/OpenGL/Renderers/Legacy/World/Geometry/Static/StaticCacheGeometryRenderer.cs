@@ -488,7 +488,7 @@ public partial class StaticCacheGeometryRenderer : StyleRendererBase, IDisposabl
             }
 
             SetSideVertices(side, side.Lower, update, result.Vertices, lowerVisible, true, null);
-            AddSkyGeometry(side, WallLocation.Lower, null, result.SkyVertices, otherSector, update);
+            AddSkyGeometry(side, WallLocation.Lower, null, result.SkyVertices, facingSector, update);
 
             if (!update && result.SkyVertices == null)
             {
@@ -899,6 +899,7 @@ public partial class StaticCacheGeometryRenderer : StyleRendererBase, IDisposabl
             data.Pipeline.DrawArrays();
 
             m_renderProfiler.DrawCounts.GeometryStatic++;
+            m_renderProfiler.VertexCounts.GeometryStatic += data.Pipeline.Vbo.Count;
         }
     }
 

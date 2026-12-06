@@ -194,6 +194,7 @@ public class SaveGame
             ImageFile = hasImage ? ImageFile : "",
             Files = files,
             AppVersion = AppVersion.Current.VersionString,
+            Version = 1,
 
             SaveGameStats = new SaveGameStats
             {

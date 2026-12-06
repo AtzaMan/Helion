@@ -27,6 +27,24 @@ public readonly struct SaveGameEvent(SaveGame saveGame, WorldModel worldModel, s
 
 public class SaveGameManager
 {
+    public const string LegacyQuickPrefix = "Quick:";
+    public const string LegacyAutoPrefix = "Auto:";
+    public static readonly int MaxLegacyPrefixLength = Math.Max(LegacyQuickPrefix.Length, LegacyAutoPrefix.Length);
+    public static readonly string[] LegacyPrefixes = [LegacyQuickPrefix, LegacyAutoPrefix];
+
+    public const string QuickPrefix = "Quick";
+    public const string AutoPrefix = "Auto";
+    public static readonly int MaxPrefixLength = Math.Max(QuickPrefix.Length, AutoPrefix.Length);
+
+    public static string GetPrefix(SaveGameType type)
+    {
+        return type switch
+        {
+            SaveGameType.Auto => AutoPrefix,
+            SaveGameType.Quick => QuickPrefix,
+            _ => string.Empty,
+        };
+    }
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
     // WorldBase.ToWorldModel() populates static reusable WorldModel/DynamicArray buffers (and ACS SaveBuffer).

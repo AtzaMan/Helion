@@ -3,6 +3,10 @@
 ## Features:
 - Pack textures into 2D arrays for faster rendering speeds, especially on older iGPUs.
 - Add chase camera and death camera.
+- Add tabs to options menu and update styling.
+- Update save/load menu styling to match updated options menu and include mouse scroll when changing pages.
+- Add profiler view. Can be toggled in Options -> Misc -> Profiler. Individual sections can be toggled through profiler.* in the console.
+- Add hud font options to switch between the loaded doom font and Helion's true type font for stats info and messages.
 
 ## Bug Fixes:
 - Fix various float checks would prevent floating enemies from floating up and/or getting stuck in ceilings when bunched together.
@@ -18,6 +22,9 @@
 - Fix HUD autoscale calculation not accounting for window resizes and tweak auto-sizing calculation.
 - Fix allow item dropoff compatibility not functioning by default.
 - Fix brightmap images being used in hud and endcast in place of original image.
+- Update skies to render on lines that have no opening height and facing floor is greater or equal to better match original sky rendering behavior.
+- Fix A_LineEffect not resetting with single activation specials. Fixes Eye Juice final boss not exiting level.
+- Fix UMAPINFO intertext clear not clearing enter text of next cluster.
 
 ## Misc:
 - General blockmap traversal improvements.
@@ -27,4 +34,3 @@
 - Changing video color mode, software sprite clipping emulation, and true color emulate invulnerability colormap no longer requires application restart.
 - Optimized shader generation for sector color and sector fog. Maps that do not use these features can see up to a 14% performance improvement on integrated GPUs.
 - Write application info for GPU preference instead of relying on registry for Windows. Prevents restarts on desktops/system that don't have permissions to write the registry key.
-- Add tabs to options menu and update styling.

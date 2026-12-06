@@ -273,7 +273,10 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         for (int i = 0; i < textures.Length; i++)
         {
             var texture = textures[i];
-            TextureManager.EnsureTextureImageLoaded(texture.Index);
+            // TextureManager doesn't manage sprite textures. Using the index here will cause it to load the wrong texture index.
+            if (texture.Namespace != ResourceNamespace.Sprites)
+                TextureManager.EnsureTextureImageLoaded(texture.Index);
+
             Assert.Precondition(texture.Image != null, "Texture must have an image");
 
             var image = texture.Image ?? new Image(default, ImageType.Argb);
@@ -299,6 +302,8 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
             fitImage.ClearPixels();
             fitImage.CopyPixelsFrom(image);
             fitImage.Offset = image.Offset;
+            fitImage.BlankRowsFromBottom = image.BlankRowsFromBottom;
+            fitImage.BlankRowsFromTop = image.BlankRowsFromTop;
             return new(fitImage, image.Dimension);
         }, images.Length, dimension, ResourceNamespace.Textures, textureFlags, textureContext, out var arrayTexture);
 

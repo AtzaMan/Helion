@@ -75,8 +75,9 @@ public class EntityProgram : RenderProgramBase
         layout(location = 3) in float offsetXYZ;
         layout(location = 4) in float renderOptions;
         layout(location = 5) in float textureInfo;
-        layout(location = 6) in vec2 scale;
-        layout(location = 7) in float shadeColor;
+        layout(location = 6) in float arrayIndex;
+        layout(location = 7) in vec2 scale;
+        layout(location = 8) in float shadeColor;
 
         flat out float lightLevelFrag;
         flat out float alphaFrag;
@@ -136,8 +137,8 @@ public class EntityProgram : RenderProgramBase
             offsetZ = mix(offsetZ, -offsetZ, offsetZSign) * scale.y;
 
             intOptions = floatBitsToInt(textureInfo);
-            boundTextureIndex = (intOptions >> 20) & 0xFFF;
-            ivec2 textureDim = ivec2((intOptions >> 10) & 0x3FF, intOptions & 0x3FF);
+            boundTextureIndex = arrayIndex;
+            ivec2 textureDim = ivec2((intOptions >> 16) & 0xFFFF, intOptions & 0xFFFF);
             textureWidthFrag = textureDim.x * scale.x;
 
             int shadeInt = floatBitsToInt(shadeColor);

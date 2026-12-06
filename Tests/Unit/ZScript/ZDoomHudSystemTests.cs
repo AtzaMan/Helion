@@ -96,6 +96,8 @@ public class ZDoomHudSystemTests
     internal sealed class CapturingHudContextProxy(ArchiveCollection archives, int width = 1920, int height = 1080, bool synthesizeMissingTextures = false) : IHudRenderContext
     {
         private readonly ArchiveTextureManagerProxy m_textures = new(archives, synthesizeMissingTextures);
+        private Helion.Util.Profiling.Timers.DrawCounts m_drawCounts;
+        private readonly Helion.Util.Profiling.Profiler m_profiler = new();
 
         public List<(string Texture, Vec2F[] Positions, Vec2F[] Uvs, int[] Indices, Color? Color, float Alpha)> TriangleDraws { get; } = [];
         public List<(string Image, HudBox Box, Color? Color, float Alpha)> ImageDraws { get; } = [];
@@ -108,6 +110,9 @@ public class ZDoomHudSystemTests
         public IRendererTextureManager Textures => m_textures;
         public void SetTextureOverride(string name, Dimension dim, Vec2I offset) => m_textures.Overrides[name] = (dim, offset);
         public ArchiveCollection ArchiveCollection => archives;
+        public ref Helion.Util.Profiling.Timers.DrawCounts GetRenderDrawCounts() => ref m_drawCounts;
+        public ref Helion.Util.Profiling.Timers.DrawCounts GetRenderVertexCounts() => ref m_drawCounts;
+        public Helion.Util.Profiling.Profiler Profiler => m_profiler;
 
         public void Clear(Color color, float alpha = 1.0f) { }
         public void Clear(Box2I box, Color color, float alpha = 1.0f) { }
@@ -150,7 +155,7 @@ public class ZDoomHudSystemTests
         public Dimension MeasureText(ReadOnlySpan<char> text, string font, int fontSize, int maxWidth = int.MaxValue, int maxHeight = int.MaxValue, float scale = 1.0f) =>
             new(Math.Max(1, text.Length * Math.Max(4, fontSize / 2)), Math.Max(1, fontSize));
 
-        public int GetFontMaxHeight(string font) => archives.GetFont(font)?.MaxHeight ?? 8;
+        public int GetFontMaxHeight(string font, int defaultFontSize = 8) => archives.GetFont(font)?.MaxHeight ?? defaultFontSize;
         public void PushVirtualDimension(Dimension dimension, ResolutionScale? scale = null, float? aspectRatio = null)
         {
             VirtualDimensionsPushed.Add((dimension, scale, aspectRatio));

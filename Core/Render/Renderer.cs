@@ -25,6 +25,7 @@ using Helion.Resources.Archives.Collection;
 using Helion.Util;
 using Helion.Util.Configs;
 using Helion.Util.Configs.Components;
+using Helion.Util.Profiling;
 using Helion.Util.Profiling.Timers;
 using Helion.Util.Timing;
 using Helion.Window;
@@ -41,7 +42,7 @@ namespace Helion.Render;
 
 public record struct FieldOfViewInfo(float Width, float Height, float FovY);
 
-public partial class Renderer : IDisposable
+public partial class Renderer : IProfilerRenderCounts, IDisposable
 {
     public const float ZNearMin = 0.2f;
     public const float ZNearMax = 7.9f;
@@ -56,6 +57,7 @@ public partial class Renderer : IDisposable
     public readonly GLSurface Default;
     public readonly RenderProfiler RenderProfiler;
     public DrawCounts LastDrawCounts;
+    public DrawCounts LastVertexCounts;
     private GLFramebuffer m_mainFramebuffer;
     private GLFramebuffer? m_virtualFramebuffer;
     private GLFramebuffer m_worldFramebuffer;
@@ -90,11 +92,11 @@ public partial class Renderer : IDisposable
     public IImageDrawInfoProvider DrawInfo => Textures.ImageDrawInfoProvider;
     private bool UseVirtualResolution => (m_config.Window.Virtual.Enable && m_config.Window.Virtual.Dimension.Value.HasPositiveArea);
 
-    public Renderer(IWindow window, IConfig config, ArchiveCollection archiveCollection, FpsTracker fpsTracker, RenderProfiler renderProfiler)
+    public Renderer(IWindow window, IConfig config, ArchiveCollection archiveCollection, FpsTracker fpsTracker, Profiler profiler)
     {
         GLTexture.RegisterGlThread();
         Window = window;
-        RenderProfiler = renderProfiler;
+        RenderProfiler = profiler.Render;
         m_config = config;
         m_archiveCollection = archiveCollection;
         m_fpsTracker = fpsTracker;
@@ -106,11 +108,11 @@ public partial class Renderer : IDisposable
         m_renderPrograms = new();
 
         Textures = new LegacyGLTextureManager(config, archiveCollection);
-        m_worldRenderer = new LegacyWorldRenderer(config, archiveCollection, Textures, m_renderPrograms.WorldRenderPrograms, renderProfiler);
-        m_hudRenderer = new LegacyHudRenderer(config, Textures, m_renderPrograms.HudProgram, renderProfiler);
-        m_automapRenderer = new LegacyAutomapRenderer(archiveCollection);
+        m_worldRenderer = new LegacyWorldRenderer(config, archiveCollection, Textures, m_renderPrograms.WorldRenderPrograms, RenderProfiler);
+        m_hudRenderer = new LegacyHudRenderer(config, Textures, m_renderPrograms.HudProgram, RenderProfiler);
+        m_automapRenderer = new LegacyAutomapRenderer(archiveCollection, profiler.Automap);
         m_transitionRenderer = new TransitionRenderer(window);
-        Default = new(window, this);
+        Default = new(window, this, profiler);
         m_useVirtualBuffer = ShouldUseVirtualBuffer();
         m_mainFramebuffer = GenerateMainFramebuffer();
         m_virtualFramebuffer = GenerateVirtualFramebuffer();
@@ -753,7 +755,8 @@ public partial class Renderer : IDisposable
         if (!virtualFrameBufferDraw)
             DrawVirtualFramebufferToMain();
 
-        LastDrawCounts = RenderProfiler.DrawCounts;
+        LastDrawCounts = RenderProfiler.DisplayDrawCounts;
+        LastVertexCounts = RenderProfiler.DisplayVertexCounts;
     }
 
     private void DrawHudImagesAction()
@@ -1207,4 +1210,8 @@ public partial class Renderer : IDisposable
         Dispose(true);
         GC.SuppressFinalize(this);
     }
+
+    public ref DrawCounts GetDrawCounts() => ref LastDrawCounts;
+
+    public ref DrawCounts GetVertexCounts() => ref LastVertexCounts;
 }

@@ -733,7 +733,7 @@ public class GameLayerManager : IGameLayerManager
         var world = WorldLayer!.World;
         if (isRotating)
         {
-            string name = $"Quick: {world.MapInfo.GetMapNameWithPrefix(world.ArchiveCollection.Language)}";
+            var name = $"{world.MapInfo.GetMapNameWithPrefix(world.ArchiveCollection.Language)}";
             var saveEvent = await m_saveGameManager.WriteSaveGameAsync(world, name, m_screenshotGenerator, null, SaveGameType.Quick);
             HandleSaveEvent(saveEvent, world);
         }
@@ -903,6 +903,8 @@ public class GameLayerManager : IGameLayerManager
     {
         if (!worldLayer.DrawAutomap)
         {
+            // Clear the automap profiler data when not drawing the automap to avoid stale data
+            m_profiler.Automap.Clear();
             worldLayer.RenderHud(m_ctx, RenderHudOptions.Hud | RenderHudOptions.Crosshair | RenderHudOptions.Weapon);
             return;
         }

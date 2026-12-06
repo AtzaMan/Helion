@@ -72,9 +72,10 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         m_renderProfiler = renderProfiler;
     }
 
-    private void OnDraw()
+    private void OnDraw(int vertexCount)
     {
         m_renderProfiler.DrawCounts.Sprites++;
+        m_renderProfiler.VertexCounts.Sprites += vertexCount;
     }
 
     ~EntityRenderer()
@@ -314,7 +315,8 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
             Renderer.GetLightBufferIndex(sector, WorldStatic.Sector3D && sector.Sectors3D.Length > 0 ? LightBufferType.Wall : LightBufferType.Floor), renderIndex);
         float scaleX = (float)entity.Scale.X;
         float scaleY = (float)entity.Scale.Y;
-        vertex.TextureInfo = VertexOptions.EntityPackTextureInfo(texture.ArrayIndex, texture.Width, texture.Height);
+        vertex.TextureInfo = VertexOptions.EntityPackTextureInfo(texture.Width, texture.Height);
+        vertex.ArrayIndex = texture.ArrayIndex;
         vertex.Scale = new Vec2F(scaleX, scaleY);
 
         if (entity.Definition.Flags.SpawnCeiling() && m_vanillaRender)
@@ -361,6 +363,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         vertex.PrevPos = entityVertex.PrevPos;
         vertex.OffsetXYZ = VertexOptions.EntityPackXYZ(0, offset);
         vertex.TextureInfo = 0;
+        vertex.ArrayIndex = 0;
         vertex.Scale = Vec2F.One;
         vertex.ShadeColor = 0f;
 
