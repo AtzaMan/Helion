@@ -68,6 +68,7 @@ public partial class Client : IDisposable, IInputManagement
     private readonly Window m_window;
     private readonly FpsTracker m_fpsTracker = new();
     private readonly ConsoleCommands m_consoleCommands = new();
+    private readonly ZDoomHudScaleController m_zdoomHudScale = new();
     private readonly Profiler m_profiler = new();
     private readonly Ticker m_ticker = new(Constants.TicksPerSecond);
     private readonly SaveGameScreenshotGenerator m_screenshotGenerator;
@@ -85,6 +86,8 @@ public partial class Client : IDisposable, IInputManagement
     private bool m_recreateRenderer;
     private bool m_updateEmulateInvul;
     private bool m_renderStateDelay;
+    private bool m_playtestBotEnabled;
+    private string? m_botAssistDir;
     private uint m_minTimerResolution = 1;
     private nint m_mmcssHandle;
     private long m_lastFrameEndTicks;
@@ -306,8 +309,12 @@ public partial class Client : IDisposable, IInputManagement
     {
         // Changing hud.scale isn't prevented in the console. Autoscale needs to be turned off.
         // Otherwise it will be reset on restart because hud.autoscale is on.
-        if (m_configValueFromConsole == m_config.Hud.Scale && m_config.Hud.AutoScale.Value)
-            m_config.Hud.AutoScale.Set(false);
+        if (m_configValueFromConsole == m_config.Hud.Scale)
+        {
+            m_zdoomHudScale.ResetReference(m_config.Hud);
+            if (m_config.Hud.AutoScale.Value)
+                m_config.Hud.AutoScale.Set(false);
+        }
     }
 
     private static void GLFWErrorCallback(ErrorCode error, string description)
@@ -698,13 +705,19 @@ public partial class Client : IDisposable, IInputManagement
         string title = $"Auto: {mapInfoDef.GetMapNameWithPrefix(worldLayer.World.ArchiveCollection.Language)}";
         var saveGameEvent = await m_saveGameManager.WriteNewSaveGameAsync(worldLayer.World, title, m_screenshotGenerator, SaveGameType.Auto);
         if (saveGameEvent.Success)
+        {
             m_console.AddMessage($"Saved {saveGameEvent.FileName}");
+            worldLayer.World.PlaytestBot?.NotifySaveCompleted(saveGameEvent.FileName, worldLayer.World.MapName);
+        }
 
         if (!saveGameEvent.Success)
         {
-            m_console.AddMessage($"Failed to save {saveGameEvent.FileName}");
+            string message = string.IsNullOrWhiteSpace(saveGameEvent.ErrorMessage)
+                ? $"Failed to save {saveGameEvent.FileName}"
+                : $"Failed to save {saveGameEvent.FileName} {saveGameEvent.ErrorMessage}";
+            m_console.AddMessage(message);
             if (saveGameEvent.Exception != null)
-                throw saveGameEvent.Exception;
+                Log.Error(saveGameEvent.Exception, "Failed to write autosave {FileName}", saveGameEvent.FileName);
         }
     }
 

@@ -42,6 +42,8 @@ public class CommandLineArgs
     public bool SoloNet { get; set; }
     public string? CompLevel { get; set; }
     public bool Restarted { get; set; }
+    public bool PlaytestBot { get; set; }
+    public string? BotAssistDir { get; set; }
 
     private static readonly string[] Options =
     [
@@ -73,7 +75,9 @@ public class CommandLineArgs
         "-pistolstart",
         "-solo-net",
         "+complevel",
-        "+restarted"
+        "+restarted",
+        "-playtestbot",
+        "-botassist"
     ];
     
     private static readonly char[] spaceSeparator = new char[] { ' ' };
@@ -166,6 +170,10 @@ public class CommandLineArgs
                 commandLineArgs.CompLevel = GetString(commandLineArgs, parsedArg);
             else if (IsArgMatch(parsedArg, "+restarted"))
                 commandLineArgs.Restarted = true;
+            else if (IsArgMatch(parsedArg, "-playtestbot"))
+                commandLineArgs.PlaytestBot = true;
+            else if (IsArgMatch(parsedArg, "-botassist"))
+                commandLineArgs.BotAssistDir = GetString(commandLineArgs, parsedArg);
             else
                 commandLineArgs.Errors.Add("Unknown command: " + parsedArg.Key);
         }

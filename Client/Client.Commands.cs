@@ -138,6 +138,24 @@ public partial class Client
         world.AcsExecutor.ScriptStart(scriptName, 0, (uint)world.MapInfo.LevelNumber, scriptArgs, threadInfo);
     }
 
+    [ConsoleCommand("playtestbot", "Toggle built-in 35 Hz real-time playtest bot (0/1)")]
+    private void TogglePlaytestBot(ConsoleCommandEventArgs args)
+    {
+        bool enable;
+        if (args.Args.Count >= 1)
+            enable = args.Args[0] != "0" && !args.Args[0].Equals("off", StringComparison.OrdinalIgnoreCase) && !args.Args[0].Equals("false", StringComparison.OrdinalIgnoreCase);
+        else
+            enable = !m_playtestBotEnabled;
+
+        m_playtestBotEnabled = enable;
+        if (m_layerManager.WorldLayer != null)
+            m_layerManager.WorldLayer.World.PlaytestBot = enable
+                ? new Helion.World.Impl.SinglePlayer.PlaytestBot { AssistDirectory = m_botAssistDir }
+                : null;
+
+        Log.Info($"PlaytestBot {(enable ? "enabled (35 Hz real-time control active)" : "disabled")}");
+    }
+
     [ConsoleCommand("puke", "Executes a numbered ACS script")]
     private void Puke(ConsoleCommandEventArgs args)
     {
@@ -432,9 +450,52 @@ public partial class Client
             return zcvar.StringValue;
 
         if (m_archiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var cvarEntry))
-            return cvarEntry.DefaultValue;
+            return ResolveModCVarValue(cvarEntry);
 
         return "0";
+    }
+
+    private string ResolveModCVarValue(Helion.Resources.Definitions.ZDoom.CVarInfoEntry cvarEntry)
+    {
+        var rt = m_layerManager.WorldLayer?.World.ZScriptRuntime;
+        var zcvar = rt?.GetCVar(cvarEntry.Name);
+        if (zcvar != null)
+            return zcvar.StringValue;
+
+        bool isMenuCVar = m_archiveCollection.Definitions.MenuDef.IsMenuCVar(cvarEntry.Name);
+        if (cvarEntry.IsServerScope && !isMenuCVar &&
+            m_globalData.SessionServerCVars.TryGetValue(cvarEntry.Name, out string? sessionVal))
+        {
+            return sessionVal;
+        }
+
+        if ((cvarEntry.SaveToUserConfig || isMenuCVar) &&
+            m_config.TryGetSavedCVarValue(cvarEntry.Name, out string savedVal))
+        {
+            return savedVal;
+        }
+
+        return cvarEntry.DefaultValue;
+    }
+
+    private void ApplyModCVarValue(Helion.Resources.Definitions.ZDoom.CVarInfoEntry cvarEntry, string newVal)
+    {
+        var rt = m_layerManager.WorldLayer?.World.ZScriptRuntime;
+        if (rt != null)
+        {
+            var cv = rt.GetCVar(cvarEntry.Name);
+            if (cv != null)
+                cv.SetString(newVal);
+            else
+                rt.SetOrCreateCVar(cvarEntry.Name, cvarEntry.Type, newVal);
+            return;
+        }
+
+        bool isMenuCVar = m_archiveCollection.Definitions.MenuDef.IsMenuCVar(cvarEntry.Name);
+        if (cvarEntry.IsServerScope && !isMenuCVar)
+            m_globalData.SessionServerCVars[cvarEntry.Name] = newVal;
+        if (cvarEntry.SaveToUserConfig || isMenuCVar)
+            m_config.SetSavedCVarValue(cvarEntry.Name, newVal);
     }
 
     private void ApplyEvalVariable(string name, ConsoleEvalValue value)
@@ -475,22 +536,13 @@ public partial class Client
             return;
         }
 
-        var rt = m_layerManager.WorldLayer?.World.ZScriptRuntime;
         if (m_archiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var cvarEntry))
         {
-            cvarEntry.DefaultValue = value.Text;
-            if (rt != null)
-            {
-                var cv = rt.GetCVar(name);
-                if (cv != null)
-                    cv.SetString(value.Text);
-                else
-                    rt.SetOrCreateCVar(name, cvarEntry.Type, value.Text);
-            }
+            ApplyModCVarValue(cvarEntry, value.Text);
             return;
         }
 
-        var existingCvar = rt?.GetCVar(name);
+        var existingCvar = m_layerManager.WorldLayer?.World.ZScriptRuntime?.GetCVar(name);
         existingCvar?.SetString(value.Text);
     }
 
@@ -1199,45 +1251,14 @@ public partial class Client
 
     private bool TryHandleModAliasOrCVar(ConsoleCommandEventArgs args)
     {
-        if (args.Command.Equals("AutoHUD", StringComparison.OrdinalIgnoreCase))
-        {
-            m_config.Hud.AutoScale.Set(true);
-            CalculateHudScale();
-            string msg = $"Auto Fit HUD enabled (HUD Scale: {m_config.Hud.Scale.Value}).";
-            HelionLog.Info(msg);
-            if (m_layerManager.WorldLayer != null)
-                m_layerManager.WorldLayer.World.DisplayMessage(msg);
+        var (vpWidth, vpHeight) = GetHudViewportSize();
+        if (m_zdoomHudScale.TryHandleCommand(args.Command, args.Args, m_config.Hud, vpWidth, vpHeight))
             return true;
-        }
-
-        if (args.Command.Equals("hud_scale", StringComparison.OrdinalIgnoreCase) ||
-            args.Command.Equals("uiscale", StringComparison.OrdinalIgnoreCase) ||
-            args.Command.Equals("con_scaletext", StringComparison.OrdinalIgnoreCase) ||
-            args.Command.Equals("hud_althudscale", StringComparison.OrdinalIgnoreCase) ||
-            args.Command.Equals("st_scale", StringComparison.OrdinalIgnoreCase))
-        {
-            if (args.Args.Count >= 1 && Parsing.TryParseDouble(args.Args[0], out double scaleVal))
-            {
-                if (scaleVal <= 0)
-                {
-                    m_config.Hud.AutoScale.Set(true);
-                    CalculateHudScale();
-                }
-                else
-                {
-                    m_config.Hud.AutoScale.Set(false);
-                    m_config.Hud.Scale.Set(Math.Clamp(scaleVal, 1.0, 6.0));
-                }
-            }
-            return true;
-        }
 
         if (args.Command.StartsWith("gl_", StringComparison.OrdinalIgnoreCase) ||
             args.Command.StartsWith("vid_", StringComparison.OrdinalIgnoreCase) ||
             args.Command.StartsWith("r_", StringComparison.OrdinalIgnoreCase) ||
             args.Command.StartsWith("menu_resolution_", StringComparison.OrdinalIgnoreCase) ||
-            args.Command.Equals("crosshairscale", StringComparison.OrdinalIgnoreCase) ||
-            args.Command.Equals("hud_aspectscale", StringComparison.OrdinalIgnoreCase) ||
             args.Command.Equals("show_messages", StringComparison.OrdinalIgnoreCase))
         {
             return true;
@@ -1252,24 +1273,14 @@ public partial class Client
 
         if (m_archiveCollection.Definitions.CVarInfo.Entries.TryGetValue(args.Command, out var cvarEntry))
         {
-            var rt = m_layerManager.WorldLayer?.World.ZScriptRuntime;
             if (args.Args.Empty())
             {
-                string val = rt?.GetCVar(args.Command)?.StringValue ?? cvarEntry.DefaultValue;
+                string val = ResolveModCVarValue(cvarEntry);
                 HelionLog.Info($"{args.Command} is {val}");
                 return true;
             }
 
-            string newVal = args.Args[0];
-            cvarEntry.DefaultValue = newVal;
-            if (rt != null)
-            {
-                var cv = rt.GetCVar(args.Command);
-                if (cv != null)
-                    cv.SetString(newVal);
-                else
-                    rt.SetOrCreateCVar(args.Command, cvarEntry.Type, newVal);
-            }
+            ApplyModCVarValue(cvarEntry, args.Args[0]);
             return true;
         }
 
@@ -1530,6 +1541,13 @@ public partial class Client
                     player.AngleRadians = angle.Value;
                 if (preRaiseWeapon)
                     player.ForceWeaponTop();
+                if (m_playtestBotEnabled)
+                {
+                    var newBot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AssistDirectory = m_botAssistDir };
+                    if (!sameMap && players.Count > 0)
+                        newBot.CopySessionUpgradesFrom(m_layerManager.WorldLayer?.World.PlaytestBot);
+                    worldLayer.World.PlaytestBot = newBot;
+                }
             }
 
             // This isn't great but the map reference is everywhere and difficult to unwind.

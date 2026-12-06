@@ -22,6 +22,18 @@ public partial class EndGameLayer
 
         if (!m_forceState)
         {
+            // When PlaytestBot is active on a between-cluster text screen (e.g. MAP06->MAP07, MAP11->MAP12),
+            // auto-advance cleanly after showing the completed story text for 2 seconds.
+            if (m_drawState == EndGameDrawState.TextComplete &&
+                NextMapInfo != null &&
+                World is Helion.World.WorldBase { PlaytestBot: not null } &&
+                m_stopwatch.IsRunning &&
+                m_stopwatch.Elapsed >= TimeSpan.FromSeconds(2))
+            {
+                AdvanceState();
+                return;
+            }
+
             // If we're manually advancing through due to the user pressing buttons,
             // we still want to hold at some drawing states until the user presses
             // more input.

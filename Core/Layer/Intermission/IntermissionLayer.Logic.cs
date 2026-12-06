@@ -12,6 +12,7 @@ namespace Helion.Layer.Worlds;
 public partial class IntermissionLayer
 {
     private bool m_exited;
+    private int m_botShowStatsTics;
 
     public void RunLogic(TickerInfo tickerInfo)
     {
@@ -40,6 +41,17 @@ public partial class IntermissionLayer
         }
 
         TallyTick();
+
+        if (IntermissionState == IntermissionState.ShowAllStats &&
+            World is Helion.World.WorldBase { PlaytestBot: not null })
+        {
+            m_botShowStatsTics++;
+            if (m_botShowStatsTics >= (int)Constants.TicksPerSecond * 2)
+            {
+                AdvanceToNextStateForcefully();
+                PlayPressedKeySound();
+            }
+        }
 
         if (IntermissionState == IntermissionState.Complete)
         {

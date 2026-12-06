@@ -131,12 +131,25 @@ public partial class WorldLayer
         }
 
         // Need to process the same command for each tick that needs be run.
-        if (m_demoPlayer == null)
+        var playtestBot = m_demoPlayer == null ? World.PlaytestBot : null;
+        if (m_demoPlayer == null && playtestBot == null)
             World.SetTickCommand(World.GetCameraPlayer(), cmd);
 
         bool nextCommand = false;
         while (ticksToRun > 0)
         {
+            if (playtestBot != null && !World.Paused)
+            {
+                if (World.WorldState == WorldState.Normal)
+                {
+                    playtestBot.FillTickCommand(World, World.Player, m_tickCommand);
+                    World.SetTickCommand(World.Player, m_tickCommand);
+                }
+                else
+                {
+                    playtestBot.NotifyWorldState(World);
+                }
+            }
             nextCommand = NextTickCommand();
             World.Tick();
             RecordTickCommand();
@@ -145,6 +158,8 @@ public partial class WorldLayer
 
         if (nextCommand)
             cmd.Clear();
+        if (playtestBot != null)
+            m_tickCommand.Clear();
     }
 
     private TickCommand GetTickCommand()

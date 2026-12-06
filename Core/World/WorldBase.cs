@@ -172,6 +172,7 @@ public abstract partial class WorldBase : IWorld
 
     public WorldExecutor AcsExecutor { get; private set; }
     public ZScriptWorldRuntime? ZScriptRuntime { get; private set; }
+    public Helion.World.Impl.SinglePlayer.PlaytestBot? PlaytestBot { get; set; }
     public Helion.World.Particles.WorldParticleManager Particles { get; } = new();
     public byte[]? Behavior => m_map.Behavior;
     public Entity TestClampEntity { get; private set; }

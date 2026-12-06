@@ -84,15 +84,21 @@ public partial class Client
             world.DisplayMessage(world.Player, null, eventMessage, true);
     }
 
+    private (int Width, int Height) GetHudViewportSize() =>
+        m_config.Window.Virtual.Enable.Value
+            ? (m_config.Window.Virtual.Dimension.Value.Width, m_config.Window.Virtual.Dimension.Value.Height)
+            : (m_window.ClientSize.X, m_window.ClientSize.Y);
+
     private void CalculateHudScale()
     {
         if (!m_config.Hud.AutoScale)
             return;
 
-        int height = m_config.Window.Virtual.Enable.Value
-            ? m_config.Window.Virtual.Dimension.Value.Height
-            : m_window.ClientSize.Y;
-        int ratio = Math.Max((int)Math.Ceiling(height / 400.0), 1);
+        var (width, height) = GetHudViewportSize();
+        if (width <= 0 || height <= 0)
+            return;
+
+        double ratio = HudView.CalculateAutoScale(width, height, m_config.Hud.AutoScaleRefWidth, m_config.Hud.AutoScaleRefHeight);
         m_config.Hud.Scale.Set(ratio);
     }
 
@@ -100,6 +106,8 @@ public partial class Client
     {
         if (set)
             CalculateHudScale();
+        else
+            m_zdoomHudScale.ResetReference(m_config.Hud);
     }
 
     private void WindowDisplay_OnChanged(object? sender, int display)
