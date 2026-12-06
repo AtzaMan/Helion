@@ -5096,6 +5096,6399 @@ actor Wave2Child : Wave2Base {
         world.SoundManager.IsSourcePlayingSound(dummy, Helion.World.Sound.SoundChannel.Default).Should().BeFalse();
     }
 
+    [Fact(DisplayName = "Doom EXP Doom Blade (KickAbility / Script Kick) switches to KickWeapon, attacks, and restores previous weapon")]
+    public void DoomBlade_KickAbility_AttacksAndRestoresWeapon()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archiveCollection.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        // Let the intro Delayed_Pose / BladePose finish completely (~330 tics) so PerkPistol is raised and ShoulderInv == 0.
+        for (int t = 0; t < 360; t++)
+            world.Tick();
+
+        string prevWeapon = world.Player.Weapon!.Definition.Name;
+        prevWeapon.Should().NotBeNullOrEmpty();
+        world.Player.Inventory.CheckInventory("ShoulderInv").Should().Be(0, "intro BladePose should have cleared ShoulderInv");
+
+        bool sawKickWeapon = false;
+        bool sawKickProjectile = false;
+        bool sawKickSound = false;
+        world.SoundManager.SoundCreated += (_, args) =>
+        {
+            if (args.SoundInfo != null &&
+                (args.SoundInfo.Name.Equals("bkick", StringComparison.OrdinalIgnoreCase) ||
+                 args.SoundInfo.Name.Equals("sword4", StringComparison.OrdinalIgnoreCase)))
+                sawKickSound = true;
+        };
+
+        // Simulate Q = "netevent glory_kill; KickAbility" through HelionConsole -> netevent + KeyConf alias -> pukename kick
+        var dispatchedCommands = new List<string>();
+        using var console = new Helion.Util.Consoles.HelionConsole(new DataCache());
+        console.OnConsoleCommandEvent += (_, e) =>
+        {
+            if (e.Command.Equals("netevent", StringComparison.OrdinalIgnoreCase) && e.Args.Count >= 1)
+            {
+                dispatchedCommands.Add($"netevent {e.Args[0]}");
+                world.ZScriptRuntime!.Events.OnNetworkEvent(world.Player.PlayerNumber, e.Args[0], isManual: true);
+            }
+            else if (archiveCollection.Definitions.KeyConf.Aliases.TryGetValue(e.Command, out string? body))
+            {
+                foreach (string cmd in archiveCollection.Definitions.KeyConf.ExpandCommands(body))
+                    console.SubmitInputText(cmd);
+            }
+            else if (e.Command.Equals("pukename", StringComparison.OrdinalIgnoreCase) && e.Args.Count >= 1)
+            {
+                dispatchedCommands.Add($"pukename {e.Args[0]}");
+                var tInfo = Helion.ACS.WorldExecutor.CreateThreadInfoData(world.Player, null, true);
+                bool ok = world.AcsExecutor.ScriptStart(e.Args[0], 0, (uint)world.MapInfo.LevelNumber, [], tInfo);
+                ok.Should().BeTrue($"case-insensitive ACS named script lookup must resolve '{e.Args[0]}'");
+            }
+        };
+
+        console.SubmitInputText("netevent glory_kill; KickAbility");
+        dispatchedCommands.Should().Equal(["netevent glory_kill", "pukename kick"]);
+
+        // Other case-mismatched KEYCONF named scripts should also resolve to their SNAM canonical casing.
+        world.AcsExecutor.ResolveCanonicalScriptName("kick").Should().Be("Kick");
+        world.AcsExecutor.ResolveCanonicalScriptName("shoulder").Should().Be("Shoulder");
+        world.AcsExecutor.ResolveCanonicalScriptName("whistle").Should().Be("Whistle");
+        world.AcsExecutor.ResolveCanonicalScriptName("BuyStore_xp").Should().Be("BuyStore_Xp");
+        world.AcsExecutor.ResolveCanonicalScriptName("StoreInfo").Should().Be("storeinfo");
+
+        for (int t = 0; t < 40; t++)
+        {
+            world.Tick();
+            if (world.Player.Weapon != null &&
+                world.Player.Weapon.Definition.Name.Equals("KickWeapon", StringComparison.OrdinalIgnoreCase))
+                sawKickWeapon = true;
+
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed &&
+                    (e.Definition.Name.Equals("KickAttack", StringComparison.OrdinalIgnoreCase) ||
+                     e.Definition.Name.Equals("KickAttack2", StringComparison.OrdinalIgnoreCase)))
+                    sawKickProjectile = true;
+            }
+        }
+
+        sawKickWeapon.Should().BeTrue("pukename kick must switch to KickWeapon");
+        sawKickSound.Should().BeTrue("KickWeapon must play its blade swing sound");
+        sawKickProjectile.Should().BeTrue("KickWeapon must fire KickAttack/KickAttack2");
+        world.Player.Inventory.CheckInventory("Kicking").Should().Be(0, "KickWeapon must clear Kicking when done");
+        world.Player.Weapon!.Definition.Name.Should().Be(prevWeapon, "Script Kick must restore the previous weapon");
+    }
+
+    [Fact(DisplayName = "Doom EXP Crucible RMB block grants hidden reflective invulnerability without blinking invulnerability overlay")]
+    public void Crucible_AltFire_HiddenReflectiveInvulnerability_NoBlinkingOverlay()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archiveCollection.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        // Wait for intro Delayed_Pose to finish so PROP_INVULNERABILITY is cleared before testing Crucible.
+        for (int t = 0; t < 360; t++)
+            world.Tick();
+
+        world.Player.IsInvulnerable.Should().BeFalse("intro invulnerability should be cleared");
+
+        // Equip Crucible and wait for its Ready sequence to reach Ready2 (A_WeaponReady).
+        var crucibleDef = world.EntityManager.DefinitionComposer.GetByExactName("Crucible")!;
+        world.Player.GiveItem(crucibleDef, null, pickupFlash: false);
+        var crucibleWeapon = world.Player.Inventory.Weapons.GetWeapon("Crucible")!;
+        world.Player.ChangeWeapon(crucibleWeapon);
+        for (int t = 0; t < 80; t++)
+            world.Tick();
+
+        world.Player.Weapon!.Definition.Name.Should().Be("Crucible");
+        world.ZScriptRuntime!.SetOrCreateCVar("xp_hud", CVarInfoType.Int, "1");
+
+        // Hold AltAttack continuously across multiple 12-tic AltFire2 / 15-tic CrucibleBlock cycles.
+        bool sawBlocking = false;
+        bool sawBlokHud = false;
+        int invulnerableTics = 0;
+        for (int t = 0; t < 60; t++)
+        {
+            world.Player.TickCommand.Add(Helion.World.Entities.Players.TickCommands.AltAttack);
+            world.Tick();
+
+            if (world.Player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.Invulnerable))
+            {
+                sawBlocking = true;
+                invulnerableTics++;
+                world.Player.IsInvulnerable.Should().BeTrue();
+                (world.Player.ZDoomFlags & Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.Reflective).Should().NotBe(0,
+                    "CrucibleBlock Powerup.Mode Reflective must enable projectile reflection while blocking");
+            }
+
+            // On EVERY tic, CrucibleBlock must NEVER activate the invulnerability screen colormap or fullbright flash.
+            world.Player.Inventory.PowerupEffectColorMap.Should().BeNull(
+                $"CrucibleBlock omits Powerup.Color/Colormap and must not trigger PowerupEffectColorMap (tic {t})");
+            world.Player.DrawInvulnerableColorMap().Should().BeFalse(
+                $"CrucibleBlock must not blink the invulnerability screen colormap (tic {t})");
+            world.Player.DrawFullBright().Should().BeFalse(
+                $"CrucibleBlock must not blink fullbright lighting (tic {t})");
+            world.Player.Inventory.PowerupEffectColor.Should().BeNull(
+                $"CrucibleBlock must not apply a screen tint (tic {t})");
+
+            foreach (var msg in world.AcsExecutor.Hud.KeyedMessages)
+            {
+                if (msg.Id == 203 && msg.FontName.Equals("BLOK", StringComparison.OrdinalIgnoreCase))
+                    sawBlokHud = true;
+            }
+        }
+
+        sawBlocking.Should().BeTrue("holding RMB with Crucible must activate CrucibleBlock invulnerability");
+        invulnerableTics.Should().BeGreaterThanOrEqualTo(50, "holding RMB must sustain CrucibleBlock continuously");
+        sawBlokHud.Should().BeTrue("Crucible AltFire2 ACS script 1003 must render the custom BLOK HUD overlay");
+
+        // Release RMB and let CrucibleBlock expire cleanly.
+        world.Player.TickCommand.Clear();
+        for (int t = 0; t < 45; t++)
+            world.Tick();
+
+        world.Player.Inventory.CheckInventory("CrucibleAlt").Should().Be(0, "releasing RMB must clear CrucibleAlt");
+        world.Player.IsInvulnerable.Should().BeFalse("CrucibleBlock must expire after releasing RMB");
+        (world.Player.ZDoomFlags & Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.Reflective).Should().Be(0,
+            "Reflective flag granted by CrucibleBlock must clear on expiration");
+
+        // Verify XPInvulnerabilitySphere (XPGiver + XPVision GoldMap) uses GoldMap tint without inverted colormap,
+        // and vanilla InvulnerabilitySphere (Powerup.Color InverseMap) still applies the inverted colormap cleanly.
+        var xpInvulDef = world.EntityManager.DefinitionComposer.GetByExactName("XPInvulnerabilitySphere")!;
+        world.GiveInventory(world.Player, xpInvulDef.Name, 1);
+        world.Tick();
+        world.Player.IsInvulnerable.Should().BeTrue();
+        world.Player.Inventory.PowerupEffectColorMap.Should().BeNull("XPGiver has no Powerup.Color/Colormap");
+        world.Player.DrawInvulnerableColorMap().Should().BeFalse("XPInvulnerabilitySphere uses XPVision GoldMap, not InverseMap");
+        world.Player.Inventory.PowerupEffectColor.Should().NotBeNull("XPVision GoldMap must apply a gold screen tint");
+
+        var vanillaInvulDef = world.EntityManager.DefinitionComposer.GetByExactName("InvulnerabilitySphere")!;
+        world.Player.Inventory.RemovePowerup(world.Player.Inventory.GetPowerup(Helion.World.Entities.Inventories.Powerups.PowerupType.Invulnerable)!);
+        world.Player.Inventory.RemovePowerup(world.Player.Inventory.GetPowerup(Helion.World.Entities.Inventories.Powerups.PowerupType.LightAmp)!);
+        world.Player.GiveItem(vanillaInvulDef, null, pickupFlash: false);
+        world.Player.Inventory.PowerupEffectColorMap.Should().NotBeNull("vanilla InvulnerabilitySphere declares Powerup.Color InverseMap");
+        world.Player.DrawInvulnerableColorMap().Should().BeTrue();
+        world.Player.DrawFullBright().Should().BeTrue();
+
+        var powerInvulDef = world.EntityManager.DefinitionComposer.GetByExactName("PowerInvulnerable")!;
+        powerInvulDef.Properties.Powerup.Color.Should().BeNull("PowerupBase must never mutate PowerInvulnerable's shared definition");
+        powerInvulDef.Properties.Powerup.Colormap.Should().BeNull("PowerupBase must never mutate PowerInvulnerable's shared definition");
+
+        // Verify sprites/BRIGHTMAPS/*.png entries are classified as ResourceNamespace.Brightmaps and never overwrite
+        // real colored Crucible weapon sprites in ResourceNamespace.Sprites (previously CRBLA0/B0/C0 resolved to
+        // black-and-white brightmap masks, causing CRBL CDED 3 to flash black & white on frame C every 12 tics).
+        foreach (string spriteName in new[] { "CRBLA0", "CRBLB0", "CRBLC0", "CRBLD0", "CRBLE0", "CRSTA0", "CRATA0" })
+        {
+            var spriteEntry = archiveCollection.Entries.FindByNamespace(spriteName, ResourceNamespace.Sprites, noFallback: true);
+            spriteEntry.Should().NotBeNull($"sprite '{spriteName}' must exist in Sprites namespace");
+            spriteEntry!.Path.FullPath.Should().StartWith("sprites/CRUCIBLE/",
+                $"'{spriteName}' must resolve to the real sprite, not sprites/BRIGHTMAPS/");
+        }
+
+        var crblcBrightmapEntry = archiveCollection.FindEntryByPath("sprites/BRIGHTMAPS/CRBLC0.png");
+        crblcBrightmapEntry.Should().NotBeNull();
+        crblcBrightmapEntry!.Namespace.Should().Be(ResourceNamespace.Brightmaps);
+
+        var crblcSpriteImg = archiveCollection.ImageRetriever.Get("CRBLC0", ResourceNamespace.Sprites);
+        crblcSpriteImg.Should().NotBeNull();
+        int coloredPixels = 0;
+        foreach (uint argb in crblcSpriteImg!.Pixels)
+        {
+            if ((argb >> 24) == 0)
+                continue;
+            int r = (int)((argb >> 16) & 0xFF);
+            int g = (int)((argb >> 8) & 0xFF);
+            int b = (int)(argb & 0xFF);
+            if (Math.Abs(r - g) > 2 || Math.Abs(g - b) > 2)
+                coloredPixels++;
+        }
+        coloredPixels.Should().BeGreaterThan(15000,
+            "CRBLC0 sprite must be the real colored Crucible frame, not the black-and-white brightmap mask");
+
+        var crblcBrightmap = archiveCollection.GetBrightmapFor("CRBLC0", ResourceNamespace.Sprites);
+        crblcBrightmap.Should().NotBeNull("doomdefs.bm brightmap for CRBLC0 must resolve");
+        crblcBrightmap!.GetImage(archiveCollection.ImageRetriever).Should().NotBeNull(
+            "sprites/BRIGHTMAPS/CRBLC0.png must load cleanly as a brightmap image");
+    }
+
+    [Fact(DisplayName = "Doom EXP mini-boss kills increment Pyro/Archon/Queen/Marauder Achieve counters and award permanent powerups")]
+    public void MiniBosses_IncrementAchieveCounters_AndGrantPermanentPowerups()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archiveCollection.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        // Wait for MAP01 intro Delayed_Pose / BladePose to finish (~330 tics) before testing weapons.
+        for (int t = 0; t < 360; t++)
+            world.Tick();
+
+        var startPos = world.Player.Position;
+        var spawnPos = startPos + new Vec3D(96, 0, 0);
+        world.Player.AngleRadians = 0;
+        world.Player.PitchRadians = 0;
+
+        // Give XPBackpack like mid-game play and verify BackpackMaxAmount=5 is respected (never doubled to 10).
+        world.GiveInventory(world.Player, "XPBackpack", 1);
+        world.GiveInventory(world.Player, "CRUXP", 1);
+        foreach (string counterName in new[] { "PyroAchieve", "ArchonAchieve", "QueenAchieve", "MarauderAchieve" })
+        {
+            var counterDef = world.EntityManager.DefinitionComposer.GetByExactName(counterName)!;
+            world.Player.GetAmmoCapacity(counterDef).Should().Be(5,
+                $"{counterName} declares Ammo.BackpackMaxAmount 5 and must cap at 5 even with XPBackpack");
+        }
+
+        // 1. Verify +BOSS / -NORADIUSDMG flag composition on all 4 mini-bosses.
+        world.EntityManager.DefinitionComposer.GetByExactName("PyroDemon")!.Flags.NoRadiusDmg().Should().BeFalse();
+        world.EntityManager.DefinitionComposer.GetByExactName("AracnorbQueen")!.Flags.NoRadiusDmg().Should().BeFalse();
+        world.EntityManager.DefinitionComposer.GetByExactName("ArchonOfHell")!.Flags.NoRadiusDmg().Should().BeFalse();
+        world.EntityManager.DefinitionComposer.GetByExactName("Marauder")!.Flags.NoRadiusDmg().Should().BeTrue(
+            "Marauder sets +BOSS without -NORADIUSDMG so it remains splash-immune unless +FORCERADIUSDMG is set");
+
+        // 2. Crucible real weapon fire (A_Explode(9000, 120, ...)) must kill PyroDemon, AracnorbQueen, and ArchonOfHell and increment their counters!
+        var crucibleDef = world.EntityManager.DefinitionComposer.GetByName("Crucible")!;
+        world.Player.GiveWeapon(crucibleDef, null, giveDefaultAmmo: true, autoSwitch: true);
+        world.GiveInventory(world.Player, "SwordStrikes", 3);
+        var crucibleWeapon = world.Player.Inventory.Weapons.GetWeapon("Crucible")!;
+        world.Player.ChangeWeapon(crucibleWeapon);
+        for (int t = 0; t < 40; t++)
+            world.Tick();
+
+        foreach (var (actor, counter) in new[] { ("PyroDemon", "PyroAchieve"), ("AracnorbQueen", "QueenAchieve"), ("ArchonOfHell", "ArchonAchieve") })
+        {
+            world.Player.Inventory.Remove(counter, 10);
+            world.GiveInventory(world.Player, "SwordStrikes", 3);
+            // Wait if an ACS rank-up pose weapon (BladePose) temporarily took over after previous kill's XP drops
+            for (int r = 0; r < 180 && world.Player.Weapon != crucibleWeapon; r++)
+            {
+                if (world.Player.PendingWeapon != crucibleWeapon && world.Player.Inventory.Weapons.OwnsWeapon(crucibleDef))
+                    world.Player.ChangeWeapon(crucibleWeapon);
+                world.Tick();
+            }
+            // Wait for Crucible Ready2
+            for (int r = 0; r < 25; r++)
+                world.Tick();
+            world.SetPosition(world.Player, startPos, checkBlocking: false);
+            world.Player.Velocity = Vec3D.Zero;
+            world.Player.AngleRadians = 0;
+            world.Player.PitchRadians = 0;
+            var boss = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName(actor)!, spawnPos, 0, 0, 0, default)!;
+            for (int t = 0; t < 50; t++)
+            {
+                world.Player.TickCommand.Clear();
+                if (t < 3)
+                    world.Player.TickCommand.Add(Helion.World.Entities.Players.TickCommands.Attack);
+                world.Tick();
+            }
+            boss.IsDead().Should().BeTrue(
+                $"Crucible A_Explode must kill {actor} (hp={boss.Health}, noRad={boss.Flags.NoRadiusDmg()}, dist={world.Player.Position.Distance(boss.Position):F1}, playerHp={world.Player.Health}, weapon={world.Player.Weapon?.Definition.Name}, strikes={world.Player.Inventory.CheckInventory("SwordStrikes")})");
+            world.Player.Inventory.CheckInventory(counter).Should().Be(1, $"Crucible kill on {actor} must increment {counter}");
+            world.EntityManager.Destroy(boss);
+            // Allow any XP pickup/BladePose script triggered by the kill to start before next iteration checks Weapon
+            for (int r = 0; r < 20; r++)
+                world.Tick();
+        }
+
+        // 3. Sub-actor explosion kills via A_SpawnItem (XPBFGBall -> BFGImpact) and A_SpawnItemEx (ShotgunGrenade -> ShotgunGrenadeNoEat)
+        //    must inherit Player as originator and credit the player!
+        {
+            world.Player.Inventory.Remove("PyroAchieve", 10);
+            var boss = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName("PyroDemon")!, spawnPos, 0, 0, 0, default)!;
+            boss.Health = 100;
+            // Spawn XPBFGBall slightly offset so BFGImpact splash (not direct missile impact) kills the PyroDemon!
+            var bfgBall = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName("XPBFGBall")!, spawnPos + new Vec3D(0, 64, 0), 0, 0, 0, default)!;
+            bfgBall.SetOwner(world.Player);
+            bfgBall.SetDeathState(null, DamageType.Normal);
+            for (int t = 0; t < 20; t++)
+                world.Tick();
+            boss.IsDead().Should().BeTrue("BFGImpact A_Explode spawned by XPBFGBall must damage and kill PyroDemon");
+            world.Player.Inventory.CheckInventory("PyroAchieve").Should().Be(1,
+                "BFGImpact spawned via A_SpawnItem from XPBFGBall must propagate Player ownership so PyroAchieve increments");
+            world.EntityManager.Destroy(boss);
+        }
+
+        {
+            world.Player.Inventory.Remove("QueenAchieve", 10);
+            world.Player.Inventory.Remove("MarauderAchieve", 10);
+            var queen = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName("AracnorbQueen")!, spawnPos, 0, 0, 0, default)!;
+            var marauder = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName("Marauder")!, spawnPos + new Vec3D(0, 48, 0), 0, 0, 0, default)!;
+            queen.Health = 40;
+            // Marauder has DamageFactor Extreme 0.3, so ShotgunGrenadeNoEat's first A_Explode(30, 128) deals ~8 dmg.
+            // Keep HP <= 5 so the first +FORCERADIUSDMG blast kills Marauder directly without waking See -> A_Jump(16, "Teleport") invulnerability.
+            marauder.Health = 5;
+            // ShotgunGrenade spawns ShotgunGrenadeNoEat via A_SpawnItemEx(..., SXF_NOCHECKPOSITION) with +FORCERADIUSDMG
+            var grenade = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName("ShotgunGrenade")!, spawnPos + new Vec3D(0, 24, 0), 0, 0, 0, default)!;
+            grenade.SetOwner(world.Player);
+            grenade.SetDeathState(null, DamageType.Normal);
+            for (int t = 0; t < 20; t++)
+                world.Tick();
+            queen.IsDead().Should().BeTrue("ShotgunGrenadeNoEat splash must kill AracnorbQueen");
+            marauder.IsDead().Should().BeTrue("ShotgunGrenadeNoEat (+FORCERADIUSDMG) splash must kill Marauder");
+            world.Player.Inventory.CheckInventory("QueenAchieve").Should().Be(1,
+                "ShotgunGrenadeNoEat spawned via A_SpawnItemEx must inherit Player ownership");
+            world.Player.Inventory.CheckInventory("MarauderAchieve").Should().Be(1,
+                "ShotgunGrenadeNoEat spawned via A_SpawnItemEx must credit Player for Marauder kill");
+            world.EntityManager.Destroy(queen);
+            world.EntityManager.Destroy(marauder);
+        }
+
+        // 4. Upgraded SSG Uranium AP puff (A_RailAttack -> UranBulletPuff (+ALWAYSPUFF) -> A_SpawnItem("UranImpact") -> A_Explode)
+        //    must propagate Player ownership to UranImpact and credit the player!
+        {
+            world.Player.Inventory.Remove("PyroAchieve", 10);
+            world.SetPosition(world.Player, startPos, checkBlocking: false);
+            world.Player.Velocity = Vec3D.Zero;
+            world.Player.AngleRadians = 0;
+            world.Player.PitchRadians = 0;
+            var hitPos = startPos + new Vec3D(96, 0, 0);
+            var boss = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName("PyroDemon")!, hitPos + new Vec3D(0, 32, 0), 0, 0, 0, default)!;
+            boss.Health = 5;
+            // Place a decoy actor right in front of the player to trigger UranBulletPuff -> UranImpact splash onto the nearby PyroDemon
+            var decoy = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName("DoomImp_xp")!, hitPos, 0, 0, 0, default)!;
+            var uranPuffDef = world.EntityManager.DefinitionComposer.GetByExactName("UranBulletPuff")!;
+            world.FireHitscan(world.Player, 0, 0, 256, 1, HitScanOptions.DrawRail, customPuff: uranPuffDef);
+            for (int t = 0; t < 20; t++)
+                world.Tick();
+            boss.IsDead().Should().BeTrue("UranBulletPuff (+ALWAYSPUFF) -> UranImpact A_Explode must damage and kill nearby PyroDemon");
+            world.Player.Inventory.CheckInventory("PyroAchieve").Should().Be(1,
+                "UranBulletPuff spawned by Player hitscan must propagate Player ownership to UranImpact");
+            world.EntityManager.Destroy(decoy);
+            world.EntityManager.Destroy(boss);
+        }
+
+        // 5. Infighting mini-boss (Threshold > 0 targeting another monster) killed by Player must still credit Player!
+        {
+            world.Player.Inventory.Remove("PyroAchieve", 10);
+            var boss = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName("PyroDemon")!, spawnPos, 0, 0, 0, default)!;
+            var imp = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName("DoomImp_xp")!, spawnPos + new Vec3D(64, 0, 0), 0, 0, 0, default)!;
+            boss.SetTarget(imp);
+            boss.Threshold = 100;
+            world.DamageEntity(boss, world.Player, 50000, DamageType.AlwaysApply);
+            for (int t = 0; t < 15; t++)
+                world.Tick();
+            boss.IsDead().Should().BeTrue();
+            world.Player.Inventory.CheckInventory("PyroAchieve").Should().Be(1);
+            world.EntityManager.Destroy(imp);
+            world.EntityManager.Destroy(boss);
+        }
+
+        // 6. Simultaneous 5th + 6th kill (while at 4/5 with XPBackpack) must cap at 5/5 (never overflow to 6)
+        //    so Display_Achievments triggers and awards the permanent map-level powerup for all 4 mini-bosses!
+        world.Player.Inventory.Remove("PyroAchieve", 10);
+        world.Player.Inventory.Remove("ArchonAchieve", 10);
+        world.Player.Inventory.Remove("QueenAchieve", 10);
+        world.Player.Inventory.Remove("MarauderAchieve", 10);
+
+        foreach (var (actor, counter, powerupName, expectedBanner) in new[]
+        {
+            ("PyroDemon", "PyroAchieve", "XPInfiniteAmmo2", "5 Pyro Demon Kills"),
+            ("ArchonOfHell", "ArchonAchieve", "PowerDoubleDamage2", "5 Archon of Hell Kills"),
+            ("AracnorbQueen", "QueenAchieve", "PowerDoubleFiringSpeed2", "5 Aracnorb Queen Kills"),
+            ("Marauder", "MarauderAchieve", "PowerQuadDamage2", "5 Marauder Kills"),
+        })
+        {
+            // Kill 6 in rapid succession (simulating double-kill at 4/5 within the 35-tic ACS poll window)
+            for (int k = 0; k < 6; k++)
+            {
+                var b = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName(actor)!, spawnPos, 0, 0, 0, default)!;
+                world.DamageEntity(b, world.Player, 50000, DamageType.AlwaysApply);
+                for (int t = 0; t < 3; t++)
+                    world.Tick();
+                world.EntityManager.Destroy(b);
+            }
+
+            world.Player.Inventory.CheckInventory(counter).Should().Be(5,
+                $"{counter} must cap at 5 even on rapid multi-kills with XPBackpack so Display_Achievments == 5 triggers");
+
+            // Allow Display_Achievments (35-tic poll + 70-tic reward delay) to complete.
+            for (int t = 0; t < 140; t++)
+                world.Tick();
+
+            world.Player.Inventory.CheckInventory(counter).Should().Be(0,
+                $"Display_Achievments must reset {counter} back to 0 after awarding the permanent map powerup");
+            world.Player.Inventory.Powerups.Should().Contain(
+                p => p.EntityDefinition.Name.Equals(powerupName, StringComparison.OrdinalIgnoreCase) && p.Ticks > 1_000_000,
+                $"5 {actor} kills must activate permanent map-level powerup {powerupName}");
+            world.AcsExecutor.Hud.KeyedMessages.Should().Contain(
+                m => m.Id == 200 && m.Text.Contains(expectedBanner, StringComparison.OrdinalIgnoreCase),
+                $"Display_Achievments must announce '{expectedBanner}' on HUD");
+        }
+    }
+
+    [Fact(DisplayName = "ZDoom corpse Crash, XCrash, Crash.<DamageType>, DONTCORPSE, upward gib launch, and Raise reset")]
+    public void CorpseCrashStates_GeneralZDoomSemantics()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class TestCrashFlyer : Actor
+            {
+                Default
+                {
+                    Monster;
+                    +NOGRAVITY;
+                    +FLOAT;
+                    Health 100;
+                    GibHealth 50;
+                    Radius 20;
+                    Height 40;
+                }
+                States
+                {
+                Spawn:
+                    POSS A 10;
+                    Loop;
+                Death:
+                    POSS H 4;
+                    POSS I 4 A_NoBlocking;
+                    Wait;
+                XDeath:
+                    POSS M 4;
+                    POSS N 4 A_NoBlocking;
+                    Wait;
+                Death.Fire:
+                    POSS H 4;
+                    POSS I 4 A_NoBlocking;
+                    Wait;
+                Crash:
+                    POSS J 4;
+                    POSS K -1;
+                    Stop;
+                XCrash:
+                    POSS O 4;
+                    POSS P -1;
+                    Stop;
+                Crash.Fire:
+                    POSS Q 4;
+                    POSS R -1;
+                    Stop;
+                Raise:
+                    POSS K 2;
+                    Goto Spawn;
+                }
+            }
+
+            class TestDontCorpseFlyer : TestCrashFlyer
+            {
+                Default
+                {
+                    +DONTCORPSE;
+                }
+            }
+
+            class TestCrashGib : Actor
+            {
+                Default
+                {
+                    +CORPSE;
+                    +DROPOFF;
+                    -SOLID;
+                    Radius 6;
+                    Height 5;
+                }
+                States
+                {
+                Spawn:
+                    TROO A 4;
+                    Loop;
+                Crash:
+                    TROO E -1;
+                    Stop;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(CorpseCrashStates_GeneralZDoomSemantics),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(zscript, "corpse_crash_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var flyerDef = world.EntityManager.DefinitionComposer.GetByExactName("TestCrashFlyer")!;
+        flyerDef.CrashState.Should().NotBeNull();
+        flyerDef.XCrashState.Should().NotBeNull();
+        flyerDef.HasTypedCrashStates.Should().BeTrue();
+        world.EntityManager.DefinitionComposer.GetByExactName("Cacodemon")!.CrashState.Should().BeNull();
+
+        var basePos = world.Player.Position + new Vec3D(128, 0, 0);
+        double floorZ = world.Player.HighestFloorZ;
+
+        // 1. Mid-air normal death falls, stays in Death while airborne, then enters Crash on floor impact once.
+        var flyer = world.EntityManager.Create(flyerDef, new Vec3D(basePos.X, basePos.Y, floorZ + 96), 0, 0, 0, default)!;
+        flyer.Position.Z = floorZ + 96;
+        flyer.CheckOnGround();
+        world.DamageEntity(flyer, world.Player, 100, DamageType.AlwaysApply);
+        flyer.IsDead().Should().BeTrue();
+        flyer.Flags.Corpse().Should().BeTrue();
+        flyer.Flags.NoGravity().Should().BeFalse();
+
+        world.Tick();
+        flyer.OnGround.Should().BeFalse("flyer killed at +96 must still be falling after 1 tic");
+        flyer.HasCrashed.Should().BeFalse("must not enter Crash before touching the floor");
+
+        for (int t = 0; t < 40; t++)
+            world.Tick();
+        flyer.OnGround.Should().BeTrue();
+        flyer.HasCrashed.Should().BeTrue();
+        flyer.FrameState.Frame.Frame.Should().Be('K' - 'A', "normal Crash must finish on POSS K -1");
+        flyer.FrameState.Frame.Ticks.Should().Be(-1);
+
+        // 2. Resurrect resets HasCrashed; extreme death (gibbed) must enter XCrash on floor landing.
+        flyer.SetRaiseState(restoreFlags: true);
+        flyer.HasCrashed.Should().BeFalse();
+        flyer.Position.Z = floorZ + 64;
+        flyer.CheckOnGround();
+        world.DamageEntity(flyer, world.Player, 200, DamageType.AlwaysApply);
+        for (int t = 0; t < 40; t++)
+            world.Tick();
+        flyer.HasCrashed.Should().BeTrue();
+        flyer.FrameState.Frame.Frame.Should().Be('P' - 'A', "extreme death must transition to XCrash (POSS P -1)");
+
+        // 3. Custom DamageType death while already on floor transitions to Crash.<DamageType>.
+        flyer.SetRaiseState(restoreFlags: true);
+        flyer.Position.Z = floorZ;
+        flyer.CheckOnGround();
+        world.DamageEntity(flyer, world.Player, 100, DamageType.AlwaysApply, customDamageType: "Fire");
+        for (int t = 0; t < 15; t++)
+            world.Tick();
+        flyer.HasCrashed.Should().BeTrue();
+        flyer.FrameState.Frame.Frame.Should().Be('R' - 'A', "Fire death on floor must transition to Crash.Fire (POSS R -1)");
+        world.EntityManager.Destroy(flyer);
+
+        // 4. +DONTCORPSE suppresses automatic CORPSE flag and Crash until CORPSE is explicitly enabled.
+        var dontCorpseDef = world.EntityManager.DefinitionComposer.GetByExactName("TestDontCorpseFlyer")!;
+        dontCorpseDef.DontCorpse.Should().BeTrue();
+        var dc = world.EntityManager.Create(dontCorpseDef, new Vec3D(basePos.X, basePos.Y, floorZ), 0, 0, 0, default)!;
+        world.DamageEntity(dc, world.Player, 100, DamageType.AlwaysApply);
+        for (int t = 0; t < 15; t++)
+            world.Tick();
+        dc.Flags.Corpse().Should().BeFalse("+DONTCORPSE actor must not automatically gain CORPSE on death");
+        dc.HasCrashed.Should().BeFalse("+DONTCORPSE actor must not enter Crash without CORPSE");
+        dc.Flags.SetCorpse(true);
+        for (int t = 0; t < 15; t++)
+            world.Tick();
+        dc.HasCrashed.Should().BeTrue("setting CORPSE on a +DONTCORPSE corpse resting on the floor must trigger Crash");
+        dc.FrameState.Frame.Frame.Should().Be('K' - 'A');
+        world.EntityManager.Destroy(dc);
+
+        // 5. +CORPSE gib spawned on floor with upward velocity must arc into the air first, then Crash on landing.
+        var gibDef = world.EntityManager.DefinitionComposer.GetByExactName("TestCrashGib")!;
+        var gib = world.EntityManager.Create(gibDef, new Vec3D(basePos.X, basePos.Y, floorZ), 0, 0, 0, default)!;
+        gib.Velocity.Z = 6.0;
+        world.Tick();
+        gib.Position.Z.Should().BeGreaterThan(floorZ, "upward-launched gib must rise off the floor");
+        gib.HasCrashed.Should().BeFalse("upward-launched gib must not Crash on launch");
+        for (int t = 0; t < 35; t++)
+            world.Tick();
+        gib.OnGround.Should().BeTrue();
+        gib.HasCrashed.Should().BeTrue();
+        gib.FrameState.Frame.Frame.Should().Be('E' - 'A', "falling +CORPSE gib must enter Crash (TROO E -1) on landing");
+        world.EntityManager.Destroy(gib);
+    }
+
+    [Fact(DisplayName = "Doom EXP Aracnorb Queen collapses into destructible ARACNORBCORPS1/2 and WickedTorso/BloodGib1 crash cleanly")]
+    public void AracnorbQueen_CollapsesIntoDestructibleCorpse_AndOtherCrashActorsWork()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archiveCollection.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        var queenDef = world.EntityManager.DefinitionComposer.GetByExactName("AracnorbQueen")!;
+        var wickedTorsoDef = world.EntityManager.DefinitionComposer.GetByExactName("WickedTorso")!;
+        var bloodGib1Def = world.EntityManager.DefinitionComposer.GetByExactName("BloodGib1")!;
+        queenDef.CrashState.Should().NotBeNull("AracnorbQueen defines a Crash state");
+        wickedTorsoDef.CrashState.Should().NotBeNull("WickedTorso defines a Crash state");
+        bloodGib1Def.CrashState.Should().NotBeNull("BloodGib1 defines a Crash state");
+
+        var spawnPos = world.Player.Position + new Vec3D(128, 0, 0);
+        double floorZ = world.Player.HighestFloorZ;
+
+        static Entity? FindEntityByName(IWorld w, string name)
+        {
+            for (var e = w.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && e.Definition.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                    return e;
+            }
+            return null;
+        }
+
+        // 1. Mid-air Aracnorb Queen kill: falls, hits floor, plays Crash (ARNQ HIJKL), spawns ARACNORBCORPS1, and removes itself.
+        {
+            var queen = world.EntityManager.Create(queenDef, new Vec3D(spawnPos.X, spawnPos.Y, floorZ + 96), 0, 0, 0, default)!;
+            int queenId = queen.Id;
+            queen.Position.Z = floorZ + 96;
+            queen.CheckOnGround();
+
+            world.DamageEntity(queen, world.Player, 50000, DamageType.AlwaysApply);
+            queen.IsDead().Should().BeTrue();
+            world.Player.Inventory.CheckInventory("QueenAchieve").Should().Be(1);
+
+            for (int t = 0; t < 120; t++)
+                world.Tick();
+
+            (queen.IsDisposed || queen.Id != queenId).Should().BeTrue("AracnorbQueen must finish Crash state and Stop (not stay stuck on ARNQ G)");
+            FindEntityByName(world, "AracnorbQueen").Should().BeNull("no AracnorbQueen corpse may remain stuck after Crash completes");
+
+            var corpse1 = FindEntityByName(world, "ARACNORBCORPS1");
+            corpse1.Should().NotBeNull("AracnorbQueen Crash state must spawn destructible ARACNORBCORPS1");
+            int corpse1Id = corpse1!.Id;
+            corpse1.Health.Should().Be(50);
+            corpse1.Flags.Shootable().Should().BeTrue();
+            corpse1.FrameState.Frame.Sprite.Should().Be("ARNQ");
+
+            // 2. Destroying ARACNORBCORPS1 spawns ARACNORBCORPS2; destroying ARACNORBCORPS2 leaves final ARNQ O -1 remains.
+            world.DamageEntity(corpse1, world.Player, 60, DamageType.AlwaysApply);
+            for (int t = 0; t < 5; t++)
+                world.Tick();
+            (corpse1.IsDisposed || corpse1.Id != corpse1Id).Should().BeTrue("destroyed ARACNORBCORPS1 must remove itself after spawning ARACNORBCORPS2");
+
+            var corpse2 = FindEntityByName(world, "ARACNORBCORPS2");
+            corpse2.Should().NotBeNull("destroying ARACNORBCORPS1 must spawn ARACNORBCORPS2");
+            int corpse2Id = corpse2!.Id;
+            corpse2.Health.Should().Be(50);
+            corpse2.Flags.Shootable().Should().BeTrue();
+
+            world.DamageEntity(corpse2, world.Player, 60, DamageType.AlwaysApply);
+            for (int t = 0; t < 15; t++)
+                world.Tick();
+            corpse2.IsDisposed.Should().BeFalse("ARACNORBCORPS2 ends on ARNQ O -1 permanent remains");
+            corpse2.Id.Should().Be(corpse2Id);
+            corpse2.Flags.Shootable().Should().BeFalse("destroyed ARACNORBCORPS2 must no longer be shootable");
+            corpse2.FrameState.Frame.Sprite.Should().Be("ARNQ");
+            corpse2.FrameState.Frame.Frame.Should().Be('O' - 'A');
+            corpse2.FrameState.Frame.Ticks.Should().Be(-1);
+            world.EntityManager.Destroy(corpse2);
+        }
+
+        // 3. Floor-level Aracnorb Queen kill (already at Z == FloorZ) must ALSO transition to Crash and spawn ARACNORBCORPS1.
+        {
+            world.Player.Inventory.Remove("QueenAchieve", 10);
+            var queen = world.EntityManager.Create(queenDef, new Vec3D(spawnPos.X, spawnPos.Y, floorZ), 0, 0, 0, default)!;
+            int queenId = queen.Id;
+            queen.Position.Z = floorZ;
+            queen.CheckOnGround();
+
+            world.DamageEntity(queen, world.Player, 50000, DamageType.AlwaysApply);
+            world.Player.Inventory.CheckInventory("QueenAchieve").Should().Be(1);
+
+            for (int t = 0; t < 90; t++)
+                world.Tick();
+
+            (queen.IsDisposed || queen.Id != queenId).Should().BeTrue("floor-level AracnorbQueen kill must also complete Crash and spawn ARACNORBCORPS1");
+            FindEntityByName(world, "AracnorbQueen").Should().BeNull("floor-level AracnorbQueen must not remain stuck after Crash completes");
+            var corpse1 = FindEntityByName(world, "ARACNORBCORPS1");
+            corpse1.Should().NotBeNull("floor-level AracnorbQueen kill must spawn ARACNORBCORPS1");
+            world.EntityManager.Destroy(corpse1!);
+        }
+
+        // 4. WickedTorso (+CORPSE) falls and enters Crash (WICK W -1); BloodGib1 (+CORPSE) arcs up and enters Crash (ANYG E).
+        {
+            var torso = world.EntityManager.Create(wickedTorsoDef, new Vec3D(spawnPos.X, spawnPos.Y, floorZ + 48), 0, 0, 0, default)!;
+            torso.Position.Z = floorZ + 48;
+            torso.CheckOnGround();
+            for (int t = 0; t < 60; t++)
+                world.Tick();
+            torso.HasCrashed.Should().BeTrue();
+            torso.FrameState.Frame.Sprite.Should().Be("WICK");
+            torso.FrameState.Frame.Frame.Should().Be('W' - 'A');
+            torso.FrameState.Frame.Ticks.Should().Be(-1);
+            world.EntityManager.Destroy(torso);
+
+            var gib = world.EntityManager.Create(bloodGib1Def, new Vec3D(spawnPos.X, spawnPos.Y, floorZ), 0, 0, 0, default)!;
+            gib.Velocity.Z = 6.0;
+            world.Tick();
+            gib.HasCrashed.Should().BeFalse("upward-launched BloodGib1 must not Crash before falling");
+            for (int t = 0; t < 45; t++)
+                world.Tick();
+            gib.HasCrashed.Should().BeTrue();
+            gib.FrameState.Frame.Sprite.Should().Be("ANYG");
+            gib.FrameState.Frame.Frame.Should().Be('E' - 'A');
+            world.EntityManager.Destroy(gib);
+        }
+    }
+
+    [Fact(DisplayName = "ZDoom A_FireCustomMissile pitch sign, A_LowGravity/A_Gravity, and +NOEXPLODEFLOOR semantics")]
+    public void FireCustomMissilePitch_LowGravity_AndNoExplodeFloor_GeneralZDoomSemantics()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class TestFloorFire : Actor
+            {
+                Default
+                {
+                    Projectile;
+                    +NOEXPLODEFLOOR;
+                    +LOWGRAVITY;
+                    Radius 6;
+                    Height 16;
+                    Speed 8;
+                    Damage 1;
+                }
+                States
+                {
+                Spawn:
+                    BAL1 A 2;
+                    TNT1 A 0 A_LowGravity;
+                    BAL1 B 60;
+                    Stop;
+                Death:
+                    BAL1 C 10;
+                    Stop;
+                }
+            }
+
+            class TestNormalFloorProj : Actor
+            {
+                Default
+                {
+                    Projectile;
+                    Radius 6;
+                    Height 16;
+                    Speed 12;
+                    Damage 1;
+                }
+                States
+                {
+                Spawn:
+                    BAL1 A 2;
+                    TNT1 A 0 A_LowGravity;
+                    BAL1 B 40;
+                    Stop;
+                Death:
+                    BAL1 C 10;
+                    Stop;
+                }
+            }
+
+            class TestPitchWeaponDown : Weapon
+            {
+                States
+                {
+                Ready:
+                    PISG A 1 A_WeaponReady;
+                    Loop;
+                Select:
+                    PISG A 1 A_Raise;
+                    Loop;
+                Deselect:
+                    PISG A 1 A_Lower;
+                    Loop;
+                Fire:
+                    PISG A 2 A_FireCustomMissile("TestFloorFire", 0, 0, 0, 15, FPF_NOAUTOAIM, -10);
+                    Goto Ready;
+                }
+            }
+
+            class TestPitchWeaponUp : Weapon
+            {
+                States
+                {
+                Ready:
+                    PISG A 1 A_WeaponReady;
+                    Loop;
+                Select:
+                    PISG A 1 A_Raise;
+                    Loop;
+                Deselect:
+                    PISG A 1 A_Lower;
+                    Loop;
+                Fire:
+                    PISG A 2 A_FireCustomMissile("TestNormalFloorProj", 0, 0, 0, 15, FPF_NOAUTOAIM, 10);
+                    Goto Ready;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(FireCustomMissilePitch_LowGravity_AndNoExplodeFloor_GeneralZDoomSemantics),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(zscript, "flamethrower_physics_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var floorFireDef = world.EntityManager.DefinitionComposer.GetByExactName("TestFloorFire")!;
+        var normalProjDef = world.EntityManager.DefinitionComposer.GetByExactName("TestNormalFloorProj")!;
+        floorFireDef.NoExplodeFloor.Should().BeTrue();
+        normalProjDef.NoExplodeFloor.Should().BeFalse();
+
+        world.Player.AngleRadians = 0;
+        world.Player.PitchRadians = 0;
+
+        // 1. Negative pitch (-10) in A_FireCustomMissile must aim downward (Velocity.Z < 0),
+        //    A_LowGravity must clear NoGravity with effective gravity 0.125 (not 0.125^2),
+        //    and +NOEXPLODEFLOOR must keep the projectile alive in Spawn when it hits the floor.
+        var wDownDef = world.EntityManager.DefinitionComposer.GetByExactName("TestPitchWeaponDown")!;
+        world.Player.GiveWeapon(wDownDef, null, giveDefaultAmmo: false, autoSwitch: true);
+        for (int t = 0; t < 45; t++)
+            world.Tick();
+        world.Player.FireWeapon().Should().BeTrue();
+
+        Entity? downProj = null;
+        for (int t = 0; t < 5 && downProj == null; t++)
+        {
+            world.Tick();
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && e.Definition.Name.Equals("TestFloorFire", StringComparison.OrdinalIgnoreCase))
+                {
+                    downProj = e;
+                    break;
+                }
+            }
+        }
+        downProj.Should().NotBeNull();
+        downProj!.Velocity.Z.Should().BeLessThan(-1.0, "negative pitch (-10 deg) in A_FireCustomMissile must aim downward");
+
+        // Tick past TNT1 A 0 A_LowGravity and down onto the floor (before reaching the room wall)
+        downProj.Position.Z = world.Player.HighestFloorZ + 12;
+        downProj.CheckOnGround();
+        for (int t = 0; t < 12; t++)
+            world.Tick();
+        downProj.IsDisposed.Should().BeFalse("+NOEXPLODEFLOOR projectile must stay alive after hitting the floor");
+        downProj.Flags.NoGravity().Should().BeFalse("A_LowGravity must clear NOGRAVITY");
+        (downProj.Properties.Gravity * downProj.Gravity).Should().BeApproximately(0.125, 1e-6,
+            "A_LowGravity on a +LOWGRAVITY actor must result in 0.125 effective gravity, not 0.125^2");
+        downProj.OnGround.Should().BeTrue("downward +NOEXPLODEFLOOR projectile should reach the floor");
+        downProj.Flags.Missile().Should().BeTrue("+NOEXPLODEFLOOR must not explode (clear MISSILE) on floor hit");
+        world.EntityManager.Destroy(downProj);
+
+        // 2. Positive pitch (+10) in A_FireCustomMissile must aim upward (Velocity.Z > 0),
+        //    and a normal projectile without +NOEXPLODEFLOOR must explode when hitting the floor.
+        var wUpDef = world.EntityManager.DefinitionComposer.GetByExactName("TestPitchWeaponUp")!;
+        world.Player.GiveWeapon(wUpDef, null, giveDefaultAmmo: false, autoSwitch: true);
+        for (int t = 0; t < 45; t++)
+            world.Tick();
+        world.Player.FireWeapon().Should().BeTrue();
+
+        Entity? upProj = null;
+        for (int t = 0; t < 5 && upProj == null; t++)
+        {
+            world.Tick();
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && e.Definition.Name.Equals("TestNormalFloorProj", StringComparison.OrdinalIgnoreCase))
+                {
+                    upProj = e;
+                    break;
+                }
+            }
+        }
+        upProj.Should().NotBeNull();
+        upProj!.Velocity.Z.Should().BeGreaterThan(1.5, "positive pitch (+10 deg) in A_FireCustomMissile must aim upward");
+        world.EntityManager.Destroy(upProj);
+
+        // Spawn normal projectile falling onto the floor: must explode on floor contact
+        var fallPos = world.Player.Position + new Vec3D(64, 0, 12);
+        var normProj = world.EntityManager.Create(normalProjDef, fallPos, 0, 0, 0, default)!;
+        normProj.Velocity = new Vec3D(0, 0, -6);
+        for (int t = 0; t < 5; t++)
+            world.Tick();
+        normProj.Flags.Missile().Should().BeFalse("projectile without +NOEXPLODEFLOOR must explode on floor impact");
+    }
+
+    [Fact(DisplayName = "Shoulder cannon flamethrower (ShoulderFlame -> FTFire -> DropFire0) damages enemies and drops armor")]
+    public void ShoulderFlame_DamagesEnemies_AndDropsArmor()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archiveCollection.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        for (int t = 0; t < 360; t++)
+            world.Tick();
+
+        var rifleDef = world.EntityManager.DefinitionComposer.GetByExactName("RifleGuy")!;
+        var impDef = world.EntityManager.DefinitionComposer.GetByExactName("DoomImp_xp")!;
+        var dropFireDef = world.EntityManager.DefinitionComposer.GetByExactName("DropFire0")!;
+        dropFireDef.NoExplodeFloor.Should().BeTrue("DropFire0 declares +NoExplodeFloor so flames burn on the ground");
+
+        var startPos = world.Player.Position;
+
+        foreach (var (targetDef, dist, expectArmorDrops) in new[] { (rifleDef, 64, true), (rifleDef, 128, true), (impDef, 128, false) })
+        {
+            world.SetPosition(world.Player, startPos, checkBlocking: false);
+            world.Player.Velocity = Vec3D.Zero;
+            world.Player.Health = 1000;
+            world.GiveInventory(world.Player, "SHCAXP", 1);
+            world.GiveInventory(world.Player, "FlameOn", 1);
+            world.GiveInventory(world.Player, "Fuel", 200);
+            world.Player.Inventory.Remove("ShoulderInv", 10);
+            world.Player.AngleRadians = 0;
+            world.Player.PitchRadians = 0;
+
+            var targetPos = startPos + new Vec3D(dist, 0, 0);
+            var target = world.EntityManager.Create(targetDef, targetPos, 0, Math.PI, 0, default)!;
+            target.Health = 500;
+            target.Flags.SetDormant(false);
+            target.MonsterMovementSpeed = 0;
+            int startHp = target.Health;
+
+            var threadInfo = Helion.ACS.WorldExecutor.CreateThreadInfoData(world.Player, null, true);
+            world.AcsExecutor.ScriptStart("shoulder", 0, (uint)world.MapInfo.LevelNumber, [], threadInfo).Should().BeTrue();
+
+            int ftFireSeen = 0;
+            int dropFireSeen = 0;
+            int armorDropSeen = 0;
+            var seenIds = new HashSet<int>();
+            double firstVelZ = 0;
+
+            for (int t = 0; t < 240; t++)
+            {
+                world.Tick();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (e.IsDisposed) continue;
+                    string name = e.Definition.Name;
+                    if (name.Equals("FTFire", StringComparison.OrdinalIgnoreCase) && seenIds.Add(e.Id))
+                    {
+                        ftFireSeen++;
+                        if (ftFireSeen == 1)
+                            firstVelZ = e.Velocity.Z;
+                    }
+                    else if (name.Equals("DropFire0", StringComparison.OrdinalIgnoreCase) && seenIds.Add(e.Id))
+                    {
+                        dropFireSeen++;
+                    }
+                    else if (name.Equals("ArmorDrop", StringComparison.OrdinalIgnoreCase) && seenIds.Add(e.Id))
+                    {
+                        armorDropSeen++;
+                    }
+                }
+            }
+
+            int damageDealt = startHp - target.Health;
+            ftFireSeen.Should().BeGreaterThan(20, $"ShoulderFlame must fire FTFire stream at {dist}u");
+            firstVelZ.Should().BeLessThan(-1.5, "ShoulderFlame pitch=-10 must angle FTFire downward from shoulder height");
+            dropFireSeen.Should().BeGreaterThan(10, "FTFire impacts must spawn DropFire0 flames");
+            int minExpectedDamage = dist >= 128 ? 100 : 25;
+            damageDealt.Should().BeGreaterThan(minExpectedDamage,
+                $"ShoulderFlame must deal substantial damage to {targetDef.Name} at {dist}u (dealt={damageDealt})");
+            if (expectArmorDrops)
+                armorDropSeen.Should().BeGreaterThan(0, $"ShoulderFlame hitting {targetDef.Name} at {dist}u must trigger ArmorDrop spawns");
+
+            world.EntityManager.Destroy(target);
+        }
+    }
+
+    [Fact(DisplayName = "Doom EXP powerup timers and Berserk icon never inherit stale BIGFONT or SetHudSize from recycled ACS threads")]
+    public void DoomExp_PowerupTimersNeverInheritStaleFontOrHudSizeAcrossRecycledAcsThreads()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archiveCollection.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        for (int t = 0; t < 40; t++)
+            world.Tick();
+
+        // First trigger multiple BuyMenu scripts that call SetFont("BIGFONT") and immediately terminate
+        // (no XP -> "Not enough XP!" in BIGFONT), polluting freed native Thread* slots.
+        uint mapNum = (uint)world.MapInfo.LevelNumber;
+        var baseThreadInfo = Helion.ACS.WorldExecutor.CreateThreadInfoData(world.Player, null, true);
+        foreach (string failBuy in new[] { "Quad_Xp", "Double_Xp", "Speed_Xp", "Infinite_Xp", "TimeFreezer_Xp" })
+        {
+            world.AcsExecutor.ScriptStart(failBuy, 0, mapNum, [], baseThreadInfo);
+            world.Tick();
+        }
+
+        // Now grant Rank 16 + XP (matching normal gameplay so Rank.acs doesn't clamp XP to 1999)
+        // and purchase all timed powerups + Berserk so their timer scripts recycle freed native Thread* slots!
+        world.GiveInventory(world.Player, "Upgrade", 16);
+        world.GiveInventory(world.Player, "Rank", 16);
+        world.GiveInventory(world.Player, "PointDummy", 42000);
+        world.GiveInventory(world.Player, "Berserk", 1);
+
+        foreach (string buyScript in new[] { "Quad_Xp", "FireRate_Xp", "Speed_Xp", "Infinite_Xp", "TimeFreezer_Xp" })
+        {
+            world.AcsExecutor.ScriptStart(buyScript, 0, mapNum, [], baseThreadInfo).Should().BeTrue($"starting {buyScript}");
+            world.Tick();
+        }
+        // Trigger Berserk HUD icon script 3810 as well.
+        world.AcsExecutor.ScriptStart(3810, 0, mapNum, [], baseThreadInfo);
+
+        // Tick 90 tics so TimeFreezer_Xp's Delay(75) completes and launches TimeFreezer_Timer too.
+        for (int t = 0; t < 90; t++)
+            world.Tick();
+
+        // Inspect active powerup timer messages (IDs 40, 41, 42, 43, 54 with "M:S" text) and Berserk icon (id=29):
+        // NONE of the timer scripts call SetFont or SetHudSize, so they MUST all have default font ("")
+        // and default unscaled coordinates (HudWidth == 0, HudHeight == 0) — NEVER stale "BIGFONT" or "1048x786"!
+        var timerMessages = new List<Helion.ACS.AcsHudMessage>();
+        foreach (var msg in world.AcsExecutor.Hud.KeyedMessages)
+        {
+            if ((msg.Id is 40 or 41 or 42 or 43 or 54) && msg.Text.Contains(':'))
+                timerMessages.Add(msg);
+        }
+
+        var diag = string.Join("; ", System.Linq.Enumerable.Select(world.AcsExecutor.Hud.KeyedMessages,
+            m => $"id={m.Id} text='{m.Text}' font='{m.FontName}' hud={m.HudWidth}x{m.HudHeight}"));
+        timerMessages.Count.Should().Be(5,
+            $"all 5 purchased Doom EXP powerup timers (QuadDamage=40, Speed=41, FireRate=42, TimeFreezer=43, Infinite=54) must post active timer HudMessages. Active=[{diag}]");
+
+        foreach (var msg in timerMessages)
+        {
+            msg.FontName.Should().BeEmpty(
+                $"powerup timer id={msg.Id} ('{msg.Text}') never calls SetFont and must not inherit stale '{msg.FontName}' from a recycled thread");
+            msg.HudWidth.Should().Be(0, $"powerup timer id={msg.Id} must not inherit stale SetHudSize width");
+            msg.HudHeight.Should().Be(0, $"powerup timer id={msg.Id} must not inherit stale SetHudSize height");
+        }
+
+        foreach (var msg in world.AcsExecutor.Hud.KeyedMessages)
+        {
+            if (msg.Id == 29 && msg.FontName.Equals("SBERD0", StringComparison.OrdinalIgnoreCase))
+            {
+                msg.HudWidth.Should().Be(0, "Berserk icon script 3810 never calls SetHudSize and must not inherit stale SetHudSize");
+                msg.HudHeight.Should().Be(0, "Berserk icon script 3810 never calls SetHudSize and must not inherit stale SetHudSize");
+            }
+        }
+
+        // Verify v2 SaveExtraState / LoadExtraState round-trip preserves state and keeps subsequent threads isolated.
+        var savedExtra = world.AcsExecutor.SaveExtraState();
+        savedExtra.Length.Should().BeGreaterThan(8);
+        world.AcsExecutor.LoadExtraState(savedExtra);
+
+        // Verify v1 legacy SaveExtraState payload backwards compatibility (no InvocationId field).
+        byte[] v1Payload;
+        using (var ms = new MemoryStream())
+        using (var bw = new BinaryWriter(ms))
+        {
+            bw.Write(0x48414353u); // "HACS"
+            bw.Write(1); // legacy version 1
+            world.AcsExecutor.Hud.Serialize(bw);
+            bw.Write(1); // 1 legacy threadHud entry
+            bw.Write(123456789UL);
+            bw.Write("BIGFONT");
+            bw.Write(1048);
+            bw.Write(786);
+            bw.Write(true);
+            bw.Write(0); bw.Write(0); bw.Write(0); bw.Write(0); bw.Write(0);
+            bw.Write(0); // 0 threadActivators
+            v1Payload = ms.ToArray();
+        }
+        world.AcsExecutor.LoadExtraState(v1Payload);
+
+        // Starting a fresh timer after loading a v1 save must still get default font & HudSize=0x0.
+        world.AcsExecutor.ScriptStartForced("QuadDamage_Timer", 0, mapNum, [], baseThreadInfo).Should().BeTrue();
+        for (int t = 0; t < 5; t++)
+            world.Tick();
+
+        var postLoadQuad = System.Linq.Enumerable.FirstOrDefault(world.AcsExecutor.Hud.KeyedMessages, m => m.Id == 40);
+        postLoadQuad.Should().NotBeNull();
+        postLoadQuad!.FontName.Should().BeEmpty("timer started after loading v1 save must have default font");
+        postLoadQuad.HudWidth.Should().Be(0);
+        postLoadQuad.HudHeight.Should().Be(0);
+    }
+
+    [Fact(DisplayName = "Doom EXP Auto Fit HUD (KEYCONF AutoHUD) scales cleanly without overlap on both 4:3 windowed and 16:9 fullscreen")]
+    public void DoomExp_AutoFitHudAndMultiResolutionScalingPreventOverlapsOn4x3WindowedAnd16x9Fullscreen()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archiveCollection.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        world.ZScriptRuntime!.SetOrCreateCVar("xp_lifeOn", CVarInfoType.Int, "1");
+        world.ZScriptRuntime!.SetOrCreateCVar("xp_hud", CVarInfoType.Int, "0");
+        world.GiveInventory(world.Player, "Upgrade", 16);
+        world.GiveInventory(world.Player, "Rank", 16);
+        world.GiveInventory(world.Player, "PointDummy", 62500);
+        world.GiveInventory(world.Player, "WeaponToken", 48);
+        world.GiveInventory(world.Player, "ExtraLife", 4);
+        world.GiveInventory(world.Player, "ExtraLifeCounter", 74);
+        world.GiveInventory(world.Player, "Berserk", 1);
+
+        for (int t = 0; t < 45; t++)
+            world.Tick();
+
+        // Execute Doom EXP's real KEYCONF AutoHUD alias through the general-purpose ZDoomHudScaleController
+        archiveCollection.Definitions.KeyConf.Aliases.TryGetValue("AutoHUD", out string? autoHudBody).Should().BeTrue();
+        var expanded = archiveCollection.Definitions.KeyConf.ExpandCommands(autoHudBody!);
+        var scaleController = new Helion.Util.Configs.Components.ZDoomHudScaleController();
+        config.Hud.AutoScale.OnChanged += (_, enabled) =>
+        {
+            if (!enabled)
+                scaleController.ResetReference(config.Hud);
+        };
+
+        foreach (string cmdLine in expanded)
+        {
+            string[] parts = cmdLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0)
+                continue;
+            scaleController.TryHandleCommand(parts[0], parts[1..], config.Hud, 1024, 768);
+        }
+
+        config.Hud.AutoScale.Value.Should().BeTrue("AutoHUD expands to vid_scalemode 5 + 1280x720 + uiscale 2 -> proportional AutoScale");
+        config.Hud.AspectScale.Value.Should().BeFalse("AutoHUD sets hud_aspectscale false");
+        config.Hud.Width.Value.Should().Be(0.0, "AutoHUD switches SBARDEF to full screen width so corners align with ACS overlays");
+
+        archiveCollection.Definitions.StatusBarDefinition.TryGetLayoutByProtectedName(
+            Helion.Resources.Definitions.StatusBar.StatusBarDefinition.DetailedLayoutName, out var detailed).Should().BeTrue();
+        var sbarRenderer = new Helion.Layer.Worlds.StatusBar.StatusBarRenderer(archiveCollection);
+
+        // Verify zero overlaps across BOTH 4:3 windowed (1024x768) and 16:9 fullscreen (1280x720, 1920x1080, 2560x1440)
+        foreach (var (w, h) in new[] { (1024, 768), (1280, 720), (1920, 1080), (2560, 1440) })
+        {
+            double hudScale = Helion.Util.Configs.Components.HudView.CalculateAutoScale(
+                w, h, config.Hud.AutoScaleRefWidth, config.Hud.AutoScaleRefHeight);
+            config.Hud.Scale.Set(hudScale);
+
+            var hud = new ZDoomHudSystemTests.CapturingHudContextProxy(archiveCollection, w, h);
+            var sbarCtx = new Helion.World.StatusBar.StatusBarContext(
+                world, world.Player, world.MapInfo, detailed, false, w * 3 > h * 4, false, 60, null, false, true);
+            sbarRenderer.Draw(hud, detailed!, sbarCtx, hudNativePaddingX: 0);
+            world.AcsExecutor.Hud.Render(hud, hudScale, fullAutomap: false, overlayAutomap: false,
+                overlayScaleMultiplier: config.Hud.AcsOverlayScaleMultiplier);
+
+            // 1. All 4 bottom-right mini-boss icons (MAACH, QUACH, ARACH, PYACH) must not overlap each other horizontally
+            var maach = hud.ImageDraws.Find(d => d.Image.Equals("MAACH", StringComparison.OrdinalIgnoreCase));
+            var quach = hud.ImageDraws.Find(d => d.Image.Equals("QUACH", StringComparison.OrdinalIgnoreCase));
+            var arach = hud.ImageDraws.Find(d => d.Image.Equals("ARACH", StringComparison.OrdinalIgnoreCase));
+            var pyach = hud.ImageDraws.Find(d => d.Image.Equals("PYACH", StringComparison.OrdinalIgnoreCase));
+            maach.Image.Should().NotBeNull($"MAACH must render at {w}x{h}");
+            quach.Image.Should().NotBeNull($"QUACH must render at {w}x{h}");
+            arach.Image.Should().NotBeNull($"ARACH must render at {w}x{h}");
+            pyach.Image.Should().NotBeNull($"PYACH must render at {w}x{h}");
+
+            maach.Box.Max.X.Should().BeLessThanOrEqualTo(quach.Box.Min.X + 1, $"MAACH must not overlap QUACH at {w}x{h}");
+            quach.Box.Max.X.Should().BeLessThanOrEqualTo(arach.Box.Min.X + 1, $"QUACH must not overlap ARACH at {w}x{h}");
+            arach.Box.Max.X.Should().BeLessThanOrEqualTo(pyach.Box.Min.X + 1, $"ARACH must not overlap PYACH at {w}x{h}");
+
+            // 2. Detailed* bottom-right ammo block must stay completely inside [0, h] and below the mini-boss icons
+            var ammoOverlay = hud.ImageDraws.Find(d => d.Image.Equals("AMMO_OV3", StringComparison.OrdinalIgnoreCase));
+            ammoOverlay.Image.Should().NotBeNull($"Detailed* AMMO_OV3 must render at {w}x{h}");
+            ammoOverlay.Box.Max.Y.Should().BeLessThanOrEqualTo(h, $"Detailed* ammo must stay on-screen at {w}x{h}");
+            pyach.Box.Max.Y.Should().BeLessThanOrEqualTo(ammoOverlay.Box.Min.Y,
+                $"mini-boss portrait bottom ({pyach.Box.Max.Y}) must stay above Detailed* ammo top ({ammoOverlay.Box.Min.Y}) at {w}x{h}");
+
+            // 3. Top-right icons and numbers must stay cleanly separated horizontally (no collision on 4:3 1024x768!)
+            var dchip = hud.ImageDraws.Find(d => d.Image.Equals("DChip", StringComparison.OrdinalIgnoreCase));
+            var dedco = hud.ImageDraws.Find(d => d.Image.Equals("DEDCO", StringComparison.OrdinalIgnoreCase));
+            var dg1up = hud.ImageDraws.Find(d => d.Image.Equals("DG1UP", StringComparison.OrdinalIgnoreCase));
+            string expectedTokens = world.Player.Inventory.Amount("WeaponToken").ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var xpText = hud.TextDraws.Find(t => t.Text.Contains("XP:") && !t.Color.Equals(Helion.Graphics.Color.Black));
+            var tokenText = hud.TextDraws.Find(t => t.Text == expectedTokens && t.Font.Equals("DBIGFONT", StringComparison.OrdinalIgnoreCase) && !t.Color.Equals(Helion.Graphics.Color.Black));
+            var lifeCounterText = hud.TextDraws.Find(t => t.Text.Contains("074") && !t.Color.Equals(Helion.Graphics.Color.Black));
+
+            dchip.Image.Should().NotBeNull();
+            dedco.Image.Should().NotBeNull();
+            dg1up.Image.Should().NotBeNull();
+            xpText.Text.Should().NotBeNull();
+            tokenText.Text.Should().NotBeNull($"WeaponToken text ('{expectedTokens}') must render in DBIGFONT at {w}x{h}");
+            lifeCounterText.Text.Should().NotBeNull();
+
+            dchip.Box.Max.X.Should().BeLessThanOrEqualTo(tokenText.Origin.X + 1,
+                $"DChip ({dchip.Box.Max.X}) must not overlap WeaponToken '48' ({tokenText.Origin.X}) at {w}x{h}");
+            tokenText.Origin.X.Should().BeLessThan(xpText.Origin.X - 10,
+                $"WeaponToken '48' must stay clearly left of 'XP: 62500' at {w}x{h}");
+            dedco.Box.Max.X.Should().BeLessThan(lifeCounterText.Origin.X,
+                $"DEDCO skull ({dedco.Box.Max.X}) must not overlap '074/100' ({lifeCounterText.Origin.X}) at {w}x{h}");
+
+            // 4. Classic full status bar mode (STBAR): all bottom custom ACS HUD icons (mini-boss portraits + Berserk)
+            //    must shift cleanly above statusBarTop on both 4:3 windowed and 16:9 fullscreen!
+            int statusBarTop = (int)Math.Floor((200 - 32) * (h / 200.0));
+            var classicHud = new ZDoomHudSystemTests.CapturingHudContextProxy(archiveCollection, w, h);
+            world.AcsExecutor.Hud.Render(classicHud, hudScale, fullAutomap: false, overlayAutomap: false,
+                overlayScaleMultiplier: config.Hud.AcsOverlayScaleMultiplier, statusBarTop: statusBarTop);
+
+            var classicMaach = classicHud.ImageDraws.Find(d => d.Image.Equals("MAACH", StringComparison.OrdinalIgnoreCase));
+            var classicQuach = classicHud.ImageDraws.Find(d => d.Image.Equals("QUACH", StringComparison.OrdinalIgnoreCase));
+            var classicArach = classicHud.ImageDraws.Find(d => d.Image.Equals("ARACH", StringComparison.OrdinalIgnoreCase));
+            var classicPyach = classicHud.ImageDraws.Find(d => d.Image.Equals("PYACH", StringComparison.OrdinalIgnoreCase));
+            var classicBerserk = classicHud.ImageDraws.Find(d => d.Image.StartsWith("SBER", StringComparison.OrdinalIgnoreCase));
+
+            classicPyach.Image.Should().NotBeNull();
+            classicBerserk.Image.Should().NotBeNull();
+            classicMaach.Box.Max.X.Should().BeLessThanOrEqualTo(classicQuach.Box.Min.X + 1, $"classic bar: MAACH/QUACH at {w}x{h}");
+            classicQuach.Box.Max.X.Should().BeLessThanOrEqualTo(classicArach.Box.Min.X + 1, $"classic bar: QUACH/ARACH at {w}x{h}");
+            classicArach.Box.Max.X.Should().BeLessThanOrEqualTo(classicPyach.Box.Min.X + 1, $"classic bar: ARACH/PYACH at {w}x{h}");
+            classicPyach.Box.Max.Y.Should().BeLessThanOrEqualTo(statusBarTop,
+                $"classic bar: mini-boss portraits ({classicPyach.Box.Max.Y}) must stay strictly above STBAR ({statusBarTop}) at {w}x{h}");
+            classicBerserk.Box.Max.Y.Should().BeLessThanOrEqualTo(statusBarTop,
+                $"classic bar: Berserk icon ({classicBerserk.Box.Max.Y}) must stay strictly above STBAR ({statusBarTop}) at {w}x{h}");
+        }
+    }
+
+    [Fact(DisplayName = "Doom EXP custom HUD elements fit cleanly without overlap across all 4 HUD layouts (FullNoBackground, Full, Detailed*, Minimal/SBARINFO) on 4:3 and 16:9")]
+    public void DoomExp_AllFourHudLayoutsCoordinateCustomHudElementsWithoutOverlapAcrossResolutions()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archiveCollection.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        world.ZScriptRuntime!.SetOrCreateCVar("xp_lifeOn", CVarInfoType.Int, "1");
+        world.ZScriptRuntime!.SetOrCreateCVar("xp_hud", CVarInfoType.Int, "0");
+        world.GiveInventory(world.Player, "Upgrade", 16);
+        world.GiveInventory(world.Player, "Rank", 16);
+        world.GiveInventory(world.Player, "PointDummy", 62500);
+        world.GiveInventory(world.Player, "WeaponToken", 48);
+        world.GiveInventory(world.Player, "ExtraLife", 4);
+        world.GiveInventory(world.Player, "ExtraLifeCounter", 74);
+        world.GiveInventory(world.Player, "Berserk", 1);
+        world.GiveInventory(world.Player, "YellowSkull", 1);
+        world.GiveInventory(world.Player, "RedSkull", 1);
+        world.GiveInventory(world.Player, "Shell", 100);
+        world.GiveInventory(world.Player, "SuperShotgun", 1);
+
+        for (int t = 0; t < 45; t++)
+            world.Tick();
+
+        // Execute Doom EXP's KEYCONF AutoHUD alias
+        archiveCollection.Definitions.KeyConf.Aliases.TryGetValue("AutoHUD", out string? autoHudBody).Should().BeTrue();
+        var scaleController = new Helion.Util.Configs.Components.ZDoomHudScaleController();
+        foreach (string cmdLine in archiveCollection.Definitions.KeyConf.ExpandCommands(autoHudBody!))
+        {
+            string[] parts = cmdLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length > 0)
+                scaleController.TryHandleCommand(parts[0], parts[1..], config.Hud, 1024, 768);
+        }
+
+        // Upper-right ACS XP HUD must be detected so DrawStatInfo switches to compact 2-line stats
+        world.AcsExecutor.Hud.HasUpperRightContent(fullAutomap: false, overlayAutomap: false).Should().BeTrue(
+            "Doom EXP's upper-right XP HUD must trigger compact top-right stats so engine stats stay above XP/heart");
+
+        var sbarDef = archiveCollection.Definitions.StatusBarDefinition;
+        var fullNoBg = sbarDef.StatusBars.Find(s => s.Name.Equals("FullNoBackground", StringComparison.OrdinalIgnoreCase))!;
+        sbarDef.TryGetLayoutByProtectedName(Helion.Resources.Definitions.StatusBar.StatusBarDefinition.DetailedLayoutName, out var detailed).Should().BeTrue();
+        var sbarInfo = archiveCollection.Definitions.SBarInfo;
+        var sbarRenderer = new Helion.Layer.Worlds.StatusBar.StatusBarRenderer(archiveCollection);
+
+        Helion.Layer.Worlds.StatusBar.StatusBarRenderer.GetBottomBarHeight(fullNoBg).Should().Be(32);
+
+        foreach (var (w, h) in new[] { (1024, 768), (1920, 1080), (2560, 1440) })
+        {
+            double hudScale = Helion.Util.Configs.Components.HudView.CalculateAutoScale(
+                w, h, config.Hud.AutoScaleRefWidth, config.Hud.AutoScaleRefHeight);
+            config.Hud.Scale.Set(hudScale);
+            bool isWidescreen = w * 3 > h * 4;
+
+            // Layout 1: FullNoBackground (transparent bottom 32-unit HUD)
+            var hudFullNoBg = new ZDoomHudSystemTests.CapturingHudContextProxy(archiveCollection, w, h);
+            sbarRenderer.Draw(hudFullNoBg, fullNoBg,
+                new Helion.World.StatusBar.StatusBarContext(world, world.Player, world.MapInfo, fullNoBg, false, isWidescreen, false, 60, null, false, true), 0);
+            var fullNoBgRegions = sbarRenderer.LastOccupiedRegions;
+            int expectedBarTop = (int)Math.Floor(168 * (h / 200.0));
+            fullNoBgRegions.BottomBarTop.Should().Be(expectedBarTop);
+            world.AcsExecutor.Hud.Render(hudFullNoBg, hudScale, false, false, config.Hud.AcsOverlayScaleMultiplier,
+                statusBarTop: expectedBarTop, occupiedRegions: fullNoBgRegions);
+
+            var fnbBerserk = hudFullNoBg.ImageDraws.Find(d => d.Image.StartsWith("SBER", StringComparison.OrdinalIgnoreCase));
+            var fnbPyach = hudFullNoBg.ImageDraws.Find(d => d.Image.Equals("PYACH", StringComparison.OrdinalIgnoreCase));
+            var fnbCounter = hudFullNoBg.TextDraws.Find(t => t.Text.EndsWith("/5", StringComparison.Ordinal) && !t.Color.Equals(Helion.Graphics.Color.Black));
+            fnbBerserk.Box.Max.Y.Should().BeLessThanOrEqualTo(expectedBarTop, $"FullNoBackground: Berserk above bar at {w}x{h}");
+            fnbPyach.Box.Max.Y.Should().BeLessThanOrEqualTo(expectedBarTop, $"FullNoBackground: PYACH above bar at {w}x{h}");
+            (fnbCounter.Origin.Y + fnbCounter.FontSize).Should().BeLessThanOrEqualTo(expectedBarTop, $"FullNoBackground: mini-boss counter above bar at {w}x{h}");
+
+            // Layout 2: Detailed* (corner-anchored SBARDEF with BottomLeft stats/time + BottomRight ammo bars + CompactTopEdge)
+            var hudDetailed = new ZDoomHudSystemTests.CapturingHudContextProxy(archiveCollection, w, h);
+            sbarRenderer.Draw(hudDetailed, detailed!,
+                new Helion.World.StatusBar.StatusBarContext(world, world.Player, world.MapInfo, detailed, false, isWidescreen, false, 60, null, false, true), 0);
+            var detailedRegions = sbarRenderer.LastOccupiedRegions;
+            detailedRegions.CompactTopEdge = true;
+            Helion.Render.Common.HudOccupiedRegions.HasBounds(detailedRegions.BottomLeft).Should().BeTrue();
+            Helion.Render.Common.HudOccupiedRegions.HasBounds(detailedRegions.BottomRight).Should().BeTrue();
+            world.AcsExecutor.Hud.Render(hudDetailed, hudScale, false, false, config.Hud.AcsOverlayScaleMultiplier,
+                occupiedRegions: detailedRegions);
+
+            var detBerserk = hudDetailed.ImageDraws.Find(d => d.Image.StartsWith("SBER", StringComparison.OrdinalIgnoreCase));
+            var detMaach = hudDetailed.ImageDraws.Find(d => d.Image.Equals("MAACH", StringComparison.OrdinalIgnoreCase));
+            var detPyach = hudDetailed.ImageDraws.Find(d => d.Image.Equals("PYACH", StringComparison.OrdinalIgnoreCase));
+            var detCounters = hudDetailed.TextDraws.FindAll(t => t.Text.EndsWith("/5", StringComparison.Ordinal) && !t.Color.Equals(Helion.Graphics.Color.Black));
+            var detRankIcon = hudDetailed.ImageDraws.Find(d => d.Image.StartsWith("rank", StringComparison.OrdinalIgnoreCase));
+            var detXpText = hudDetailed.TextDraws.Find(t => t.Text.Contains("XP:") && !t.Color.Equals(Helion.Graphics.Color.Black));
+            var detLivesText = hudDetailed.TextDraws.Find(t => t.Text.Contains("074") && !t.Color.Equals(Helion.Graphics.Color.Black));
+
+            detRankIcon.Box.Min.Y.Should().BeLessThanOrEqualTo(30, $"Detailed*: Rank icon must dock cleanly to top edge at {w}x{h}");
+            detXpText.Origin.Y.Should().BeLessThanOrEqualTo(50, $"Detailed*: XP text must dock cleanly near top edge at {w}x{h}");
+            detLivesText.Origin.Y.Should().BeGreaterThan(detXpText.Origin.Y, $"Detailed*: Extra Lives stays cleanly below XP at {w}x{h}");
+            world.AcsExecutor.Hud.LastDockedTopLeftBottomY.Should().BeGreaterThan(0, $"Detailed*: reports top-left docked bottom for pickup messages at {w}x{h}");
+            detBerserk.Box.Max.Y.Should().BeLessThanOrEqualTo(detailedRegions.BottomLeft.Top,
+                $"Detailed*: Berserk ({detBerserk.Box.Max.Y}) must clear BottomLeft ({detailedRegions.BottomLeft.Top}) at {w}x{h}");
+            detMaach.Box.Min.Y.Should().Be(detPyach.Box.Min.Y, $"Detailed*: all 4 mini-boss icons stay aligned at {w}x{h}");
+            detPyach.Box.Max.Y.Should().BeLessThanOrEqualTo(detailedRegions.BottomRight.Top,
+                $"Detailed*: mini-boss icons ({detPyach.Box.Max.Y}) must clear BottomRight ({detailedRegions.BottomRight.Top}) at {w}x{h}");
+            detCounters.Should().NotBeEmpty();
+            foreach (var c in detCounters)
+                (c.Origin.Y + c.FontSize).Should().BeLessThanOrEqualTo(detailedRegions.BottomRight.Top,
+                    $"Detailed*: mini-boss counter '{c.Text}' must clear BottomRight ({detailedRegions.BottomRight.Top}) at {w}x{h}");
+
+            // Layout 4: Full (SBARINFO RenderNormal) right-hand ammo table uses authentic 4x6 HudYellowNumbers cleanly inside STBAR
+            //           and centers Doom EXP's 28x32 grAb=(-3,-2) mugshot inside STBAR's X=143..177 recessed face window (center X=160).
+            var hudNormalBar = new ZDoomHudSystemTests.CapturingHudContextProxy(archiveCollection, w, h);
+            sbarInfo.RenderNormal(hudNormalBar, world, world.Player);
+            var normalMugshot = hudNormalBar.ImageDraws.Find(d => d.Image.StartsWith("STF", StringComparison.OrdinalIgnoreCase));
+            normalMugshot.Image.Should().NotBeNullOrEmpty($"Full STBAR must draw marine mugshot at {w}x{h}");
+            normalMugshot.Box.Min.Should().Be(new Vec2I(146, 170),
+                "Doom EXP 28x32 grAb=(-3,-2) mugshot at drawmugshot(143,168) must apply offset (+3,+2) to center cleanly at X=146..174 (center 160)");
+            normalMugshot.Box.Max.Should().Be(new Vec2I(174, 202));
+            var ammoTableDraws = hudNormalBar.TextDraws.FindAll(t => t.Origin.Y is 173 or 179 or 185 or 191);
+            ammoTableDraws.Count.Should().Be(8, $"Full STBAR must draw all 8 ammo/max-ammo index numbers at {w}x{h}");
+            foreach (var ammoNum in ammoTableDraws)
+            {
+                ammoNum.Font.Should().Be("HudYellowNumbers", "STBAR ammo counts must use 4x6 STYSNUM* HudYellowNumbers");
+                ammoNum.FontSize.Should().Be(6, "STBAR ammo counts must match the 6px vertical row grid");
+                ammoNum.Color.Should().Be(Helion.Graphics.Color.White, "HudYellowNumbers is natively gold and renders untinted");
+                ammoNum.Origin.X.Should().BeGreaterThanOrEqualTo(276, "current ammo must stay cleanly right of BULL/SHEL/RCKT/CELL labels");
+            }
+
+            // Also verify non-gold INDEXFONT color (e.g. red low-ammo warning) switches to tintable 4x6 STGNUM* HudGrayNumbers
+            var redIndexSbar = new Helion.Resources.Definitions.ZDoom.SBarInfoDefinition();
+            redIndexSbar.Parse("height 32; statusbar normal { drawnumber 3, INDEXFONT, red, ammo Clip, 288, 173; }");
+            var hudRedIndex = new ZDoomHudSystemTests.CapturingHudContextProxy(archiveCollection, w, h);
+            redIndexSbar.RenderNormal(hudRedIndex, world, world.Player);
+            hudRedIndex.TextDraws.Should().ContainSingle();
+            hudRedIndex.TextDraws[0].Font.Should().Be("HudGrayNumbers");
+            hudRedIndex.TextDraws[0].FontSize.Should().Be(6);
+            hudRedIndex.TextDraws[0].Color.Should().Be(Helion.Graphics.Color.Red);
+
+            // Layout 3: Minimal / SBARINFO fullscreen (TopRight keybar + BottomLeft health/armor + BottomRight primary/secondary ammo)
+            var hudMinimal = new ZDoomHudSystemTests.CapturingHudContextProxy(archiveCollection, w, h);
+            sbarInfo.RenderFullscreen(hudMinimal, world, world.Player, hudScale);
+            var sbarRegions = sbarInfo.LastOccupiedRegions;
+            Helion.Render.Common.HudOccupiedRegions.HasBounds(sbarRegions.TopRight).Should().BeTrue(
+                $"Minimal/SBARINFO must record TopRight keybar bounds at {w}x{h}");
+            Helion.Render.Common.HudOccupiedRegions.HasBounds(sbarRegions.BottomLeft).Should().BeTrue();
+            Helion.Render.Common.HudOccupiedRegions.HasBounds(sbarRegions.BottomRight).Should().BeTrue();
+            world.AcsExecutor.Hud.Render(hudMinimal, hudScale, false, false, config.Hud.AcsOverlayScaleMultiplier,
+                occupiedRegions: sbarRegions);
+
+            var minBerserk = hudMinimal.ImageDraws.Find(d => d.Image.StartsWith("SBER", StringComparison.OrdinalIgnoreCase));
+            var minMaach = hudMinimal.ImageDraws.Find(d => d.Image.Equals("MAACH", StringComparison.OrdinalIgnoreCase));
+            var minPyach = hudMinimal.ImageDraws.Find(d => d.Image.Equals("PYACH", StringComparison.OrdinalIgnoreCase));
+            var minCounters = hudMinimal.TextDraws.FindAll(t => t.Text.EndsWith("/5", StringComparison.Ordinal) && !t.Color.Equals(Helion.Graphics.Color.Black));
+            minBerserk.Box.Max.Y.Should().BeLessThanOrEqualTo(sbarRegions.BottomLeft.Top,
+                $"Minimal/SBARINFO: Berserk ({minBerserk.Box.Max.Y}) must clear BottomLeft ({sbarRegions.BottomLeft.Top}) at {w}x{h}");
+            minMaach.Box.Min.Y.Should().Be(minPyach.Box.Min.Y, $"Minimal/SBARINFO: all 4 mini-boss icons stay aligned at {w}x{h}");
+            minPyach.Box.Max.Y.Should().BeLessThanOrEqualTo(sbarRegions.BottomRight.Top,
+                $"Minimal/SBARINFO: mini-boss icons ({minPyach.Box.Max.Y}) must clear BottomRight ({sbarRegions.BottomRight.Top}) at {w}x{h}");
+            minCounters.Should().NotBeEmpty();
+            foreach (var c in minCounters)
+                (c.Origin.Y + c.FontSize).Should().BeLessThanOrEqualTo(sbarRegions.BottomRight.Top,
+                    $"Minimal/SBARINFO: mini-boss counter '{c.Text}' must clear BottomRight ({sbarRegions.BottomRight.Top}) at {w}x{h}");
+        }
+    }
+
+    [Fact(DisplayName = "Doom EXP: MAP08 PainElemental_xp spawns do not leak TotalMonsters and leaked save reconciles to 100% kills")]
+    public void DoomExpMap08PainElementalAndSaveReconciliationAchieve100PercentKills()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP08");
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)
+            ?? throw new Exception("Failed to load UV skill definition");
+        var map = archiveCollection.FindMap("MAP08") ?? throw new Exception("Failed to load MAP08");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP08", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)
+            ?? throw new Exception("Failed to create MAP08 world");
+        world.Start(null);
+        world.Finalize(false);
+        for (int t = 0; t < 10; t++)
+            world.Tick();
+
+        int initialTotal = world.LevelStats.TotalMonsters;
+        initialTotal.Should().BeGreaterThanOrEqualTo(140, "MAP08 UV should have ~144 monsters");
+
+        // Spawn a PainElemental_xp, fire A_PainAttack, then kill it to trigger A_PainDie.
+        var peDef = world.EntityManager.DefinitionComposer.GetByName("PainElemental_xp")
+            ?? world.EntityManager.DefinitionComposer.GetByName("PainElemental");
+        peDef.Should().NotBeNull();
+        var pe = world.EntityManager.Create(peDef!, world.Player.Position + new Vec3D(192, 0, 0), 0, 0, 0, default)!;
+        world.LevelStats.TotalMonsters.Should().Be(initialTotal + 1);
+        pe.SetTarget(world.Player);
+        pe.SetMissileState();
+        for (int t = 0; t < 40; t++)
+            world.Tick();
+        world.LevelStats.TotalMonsters.Should().Be(initialTotal + 1,
+            "PainElemental_xp A_PainAttack skulls must not inflate TotalMonsters");
+
+        pe.Kill(world.Player);
+        for (int t = 0; t < 45; t++)
+            world.Tick();
+        world.LevelStats.TotalMonsters.Should().Be(initialTotal + 1,
+            "PainElemental_xp A_PainDie skulls must not inflate TotalMonsters");
+
+        // Kill all remaining living CountKill monsters on MAP08.
+        List<Entity> living = [];
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (e.Flags.CountKill() && !e.Flags.Friendly() && !e.IsDead())
+                living.Add(e);
+        }
+        foreach (var m in living)
+            m.Kill(world.Player);
+        for (int t = 0; t < 10; t++)
+            world.Tick();
+
+        int clearedKills = world.LevelStats.KillCount;
+        world.LevelStats.TotalMonsters.Should().Be(clearedKills,
+            "clearing all MAP08 monsters including Pain Elementals must yield exact 100% kills");
+
+        // Simulate loading an older leaked MAP08 save (e.g. 144/164 with 0 living monsters)
+        // and verify reconciliation restores 100% kills immediately on load.
+        string savedJson = System.Text.Json.JsonSerializer.Serialize(
+            world.ToWorldModel(),
+            Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel);
+        var leakedSave = System.Text.Json.JsonSerializer.Deserialize(
+            savedJson,
+            Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+        leakedSave.Should().NotBeNull();
+        leakedSave.TotalMonsters = clearedKills + 20;
+
+        world.Dispose();
+        globalData.Dispose();
+        archiveCollection.Dispose();
+
+        using var reloadedArchiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var reloadedIwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        reloadedArchiveCollection.Load([pk3Path], iwad: null, iwadOverride: reloadedIwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var reloadedMap = reloadedArchiveCollection.FindMap("MAP08") ?? throw new Exception("Failed to load MAP08 for restore");
+        var reloadZdbsp = new Zdbsp();
+        reloadZdbsp.RunZdbsp(reloadedMap.ArchivePath, "MAP08", out var reloadedOutputMap).Should().BeTrue();
+        reloadedOutputMap!.Behavior = reloadedMap.Behavior;
+        var reloadedMapDef = reloadedArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP08");
+        var reloadedSkillDef = reloadedArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)
+            ?? throw new Exception("Failed to load UV skill definition for restore");
+
+        using var reloadedGlobalData = new GlobalData();
+        using var reloadedWorld = WorldLayer.CreateWorldGeometry(reloadedGlobalData, config, new MockAudioSystem(), reloadedArchiveCollection,
+            new Profiler(), reloadedMapDef, reloadedSkillDef, reloadedOutputMap, null, leakedSave, new DoomRandom(leakedSave.RandomIndex), unitTest: true)
+            ?? throw new Exception("Failed to reload MAP08 world from leaked WorldModel");
+        reloadedWorld.Start(leakedSave);
+        reloadedWorld.Finalize(true);
+
+        reloadedWorld.LevelStats.KillCount.Should().Be(clearedKills);
+        reloadedWorld.LevelStats.TotalMonsters.Should().Be(clearedKills,
+            "reloading a leaked MAP08 save must reconcile TotalMonsters down to KillCount + living monsters");
+
+        for (int t = 0; t < 45; t++)
+            reloadedWorld.Tick();
+
+        reloadedWorld.LevelStats.KillCount.Should().Be(reloadedWorld.LevelStats.TotalMonsters);
+    }
+
+    [Fact(DisplayName = "Doom EXP: MAP08 to MAP09 transition and autosave preserve XPBackpack ammo counts")]
+    public void DoomExpMap08ToMap09TransitionPreservesBackpackAmmoAndAutosave()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var map08Def = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP08");
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)
+            ?? throw new Exception("Failed to load UV skill definition");
+
+        var map08 = archiveCollection.FindMap("MAP08") ?? throw new Exception("Failed to load MAP08");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map08.ArchivePath, "MAP08", out var compiledMap08).Should().BeTrue();
+        compiledMap08!.Behavior = map08.Behavior;
+
+        using var globalData08 = new GlobalData();
+        using var world08 = WorldLayer.CreateWorldGeometry(globalData08, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), map08Def, skillDef, compiledMap08, null, null, new DoomRandom(), unitTest: true)
+            ?? throw new Exception("Failed to create MAP08 world");
+        world08.Start(null);
+        world08.Finalize(false);
+
+        var p08 = world08.Player;
+        var composer = world08.EntityManager.DefinitionComposer;
+
+        // Place all ammo types BEFORE XPBackpack in Inventory.ItemList (matching real playthroughs).
+        (string Name, int Target)[] ammoEntries =
+        [
+            ("XPClip", 399),
+            ("XPShell", 100),
+            ("XPCell", 600),
+            ("XPRocketAmmo", 109),
+            ("BFGAM_xp", 6),
+            ("Fuel", 300),
+            ("DogFood", 10),
+            ("SlowMoPoints", 200),
+        ];
+
+        foreach (var (name, _) in ammoEntries)
+        {
+            var def = composer.GetByExactName(name) ?? composer.GetByName(name);
+            def.Should().NotBeNull($"Doom EXP ammo {name} must exist");
+            if (!p08.Inventory.HasItem(def!))
+                p08.Inventory.Add(def!, 1);
+        }
+
+        var xpBackpackDef = composer.GetByExactName("XPBackpack") ?? composer.GetByName("XPBackpack");
+        xpBackpackDef.Should().NotBeNull();
+        p08.Inventory.Add(xpBackpackDef!, 1);
+
+        foreach (var (name, target) in ammoEntries)
+        {
+            var def = composer.GetByExactName(name) ?? composer.GetByName(name);
+            p08.Inventory.SetOrAddExact(def!, target);
+            p08.Inventory.Amount(name).Should().Be(target);
+        }
+
+        // Transition MAP08 -> MAP09 passing existingPlayer (exact flow as Client.LoadMap on exit).
+        using var map09Archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var map09Iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        map09Archives.Load([pk3Path], iwad: null, iwadOverride: map09Iwad, checkGameConfArchives: false).Should().BeTrue();
+        var map09 = map09Archives.FindMap("MAP09") ?? throw new Exception("Failed to load MAP09");
+        zdbsp.RunZdbsp(map09.ArchivePath, "MAP09", out var compiledMap09).Should().BeTrue();
+        compiledMap09!.Behavior = map09.Behavior;
+        var map09Def2 = map09Archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
+        var skillDef09 = map09Archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
+
+        using var world09 = WorldLayer.CreateWorldGeometry(globalData08, config, new MockAudioSystem(), map09Archives,
+            new Profiler(), map09Def2, skillDef09, compiledMap09, p08, null, new DoomRandom(), unitTest: true)
+            ?? throw new Exception("Failed to create MAP09 world");
+        world09.Start(null);
+        world09.Finalize(false);
+
+        world09.Player.Inventory.Amount("XPBackpack").Should().Be(1);
+        foreach (var (name, target) in ammoEntries)
+        {
+            world09.Player.Inventory.Amount(name).Should().Be(target,
+                $"MAP08 -> MAP09 transition must preserve full backpack ammo for {name}");
+        }
+
+        // Serialize MAP09 autosave to JSON and reload into a fresh ArchiveCollection to confirm autosave fidelity.
+        string autoSaveJson = System.Text.Json.JsonSerializer.Serialize(
+            world09.ToWorldModel(),
+            Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel);
+        var autoSaveModel = System.Text.Json.JsonSerializer.Deserialize(
+            autoSaveJson,
+            Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+        autoSaveModel.Should().NotBeNull();
+
+        world09.Dispose();
+        map09Archives.Dispose();
+        world08.Dispose();
+        globalData08.Dispose();
+        archiveCollection.Dispose();
+
+        using var reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
+        var reloadMap09 = reloadArchives.FindMap("MAP09") ?? throw new Exception("Failed to load MAP09 for reload");
+        zdbsp.RunZdbsp(reloadMap09.ArchivePath, "MAP09", out var reloadCompiled09).Should().BeTrue();
+        reloadCompiled09!.Behavior = reloadMap09.Behavior;
+        var reloadMap09Def = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
+        var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
+
+        using var reloadGlobal = new GlobalData();
+        using var reloadedMap09 = WorldLayer.CreateWorldGeometry(reloadGlobal, config, new MockAudioSystem(), reloadArchives,
+            new Profiler(), reloadMap09Def, reloadSkillDef, reloadCompiled09, null, autoSaveModel,
+            new DoomRandom(autoSaveModel.RandomIndex), unitTest: true)
+            ?? throw new Exception("Failed to reload MAP09 autosave");
+        reloadedMap09.Start(autoSaveModel);
+        reloadedMap09.Finalize(true);
+
+        reloadedMap09.Player.Inventory.Amount("XPBackpack").Should().Be(1);
+        foreach (var (name, target) in ammoEntries)
+        {
+            reloadedMap09.Player.Inventory.Amount(name).Should().Be(target,
+                $"MAP09 autosave reload must preserve full backpack ammo for {name}");
+        }
+    }
+
+    [Fact(DisplayName = "Doom EXP: 50% kills Berserk reward and BRKSCR overlay fade gradually even when Berserk was already active")]
+    public void DoomExp50PercentKillsBerserkRewardFadesGradually()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        config.SetSavedCVarValue("xp_hud", "1");
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)
+            ?? throw new Exception("Failed to load skill definition");
+        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)
+            ?? throw new Exception("Failed to create MAP01 world");
+        world.Start(null);
+        world.Finalize(false);
+        for (int t = 0; t < 10; t++)
+            world.Tick();
+
+        // Grant an initial BerserkSphere earlier in the level and let its red tint fade completely out.
+        var berserkDef = world.EntityManager.DefinitionComposer.GetByName("BerserkSphere")!;
+        world.ExecuteCustomInventoryPickup(world.Player, berserkDef).Should().BeTrue();
+        var firstStrength = world.Player.Inventory.GetPowerup(Helion.World.Entities.Inventories.Powerups.PowerupType.Strength);
+        firstStrength.Should().NotBeNull();
+        firstStrength!.DrawAlpha.Should().BeApproximately(0.5f, 0.001f);
+
+        for (int t = 0; t < 800; t++)
+            world.Tick();
+        world.Player.Inventory.PowerupEffectColor.Should().BeNull("initial Berserk red flash should finish fading");
+        firstStrength.DrawAlpha.Should().Be(0f);
+
+        // Now cross 50% map kills so Rank.acs script 3797 triggers the 50% Berserk Sphere reward.
+        int killTarget = (world.LevelStats.TotalMonsters / 2) + 1;
+        int killed = 0;
+        for (var e = world.EntityManager.Head; e != null && killed < killTarget; e = e.Next)
+        {
+            if (e.Flags.CountKill() && !e.Flags.Friendly() && !e.IsDead())
+            {
+                e.Kill(world.Player);
+                killed++;
+            }
+        }
+
+        // Advance until script 3797 wakes from its 70-tic (35+35) loop and grants BerserkSphere.
+        for (int t = 0; t < 90 && world.Player.Inventory.PowerupEffectColor == null; t++)
+            world.Tick();
+
+        var strength = world.Player.Inventory.PowerupEffectColor;
+        strength.Should().NotBeNull("50% kills reward must trigger Berserk red overlay");
+        strength!.PowerupType.Should().Be(Helion.World.Entities.Inventories.Powerups.PowerupType.Strength);
+        strength.DrawAlpha.Should().BeGreaterThan(0.45f);
+
+        // Tick 1 more frame so ACS_ExecuteAlways(778) renders BRKSCR overlay, then verify HUDMSG_FADEOUT.
+        world.Tick();
+        Helion.ACS.AcsHudMessage? brkscrMsg = null;
+        foreach (var m in world.AcsExecutor.Hud.KeyedMessages)
+        {
+            if (m.Id == 44)
+            {
+                brkscrMsg = m;
+                break;
+            }
+        }
+        brkscrMsg.Should().NotBeNull("Script 778 must emit BRKSCR HUD overlay when xp_hud=1");
+        brkscrMsg!.FontName.Should().BeEquivalentTo("BRKSCR");
+        (brkscrMsg.Type & 0xFF).Should().Be(Helion.ACS.AcsHudState.HudMsgFadeOut);
+        brkscrMsg.FadeOutTics.Should().BeGreaterThan(0, "BRKSCR overlay must have a gradual fade-out duration");
+
+        // Verify PowerStrength fades monotonically and smoothly across the full 766-tic window (never stuck at 0.5f).
+        float prevAlpha = strength.DrawAlpha;
+        for (int t = 0; t < 383; t++)
+        {
+            world.Tick();
+            strength.DrawAlpha.Should().BeLessThan(prevAlpha, $"Berserk alpha must decrease smoothly on tic {t + 1}");
+            prevAlpha = strength.DrawAlpha;
+        }
+        strength.DrawAlpha.Should().BeApproximately(0.25f, 0.02f, "50% kills Berserk tint must reach ~half brightness halfway through fade");
+
+        for (int t = 0; t < 380; t++)
+            world.Tick();
+        strength.DrawAlpha.Should().BeLessThan(0.02f, "Berserk tint must fade nearly to zero before clearing");
+
+        for (int t = 0; t < 20; t++)
+            world.Tick();
+        world.Player.Inventory.PowerupEffectColor.Should().BeNull();
+        strength.DrawAlpha.Should().Be(0f);
+    }
+
+    [Fact(DisplayName = "Doom EXP: gibs on lowering platforms across BlockMonsters edges lower cleanly before and after save/reload")]
+    public void DoomExpMap09GibsLowerWithPlatformAcrossMonsterBlockLineAndSaveReload()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
+            ?? throw new Exception("Failed to load skill definition");
+        var map = archiveCollection.FindMap("MAP09") ?? throw new Exception("Failed to load MAP09");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP09", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)
+            ?? throw new Exception("Failed to create MAP09 world");
+        world.Start(null);
+        world.Finalize(false);
+
+        var shotguyArmDef = world.EntityManager.DefinitionComposer.GetByName("SHOTGUYARM");
+        shotguyArmDef.Should().NotBeNull();
+        shotguyArmDef!.Flags.NoGravity().Should().BeFalse();
+        shotguyArmDef.Flags.NoBlockmap().Should().BeFalse();
+        (shotguyArmDef.ZDoomFlags & Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.NoBlockMonst).Should().NotBe(0);
+
+        // MAP09 Sector 16 (Floor=64, Tag=16) is a lowering lift surrounded by ML_BLOCKMONSTERS lines (Line 230 at Y=1408)
+        // bordering Sector 15 (Floor=-64). Place a dead SHOTGUYARM straddling Line 230 at (1439.5, 1406.5, 64),
+        // a live SHOTGUYARM on Sector 16, and a non-NoBlockMonst entity straddling Line 230 with HighSec=16.
+        var sector16 = world.Sectors[16];
+        sector16.Floor.Z.Should().Be(64);
+        world.Sectors[15].Floor.Z.Should().Be(-64);
+        world.Lines[230].Flags.Blocking.Monsters.Should().BeTrue("MAP09 Line 230 around Sector 16 has ML_BLOCKMONSTERS");
+
+        // 1) Dead SHOTGUYARM straddling Line 230 (center in Sector 15, overlapping Sector 16 by 1.5 units with Radius=3)
+        var edgeArm = world.EntityManager.Create("SHOTGUYARM", new Vec3D(1439.5, 1406.5, 64.0))!;
+        edgeArm.Should().NotBeNull();
+        edgeArm.SetDeathState(null, Helion.World.DamageType.Normal);
+        edgeArm.MoveLinked = true;
+        edgeArm.Velocity = Vec3D.Zero;
+        edgeArm.UnlinkFromWorld();
+        edgeArm.Position = new Vec3D(1439.5, 1406.5, 64.0);
+        world.LinkClamped(edgeArm);
+        edgeArm.Sector.Id.Should().Be(15);
+        edgeArm.HighestFloorSector.Id.Should().Be(16, "+NOBLOCKMONST gib must link across ML_BLOCKMONSTERS Line 230 into Sector 16");
+        edgeArm.Position.Z.Should().Be(64.0);
+        edgeArm.OnGround.Should().BeTrue();
+
+        // 2) Live SHOTGUYARM inside Sector 16, let it bounce and settle to Death state
+        var centerArm = world.EntityManager.Create("SHOTGUYARM", new Vec3D(1435.0, 1450.0, 72.0))!;
+        centerArm.Should().NotBeNull();
+        for (int t = 0; t < 160; t++)
+            world.Tick();
+        centerArm.IsDisposed.Should().BeFalse();
+        centerArm.Flags.Missile().Should().BeFalse("bouncing SHOTGUYARM should settle into Death state");
+        centerArm.OnGround.Should().BeTrue();
+
+        // 3) Non-NoBlockMonst entity (vanilla Clip) saved with HighSec=16 while straddling ML_BLOCKMONSTERS Line 230
+        var plainGib = world.EntityManager.Create("Clip", new Vec3D(1455.0, 1406.5, 64.0))!;
+        plainGib.Should().NotBeNull();
+        (plainGib.ZDoomFlags & Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.NoBlockMonst).Should().Be(0);
+        plainGib.Position = new Vec3D(1455.0, 1406.5, 64.0);
+        plainGib.HighestFloorSector = sector16;
+        plainGib.HighestFloorZ = 64.0;
+        plainGib.OnGround = true;
+
+        int edgeArmId = edgeArm.Id;
+        int centerArmId = centerArm.Id;
+        int plainGibId = plainGib.Id;
+
+        // Serialize and reload via WorldModel (reproducing quicksave/quickload on MAP09 before lowering Sector 16).
+        var worldModel = world.ToWorldModel();
+        world.Dispose();
+        globalData.Dispose();
+        archiveCollection.Dispose();
+
+        using var reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
+        var reloadMap09 = reloadArchives.FindMap("MAP09") ?? throw new Exception("Failed to load MAP09 for reload");
+        zdbsp.RunZdbsp(reloadMap09.ArchivePath, "MAP09", out var reloadCompiled09).Should().BeTrue();
+        reloadCompiled09!.Behavior = reloadMap09.Behavior;
+        var reloadMapDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
+        var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+
+        using var reloadGlobal = new GlobalData();
+        using var reloadedWorld = WorldLayer.CreateWorldGeometry(reloadGlobal, config, new MockAudioSystem(), reloadArchives,
+            new Profiler(), reloadMapDef, reloadSkillDef, reloadCompiled09, null, worldModel, new DoomRandom(worldModel.RandomIndex), unitTest: true)
+            ?? throw new Exception("Failed to reload MAP09 world from WorldModel");
+        reloadedWorld.Start(worldModel);
+        reloadedWorld.Finalize(true);
+
+        Entity? reloadedEdgeArm = null;
+        Entity? reloadedCenterArm = null;
+        Entity? reloadedPlainGib = null;
+        for (var e = reloadedWorld.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (e.Id == edgeArmId) reloadedEdgeArm = e;
+            else if (e.Id == centerArmId) reloadedCenterArm = e;
+            else if (e.Id == plainGibId) reloadedPlainGib = e;
+        }
+        reloadedEdgeArm.Should().NotBeNull();
+        reloadedCenterArm.Should().NotBeNull();
+        reloadedPlainGib.Should().NotBeNull();
+        reloadedEdgeArm!.Position.Z.Should().Be(64.0);
+        reloadedPlainGib!.Position.Z.Should().Be(64.0);
+
+        // Trigger MAP09 Line 235 (WR Lift Lower Wait Raise, Tag 16) to lower Sector 16 from 64 to -64.
+        var reloadedSector16 = reloadedWorld.Sectors[16];
+        reloadedWorld.ActivateSpecialLine(reloadedWorld.Player, reloadedWorld.Lines[235], Helion.World.Physics.ActivationContext.CrossLine, 0, 0).Should().BeTrue();
+        reloadedSector16.ActiveFloorMove.Should().NotBeNull();
+
+        // Advance until Sector 16 reaches its lowered floor (-64).
+        for (int t = 0; t < 120 && reloadedSector16.Floor.Z > -64; t++)
+            reloadedWorld.Tick();
+
+        reloadedSector16.Floor.Z.Should().Be(-64);
+        reloadedEdgeArm.Position.Z.Should().Be(-64, "edge SHOTGUYARM straddling ML_BLOCKMONSTERS Line 230 must lower with Sector 16 and never levitate at Z=64");
+        reloadedPlainGib!.Position.Z.Should().Be(-64, "saved entity with HighSec=16 must stay linked to Sector 16 across reload");
+        if (reloadedCenterArm!.HighestFloorSector.Id == 16)
+            reloadedCenterArm.Position.Z.Should().Be(-64, "settled SHOTGUYARM on Sector 16 must lower with Sector 16");
+    }
+
+    [Fact(DisplayName = "Doom EXP: WOODGIB torch bits and DOOMBOUNCE projectiles never stall spinning indefinitely on the floor")]
+    public void DoomExpWoodGibsAndDoomBounceProjectilesNeverSpinIndefinitely()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
+            ?? throw new Exception("Failed to load skill definition");
+        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)
+            ?? throw new Exception("Failed to create MAP01 world");
+        world.Start(null);
+        world.Finalize(false);
+
+        var basePos = world.Player.Position + Vec3D.UnitSphere(world.Player.AngleRadians, 0) * 128;
+        double floorZ = world.ToSubsector(basePos.X, basePos.Y).Sector.Floor.Z;
+
+        // 1) Exact floor-impact cancellation case: WOODGIB (bouncefactor 0.2) hitting floor at Velocity.Z = -5.0
+        // Previously: -(-5.0) * 0.2 = +1.0, then same-tick gravity subtracted 1.0 -> Velocity.Z = 0 while OnGround=true,
+        // leaving Missile=true and WOOD ABCD 5 looping forever.
+        // Note: Helion pools & recycles disposed Entity instances via DataCache, so track original Id.
+        var exactCancelGib = world.EntityManager.Create("WOODGIB", new Vec3D(basePos.X, basePos.Y, floorZ + 2.0))!;
+        exactCancelGib.Should().NotBeNull();
+        int exactCancelId = exactCancelGib.Id;
+        exactCancelGib.SetSeeState();
+        exactCancelGib.Velocity = new Vec3D(0.2, 0.0, -5.0);
+        for (int t = 0; t < 20 && !exactCancelGib.IsDisposed && exactCancelGib.Id == exactCancelId; t++)
+            world.Tick();
+        (exactCancelGib.IsDisposed || exactCancelGib.Id != exactCancelId).Should().BeTrue(
+            "low-energy WOODGIB floor impact must trigger DOOMBOUNCE auto-off and enter Death -> Stop");
+
+        // 2) Already-stuck WOODGIB loaded from an existing savegame (OnGround=true, MoveLinked=true, Vel=0, Missile=true)
+        var savedStuckGib = world.EntityManager.Create("WOODGIB", new Vec3D(basePos.X + 16, basePos.Y, floorZ))!;
+        savedStuckGib.Should().NotBeNull();
+        int savedStuckId = savedStuckGib.Id;
+        savedStuckGib.SetSeeState();
+        savedStuckGib.MoveLinked = true;
+        savedStuckGib.Velocity = Vec3D.Zero;
+        savedStuckGib.OnGround = true;
+        savedStuckGib.Flags.Missile().Should().BeTrue();
+        for (int t = 0; t < 5 && !savedStuckGib.IsDisposed && savedStuckGib.Id == savedStuckId; t++)
+            world.Tick();
+        (savedStuckGib.IsDisposed || savedStuckGib.Id != savedStuckId).Should().BeTrue(
+            "an already-settled DOOMBOUNCE missile on the floor must exit its spin loop cleanly");
+
+        // 3) Destroy multiple torches (BlueTorch2 & RedTorch2) and verify every spawned WoodGib/WoodGib2 settles and disposes.
+        var blueTorch = world.EntityManager.Create("BlueTorch2", new Vec3D(basePos.X - 32, basePos.Y, floorZ))!;
+        var redTorch = world.EntityManager.Create("RedTorch2", new Vec3D(basePos.X + 32, basePos.Y, floorZ))!;
+        blueTorch.Should().NotBeNull();
+        redTorch.Should().NotBeNull();
+        blueTorch.Kill(world.Player);
+        redTorch.Kill(world.Player);
+
+        int sawWoodGibs = 0;
+        for (int t = 0; t < 250; t++)
+        {
+            world.Tick();
+            if (t < 10)
+            {
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (e.Definition.Name.StartsWith("WOODGIB", StringComparison.OrdinalIgnoreCase))
+                        sawWoodGibs++;
+                }
+            }
+        }
+        sawWoodGibs.Should().BeGreaterThan(0, "destroying torches must spawn WOODGIB/WOODGIB2 debris");
+
+        int remainingWoodGibs = 0;
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (e.Definition.Name.StartsWith("WOODGIB", StringComparison.OrdinalIgnoreCase))
+                remainingWoodGibs++;
+        }
+        remainingWoodGibs.Should().Be(0, "all spawned torch WOODGIB/WOODGIB2 bits must finish bouncing and terminate instead of spinning forever");
+
+        // 4) High-energy WOODGIB must still visibly bounce at least once before terminating.
+        var highGib = world.EntityManager.Create("WOODGIB", new Vec3D(basePos.X, basePos.Y, floorZ + 8.0))!;
+        int highGibId = highGib.Id;
+        highGib.SetSeeState();
+        highGib.Velocity = new Vec3D(2.0, 0.0, -20.0); // 20 * 0.2 = 4.0 >= 3.0 -> must bounce once
+        bool bouncedUp = false;
+        for (int t = 0; t < 60 && !highGib.IsDisposed && highGib.Id == highGibId; t++)
+        {
+            world.Tick();
+            if (!highGib.IsDisposed && highGib.Id == highGibId && highGib.Velocity.Z > 2.5)
+                bouncedUp = true;
+        }
+        bouncedUp.Should().BeTrue("high-energy WOODGIB must still bounce when reflected velocity >= 3.0");
+        (highGib.IsDisposed || highGib.Id != highGibId).Should().BeTrue("high-energy WOODGIB must still terminate after its bounce decays");
+    }
+
+    [Fact(DisplayName = "Doom EXP: Shoulder Cannon Freeze mode (xp_flamemode) and upgrades survive restart and save/load without 'Weapon is recharging!'")]
+    public void ShoulderCannonFreezeModePersistsAcrossRestartAndSaveLoad()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var globalData = new GlobalData();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var map = archives.FindMap("MAP02")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var outMap).Should().BeTrue();
+        outMap!.Behavior = map.Behavior;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+            new Profiler(), mapDef, skillDef, outMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+        for (int i = 0; i < 3; i++)
+            world.Tick();
+
+        // Grant Shoulder Cannon + FlameOn + PointDummy (preventing Rank.acs reset)
+        var composer = world.EntityManager.DefinitionComposer;
+        world.Player.Inventory.Add(composer.GetByName("PointDummy")!, 5000);
+        world.Player.Inventory.Add(composer.GetByName("SHCAXP")!, 1);
+        world.Player.Inventory.Add(composer.GetByName("FSHCAXP")!, 1);
+        world.Player.Inventory.Add(composer.GetByName("FlameOn")!, 1);
+        world.Tick();
+
+        // Save Slot A in Flame Mode (FlameOn=1, xp_flamemode=0)
+        byte[] flameSlotBytes = SaveGame.SerializeWorldModel(world.ToWorldModel());
+
+        // Press C ('changemode') twice: Flame (0) -> Grenade (1) -> Freeze (2)
+        var threadInfo = Helion.ACS.WorldExecutor.CreateThreadInfoData(world.Player, null, true);
+        world.AcsExecutor.ScriptStart("changemode", 0, (uint)world.MapInfo.LevelNumber, [], threadInfo).Should().BeTrue();
+        world.Tick();
+        world.Player.Inventory.Amount("NadeOn").Should().Be(1);
+        world.ZScriptRuntime!.GetCVar("xp_flamemode")!.IntValue.Should().Be(1);
+
+        world.AcsExecutor.ScriptStart("changemode", 0, (uint)world.MapInfo.LevelNumber, [], threadInfo).Should().BeTrue();
+        world.Tick();
+        world.Player.Inventory.Amount("IceOn").Should().Be(1);
+        world.Player.Inventory.Amount("FlameOn").Should().Be(0);
+        world.ZScriptRuntime.GetCVar("xp_flamemode")!.IntValue.Should().Be(2);
+        config.TryGetSavedCVarValue("xp_flamemode", out string archivedFlameMode).Should().BeTrue(
+            "xp_flamemode is an archived server CVar and must persist to config.ini");
+        archivedFlameMode.Should().Be("2");
+
+        // Also modify a server noarchive upgrade CVar (sv_maxjumps) to verify savegame persistence without INI pollution
+        world.ZScriptRuntime.GetCVar("sv_maxjumps")!.SetInt(2);
+        config.TryGetSavedCVarValue("sv_maxjumps", out _).Should().BeFalse("sv_maxjumps is server noarchive");
+
+        // Save Slot B in Freeze Mode (IceOn=1, xp_flamemode=2, sv_maxjumps=2)
+        byte[] freezeSlotBytes = SaveGame.SerializeWorldModel(world.ToWorldModel());
+
+        // Helper to load a serialized WorldModel on a brand-new engine session (simulating full restart)
+        SinglePlayerWorld LoadFresh(byte[] bytes, Helion.Util.Configs.Impl.Config loadConfig, out ArchiveCollection loadArchives, out GlobalData loadGlobal)
+        {
+            var model = System.Text.Json.JsonSerializer.Deserialize(
+                bytes, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+            loadGlobal = new GlobalData();
+            loadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), loadConfig, new DataCache());
+            var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            loadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
+            var rMap = loadArchives.FindMap("MAP02")!;
+            var rZdbsp = new Zdbsp();
+            rZdbsp.RunZdbsp(rMap.ArchivePath, "MAP02", out var rOutMap).Should().BeTrue();
+            rOutMap!.Behavior = rMap.Behavior;
+            var rMapDef = loadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
+            var rSkillDef = loadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var w = WorldLayer.CreateWorldGeometry(loadGlobal, loadConfig, new MockAudioSystem(), loadArchives,
+                new Profiler(), rMapDef, rSkillDef, rOutMap, null, model, new DoomRandom(model.RandomIndex), unitTest: true)!;
+            w.Start(model);
+            w.Finalize(true);
+            w.Tick();
+            return w;
+        }
+
+        // 1) Reload Freeze Mode save on a completely fresh config (no xp_flamemode in INI) -> savegame ServerCVars must keep Freeze Mode synced
+        var freshConfig = WorldAllocator.CreateConfig();
+        using var freezeWorld = LoadFresh(freezeSlotBytes, freshConfig, out var freezeArchives, out var freezeGlobal);
+        using (freezeArchives)
+        using (freezeGlobal)
+        {
+            freezeWorld.Player.Inventory.Amount("IceOn").Should().Be(1);
+            freezeWorld.ZScriptRuntime!.GetCVar("xp_flamemode")!.IntValue.Should().Be(2);
+            freezeWorld.ZScriptRuntime.GetCVar("sv_maxjumps")!.IntValue.Should().Be(2);
+
+            var reloadThread = Helion.ACS.WorldExecutor.CreateThreadInfoData(freezeWorld.Player, null, true);
+            freezeWorld.AcsExecutor.ScriptStart("changemode", 0, (uint)freezeWorld.MapInfo.LevelNumber, [], reloadThread).Should().BeTrue();
+            freezeWorld.Tick();
+
+            // Must switch cleanly from Freeze (2) -> Flame (0) instead of printing "Weapon is recharging!"
+            freezeWorld.Player.Inventory.Amount("IceOn").Should().Be(0);
+            freezeWorld.Player.Inventory.Amount("FlameOn").Should().Be(1);
+            freezeWorld.ZScriptRuntime.GetCVar("xp_flamemode")!.IntValue.Should().Be(0);
+            freezeWorld.AcsExecutor.Hud.UnkeyedMessages.Should().NotContain(
+                m => m.Text.Contains("recharging", StringComparison.OrdinalIgnoreCase),
+                "switching out of Freeze Mode after reload must not report 'Weapon is recharging!'");
+
+            // Cycle back to Freeze Mode and verify Shoulder Cannon can fire in Freeze Mode
+            freezeWorld.AcsExecutor.ScriptStart("changemode", 0, (uint)freezeWorld.MapInfo.LevelNumber, [], reloadThread).Should().BeTrue();
+            freezeWorld.Tick();
+            freezeWorld.AcsExecutor.ScriptStart("changemode", 0, (uint)freezeWorld.MapInfo.LevelNumber, [], reloadThread).Should().BeTrue();
+            freezeWorld.Tick();
+            freezeWorld.Player.Inventory.Amount("IceOn").Should().Be(1);
+            freezeWorld.ZScriptRuntime.GetCVar("xp_flamemode")!.IntValue.Should().Be(2);
+
+            freezeWorld.AcsExecutor.ScriptStart("Shoulder", 0, (uint)freezeWorld.MapInfo.LevelNumber, [], reloadThread).Should().BeTrue();
+            freezeWorld.Tick();
+            freezeWorld.AcsExecutor.Hud.UnkeyedMessages.Should().NotContain(
+                m => m.Text.Contains("recharging", StringComparison.OrdinalIgnoreCase));
+        }
+
+        // 2) Reload Flame Mode save while config still has xp_flamemode = 2 -> Flame Mode save must restore xp_flamemode = 0 and switch cleanly
+        using var flameWorld = LoadFresh(flameSlotBytes, config, out var flameArchives, out var flameGlobal);
+        using (flameArchives)
+        using (flameGlobal)
+        {
+            flameWorld.Player.Inventory.Amount("FlameOn").Should().Be(1);
+            flameWorld.ZScriptRuntime!.GetCVar("xp_flamemode")!.IntValue.Should().Be(0);
+
+            var flameThread = Helion.ACS.WorldExecutor.CreateThreadInfoData(flameWorld.Player, null, true);
+            flameWorld.AcsExecutor.ScriptStart("changemode", 0, (uint)flameWorld.MapInfo.LevelNumber, [], flameThread).Should().BeTrue();
+            flameWorld.Tick();
+
+            flameWorld.Player.Inventory.Amount("FlameOn").Should().Be(0);
+            flameWorld.Player.Inventory.Amount("NadeOn").Should().Be(1);
+            flameWorld.ZScriptRuntime.GetCVar("xp_flamemode")!.IntValue.Should().Be(1);
+        }
+    }
+
+    [Fact(DisplayName = "Doom EXP: Purchase sound ('sold') and Plasma Rifle firing sound never get cut off prematurely")]
+    public void BuyMenuPurchaseSoundAndPlasmaRifleFiringSoundNeverCutOff()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var globalData = new GlobalData();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var map = archives.FindMap("MAP02")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var outMap).Should().BeTrue();
+        outMap!.Behavior = map.Behavior;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+            new Profiler(), mapDef, skillDef, outMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+        for (int i = 0; i < 3; i++)
+            world.Tick();
+
+        var dc = world.EntityManager.DefinitionComposer;
+        world.GiveInventory(world.Player, "Rank", 15);
+        world.GiveInventory(world.Player, "Upgrade", 15);
+        world.GiveInventory(world.Player, "PointDummy", 50000);
+        world.GiveInventory(world.Player, "WeaponToken", 50);
+        world.GiveInventory(world.Player, "Cell", 300);
+        world.Player.GiveItem(dc.GetByName("BloxPlasmaRifle")!, null);
+        var plasmaRifle = world.Player.Inventory.Weapons.GetWeapon("BloxPlasmaRifle")!;
+        world.Player.ChangeWeapon(plasmaRifle);
+        for (int i = 0; i < 45; i++)
+            world.Tick();
+
+        // 1) Confirmed purchase sound ('sold') via JumpBoost_Xp (which also plays BootSnd at delay 40
+        //    while Footsteps ticks every 35 tics with vol=0.0 while standing still).
+        var ti = Helion.ACS.WorldExecutor.CreateThreadInfoData(world.Player, null, true);
+        world.AcsExecutor.ScriptStart("JumpBoost_Xp", 0, (uint)world.MapInfo.LevelNumber, [], ti).Should().BeTrue();
+        world.Tick();
+
+        var soldSource = System.Linq.Enumerable.FirstOrDefault(
+            world.SoundManager.GetPlayingSounds(),
+            s => s.AudioDataRef().SoundInfo.Name.Equals("sold", StringComparison.OrdinalIgnoreCase));
+        soldSource.Should().NotBeNull("JumpBoost_Xp purchase must start the 'sold' sound");
+        soldSource!.AudioDataRef().SoundChannelType.Should().Be(Helion.World.Sound.SoundChannel.Auto,
+            "ACS ActivatorSound must play on CHAN_AUTO");
+
+        // Tick through Footsteps' 35-tic standing timer AND overlap another ActivatorSound ('BootSnd') while
+        // 'sold' is actively playing (MockAudioSource plays for 35 tics before naturally finishing).
+        // Neither standing-still Footsteps (vol=0.0) nor overlapping ActivatorSound calls may cut off 'sold'.
+        for (int i = 0; i < 33; i++)
+        {
+            if (i == 10)
+                world.SetEntitySound(world.Player, "BootSnd", 1.0f);
+
+            world.Tick();
+            System.Linq.Enumerable.Any(world.SoundManager.GetPlayingSounds(),
+                s => s.AudioDataRef().SoundInfo.Name.StartsWith("step/", StringComparison.OrdinalIgnoreCase) && s.AudioDataRef().Volume <= 0f)
+                .Should().BeFalse("zero-volume non-looping footstep calls must not create sounds or stop channels");
+            soldSource.IsPlaying().Should().BeTrue($"'sold' must not be cut off on tick {i + 1}");
+
+            if (i == 10)
+            {
+                System.Linq.Enumerable.Any(world.SoundManager.GetPlayingSounds(),
+                    s => s.AudioDataRef().SoundInfo.Name.Equals("BootSnd", StringComparison.OrdinalIgnoreCase))
+                    .Should().BeTrue("overlapping ActivatorSound must play alongside 'sold' on CHAN_AUTO");
+            }
+        }
+
+        // Advance past JumpBoost_Xp's delay(40) to also confirm the script's own BootSnd plays cleanly.
+        bool sawScriptBootSnd = false;
+        for (int i = 0; i < 15; i++)
+        {
+            world.Tick();
+            if (System.Linq.Enumerable.Any(world.SoundManager.GetPlayingSounds(),
+                    s => s.AudioDataRef().SoundInfo.Name.Equals("BootSnd", StringComparison.OrdinalIgnoreCase)))
+            {
+                sawScriptBootSnd = true;
+            }
+        }
+        sawScriptBootSnd.Should().BeTrue("JumpBoost_Xp must play BootSnd after delay(40)");
+
+        // 2) Plasma Rifle sustained fire: exploding XPPlasmaBall DeathSound must NOT cut off its launch SeeSound (weapons/plasmaf).
+        var seenPlasmaBalls = new List<(Entity Ball, Helion.Audio.IAudioSource FireSound)>();
+        bool sawSimultaneousImpactAndFire = false;
+        for (int i = 0; i < 25; i++)
+        {
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            if (i < 12)
+                cmd.Add(Helion.World.Entities.Players.TickCommands.Attack);
+            world.SetTickCommand(world.Player, cmd);
+            world.Tick();
+
+            foreach (var s in world.SoundManager.GetPlayingSounds())
+            {
+                ref var data = ref s.AudioDataRef();
+                if (data.SoundSource is Entity ent &&
+                    ent.Definition?.Name.Equals("XPPlasmaBall", StringComparison.OrdinalIgnoreCase) == true &&
+                    data.SoundInfo.Name.Equals("weapons/plasmaf", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!System.Linq.Enumerable.Any(seenPlasmaBalls, x => ReferenceEquals(x.FireSound, s)))
+                        seenPlasmaBalls.Add((ent, s));
+                }
+            }
+
+            foreach (var (ball, fireSound) in seenPlasmaBalls)
+            {
+                bool hasImpactSound = System.Linq.Enumerable.Any(world.SoundManager.GetPlayingSounds(), s =>
+                    ReferenceEquals(s.AudioDataRef().SoundSource, ball) &&
+                    s.AudioDataRef().SoundChannelType == Helion.World.Sound.SoundChannel.Voice);
+                if (hasImpactSound)
+                {
+                    fireSound.IsPlaying().Should().BeTrue(
+                        "XPPlasmaBall explosion DeathSound must not cut off its weapons/plasmaf firing sound");
+                    sawSimultaneousImpactAndFire = true;
+                }
+            }
+        }
+
+        seenPlasmaBalls.Count.Should().BeGreaterThanOrEqualTo(2, "sustained Plasma Rifle fire must emit XPPlasmaBall firing sounds");
+        sawSimultaneousImpactAndFire.Should().BeTrue(
+            "at least one XPPlasmaBall must impact while its weapons/plasmaf firing sound continues playing uninterrupted");
+    }
+
+    [Fact(DisplayName = "Doom EXP Tier 2/3/4 Completionist rewards preserve overheal health above 200 and still heal when injured")]
+    public void CompletionistTierRewardsPreserveOverhealHealthAndOverMaxArmor()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archives.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        // Simulate mid-map progression where the 50% kills BerserkSphere (script 3797) already triggered earlier,
+        // and the player now has 350 overheal health accrued past 200 via powerups and 250 armor.
+        world.ZScriptRuntime!.SetOrCreateCVar("xp_berserk", Helion.Resources.Definitions.ZDoom.CVarInfoType.Bool, "false");
+        world.Player.Health = 350;
+        world.Player.Armor = 250;
+        int tokensBefore = world.Player.Inventory.Amount("WeaponToken");
+
+        // Trigger Tier 2 Completionist (script 3796: mtotal 200..399, mkilled == mtotal, sfound == stotal),
+        // which calls GiveInventory("Medikit", 25), GiveInventory("WeaponToken", 3), GiveInventory("Box_Xp", 1), etc.
+        world.LevelStats.TotalMonsters = 250;
+        world.LevelStats.KillCount = 250;
+        world.LevelStats.TotalSecrets = 1;
+        world.LevelStats.SecretCount = 1;
+
+        for (int i = 0; i < 45; i++)
+            world.Tick();
+
+        world.Player.Inventory.Amount("WeaponToken").Should().BeGreaterThanOrEqualTo(tokensBefore + 3,
+            "Tier 2 Completionist script 3796 must have executed and granted its 3 Power Nodes");
+        world.Player.Health.Should().Be(350,
+            "Tier 2 Completionist GiveInventory(\"Medikit\", 25) must never reset overheal health (350) down to 100");
+        world.Player.Armor.Should().Be(250);
+
+        // Also verify Tier 3 (Soulsphere) & Tier 4 (Megasphere) GiveInventory resolve past RandomSpawner replacements
+        // without lowering overheal health or over-max armor, and properly heal/grant armor when injured.
+        world.GiveInventory(world.Player, "Soulsphere", 1);
+        world.Player.Health.Should().Be(350, "Soulsphere reward must not clamp overheal health down to 200");
+        world.GiveInventory(world.Player, "Megasphere", 1);
+        world.Player.Health.Should().Be(350, "Megasphere reward must not clamp overheal health down to 200");
+        world.Player.Armor.Should().Be(250, "Megasphere reward must not clamp over-max armor down to 200");
+
+        world.Player.Health = 60;
+        world.Player.Armor = 0;
+        world.GiveInventory(world.Player, "Medikit", 25).Should().BeTrue();
+        world.Player.Health.Should().Be(85, "Medikit must still heal normally when below MaxHealth");
+        world.GiveInventory(world.Player, "Megasphere", 1).Should().BeTrue();
+        world.Player.Health.Should().Be(200, "Megasphere GiveInventory must resolve past MegaXpSpawner and heal to 200");
+        world.Player.Armor.Should().Be(200, "Megasphere GiveInventory must grant 200 BlueArmor");
+    }
+
+    [Fact(DisplayName = "Doom EXP Incendiary Shotgun Shells (SGPXp -> PerkShotgun Fire.AP -> XpBulletPuff -> DropFire4) ignite enemies and drop ArmorDrop")]
+    public void IncendiaryShotgunShells_IgniteEnemies_AndDropArmorBonuses()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archives.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        for (int t = 0; t < 40; t++)
+            world.Tick();
+
+        // Grant PerkShotgun, Shells, and the Incendiary Shotgun Shells upgrade (SGPXp).
+        world.GiveInventory(world.Player, "PerkShotgun", 1);
+        world.GiveInventory(world.Player, "Shell", 100);
+        world.GiveInventory(world.Player, "SGPXp", 1);
+        world.Player.Inventory.CheckInventory("SGPXp").Should().Be(1);
+
+        var shotgun = world.Player.Inventory.Weapons.GetWeapon("PerkShotgun")!;
+        shotgun.Should().NotBeNull();
+        world.Player.ChangeWeapon(shotgun);
+        for (int t = 0; t < 40; t++)
+            world.Tick();
+        world.Player.Weapon!.Definition.Name.Should().Be("PerkShotgun");
+
+        var startPos = world.Player.Position;
+        world.Player.Flags.SetInvulnerable();
+
+        foreach (string monsterClass in new[] { "Demon_xp", "DoomImp_xp", "RifleGuy", "ZombieMan_" })
+        {
+            world.Player.TickCommand.Clear();
+            for (int t = 0; t < 40; t++)
+                world.Tick();
+            world.SetPosition(world.Player, startPos, checkBlocking: false);
+            world.Player.Velocity = Vec3D.Zero;
+            world.Player.AngleRadians = 0;
+            world.Player.PitchRadians = 0;
+
+            var monsterDef = world.EntityManager.DefinitionComposer.GetByExactName(monsterClass)!;
+            var monster = world.EntityManager.Create(monsterDef, startPos + new Vec3D(144, 0, 0), 0, Math.PI, 0, default)!;
+            monster.Health = 800;
+            monster.Flags.SetDormant(false);
+            monster.MonsterMovementSpeed = 0;
+
+            int xpPuffSeen = 0;
+            int dropFire4Seen = 0;
+            int armorDropSeen = 0;
+            int fakeFireSeen = 0;
+            var seenIds = new HashSet<int>();
+
+            // Fire up to 4 shotgun blasts until DropFire4 ignites the monster (87% per blast).
+            for (int shot = 0; shot < 4 && (armorDropSeen == 0 || fakeFireSeen == 0); shot++)
+            {
+                world.SetPosition(monster, startPos + new Vec3D(144, 0, 0), checkBlocking: false);
+                monster.Velocity = Vec3D.Zero;
+                world.Player.TickCommand.Add(Helion.World.Entities.Players.TickCommands.Attack);
+                for (int t = 0; t < 50; t++)
+                {
+                    if (t == 3)
+                        world.Player.TickCommand.Clear();
+                    world.Tick();
+
+                    for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    {
+                        if (e.IsDisposed) continue;
+                        string name = e.Definition.Name;
+                        if (name.Equals("XpBulletPuff", StringComparison.OrdinalIgnoreCase) && seenIds.Add(e.Id))
+                            xpPuffSeen++;
+                        else if (name.Equals("DropFire4", StringComparison.OrdinalIgnoreCase) && seenIds.Add(e.Id))
+                            dropFire4Seen++;
+                        else if (name.Equals("ArmorDrop", StringComparison.OrdinalIgnoreCase) && seenIds.Add(e.Id))
+                            armorDropSeen++;
+                        else if (name.Equals("FakeFire", StringComparison.OrdinalIgnoreCase) && seenIds.Add(e.Id))
+                            fakeFireSeen++;
+                    }
+                }
+            }
+
+            xpPuffSeen.Should().BeGreaterThan(0, $"Incendiary PerkShotgun hitting {monsterClass} must spawn XpBulletPuff");
+            dropFire4Seen.Should().BeGreaterThan(0, $"XpBulletPuff must spawn DropFire4 on {monsterClass}");
+            fakeFireSeen.Should().BeGreaterThan(0, $"DropFire4 must ignite {monsterClass} into SeeBurning (spawning FakeFire)");
+            armorDropSeen.Should().BeGreaterThan(0, $"DropFire4 Fire damage must trigger Pain.Fire on {monsterClass} and drop ArmorDrop bonuses");
+
+            world.EntityManager.Destroy(monster);
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && (e.Definition.Name.Equals("ArmorDrop", StringComparison.OrdinalIgnoreCase) ||
+                                      e.Definition.Name.Equals("FakeFire", StringComparison.OrdinalIgnoreCase) ||
+                                      e.Definition.Name.Equals("DropFire4", StringComparison.OrdinalIgnoreCase)))
+                    world.EntityManager.Destroy(e);
+            }
+        }
+    }
+
+    [Fact(DisplayName = "Doom EXP heavy battle gibbing (BloodGibDropper -> NewMeat/BloodGib1..4 -> NoDelay A_QueueCorpse) recycles pooled entities without crashing")]
+    public void MassiveBattleBloodGibDroppers_RecycleCorpseQueueWithoutCrashing()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archives.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        var pos = world.Player.Position + new Vec3D(128, 0, 24);
+        var dropperDef = world.EntityManager.DefinitionComposer.GetByExactName("BloodGibDropper")!;
+        var bigDropperDef = world.EntityManager.DefinitionComposer.GetByExactName("BloodGibDropperBig")!;
+        var extraDef = world.EntityManager.DefinitionComposer.GetByExactName("ExtraGibbletsDropper")!;
+
+        // Simulate intense gibbing waves well past CorpseQueueLimit (64) with forced gib recycling through DataCache.
+        int spawnedGibs = 0;
+        for (int wave = 0; wave < 25; wave++)
+        {
+            world.EntityManager.Create(dropperDef, pos, 0, 0, 0, default);
+            world.EntityManager.Create(bigDropperDef, pos, 0, 0, 0, default);
+            world.EntityManager.Create(extraDef, pos, 0, 0, 0, default);
+
+            for (int t = 0; t < 5; t++)
+                world.Tick();
+
+            // Dispose half of existing BloodGib/NewMeat each wave to aggressively trigger DataCache pool recycling
+            // of previously queued corpse Entity instances.
+            int disposedThisWave = 0;
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (!e.IsDisposed && (e.Definition.Name.StartsWith("BloodGib", StringComparison.OrdinalIgnoreCase) ||
+                                      e.Definition.Name.Equals("NewMeat", StringComparison.OrdinalIgnoreCase)))
+                {
+                    spawnedGibs++;
+                    if ((disposedThisWave++ & 1) == 0)
+                        world.EntityManager.Destroy(e);
+                }
+                e = next;
+            }
+        }
+
+        spawnedGibs.Should().BeGreaterThan(200, "gib droppers should spawn hundreds of NewMeat/BloodGib actors across waves");
+    }
+
+    [Fact(DisplayName = "Doom EXP Chaingun Shield reflects Cyberdemon rockets cleanly back at Cyberdemon without getting stuck")]
+    public void ChaingunShield_ReflectsCyberdemonRocketsCleanlyBackAtCyberdemon()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archives.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        // Clear existing MAP01 monsters so only our test Cyberdemon_xp participates.
+        for (var e = world.EntityManager.Head; e != null;)
+        {
+            var next = e.Next;
+            if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill())
+                world.EntityManager.Destroy(e);
+            e = next;
+        }
+
+        var player = world.Player;
+        // Place player and Cyberdemon on the same flat MAP01 main-hall floor (Z = 8) with unobstructed sightline.
+        world.SetEntityPosition(player, new Vec3D(-96, 920, 8));
+        player.AngleRadians = Math.PI * 0.5; // Facing North
+        player.PitchRadians = 0;
+        int playerStartHealth = player.Health;
+
+        // Grant Chaingun Shield upgrade (CGSH) and start the real Chaingun_ShieldSpawn ACS loop.
+        var cgshDef = world.EntityManager.DefinitionComposer.GetByExactName("CGSH")!;
+        player.Inventory.Add(cgshDef, 1);
+        var shieldThreadInfo = Helion.ACS.WorldExecutor.CreateThreadInfoData(player, null, true);
+        world.AcsExecutor.ScriptStart("Chaingun_ShieldSpawn", 0, (uint)world.MapInfo.LevelNumber, [], shieldThreadInfo)
+            .Should().BeTrue("Chaingun_ShieldSpawn ACS script must start cleanly");
+
+        // Tick 4 times so ShieldSpawner spawns the live 9-block ShieldBlock wall in front of the player.
+        for (int t = 0; t < 4; t++)
+            world.Tick();
+
+        int activeShieldBlocks = 0;
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (!e.IsDisposed && e.Definition.Name.Equals("ShieldBlock", StringComparison.OrdinalIgnoreCase))
+                activeShieldBlocks++;
+        }
+        activeShieldBlocks.Should().BeGreaterThanOrEqualTo(9, "Chaingun_ShieldSpawn should maintain a 9-block ShieldBlock wall");
+
+        // Spawn Cyberdemon_xp 240 units North of player and fire a 3-rocket salvo straight at the shield.
+        var cyberDef = world.EntityManager.DefinitionComposer.GetByExactName("Cyberdemon_xp")!;
+        var rocketDef = world.EntityManager.DefinitionComposer.GetByExactName("Rocket")!;
+        var cyberPos = new Vec3D(-96, 1160, 8);
+        var cyber = world.EntityManager.Create(cyberDef, cyberPos, 0, -Math.PI * 0.5, 0, default)!;
+        cyber.SetTarget(player);
+        int cyberStartHealth = cyber.Health;
+
+        // Fire 3 staggered rockets (matching Cyberdemon's 3-rocket salvo) while the shield respawns every tick.
+        var rockets = new List<(Entity Entity, int Id)>();
+        int reflectedRocketCount = 0;
+        var seenReflected = new HashSet<int>();
+        for (int t = 0; t < 60; t++)
+        {
+            if (t == 0 || t == 10 || t == 20)
+            {
+                var r = world.EntityManager.Create(rocketDef, cyber.Position + new Vec3D(0, -52, 32), 0, -Math.PI * 0.5, 0, default)!;
+                r.SetOwner(cyber);
+                r.Velocity = new Vec3D(0, -20, 0);
+                rockets.Add((r, r.Id));
+            }
+
+            world.Tick();
+
+            foreach (var (r, id) in rockets)
+            {
+                if (!r.IsDisposed && r.Id == id && r.Velocity.Y > 10.0 && seenReflected.Add(id))
+                    reflectedRocketCount++;
+            }
+        }
+
+        reflectedRocketCount.Should().Be(3, "all 3 Cyberdemon rockets must reflect North back toward the Cyberdemon");
+        foreach (var (r, id) in rockets)
+        {
+            bool stuckNearShield = !r.IsDisposed && r.Id == id && r.Flags.Missile() &&
+                Math.Abs(r.Position.Y - (player.Position.Y + 48)) < 40;
+            stuckNearShield.Should().BeFalse("no Cyberdemon rocket may remain trapped inside the Chaingun Shield");
+        }
+        cyber.Health.Should().BeLessThan(cyberStartHealth,
+            "reflected Cyberdemon rockets must travel back and damage Cyberdemon_xp");
+        player.Health.Should().Be(playerStartHealth, "player behind Chaingun Shield must not be harmed by reflected rockets");
+
+        // Second salvo at an oblique 30-degree shield angle, firing directly from Cyberdemon toward player.
+        world.SetEntityPosition(cyber, cyberPos);
+        player.AngleRadians = (Math.PI * 0.5) - (30.0 * Math.PI / 180.0);
+        for (int t = 0; t < 3; t++)
+            world.Tick();
+
+        int cyberHealthBeforeAngled = cyber.Health;
+        Vec2D toPlayer = (player.Position.XY - cyber.Position.XY);
+        toPlayer.Normalize();
+        var angledRocket = world.EntityManager.Create(rocketDef,
+            cyber.Position + new Vec3D(toPlayer.X * 52, toPlayer.Y * 52, 32), 0, Math.Atan2(toPlayer.Y, toPlayer.X), 0, default)!;
+        int angledId = angledRocket.Id;
+        angledRocket.SetOwner(cyber);
+        angledRocket.Velocity = new Vec3D(toPlayer.X * 20, toPlayer.Y * 20, 0);
+
+        bool angledReflected = false;
+        for (int t = 0; t < 35; t++)
+        {
+            world.Tick();
+            bool aliveMissile = !angledRocket.IsDisposed && angledRocket.Id == angledId && angledRocket.Flags.Missile();
+            if (aliveMissile && angledRocket.Velocity.Y > 10.0)
+                angledReflected = true;
+            if (angledReflected && !aliveMissile)
+                break;
+        }
+
+        angledReflected.Should().BeTrue("Cyberdemon rocket hitting an angled Chaingun Shield must still reflect cleanly toward the Cyberdemon");
+        cyber.Health.Should().BeLessThan(cyberHealthBeforeAngled,
+            "rocket reflected off an angled Chaingun Shield must escape the staircase of ShieldBlocks and hit Cyberdemon_xp");
+    }
+
+    [Fact(DisplayName = "Doom EXP Doom Blade Waveslash (normal, Berserk, and Argent) fires waves and damages enemies")]
+    public void DoomBladeWaveslash_FiresWavesAndDamagesEnemy()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var map = archives.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        var player = world.Player;
+        world.SetEntityPosition(player, new Vec3D(-96, 920, 8));
+        player.AngleRadians = Math.PI * 0.5;
+        player.PitchRadians = 0;
+        player.Inventory.Remove("ShoulderInv", 10);
+        player.Inventory.Remove("Kicking", 10);
+
+        var targetDef = world.EntityManager.DefinitionComposer.GetByExactName("Cyberdemon_xp")!;
+        var target = world.EntityManager.Create(targetDef, new Vec3D(-96, 1140, 8), 0, -Math.PI * 0.5, 0, default)!;
+        var threadInfo = Helion.ACS.WorldExecutor.CreateThreadInfoData(player, null, true);
+
+        int RunKickAndCountWaves(string expectedPrefix)
+        {
+            var seen = new HashSet<int>();
+            world.AcsExecutor.ScriptStart("Kick", 0, (uint)world.MapInfo.LevelNumber, [], threadInfo)
+                .Should().BeTrue("Kick ACS script must start cleanly");
+
+            for (int t = 0; t < 20; t++)
+            {
+                world.Tick();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (!e.IsDisposed && e.Definition.Name.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+                        seen.Add(e.Id);
+                }
+            }
+            return seen.Count;
+        }
+
+        // 1. Standard Doom Blade Waveslash (DBXP + BladeWave) -> fires UpKickAttack + 2x UpKickAttack2.
+        world.GiveInventory(player, "DBXP", 1);
+        world.GiveInventory(player, "BladeWave", 1);
+        int hpBeforeStandard = target.Health;
+        RunKickAndCountWaves("UpKickAttack").Should().Be(3,
+            "standard Doom Blade Waveslash must fire 1 visible UpKickAttack and 2 flanking UpKickAttack2 waves");
+        target.Health.Should().BeLessThan(hpBeforeStandard,
+            "standard Doom Blade Waveslash projectiles must travel downrange and damage the enemy");
+        player.Weapon?.Definition.Name.Should().Be("PerkPistol", "Kick script must restore the previous weapon");
+        player.Inventory.CheckInventory("BladeWave").Should().Be(0, "Waveslash must consume BladeWave on fire");
+
+        // 2. Berserk Doom Blade Waveslash (DBXP + PowerStrength + BladeWave) -> fires UpSuperKickAttack + 2x UpSuperKickAttack2.
+        world.GiveInventory(player, "Berserk", 1);
+        world.GiveInventory(player, "BladeWave", 1);
+        int hpBeforeBerserk = target.Health;
+        RunKickAndCountWaves("UpSuperKickAttack").Should().Be(3,
+            "Berserk Doom Blade Waveslash must fire 3 UpSuperKickAttack wave projectiles");
+        target.Health.Should().BeLessThan(hpBeforeBerserk,
+            "Berserk Waveslash projectiles must damage the enemy");
+
+        // 3. Argent Doom Blade Waveslash (DBXP + ADBXP + PowerStrength + BladeWave) -> fires ArgentUpSuperKickAttack waves.
+        world.GiveInventory(player, "ADBXP", 1);
+        world.GiveInventory(player, "BladeWave", 1);
+        int hpBeforeArgent = target.Health;
+        RunKickAndCountWaves("ArgentUpSuperKickAttack").Should().Be(3,
+            "Argent Doom Blade Waveslash must fire 3 ArgentUpSuperKickAttack wave projectiles");
+        target.Health.Should().BeLessThan(hpBeforeArgent,
+            "Argent Waveslash projectiles must damage the enemy");
+
+        // 4. Verify BladeWaveCoolDown recharges BladeWave automatically after cooldown elapses.
+        for (int t = 0; t < 210; t++)
+            world.Tick();
+        player.Inventory.CheckInventory("BladeWave").Should().Be(1,
+            "BladeWaveCoolDown must recharge BladeWave back to 1 after cooldown");
+    }
+
+    [Fact(DisplayName = "Doom EXP Shoulder Cannon grenade consumes expected rocket ammo instead of depleting all rockets")]
+    public void ShoulderCannonGrenade_DoesNotDepleteAllRocketAmmo()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var map = archives.FindMap("MAP01")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        var player = world.Player;
+        world.SetEntityPosition(player, new Vec3D(-96, 920, 8));
+        player.AngleRadians = Math.PI * 0.5;
+        player.PitchRadians = 0;
+
+        // Equip Shoulder Cannon, give generous RocketAmmo, and pick up SuperBackpack (which calls
+        // A_GiveInventory for Clip/Shell/RocketAmmo/Cell — previously poisoning Player.ScriptInventory
+        // with stale native shadow entries that wiped all rockets on the first TakeInventory("RocketAmmo", 2)).
+        world.GiveInventory(player, "Backpack", 1);
+        world.GiveInventory(player, "SHCAXP", 1);
+        world.GiveInventory(player, "RocketAmmo", 50);
+        world.ZScriptRuntime!.GiveScriptInventory(player, "SuperBackpack", 1).Should().BeTrue();
+        world.ZScriptRuntime.GiveScriptInventory(player, "RocketAmmo", 2, includeNativePlayerInventory: false);
+
+        player.ScriptInventory?.Should().NotContain(
+            o => o.Class.IsNative && o.NativeHost is Helion.ZScript.Runtime.ZScriptAttachedInventory,
+            "SuperBackpack / A_GiveInventory ammo grants must not attach native ammo shadows to ScriptInventory");
+
+        var threadInfo = Helion.ACS.WorldExecutor.CreateThreadInfoData(player, null, true);
+        // Switch Shoulder Cannon to Grenade mode (FlameOn -> NadeOn, xp_flamemode = 1)
+        world.GiveInventory(player, "FlameOn", 1);
+        player.Inventory.Remove("NadeOn", 10);
+        player.Inventory.Remove("IceOn", 10);
+        world.ZScriptRuntime.GetCVar("xp_flamemode")!.SetInt(0);
+        world.AcsExecutor.ScriptStart("changemode", 0, (uint)world.MapInfo.LevelNumber, [], threadInfo).Should().BeTrue();
+        for (int t = 0; t < 5; t++)
+            world.Tick();
+
+        player.Inventory.CheckInventory("NadeOn").Should().Be(1);
+        world.ZScriptRuntime.GetCVar("xp_flamemode")!.IntValue.Should().Be(1);
+
+        int rocketsBefore = player.Inventory.CheckInventory("RocketAmmo");
+        rocketsBefore.Should().BeGreaterThanOrEqualTo(30);
+
+        world.AcsExecutor.ScriptStart("Shoulder", 0, (uint)world.MapInfo.LevelNumber, [], threadInfo).Should().BeTrue();
+        bool sawGrenade = false;
+        for (int t = 0; t < 45; t++)
+        {
+            world.Tick();
+            if (!sawGrenade)
+            {
+                for (var ent = world.EntityManager.Head; ent != null; ent = ent.Next)
+                {
+                    if (!ent.IsDisposed && ent.Definition.Name.Equals("DGrenade", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sawGrenade = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        sawGrenade.Should().BeTrue("firing the Shoulder Cannon in grenade mode must launch a DGrenade projectile");
+        player.Inventory.CheckInventory("ShoulderInv").Should().Be(0, "ShoulderNade must finish cleanly and clear ShoulderInv");
+        player.Inventory.CheckInventory("RocketAmmo").Should().Be(rocketsBefore - 6,
+            "Nade_Ammo_Use must consume only the intended 6 rockets (3 x 2), never wipe the player's entire rocket reserve");
+        player.Weapon?.Definition.Name.Should().BeEquivalentTo("PerkPistol", "Shoulder script must restore the previous weapon");
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot navigates, fights, opens doors, and exits Doom 2 MAP01 (Vanilla + Doom EXP)")]
+    public void PlaytestBot_ClearsAndExitsMap01_VanillaAndDoomExp()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null)
+            return;
+
+        static (bool Exited, int Ticks, int Kills, int Health, Vec3D EndPos, string Info) RunBotOnMap01(string iwadPath, string? pwadPath, int maxTicks)
+        {
+            var config = WorldAllocator.CreateConfig();
+            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            string[] files = pwadPath != null ? [pwadPath] : [];
+            archives.Load(files, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+            var map = archives.FindMap("MAP01")!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+            outputMap!.Behavior = map.Behavior;
+
+            using var globalData = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+                new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+            world.PlaytestBot.Should().BeNull("PlaytestBot must remain dormant by default unless explicitly enabled");
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = false };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+
+            for (int t = 0; t < maxTicks && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, world.Player, cmd);
+                world.SetTickCommand(world.Player, cmd);
+                world.Tick();
+            }
+
+            return (
+                world.WorldState == Helion.World.WorldState.Exit,
+                world.Gametick,
+                world.LevelStats.KillCount,
+                world.Player.Health,
+                world.Player.Position,
+                $"sec={world.Player.Sector.Id} mode={bot.CurrentMode} goal={bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) stuck={bot.StuckSeconds:F1}s");
+        }
+
+        // 0. CLI parsing & zero-overhead default
+        Helion.Util.CommandLine.CommandLineArgs.Parse([]).PlaytestBot.Should().BeFalse();
+        Helion.Util.CommandLine.CommandLineArgs.Parse(["-playtestbot"]).PlaytestBot.Should().BeTrue();
+
+        // 1. Vanilla Doom 2 MAP01
+        var vanilla = RunBotOnMap01(doom2Path, null, maxTicks: 35 * 90);
+        vanilla.Kills.Should().BeGreaterThanOrEqualTo(5, $"Vanilla MAP01 bot should clear enemies (pos={vanilla.EndPos}, hp={vanilla.Health}, ticks={vanilla.Ticks}, {vanilla.Info})");
+        vanilla.Exited.Should().BeTrue($"Vanilla MAP01 bot should reach the exit switch (kills={vanilla.Kills}, hp={vanilla.Health}, pos={vanilla.EndPos}, ticks={vanilla.Ticks}, {vanilla.Info})");
+
+        // 2. Doom EXP MAP01 (if PK3 present)
+        if (pk3Path != null)
+        {
+            var doomExp = RunBotOnMap01(doom2Path, pk3Path, maxTicks: 35 * 120);
+            doomExp.Kills.Should().BeGreaterThanOrEqualTo(5, $"Doom EXP MAP01 bot should clear enemies (pos={doomExp.EndPos}, hp={doomExp.Health}, ticks={doomExp.Ticks}, {doomExp.Info})");
+            doomExp.Exited.Should().BeTrue($"Doom EXP MAP01 bot should reach the exit switch (kills={doomExp.Kills}, hp={doomExp.Health}, pos={doomExp.EndPos}, ticks={doomExp.Ticks}, {doomExp.Info})");
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot navigates past MAP02 canal barriers and executes Gemini Assist bridge directives")]
+    public void PlaytestBot_Map02_BarrierAvoidance_And_AssistBridge()
+    {
+        // 0. CLI parsing for -botassist
+        var parsedAssist = Helion.Util.CommandLine.CommandLineArgs.Parse(["-botassist", @"C:\Temp\bot_assist_test"]);
+        parsedAssist.BotAssistDir.Should().Be(@"C:\Temp\bot_assist_test");
+
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+
+        string assistDir = Path.Combine(Path.GetTempPath(), "helion_bot_assist_test_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(assistDir);
+        try
+        {
+            var config = WorldAllocator.CreateConfig();
+            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var map = archives.FindMap("MAP02")!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var outputMap).Should().BeTrue();
+            outputMap!.Behavior = map.Behavior;
+
+            using var globalData = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+                new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot
+            {
+                AutoRespawn = false,
+                AssistDirectory = assistDir,
+            };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+
+            // 1. Run 55 seconds of MAP02: verify bot escapes the starting canal barriers (s11/s15/s16),
+            //    opens doors without stalling on exact-32u slits (L202/L203), jumps/sprints across the raised ledge gap
+            //    to collect RedCard, explores >= 20 sectors without pacing, and clears >= 20 enemies
+            var visitedSectors = new HashSet<int>();
+            var keyLog = new System.Text.StringBuilder();
+            bool hasRed = false;
+            bool openedRedBars = false;
+            int openedBarsTick = -1;
+            for (int t = 0; t < 35 * 95 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, world.Player, cmd);
+                world.SetTickCommand(world.Player, cmd);
+                world.Tick();
+                visitedSectors.Add(world.Player.Sector.Id);
+                if (!hasRed && world.Player.Inventory.HasItem("RedCard"))
+                {
+                    hasRed = true;
+                    keyLog.Append(System.Globalization.CultureInfo.InvariantCulture, $"GOT_RED@{t / 35}s ");
+                }
+                if (!openedRedBars && world.Sectors[40].Ceiling.Z - world.Sectors[40].Floor.Z >= 56.0)
+                {
+                    openedRedBars = true;
+                    openedBarsTick = t;
+                    keyLog.Append(System.Globalization.CultureInfo.InvariantCulture, $"OPENED_REDBARS@{t / 35}s ");
+                }
+                if (t % 350 == 0)
+                    keyLog.Append(System.Globalization.CultureInfo.InvariantCulture, $"[{t / 35}s:s{world.Player.Sector.Id}@({world.Player.Position.X:F0},{world.Player.Position.Y:F0},{world.Player.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) k={world.LevelStats.KillCount}] ");
+                if (openedRedBars && t - openedBarsTick >= 35 * 3)
+                    break;
+            }
+
+            hasRed.Should().BeTrue($"bot must jump/sprint across the MAP02 ledge gap to collect RedCard (sectors={visitedSectors.Count}, kills={world.LevelStats.KillCount}, log={keyLog})");
+            openedRedBars.Should().BeTrue($"bot must open the Red-Key locked bars (tag 7 / s40..s43) once it holds RedCard (sectors={visitedSectors.Count}, kills={world.LevelStats.KillCount}, log={keyLog})");
+            visitedSectors.Count.Should().BeGreaterThanOrEqualTo(20, "bot should escape the MAP02 starting canal, open doors, jump ledges, and traverse rooms/corridors without pacing");
+            world.LevelStats.KillCount.Should().BeGreaterThanOrEqualTo(20, "bot should clear through MAP02 south building and outer sewer");
+
+            // 2. Verify telemetry file (bot_state.json) was written cleanly with spatial metadata + exploreTargets
+            string statePath = Path.Combine(assistDir, "bot_state.json");
+            File.Exists(statePath).Should().BeTrue("AssistDirectory must emit bot_state.json telemetry");
+            Vec2D exploreTarget = new(1150, 1250);
+            using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(statePath)))
+            {
+                var root = doc.RootElement;
+                root.GetProperty("map").GetString().Should().Be("MAP02");
+                root.GetProperty("kills").GetInt32().Should().BeGreaterThanOrEqualTo(12);
+                root.GetProperty("pos").GetArrayLength().Should().Be(3);
+                root.GetProperty("nearby").ValueKind.Should().Be(System.Text.Json.JsonValueKind.Array);
+                if (root.GetProperty("nearby").GetArrayLength() > 0)
+                    root.GetProperty("nearby")[0].TryGetProperty("reachable", out _).Should().BeTrue();
+                var expArr = root.GetProperty("exploreTargets");
+                expArr.ValueKind.Should().Be(System.Text.Json.JsonValueKind.Array);
+                expArr.GetArrayLength().Should().BeGreaterThan(0, "bot_state.json should publish reachable exploreTargets for Gemini rerouting");
+                exploreTarget = new Vec2D(expArr[0].GetProperty("x").GetDouble(), expArr[0].GetProperty("y").GetDouble());
+            }
+
+            // 3. Inject a Gemini Assist override_move directive (90 deg right turn + forward + deferCurrentGoal) and verify native 35 Hz execution
+            double yawAtCmd = world.Player.AngleRadians;
+            bool capturedYawAtApply = false;
+            string cmdPath = Path.Combine(assistDir, "bot_cmd.json");
+            File.WriteAllText(cmdPath, """{"seq":1,"action":"override_move","yawDeltaDeg":90,"forward":1,"deferCurrentGoal":true,"durationTicks":25,"allowCombatInterrupt":false}""");
+
+            for (int t = 0; t < 18 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                if (!capturedYawAtApply && bot.LastAssistSeqApplied < 1)
+                    yawAtCmd = world.Player.AngleRadians;
+                bot.FillTickCommand(world, world.Player, cmd);
+                if (!capturedYawAtApply && bot.LastAssistSeqApplied == 1)
+                    capturedYawAtApply = true;
+                world.SetTickCommand(world.Player, cmd);
+                world.Tick();
+            }
+
+            bot.LastAssistSeqApplied.Should().Be(1, "PlaytestBot must consume bot_cmd.json seq=1");
+            File.Exists(cmdPath).Should().BeFalse("consumed bot_cmd.json must be deleted cleanly");
+            double yawDelta = Math.Abs(Math.IEEERemainder(world.Player.AngleRadians - yawAtCmd, MathHelper.TwoPi));
+            yawDelta.Should().BeGreaterThan(1.3, "native 35 Hz assist override_move must smoothly rotate ~90 deg toward Gemini's target heading");
+
+            // 4. Inject a pathfound goto directive to exploreTarget (jumpOnEdge=false), spawn an ambush enemy mid-route
+            //    to interrupt with combat, and verify bot STILL finishes the alternative route without returning to stuckSpot!
+            Vec2D stuckSpot = world.Player.Position.XY;
+            double distBeforeGoto = stuckSpot.Distance(exploreTarget);
+            string gotoJson = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{{\"seq\":2,\"action\":\"goto\",\"x\":{exploreTarget.X:F1},\"y\":{exploreTarget.Y:F1},\"deferCurrentGoal\":true,\"durationTicks\":350}}");
+            File.WriteAllText(cmdPath, gotoJson);
+
+            bool sawAssistGotoGoal = false;
+            bool spawnedAmbush = false;
+            int killsBeforeAmbush = world.LevelStats.KillCount;
+            bool sawCombatMidReroute = false;
+            double minDistToTarget = distBeforeGoto;
+
+            for (int t = 0; t < 450 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, world.Player, cmd);
+                world.SetTickCommand(world.Player, cmd);
+                world.Tick();
+
+                if (bot.CurrentGoalType == "assist_goto")
+                    sawAssistGotoGoal = true;
+                if (bot.CurrentMode == "combat")
+                    sawCombatMidReroute = true;
+                double curD = world.Player.Position.XY.Distance(exploreTarget);
+                if (curD < minDistToTarget)
+                    minDistToTarget = curD;
+
+                // Once the bot has started moving along the alternative route, spawn a visible ZombieMan ahead
+                if (!spawnedAmbush && t >= 20 && world.Player.Position.XY.Distance(stuckSpot) > 50.0)
+                {
+                    Vec2D aheadPos = new(
+                        world.Player.Position.X + Math.Cos(world.Player.AngleRadians) * 56.0,
+                        world.Player.Position.Y + Math.Sin(world.Player.AngleRadians) * 56.0);
+                    double z = world.ToSubsector(aheadPos.X, aheadPos.Y).Sector.Floor.Z;
+                    var zombie = world.EntityManager.Create("ZombieMan", new Vec3D(aheadPos.X, aheadPos.Y, z));
+                    if (zombie != null && world.CheckLineOfSight(world.Player, zombie))
+                    {
+                        world.LevelStats.TotalMonsters++;
+                        spawnedAmbush = true;
+                    }
+                    else if (zombie != null)
+                    {
+                        world.EntityManager.Destroy(zombie);
+                    }
+                }
+            }
+
+            bot.LastAssistSeqApplied.Should().Be(2);
+            sawAssistGotoGoal.Should().BeTrue("pathfound goto must become Priority-0 goal inside Subsector BFS");
+            sawCombatMidReroute.Should().BeTrue("bot must engage ambush enemies along the alternative route");
+            world.LevelStats.KillCount.Should().BeGreaterThan(killsBeforeAmbush, "bot must defeat the ambush enemy on the alternative route");
+            world.Player.Position.XY.Distance(stuckSpot).Should().BeGreaterThan(100.0,
+                $"after defeating enemies on the alternative route, bot must stay away from the blacklisted stuck location instead of returning to it (stuckSpot={stuckSpot}, target={exploreTarget}, endPos={world.Player.Position.XY})");
+            minDistToTarget.Should().BeLessThan(distBeforeGoto - 40.0,
+                $"PlaytestBot must advance toward Gemini's alternative route ({exploreTarget}) even after mid-route combat (endDist={world.Player.Position.XY.Distance(exploreTarget):F0}, minDist={minDistToTarget:F0}, before={distBeforeGoto:F0})");
+        }
+        finally
+        {
+            if (Directory.Exists(assistDir))
+                Directory.Delete(assistDir, recursive: true);
+        }
+
+        // 5. Doom EXP MAP02 (if PK3 present): verify bot also escapes canal barriers, traverses rooms/doors,
+        //    and jumps/sprints across the ledge gap to collect a key under Doom EXP gameplay!
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (pk3Path != null)
+        {
+            var expConfig = WorldAllocator.CreateConfig();
+            using var expArchives = new ArchiveCollection(new FilesystemArchiveLocator(), expConfig, new DataCache());
+            var expIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            expArchives.Load([pk3Path], iwad: null, iwadOverride: expIwad, checkGameConfArchives: false).Should().BeTrue();
+            var expMap = expArchives.FindMap("MAP02")!;
+            var expMapDef = expArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
+            var expSkillDef = expArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var expZdbsp = new Zdbsp();
+            expZdbsp.RunZdbsp(expMap.ArchivePath, "MAP02", out var expOutputMap).Should().BeTrue();
+            expOutputMap!.Behavior = expMap.Behavior;
+
+            using var expGlobalData = new GlobalData();
+            using var expWorld = WorldLayer.CreateWorldGeometry(expGlobalData, expConfig, new MockAudioSystem(), expArchives,
+                new Profiler(), expMapDef, expSkillDef, expOutputMap, null, null, new DoomRandom(), unitTest: true)!;
+            expWorld.Start(null);
+            expWorld.Finalize(false);
+
+            var expBot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            expWorld.PlaytestBot = expBot;
+            var expCmd = new Helion.World.Entities.Players.TickCommand();
+            var expSectors = new HashSet<int>();
+            var expLog = new System.Text.StringBuilder();
+            bool expGotKey = false;
+            bool expOpenedRedBars = false;
+
+            for (int t = 0; t < 35 * 105 && expWorld.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                expBot.FillTickCommand(expWorld, expWorld.Player, expCmd);
+                expWorld.SetTickCommand(expWorld.Player, expCmd);
+                expWorld.Tick();
+                expSectors.Add(expWorld.Player.Sector.Id);
+
+                if (!expGotKey)
+                {
+                    var items = expWorld.Player.Inventory.GetInventoryItems();
+                    for (int k = 0; k < items.Count; k++)
+                    {
+                        if (items[k].Amount > 0 && items[k].Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName))
+                        {
+                            expGotKey = true;
+                            expLog.Append(System.Globalization.CultureInfo.InvariantCulture, $"GOT_{items[k].Definition.Name}@{t / 35}s ");
+                            break;
+                        }
+                    }
+                }
+                if (!expOpenedRedBars && expWorld.Sectors[40].Ceiling.Z - expWorld.Sectors[40].Floor.Z >= 56.0)
+                {
+                    expOpenedRedBars = true;
+                    expLog.Append(System.Globalization.CultureInfo.InvariantCulture, $"OPENED_REDBARS@{t / 35}s ");
+                }
+                if (t % 350 == 0)
+                    expLog.Append(System.Globalization.CultureInfo.InvariantCulture, $"[{t / 35}s:s{expWorld.Player.Sector.Id}@({expWorld.Player.Position.X:F0},{expWorld.Player.Position.Y:F0},{expWorld.Player.Position.Z:F0})] ");
+            }
+
+            expSectors.Count.Should().BeGreaterThanOrEqualTo(15, $"Doom EXP MAP02 bot should explore across multiple rooms/doors (log={expLog})");
+            expGotKey.Should().BeTrue($"Doom EXP MAP02 bot should jump/sprint across the ledge gap to grab RedCard (sectors={expSectors.Count}, kills={expWorld.LevelStats.KillCount}, log={expLog})");
+            expOpenedRedBars.Should().BeTrue($"Doom EXP MAP02 bot should open the Red-Key locked bars (tag 7 / s40..s43) after grabbing RedCard (sectors={expSectors.Count}, kills={expWorld.LevelStats.KillCount}, log={expLog})");
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot calls switch-triggered elevators, waits for drop, rides up, and continues along MAP03")]
+    public void PlaytestBot_RidesSwitchTriggeredElevators_AndContinuesLevel()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var map = archives.FindMap("MAP03")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP03");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP03", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+        world.PlaytestBot = bot;
+        var cmd = new Helion.World.Entities.Players.TickCommand();
+
+        var visitedSectors = new HashSet<int>();
+        var trace = new System.Text.StringBuilder();
+        bool rodeLiftUp = false;
+        bool exitedOntoUpperAfterLift = false;
+        int ridingLiftSecId = -1;
+        double rideStartZ = 0.0;
+        double ridePeakZ = 0.0;
+        double maxZ = world.Player.Position.Z;
+
+        for (int t = 0; t < 35 * 90 && world.WorldState == Helion.World.WorldState.Normal; t++)
+        {
+            bot.FillTickCommand(world, world.Player, cmd);
+            world.SetTickCommand(world.Player, cmd);
+            world.Tick();
+
+            var p = world.Player;
+            visitedSectors.Add(p.Sector.Id);
+            if (p.Position.Z > maxZ)
+                maxZ = p.Position.Z;
+
+            var fm = p.Sector.ActiveFloorMove;
+            if (fm != null && fm.MoveDirection == Helion.World.Special.SectorMovement.MoveDirection.Up)
+            {
+                if (ridingLiftSecId != p.Sector.Id)
+                {
+                    ridingLiftSecId = p.Sector.Id;
+                    rideStartZ = p.Position.Z;
+                    ridePeakZ = p.Position.Z;
+                }
+                else if (p.Position.Z > ridePeakZ)
+                {
+                    ridePeakZ = p.Position.Z;
+                    if (ridePeakZ - rideStartZ >= 40.0)
+                        rodeLiftUp = true;
+                }
+            }
+            else if (ridingLiftSecId != -1)
+            {
+                if (rodeLiftUp && p.Sector.Id != ridingLiftSecId && p.Position.Z >= ridePeakZ - 24.0)
+                    exitedOntoUpperAfterLift = true;
+                if (p.Sector.Id != ridingLiftSecId)
+                    ridingLiftSecId = -1;
+            }
+
+            if (t % 350 == 0)
+                trace.Append(System.Globalization.CultureInfo.InvariantCulture, $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) k={world.LevelStats.KillCount}] ");
+        }
+
+        rodeLiftUp.Should().BeTrue($"PlaytestBot must wait for MAP03's switch-triggered elevator to drop and ride it up >= 40u (maxZ={maxZ:F0}, sectors={visitedSectors.Count}, kills={world.LevelStats.KillCount}, trace={trace})");
+        exitedOntoUpperAfterLift.Should().BeTrue($"PlaytestBot must step cleanly off the elevator at the top and continue along the upper level (maxZ={maxZ:F0}, sectors={visitedSectors.Count}, kills={world.LevelStats.KillCount}, trace={trace})");
+        visitedSectors.Count.Should().BeGreaterThanOrEqualTo(20, $"PlaytestBot should continue exploring MAP03 after riding the elevator (trace={trace})");
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot activates switches that lower unreachable keys and collects them (MAP04 Vanilla + Doom EXP)")]
+    public void PlaytestBot_ActivatesSwitchesToLowerKeys_Map04()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+
+        // 1. Vanilla Doom 2 MAP04 ("The Focus"): activate switch L244 (FloorLowerToHighest tag 3) to lower BlueCard pedestal s84 (112 -> 16) and collect BlueCard!
+        {
+            var config = WorldAllocator.CreateConfig();
+            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = archives.FindMap("MAP04")!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var outputMap).Should().BeTrue();
+            outputMap!.Behavior = map.Behavior;
+
+            using var globalData = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+                new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+
+            var visitedSectors = new HashSet<int>();
+            var trace = new System.Text.StringBuilder();
+            bool loweredKeyPedestal = false;
+            bool collectedBlueCard = false;
+            double initialPedestalZ = world.Sectors[84].Floor.Z;
+            Helion.World.Entities.Entity? pedestalKey = null;
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName) &&
+                    world.ToSubsector(e.Position.X, e.Position.Y).Sector.Id == 84)
+                {
+                    pedestalKey = e;
+                    break;
+                }
+            }
+            pedestalKey.Should().NotBeNull("MAP04 must spawn the BlueCard key on pedestal s84");
+
+            for (int t = 0; t < 35 * 130 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, world.Player, cmd);
+                world.SetTickCommand(world.Player, cmd);
+                world.Tick();
+
+                var p = world.Player;
+                visitedSectors.Add(p.Sector.Id);
+
+                if (world.Sectors[84].Floor.Z < initialPedestalZ - 32.0)
+                    loweredKeyPedestal = true;
+
+                if (!collectedBlueCard && pedestalKey!.IsDisposed)
+                {
+                    foreach (var item in p.Inventory.GetInventoryItems())
+                    {
+                        if (item.Amount > 0 && item.Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName))
+                            collectedBlueCard = true;
+                    }
+                }
+
+                if (t % 350 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) pedZ={world.Sectors[84].Floor.Z:F0} L244act={world.Lines[244].Activated} hp={p.Health} k={world.LevelStats.KillCount} wpn={p.Weapon?.Definition.Name} buy={bot.ModPurchasesCount}({bot.LastPurchasedItem}) ab={bot.ModAbilitiesUsedCount}] ");
+                }
+
+                if (loweredKeyPedestal && collectedBlueCard && visitedSectors.Count >= 18)
+                    break;
+            }
+
+            loweredKeyPedestal.Should().BeTrue($"PlaytestBot must activate MAP04 switch L244 (tag 3) to lower BlueCard pedestal s84 from {initialPedestalZ:F0} (now {world.Sectors[84].Floor.Z:F0}, L244.Activated={world.Lines[244].Activated}, sectors={visitedSectors.Count}, trace={trace})");
+            collectedBlueCard.Should().BeTrue($"PlaytestBot must collect MAP04 BlueCard after lowering its pedestal s84 (pedZ={world.Sectors[84].Floor.Z:F0}, sectors={visitedSectors.Count}, trace={trace})");
+        }
+
+        // 2. Doom EXP v2.5.1a MAP04: verify the exact same key-lowering switch & collection behavior under modded gameplay!
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (pk3Path != null)
+        {
+            var config = WorldAllocator.CreateConfig();
+            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = archives.FindMap("MAP04")!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var outputMap).Should().BeTrue();
+            outputMap!.Behavior = map.Behavior;
+
+            using var globalData = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+                new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+
+            var visitedSectors = new HashSet<int>();
+            var trace = new System.Text.StringBuilder();
+            bool loweredKeyPedestal = false;
+            bool collectedBlueCard = false;
+            double initialPedestalZ = world.Sectors[84].Floor.Z;
+            Helion.World.Entities.Entity? pedestalKey = null;
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName) &&
+                    world.ToSubsector(e.Position.X, e.Position.Y).Sector.Id == 84)
+                {
+                    pedestalKey = e;
+                    break;
+                }
+            }
+            pedestalKey.Should().NotBeNull("MAP04 must spawn the BlueCard key on pedestal s84");
+
+            for (int t = 0; t < 35 * 130 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, world.Player, cmd);
+                world.SetTickCommand(world.Player, cmd);
+                world.Tick();
+
+                var p = world.Player;
+                visitedSectors.Add(p.Sector.Id);
+
+                if (world.Sectors[84].Floor.Z < initialPedestalZ - 32.0)
+                    loweredKeyPedestal = true;
+
+                if (!collectedBlueCard && pedestalKey!.IsDisposed)
+                {
+                    foreach (var item in p.Inventory.GetInventoryItems())
+                    {
+                        if (item.Amount > 0 && item.Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName))
+                            collectedBlueCard = true;
+                    }
+                }
+
+                if (t % 350 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) pedZ={world.Sectors[84].Floor.Z:F0} L244act={world.Lines[244].Activated} hp={p.Health} k={world.LevelStats.KillCount} wpn={p.Weapon?.Definition.Name} buy={bot.ModPurchasesCount}({bot.LastPurchasedItem}) ab={bot.ModAbilitiesUsedCount}] ");
+                }
+
+                if (loweredKeyPedestal && collectedBlueCard && visitedSectors.Count >= 18)
+                    break;
+            }
+
+            loweredKeyPedestal.Should().BeTrue($"Doom EXP MAP04 PlaytestBot must activate switch L244 (tag 3) to lower BlueCard pedestal s84 (now {world.Sectors[84].Floor.Z:F0}, L244.Activated={world.Lines[244].Activated}, trace={trace})");
+            collectedBlueCard.Should().BeTrue($"Doom EXP MAP04 PlaytestBot must collect BlueCard after lowering pedestal s84 (pedZ={world.Sectors[84].Floor.Z:F0}, trace={trace})");
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot exits MAP02 after BlueCard (even with optional bars closed) and executes Gemini Assist goto to exit switch")]
+    public void PlaytestBot_Map02_ExitsLevelAfterBlueKey()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+
+        // 1. Vanilla MAP02 starting in BlueCard sewer room (337,660,-88) with RedCard + BlueCard and tag-7 bars STILL CLOSED:
+        //    must walk straight through door L358/L359 (no backwards door loop!), open Blue-Key door L350, press exit L495!
+        {
+            var config = WorldAllocator.CreateConfig();
+            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = archives.FindMap("MAP02")!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var outputMap).Should().BeTrue();
+            outputMap!.Behavior = map.Behavior;
+
+            using var globalData = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+                new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            world.Player.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("RedCard")!, 1);
+            world.Player.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                    e.Kill(null);
+            }
+            GameActions.SetEntityPosition(world, world.Player, (337, 660, -88));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+
+            for (int t = 0; t < 35 * 45 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, world.Player, cmd);
+                world.SetTickCommand(world.Player, cmd);
+                world.Tick();
+
+                if (t % 175 == 0)
+                {
+                    var p = world.Player;
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0})] ");
+                }
+            }
+
+            world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"Vanilla PlaytestBot must exit MAP02 from BlueCard room even when optional Red-Key bars are closed (trace={trace})");
+        }
+
+        // 2. Gemini Assist goto to exit 495 from spawn courtyard (1240,1930,0) passing raw 1-sided wall midpoint (784,1624)
+        //    with useOnArrive=true (even omitting targetLineId!) while monsters are still alive elsewhere on the map:
+        //    must auto-bind L495, snap off 32u recess s19 into reachable s17, open L350, and exit MAP02!
+        {
+            string assistDir = Path.Combine(Path.GetTempPath(), "helion_bot_exit_goto_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(assistDir);
+            try
+            {
+                var config = WorldAllocator.CreateConfig();
+                using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+                var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = archives.FindMap("MAP02")!;
+                var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var outputMap).Should().BeTrue();
+                outputMap!.Behavior = map.Behavior;
+
+                using var globalData = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+                    new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+
+                world.Player.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("RedCard")!, 1);
+                world.Player.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
+                // Lower the north-canal gate s16 (tag 3 -> Floor -24, lowered by the east-wing switch during the live run)
+                // while keeping living monsters AND tag-7 Red-Key bars closed — exact state of live log #02 (378.1s) at (1240,1930,0)!
+                foreach (var sec in world.FindBySectorTag(3))
+                    sec.Floor.Z = -24.0;
+                GameActions.SetEntityPosition(world, world.Player, (1240, 1930, 0));
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                var trace = new System.Text.StringBuilder();
+
+                File.WriteAllText(Path.Combine(assistDir, "bot_cmd.json"),
+                    "{\"seq\":1,\"action\":\"goto\",\"x\":784,\"y\":1624,\"useOnArrive\":true,\"deferCurrentGoal\":true,\"durationTicks\":280}");
+
+                for (int t = 0; t < 35 * 45 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    if (world.Player.Health < 100 && !world.Player.IsDead())
+                        world.Player.Health = 100;
+                    bot.FillTickCommand(world, world.Player, cmd);
+                    world.SetTickCommand(world.Player, cmd);
+                    world.Tick();
+
+                    if (t % 175 == 0)
+                    {
+                        var p = world.Player;
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) seq={bot.LastAssistSeqApplied}] ");
+                    }
+                }
+
+                bot.LastAssistSeqApplied.Should().Be(1);
+                world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"PlaytestBot must follow Gemini Assist goto xy=(784,1624) all the way through L350 to exit switch L495 and exit MAP02 (trace={trace})");
+            }
+            finally
+            {
+                if (Directory.Exists(assistDir))
+                    Directory.Delete(assistDir, true);
+            }
+        }
+
+        // 3. Doom EXP MAP02 with ModdedRedCard + ModdedBlueCard starting in BlueCard room (337,660,-88) with tag-7 bars closed
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (pk3Path != null)
+        {
+            var cfg2 = WorldAllocator.CreateConfig();
+            using var arch2 = new ArchiveCollection(new FilesystemArchiveLocator(), cfg2, new DataCache());
+            var iw2 = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch2.Load([pk3Path], iwad: null, iwadOverride: iw2, checkGameConfArchives: false).Should().BeTrue();
+            var sk2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var m2 = arch2.FindMap("MAP02")!;
+            var md2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
+            var zd2 = new Zdbsp();
+            zd2.RunZdbsp(m2.ArchivePath, "MAP02", out var om2).Should().BeTrue();
+            om2!.Behavior = m2.Behavior;
+
+            using var gd2 = new GlobalData();
+            using var w2 = WorldLayer.CreateWorldGeometry(gd2, cfg2, new MockAudioSystem(), arch2,
+                new Profiler(), md2, sk2, om2, null, null, new DoomRandom(), unitTest: true)!;
+            w2.Start(null);
+            w2.Finalize(false);
+
+            // Tick 5 frames so Doom EXP RandomSpawners materialize before clearing monsters (matches post-102/102 kills state)
+            for (int pre = 0; pre < 5; pre++)
+                w2.Tick();
+            w2.Player.Inventory.Add(w2.EntityManager.DefinitionComposer.GetByName("RedCard")!, 1);
+            w2.Player.Inventory.Add(w2.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
+            for (var e = w2.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()) && !e.IsDead())
+                    e.Kill(null);
+            }
+            GameActions.SetEntityPosition(w2, w2.Player, (337, 660, -88));
+
+            var bot2 = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            w2.PlaytestBot = bot2;
+            var cmd2 = new Helion.World.Entities.Players.TickCommand();
+            var tr2 = new System.Text.StringBuilder();
+            for (int t = 0; t < 35 * 50 && w2.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                if (w2.Player.Health < 100 && !w2.Player.IsDead())
+                    w2.Player.Health = 100;
+                bot2.FillTickCommand(w2, w2.Player, cmd2);
+                w2.SetTickCommand(w2.Player, cmd2);
+                w2.Tick();
+                if (t % 175 == 0)
+                {
+                    var p = w2.Player;
+                    tr2.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot2.CurrentMode} {bot2.CurrentGoalType}@({bot2.CurrentGoalPos.X:F0},{bot2.CurrentGoalPos.Y:F0})] ");
+                }
+            }
+            w2.WorldState.Should().Be(Helion.World.WorldState.Exit, $"Doom EXP PlaytestBot must exit MAP02 after BlueCard even with optional bars closed (tr2={tr2})");
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot stays on elevated ledges without rotating/falling off and progresses along MAP03 upper walkway")]
+    public void PlaytestBot_StaysOnElevatedLedges_Map03()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+
+        // 1. Vanilla MAP03 starting on the narrow 80u upper catwalk s49 at (2335, 2225, 40) with RedCard:
+        //    must stay on the Z=40 ledge during combat & navigation (never fall into -144 pit) and exit via L458 -> L554!
+        {
+            var config = WorldAllocator.CreateConfig();
+            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = archives.FindMap("MAP03")!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP03");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP03", out var outputMap).Should().BeTrue();
+            outputMap!.Behavior = map.Behavior;
+
+            using var globalData = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+                new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            world.Player.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("RedCard")!, 1);
+            GameActions.SetEntityPosition(world, world.Player, (2335, 2225, 40));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            bool fellIntoPit = false;
+            double minZ = world.Player.Position.Z;
+
+            for (int t = 0; t < 35 * 45 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                if (world.Player.Health < 100 && !world.Player.IsDead())
+                    world.Player.Health = 100;
+                bot.FillTickCommand(world, world.Player, cmd);
+                world.SetTickCommand(world.Player, cmd);
+                world.Tick();
+
+                var p = world.Player;
+                if (p.Position.Z < minZ)
+                    minZ = p.Position.Z;
+                if (p.Position.Z < -40.0)
+                    fellIntoPit = true;
+
+                if (t % 105 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35.0:F1}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) k={world.LevelStats.KillCount}] ");
+                }
+            }
+
+            fellIntoPit.Should().BeFalse($"PlaytestBot must stay on MAP03's upper ledge (Z=40) instead of rotating/falling off into the -144 pit (minZ={minZ:F0}, worldState={world.WorldState}, trace={trace})");
+            world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"PlaytestBot should progress along MAP03's upper ledge to the exit (minZ={minZ:F0}, trace={trace})");
+        }
+
+        // 2. Doom EXP MAP03 end-to-end: start at bottom lift switch (2312, 2544, -144) with RedCard ->
+        //    call lift L498, ride s40 up to Z=40, step onto s49, stay strictly on the upper ledge without falling back
+        //    into the -144 pit, open Red-Key door L458, and exit MAP03!
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (pk3Path != null)
+        {
+            var cfg2 = WorldAllocator.CreateConfig();
+            using var arch2 = new ArchiveCollection(new FilesystemArchiveLocator(), cfg2, new DataCache());
+            var iw2 = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch2.Load([pk3Path], iwad: null, iwadOverride: iw2, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var m2 = arch2.FindMap("MAP03")!;
+            var md2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP03");
+            var zd2 = new Zdbsp();
+            zd2.RunZdbsp(m2.ArchivePath, "MAP03", out var om2).Should().BeTrue();
+            om2!.Behavior = m2.Behavior;
+
+            using var gd2 = new GlobalData();
+            using var w2 = WorldLayer.CreateWorldGeometry(gd2, cfg2, new MockAudioSystem(), arch2,
+                new Profiler(), md2, sk2, om2, null, null, new DoomRandom(), unitTest: true)!;
+            w2.Start(null);
+            w2.Finalize(false);
+
+            w2.Player.Inventory.Add(w2.EntityManager.DefinitionComposer.GetByName("RedCard")!, 1);
+            GameActions.SetEntityPosition(w2, w2.Player, (2312, 2544, -144));
+
+            var bot2 = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            w2.PlaytestBot = bot2;
+            var cmd2 = new Helion.World.Entities.Players.TickCommand();
+            var tr2 = new System.Text.StringBuilder();
+            bool reachedUpperLedge = false;
+            bool fellBackAfterRidingUp = false;
+            double minZAfterUpper = 40.0;
+
+            for (int t = 0; t < 35 * 60 && w2.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                if (w2.Player.Health < 100 && !w2.Player.IsDead())
+                    w2.Player.Health = 100;
+                bot2.FillTickCommand(w2, w2.Player, cmd2);
+                w2.SetTickCommand(w2.Player, cmd2);
+                w2.Tick();
+
+                var p = w2.Player;
+                if (!reachedUpperLedge && p.Sector.Id == 49 && p.Position.Z >= 36.0)
+                    reachedUpperLedge = true;
+                else if (reachedUpperLedge)
+                {
+                    if (p.Position.Z < minZAfterUpper)
+                        minZAfterUpper = p.Position.Z;
+                    if (p.Position.Z < -40.0)
+                        fellBackAfterRidingUp = true;
+                }
+
+                if (t % 175 == 0)
+                {
+                    tr2.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot2.CurrentMode} {bot2.CurrentGoalType}@({bot2.CurrentGoalPos.X:F0},{bot2.CurrentGoalPos.Y:F0}) k={w2.LevelStats.KillCount} wpn={p.Weapon?.Definition.Name} buy={bot2.ModPurchasesCount}({bot2.LastPurchasedItem}) ab={bot2.ModAbilitiesUsedCount}] ");
+                }
+            }
+
+            reachedUpperLedge.Should().BeTrue($"Doom EXP PlaytestBot must ride elevator L498->s40 up onto s49 (tr2={tr2})");
+            fellBackAfterRidingUp.Should().BeFalse($"Doom EXP PlaytestBot must stay on s49 after riding up instead of falling back into the -144 pit (minZAfterUpper={minZAfterUpper:F0}, tr2={tr2})");
+            w2.WorldState.Should().Be(Helion.World.WorldState.Exit, $"Doom EXP PlaytestBot must exit MAP03 after riding up onto s49 (minZAfterUpper={minZAfterUpper:F0}, tr2={tr2})");
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot handles out-of-ammo melee chainsaw properly, buys mod MENUDEF upgrades/ammo with accrued XP & Power Nodes, and uses mod abilities/alt-fires")]
+    public void PlaytestBot_ModBuyMenu_MeleeAndAbilities_DoomExp()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        // 1. Out-of-ammo Doom EXP MAP04 with Xp_Chainsaw (Fuel=60, Clip/Shell/Rocket/Cell=0, 0 XP):
+        //    must treat Xp_Chainsaw as melee (+WEAPON.MELEEWEAPON), never rev/attack from far away (>160u),
+        //    and charge into close quarters to score real melee kills & collect ammo!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP04")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            var composer = world.EntityManager.DefinitionComposer;
+            p.Inventory.Remove("Clip", 9999);
+            p.Inventory.Remove("Shell", 9999);
+            p.Inventory.Remove("RocketAmmo", 9999);
+            p.Inventory.Remove("Cell", 9999);
+            p.GiveItem(composer.GetByName("Xp_Chainsaw")!, null);
+            p.Inventory.Add(composer.GetByName("Fuel")!, 60);
+            var sawWeapon = p.Inventory.Weapons.GetWeapon("Xp_Chainsaw");
+            sawWeapon.Should().NotBeNull();
+            p.ChangeWeapon(sawWeapon!);
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            int remoteSawTicks = 0;
+
+            for (int t = 0; t < 35 * 30 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                if (p.Health < 100 && !p.IsDead())
+                    p.Health = 100;
+                bot.FillTickCommand(world, p, cmd);
+
+                if (p.Weapon != null && p.Weapon.Definition.Name.Equals("Xp_Chainsaw", StringComparison.OrdinalIgnoreCase) &&
+                    (cmd.Has(Helion.World.Entities.Players.TickCommands.Attack) || cmd.Has(Helion.World.Entities.Players.TickCommands.AltAttack)))
+                {
+                    double nearestEnemyDist = double.MaxValue;
+                    for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    {
+                        if (!e.IsDisposed && !e.IsPlayer && !e.IsDead() && e.Flags.Shootable() &&
+                            (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
+                        {
+                            double d = p.Position.XY.Distance(e.Position.XY);
+                            if (d < nearestEnemyDist)
+                                nearestEnemyDist = d;
+                        }
+                    }
+                    if (nearestEnemyDist > 160.0)
+                        remoteSawTicks++;
+                }
+
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+                if (world.LevelStats.KillCount >= 4 && t >= 35 * 12)
+                    break;
+            }
+
+            remoteSawTicks.Should().Be(0, "PlaytestBot must never rev/attack with Xp_Chainsaw when all enemies are > 160u away");
+            world.LevelStats.KillCount.Should().BeGreaterThanOrEqualTo(3, "Out-of-ammo PlaytestBot should charge into melee range and score kills with Xp_Chainsaw / Doom Blade");
+        }
+
+        // 2. Out-of-ammo Doom EXP MAP04 with accrued XP (3,500 PointDummy):
+        //    must autonomously discover BuyMenu and purchase Infinite Ammo (2,500 XP) to recover combat firepower!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP04")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            var composer = world.EntityManager.DefinitionComposer;
+            p.Inventory.Remove("Clip", 9999);
+            p.Inventory.Remove("Shell", 9999);
+            p.Inventory.Add(composer.GetByName("Rank")!, 2);
+            p.Inventory.Add(composer.GetByName("Upgrade")!, 2);
+            p.Inventory.Add(composer.GetByName("PointDummy")!, 3500);
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            bool boughtInfiniteAmmo = false;
+
+            for (int t = 0; t < 35 * 10; t++)
+            {
+                if (p.Health < 100 && !p.IsDead())
+                    p.Health = 100;
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+                if (p.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.InfiniteAmmo))
+                {
+                    boughtInfiniteAmmo = true;
+                    break;
+                }
+            }
+
+            bot.StoreCatalogCount.Should().BeGreaterThanOrEqualTo(30, "PlaytestBot must generically discover MENUDEF BuyMenu store items");
+            boughtInfiniteAmmo.Should().BeTrue($"Out-of-ammo PlaytestBot with 3,500 XP should buy Infinite Ammo from BuyMenu (purchases={bot.ModPurchasesCount}, last={bot.LastPurchasedItem}, xp={p.Inventory.Amount("PointDummy")})");
+            bot.ModStoreRejectedCount.Should().Be(0, "PlaytestBot must not attempt disabled P2W items when xp_p2w is 0");
+        }
+
+        // 2b. Default xp_p2w=0 with low HP (30 HP) and 1,500 XP:
+        //     must NEVER attempt P2W Medikit / Armor / Ammo / Weapons (0 store rejections, 0 P2W popups)!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP04")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            var composer = world.EntityManager.DefinitionComposer;
+            p.Health = 30;
+            p.Inventory.Add(composer.GetByName("Rank")!, 2);
+            p.Inventory.Add(composer.GetByName("Upgrade")!, 2);
+            p.Inventory.Add(composer.GetByName("PointDummy")!, 1500);
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+
+            for (int t = 0; t < 35 * 6; t++)
+            {
+                if (p.Health < 25 && !p.IsDead())
+                    p.Health = 30;
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+            }
+
+            bot.ModStoreRejectedCount.Should().Be(0, "PlaytestBot must skip CVar-disabled P2W menu items instead of polling them at low HP when xp_p2w=0");
+            bot.ModPurchasesCount.Should().Be(0, "With xp_p2w=0, 1,500 XP, and 30 HP (health emergency), no disabled P2W Medikit should be purchased");
+        }
+
+        // 3. Accrued XP (16,000) & Power Nodes (16) on Doom EXP MAP04 with Shotgun + Pistol:
+        //    must autonomously purchase permanent upgrades from MENUDEF BuyMenu (spending XP & Power Nodes)
+        //    and actively use mod weapon alt-fires / abilities in combat!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP04")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            var composer = world.EntityManager.DefinitionComposer;
+            p.GiveItem(composer.GetByName("PerkShotgun")!, null);
+            p.Inventory.Add(composer.GetByName("Shell")!, 30);
+            p.Inventory.Add(composer.GetByName("Rank")!, 6);
+            p.Inventory.Add(composer.GetByName("Upgrade")!, 6);
+            p.Inventory.Add(composer.GetByName("PointDummy")!, 16000);
+            p.Inventory.Add(composer.GetByName("WeaponToken")!, 16);
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+
+            for (int t = 0; t < 35 * 22 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                if (p.Health < 100 && !p.IsDead())
+                    p.Health = 100;
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+            }
+
+            bot.StoreCatalogCount.Should().BeGreaterThanOrEqualTo(30);
+            bot.ModPurchasesCount.Should().BeGreaterThanOrEqualTo(3, $"PlaytestBot should buy multiple permanent upgrades from MENUDEF BuyMenu (last={bot.LastPurchasedItem}, xp={p.Inventory.Amount("PointDummy")}, pn={p.Inventory.Amount("WeaponToken")})");
+            p.Inventory.Amount("PointDummy").Should().BeLessThan(16000, "Bot should spend accrued XP on BuyMenu upgrades");
+            p.Inventory.Amount("WeaponToken").Should().BeLessThan(16, "Bot should spend accrued Power Nodes on BuyMenu upgrades");
+            bot.ModAbilitiesUsedCount.Should().BeGreaterThanOrEqualTo(1, "Bot should actively fire mod abilities / weapon alt-fires in combat");
+            world.LevelStats.KillCount.Should().BeGreaterThanOrEqualTo(5);
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot activates hidden CrossLine floor switches that lower freestanding lift boxes, hops crate chains for keys, and exits MAP04")]
+    public void PlaytestBot_HiddenFloorSwitch_LiftBox_And_CrateChain_Map04()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+
+        // 1. Vanilla MAP04 starting in the Blue-Key room (-420, 1904, 0) with BlueCard (exact state after clearing Blue-Key room):
+        //    must cross hidden 16x16 floor switch s78 (L408/L409 tag 15), sprint to lowered lift crate s38,
+        //    ride s38 up to Z=64, hop diagonally s38 -> s42 -> s44 to collect RedCard, open L16 -> L20,
+        //    activate L553 (raise bridge s98), grab YellowCard, open L546, and exit MAP04!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP04")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
+            // Clear monsters inside the Blue-Key room so we test the floor-switch -> lift-box -> crate-chain -> RedCard -> Exit puzzle cleanly
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsPlayer && e.Flags.CountKill() && !e.IsDead() && e.Position.Y > 1400 && e.Position.X > -700)
+                    e.Kill(null);
+            }
+            GameActions.SetEntityPosition(world, p, (-420, 1904, 0));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            bool loweredCrate38 = false;
+            bool rodeCrate38ToTop = false;
+            bool gotRedCard = false;
+
+            for (int t = 0; t < 35 * 130 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                if (p.Health < 100 && !p.IsDead())
+                    p.Health = 100;
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (world.Sectors[38].Floor.Z < 32.0)
+                    loweredCrate38 = true;
+                if (p.Sector.Id == 38 && p.Position.Z >= 56.0)
+                    rodeCrate38ToTop = true;
+                if (!gotRedCard && p.Inventory.HasItem("RedCard"))
+                    gotRedCard = true;
+
+                if (t % 175 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) s38Z={world.Sectors[38].Floor.Z:F0} red={gotRedCard}] ");
+                }
+
+                if (gotRedCard && world.WorldState == Helion.World.WorldState.Exit)
+                    break;
+            }
+
+            loweredCrate38.Should().BeTrue($"PlaytestBot must trigger hidden CrossLine floor pad s78 (L408/L409) to lower lift crate s38 (trace={trace})");
+            rodeCrate38ToTop.Should().BeTrue($"PlaytestBot must sprint onto lowered lift crate s38 and ride it up to Z=64 (trace={trace})");
+            gotRedCard.Should().BeTrue($"PlaytestBot must hop diagonally across crate chain s38->s42->s44 to collect RedCard (trace={trace})");
+            world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"PlaytestBot should use RedCard -> L16/L20 -> L553 -> YellowCard -> L546 to exit MAP04 (trace={trace})");
+        }
+
+        // 2. Doom EXP MAP04 starting in the Blue-Key room (-420, 1904, 0) with BlueCard:
+        //    must trigger s78 -> lower & ride s38 -> hop s38 -> s42 -> s44 and collect ModdedRedCard!
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (pk3Path != null)
+        {
+            var cfg2 = WorldAllocator.CreateConfig();
+            using var arch2 = new ArchiveCollection(new FilesystemArchiveLocator(), cfg2, new DataCache());
+            var iw2 = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch2.Load([pk3Path], iwad: null, iwadOverride: iw2, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var m2 = arch2.FindMap("MAP04")!;
+            var md2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
+            var zd2 = new Zdbsp();
+            zd2.RunZdbsp(m2.ArchivePath, "MAP04", out var om2).Should().BeTrue();
+            om2!.Behavior = m2.Behavior;
+
+            using var gd2 = new GlobalData();
+            using var w2 = WorldLayer.CreateWorldGeometry(gd2, cfg2, new MockAudioSystem(), arch2,
+                new Profiler(), md2, sk2, om2, null, null, new DoomRandom(), unitTest: true)!;
+            w2.Start(null);
+            w2.Finalize(false);
+
+            for (int pre = 0; pre < 5; pre++)
+                w2.Tick();
+            var p2 = w2.Player;
+            p2.Inventory.Add(w2.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
+            for (var e = w2.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()) && !e.IsDead() &&
+                    e.Position.Y > 1400 && e.Position.X > -700)
+                    e.Kill(null);
+            }
+            GameActions.SetEntityPosition(w2, p2, (-420, 1904, 0));
+
+            var bot2 = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            w2.PlaytestBot = bot2;
+            var cmd2 = new Helion.World.Entities.Players.TickCommand();
+            var tr2 = new System.Text.StringBuilder();
+            bool gotRedCard2 = false;
+
+            for (int t = 0; t < 35 * 40 && w2.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                if (p2.Health < 500 && !p2.IsDead())
+                    p2.Health = 500;
+                bot2.FillTickCommand(w2, p2, cmd2);
+                w2.SetTickCommand(p2, cmd2);
+                w2.Tick();
+
+                foreach (var item in p2.Inventory.GetInventoryItems())
+                {
+                    if (item.Amount > 0 && item.Definition.IsType("RedCard"))
+                        gotRedCard2 = true;
+                }
+
+                if (t % 175 == 0)
+                {
+                    tr2.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p2.Sector.Id}@({p2.Position.X:F0},{p2.Position.Y:F0},{p2.Position.Z:F0}) {bot2.CurrentMode} {bot2.CurrentGoalType}@({bot2.CurrentGoalPos.X:F0},{bot2.CurrentGoalPos.Y:F0}) s38Z={w2.Sectors[38].Floor.Z:F0} red={gotRedCard2}] ");
+                }
+
+                if (gotRedCard2)
+                    break;
+            }
+
+            gotRedCard2.Should().BeTrue($"Doom EXP PlaytestBot must activate hidden floor switch s78, ride lift crate s38, hop crate chain s38->s42->s44, and collect RedCard (tr2={tr2})");
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot escapes sealed lowering-lift closets and descends drop-lifts cleanly to exit MAP05")]
+    public void PlaytestBot_NavigatesLoweringFloorLifts_AndEscapesClosets_Map05()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+
+        // 1. Vanilla MAP05 sealed lift closet escape (exact live-log 978s scenario: trapped in s115@(55,352,96)
+        //    with s119 raised to Z=160 sealing the closet): must cross L17 (tag 2), ride s119 up to Z=160,
+        //    and step cleanly out onto s99 without getting stuck in no_path or bouncing back into s119!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP05")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP05", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
+            GameActions.SetEntityPosition(world, p, (55, 352, 96));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            bool escapedClosetToUpper = false;
+            int noPathTicks = 0;
+
+            for (int t = 0; t < 35 * 20; t++)
+            {
+                if (p.Health < 100 && !p.IsDead())
+                    p.Health = 100;
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (bot.CurrentMode == "no_path")
+                    noPathTicks++;
+                if (p.Sector.Id == 99 && p.Position.Z >= 152.0 && p.Position.Y < 165.0)
+                    escapedClosetToUpper = true;
+
+                if (t % 70 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35.0:F0}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0})] ");
+                }
+
+                if (escapedClosetToUpper)
+                    break;
+            }
+
+            noPathTicks.Should().BeLessThan(15, $"PlaytestBot must not stall in no_path inside sealed lift closet s115 (trace={trace})");
+            escapedClosetToUpper.Should().BeTrue($"PlaytestBot must trigger L17 and ride s119 cleanly up out of closet s115 onto s99 (trace={trace})");
+        }
+
+        // 2. Vanilla MAP05 courtyard with BlueCard (exact live-log 810s..989s scenario):
+        //    must descend drop-lift s120 cleanly into lower tunnel s138/s137/s128 without riding back up
+        //    repeatedly, ride s165 up to Z=184, open Blue Door L663, grab YellowCard, raise bridge s146,
+        //    open Yellow Door L866, and exit MAP05!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP05")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP05", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
+            // Give solid weapons/ammo and start in upper courtyard s99 near the lowering lifts
+            p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("SuperShotgun")!, 1);
+            p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("Shell")!, 80);
+            GameActions.SetEntityPosition(world, p, (352, 120, 160));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            bool enteredLowerSouthTunnel = false;
+            bool gotYellowCard = false;
+            int closetLiftBounces = 0;
+            int prevSecId = p.Sector.Id;
+
+            for (int t = 0; t < 35 * 95 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                if (p.Health < 100 && !p.IsDead())
+                    p.Health = 100;
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                int curSec = p.Sector.Id;
+                if (curSec != prevSecId && (curSec == 119 || curSec == 120 || curSec == 121))
+                    closetLiftBounces++;
+                prevSecId = curSec;
+
+                if (p.Position.Y < -96.0 && p.Position.Z <= 104.0)
+                    enteredLowerSouthTunnel = true;
+                if (!gotYellowCard && p.Inventory.HasItem("YellowCard"))
+                    gotYellowCard = true;
+
+                if (t % 175 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) yel={gotYellowCard}] ");
+                }
+
+                if (world.WorldState == Helion.World.WorldState.Exit)
+                    break;
+            }
+
+            closetLiftBounces.Should().BeLessThanOrEqualTo(10, $"PlaytestBot must not loop repeatedly in/out of lowering lift closets s119/s120/s121 (bounces={closetLiftBounces}, trace={trace})");
+            enteredLowerSouthTunnel.Should().BeTrue($"PlaytestBot must descend drop-lift s120 cleanly into lower tunnel s138/s137/s128 (trace={trace})");
+            gotYellowCard.Should().BeTrue($"PlaytestBot must ride s165, open Blue Door L663, and collect YellowCard (trace={trace})");
+            world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"PlaytestBot must raise bridge s146, open Yellow Door L866, and exit MAP05 (trace={trace})");
+        }
+
+        // 3. Doom EXP MAP05 courtyard with ModdedBlueCard: descends s120 without lift-closet looping and collects ModdedYellowCard!
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (pk3Path != null)
+        {
+            var cfg2 = WorldAllocator.CreateConfig();
+            using var arch2 = new ArchiveCollection(new FilesystemArchiveLocator(), cfg2, new DataCache());
+            var iw2 = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch2.Load([pk3Path], iwad: null, iwadOverride: iw2, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map2 = arch2.FindMap("MAP05")!;
+            var mapDef2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
+            var zdbsp2 = new Zdbsp();
+            zdbsp2.RunZdbsp(map2.ArchivePath, "MAP05", out var om2).Should().BeTrue();
+            om2!.Behavior = map2.Behavior;
+
+            using var gd2 = new GlobalData();
+            using var w2 = WorldLayer.CreateWorldGeometry(gd2, cfg2, new MockAudioSystem(), arch2,
+                new Profiler(), mapDef2, sk2, om2, null, null, new DoomRandom(), unitTest: true)!;
+            w2.Start(null);
+            w2.Finalize(false);
+
+            var p2 = w2.Player;
+            p2.Inventory.Add(w2.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
+            p2.Inventory.Add(w2.EntityManager.DefinitionComposer.GetByName("PerkSuperShotgun")!, 1);
+            p2.Inventory.Add(w2.EntityManager.DefinitionComposer.GetByName("Shell")!, 80);
+            GameActions.SetEntityPosition(w2, p2, (352, 120, 160));
+
+            var bot2 = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            w2.PlaytestBot = bot2;
+            var cmd2 = new Helion.World.Entities.Players.TickCommand();
+            var tr2 = new System.Text.StringBuilder();
+            bool enteredTunnel2 = false;
+            bool gotYellowCard2 = false;
+
+            for (int t = 0; t < 35 * 95 && w2.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                if (p2.Health < 500 && !p2.IsDead())
+                    p2.Health = 500;
+                bot2.FillTickCommand(w2, p2, cmd2);
+                w2.SetTickCommand(p2, cmd2);
+                w2.Tick();
+
+                if (p2.Position.Y < -96.0 && p2.Position.Z <= 104.0)
+                    enteredTunnel2 = true;
+                foreach (var item in p2.Inventory.GetInventoryItems())
+                {
+                    if (item.Amount > 0 && item.Definition.IsType("YellowCard"))
+                        gotYellowCard2 = true;
+                }
+
+                if (t % 175 == 0)
+                {
+                    tr2.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p2.Sector.Id}@({p2.Position.X:F0},{p2.Position.Y:F0},{p2.Position.Z:F0}) {bot2.CurrentMode} {bot2.CurrentGoalType}@({bot2.CurrentGoalPos.X:F0},{bot2.CurrentGoalPos.Y:F0}) yel={gotYellowCard2}] ");
+                }
+
+                if (gotYellowCard2)
+                    break;
+            }
+
+            enteredTunnel2.Should().BeTrue($"Doom EXP PlaytestBot must descend drop-lift s120 into lower south tunnel without looping (tr2={tr2})");
+            gotYellowCard2.Should().BeTrue($"Doom EXP PlaytestBot must traverse MAP05 drop-lift s120 -> s165 -> L663 and collect YellowCard (tr2={tr2})");
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot escapes sealed ceiling-pocket lift pillars and ignores dead-end powerup pillars to progress on MAP06")]
+    public void PlaytestBot_AvoidsDeadEndPowerupLiftPillars_AndProgresses_Map06()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+
+        // 1. Sealed ceiling-pocket escape: trapped atop MAP06 Megasphere pillar s98 at (1056, 608, 184) where
+        //    bordering room s17 ceiling == 184 seals all 4 sides shut -> must press inward switch L458,
+        //    ride s98 down to Z=40, and walk cleanly out into s17 without stalling in no_path or riding back up!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP06")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            GameActions.SetEntityPosition(world, p, (1056, 608, 184));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            bool escapedPocket = false;
+            int noPathTicks = 0;
+
+            for (int t = 0; t < 35 * 15; t++)
+            {
+                if (p.Health < 100 && !p.IsDead())
+                    p.Health = 100;
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (bot.CurrentMode == "no_path")
+                    noPathTicks++;
+                double distFromPillar = double.Hypot(p.Position.X - 1056.0, p.Position.Y - 608.0);
+                if (p.Sector.Id != 98 && p.Position.Z <= 48.0 && distFromPillar > 110.0)
+                    escapedPocket = true;
+
+                if (t % 70 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35.0:F0}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0})] ");
+                }
+
+                if (escapedPocket)
+                    break;
+            }
+
+            noPathTicks.Should().BeLessThan(15, $"PlaytestBot must not stall in no_path inside sealed ceiling pocket s98 (trace={trace})");
+            escapedPocket.Should().BeTrue($"PlaytestBot must press L458, ride s98 down to Z=40, and walk clear of the Megasphere pillar (trace={trace})");
+        }
+
+        // 2. Vanilla MAP06 opening room right beside Megasphere pillar s98 (exact live-log 1161s..1215s scenario):
+        //    must NOT loop on s98 (L369/L458) and must descend the open-shaft Crusher elevator s122 (L183, Z=40 -> -512)!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP06")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("SuperShotgun")!, 1);
+            p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("Shell")!, 80);
+            GameActions.SetEntityPosition(world, p, (1052, 540, 40));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            int s98Entries = 0;
+            int prevSecId = p.Sector.Id;
+            bool descendedMainElevator = false;
+
+            for (int t = 0; t < 35 * 45; t++)
+            {
+                if (p.Health < 100 && !p.IsDead())
+                    p.Health = 100;
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (p.Sector.Id != prevSecId && p.Sector.Id == 98)
+                    s98Entries++;
+                prevSecId = p.Sector.Id;
+
+                if (p.Position.Z <= -480.0)
+                    descendedMainElevator = true;
+
+                if (t % 140 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0})] ");
+                }
+
+                if (descendedMainElevator)
+                    break;
+            }
+
+            s98Entries.Should().BeLessThanOrEqualTo(1, $"PlaytestBot must not repeatedly cycle dead-end powerup pillar s98 (entries={s98Entries}, trace={trace})");
+            descendedMainElevator.Should().BeTrue($"PlaytestBot must skip dead-end pillar s98 and descend MAP06 elevator s122 (40 -> -512) into the Crusher hall (trace={trace})");
+        }
+
+        // 3. Doom EXP MAP06 opening room right beside Megasphere pillar s98:
+        //    must NOT loop on s98 and must descend main elevator s122 cleanly into the Crusher hall!
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (pk3Path != null)
+        {
+            var cfg2 = WorldAllocator.CreateConfig();
+            using var arch2 = new ArchiveCollection(new FilesystemArchiveLocator(), cfg2, new DataCache());
+            var iw2 = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch2.Load([pk3Path], iwad: null, iwadOverride: iw2, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map2 = arch2.FindMap("MAP06")!;
+            var mapDef2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
+            var zdbsp2 = new Zdbsp();
+            zdbsp2.RunZdbsp(map2.ArchivePath, "MAP06", out var om2).Should().BeTrue();
+            om2!.Behavior = map2.Behavior;
+
+            using var gd2 = new GlobalData();
+            using var w2 = WorldLayer.CreateWorldGeometry(gd2, cfg2, new MockAudioSystem(), arch2,
+                new Profiler(), mapDef2, sk2, om2, null, null, new DoomRandom(), unitTest: true)!;
+            w2.Start(null);
+            w2.Finalize(false);
+
+            var p2 = w2.Player;
+            p2.Inventory.Add(w2.EntityManager.DefinitionComposer.GetByName("PerkSuperShotgun")!, 1);
+            p2.Inventory.Add(w2.EntityManager.DefinitionComposer.GetByName("Shell")!, 80);
+            GameActions.SetEntityPosition(w2, p2, (1052, 540, 40));
+
+            var bot2 = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            w2.PlaytestBot = bot2;
+            var cmd2 = new Helion.World.Entities.Players.TickCommand();
+            var tr2 = new System.Text.StringBuilder();
+            int s98Entries2 = 0;
+            int prevSec2 = p2.Sector.Id;
+            bool descended2 = false;
+
+            for (int t = 0; t < 35 * 55; t++)
+            {
+                if (p2.Health < 500 && !p2.IsDead())
+                    p2.Health = 500;
+                bot2.FillTickCommand(w2, p2, cmd2);
+                w2.SetTickCommand(p2, cmd2);
+                w2.Tick();
+
+                if (p2.Sector.Id != prevSec2 && p2.Sector.Id == 98)
+                    s98Entries2++;
+                prevSec2 = p2.Sector.Id;
+
+                if (p2.Position.Z <= -480.0)
+                    descended2 = true;
+
+                if (t % 140 == 0)
+                {
+                    tr2.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p2.Sector.Id}@({p2.Position.X:F0},{p2.Position.Y:F0},{p2.Position.Z:F0}) {bot2.CurrentMode} {bot2.CurrentGoalType}@({bot2.CurrentGoalPos.X:F0},{bot2.CurrentGoalPos.Y:F0})] ");
+                }
+
+                if (descended2)
+                    break;
+            }
+
+            s98Entries2.Should().BeLessThanOrEqualTo(1, $"Doom EXP PlaytestBot must not loop on dead-end powerup pillar s98 (entries={s98Entries2}, tr2={tr2})");
+            descended2.Should().BeTrue($"Doom EXP PlaytestBot must leave s98 behind and descend MAP06 elevator s122 to Z=-512 (tr2={tr2})");
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot exits pillar-caged elevator cleanly, jumps from lift-adjacent pillar ledge across chasm onto s120, and collects BlueKey on MAP06 (HMP & UV)")]
+    public void PlaytestBot_JumpsFromLiftAdjacentPillarLedge_AndCollectsBlueKey_Map06()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+
+        // 1. Vanilla MAP06 HMP (Medium): starting atop elevator s122 at (448, 640, 40),
+        //    must align north on s122, sprint south across lift-adjacent 16x16 pillar s123 (448, 560, 40),
+        //    launch across the chasm onto s120 (Z=-192), and collect BlueCard!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP06")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("PlasmaRifle")!, 1);
+            p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("Cell")!, 200);
+            GameActions.SetEntityPosition(world, p, (448, 640, 40));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+
+            // Quick probe: what does BuildNavigationPath pick with no combat distractions at s122 vs s17?
+            var trace = new System.Text.StringBuilder();
+            bool reachedS120 = false;
+            bool gotBlueKey = false;
+
+            // Remove ambient monsters for Subtest 1 (focused unit test of s122 -> s123 -> s120 jump physics);
+            // Subtests 2 & 3 keep all live monsters active!
+            var mobs1 = new List<Helion.World.Entities.Entity>();
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsPlayer && (e.Flags.IsMonster() || e.Flags.CountKill()))
+                    mobs1.Add(e);
+            }
+            foreach (var m in mobs1)
+                world.EntityManager.Destroy(m);
+
+            for (int t = 0; t < 35 * 30; t++)
+            {
+                if (p.Health < 100 && !p.IsDead())
+                    p.Health = 100;
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (p.Sector.Id is 120 or 121)
+                    reachedS120 = true;
+                if (p.Inventory.HasItem("BlueCard"))
+                    gotBlueKey = true;
+
+                if (t % 70 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0})] ");
+                }
+
+                if (gotBlueKey)
+                    break;
+            }
+
+            reachedS120.Should().BeTrue($"PlaytestBot must jump south from s122 over pillar s123 onto s120 (trace={trace})");
+            gotBlueKey.Should().BeTrue($"PlaytestBot must collect HMP BlueCard on s120 (trace={trace})");
+        }
+
+        // 2. Vanilla MAP06 UV (Hard): starting at bottom of Crusher Hall s103 (448, 760, -512),
+        //    must call L359 through open north s118 doorway, ride s122 up to Z=40 (staying atop s122),
+        //    launch south across pillar s123 onto s120, press L244 (tag 9), rush to lowering lift s135, and grab BlueCard!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
+            var map = arch.FindMap("MAP06")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("PlasmaRifle")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+            GameActions.SetEntityPosition(world, p, (448, 760, -512));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            bool reachedS120 = false;
+            bool activatedL244 = false;
+            bool gotBlueKey = false;
+
+            for (int t = 0; t < 35 * 90; t++)
+            {
+                if (p.Health < 100 && !p.IsDead())
+                    p.Health = 100;
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (p.Sector.Id is 120 or 121)
+                    reachedS120 = true;
+                if (world.Sectors[135].ActiveFloorMove != null || world.Sectors[135].Floor.Z < -160.0)
+                    activatedL244 = true;
+                if (p.Inventory.HasItem("BlueCard"))
+                    gotBlueKey = true;
+
+                if (t % 140 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0})] ");
+                }
+
+                if (gotBlueKey)
+                    break;
+            }
+
+            reachedS120.Should().BeTrue($"UV PlaytestBot must ride s122 up from s103 and jump across pillar s123 onto s120 (trace={trace})");
+            activatedL244.Should().BeTrue($"UV PlaytestBot must press L244 on s121 to lower BlueCard lift s135 (trace={trace})");
+            gotBlueKey.Should().BeTrue($"UV PlaytestBot must rush from L244 onto lowering lift s135 and collect BlueCard (trace={trace})");
+        }
+
+        // 3. Doom EXP MAP06 UV (Hard): starting in s17 right beside elevator s122 at (580, 640, 40),
+        //    must descend s122 cleanly out north s118 (never stuck in SW 32u pillar cage), ride up onto s122 top,
+        //    jump across lift-adjacent pillar s123 onto s120, trigger L244, and collect ModdedBlueCard!
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (pk3Path != null)
+        {
+            var cfg2 = WorldAllocator.CreateConfig();
+            using var arch2 = new ArchiveCollection(new FilesystemArchiveLocator(), cfg2, new DataCache());
+            var iw2 = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch2.Load([pk3Path], iwad: null, iwadOverride: iw2, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
+            var map2 = arch2.FindMap("MAP06")!;
+            var mapDef2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
+            var zdbsp2 = new Zdbsp();
+            zdbsp2.RunZdbsp(map2.ArchivePath, "MAP06", out var om2).Should().BeTrue();
+            om2!.Behavior = map2.Behavior;
+
+            using var gd2 = new GlobalData();
+            using var w2 = WorldLayer.CreateWorldGeometry(gd2, cfg2, new MockAudioSystem(), arch2,
+                new Profiler(), mapDef2, sk2, om2, null, null, new DoomRandom(), unitTest: true)!;
+            w2.Start(null);
+            w2.Finalize(false);
+
+            var p2 = w2.Player;
+            p2.GiveItem(w2.EntityManager.DefinitionComposer.GetByName("BloxPlasmaRifle")!, null, pickupFlash: false);
+            p2.GiveItem(w2.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+            p2.GiveItem(w2.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+            p2.GiveItem(w2.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+            GameActions.SetEntityPosition(w2, p2, (580, 640, 40));
+
+            var bot2 = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            w2.PlaytestBot = bot2;
+            var cmd2 = new Helion.World.Entities.Players.TickCommand();
+            var tr2 = new System.Text.StringBuilder();
+            bool reachedS120_2 = false;
+            bool activatedL244_2 = false;
+            bool gotBlueKey2 = false;
+
+            for (int t = 0; t < 35 * 130; t++)
+            {
+                if (p2.Health < 2000 && !p2.IsDead())
+                    p2.Health = 2000;
+                bot2.FillTickCommand(w2, p2, cmd2);
+                w2.SetTickCommand(p2, cmd2);
+                w2.Tick();
+
+                if (p2.Sector.Id is 120 or 121)
+                    reachedS120_2 = true;
+                if (w2.Sectors[135].ActiveFloorMove != null || w2.Sectors[135].Floor.Z < -160.0)
+                    activatedL244_2 = true;
+                if (p2.Inventory.HasItem("ModdedBlueCard") || p2.Inventory.HasItem("BlueCard"))
+                    gotBlueKey2 = true;
+
+                if (t % 140 == 0)
+                {
+                    tr2.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p2.Sector.Id}@({p2.Position.X:F0},{p2.Position.Y:F0},{p2.Position.Z:F0}) {bot2.CurrentMode} {bot2.CurrentGoalType}@({bot2.CurrentGoalPos.X:F0},{bot2.CurrentGoalPos.Y:F0})] ");
+                }
+
+                if (gotBlueKey2)
+                    break;
+            }
+
+            reachedS120_2.Should().BeTrue($"Doom EXP PlaytestBot must navigate MAP06 elevator s122 cleanly and jump south over pillar s123 onto s120 (tr2={tr2})");
+            activatedL244_2.Should().BeTrue($"Doom EXP PlaytestBot must press L244 on s121 to lower ModdedBlueCard lift s135 (tr2={tr2})");
+            gotBlueKey2.Should().BeTrue($"Doom EXP PlaytestBot must activate L244 and collect ModdedBlueCard on MAP06 UV (tr2={tr2})");
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot activates bridge-lifting switch L553 without false stuck alarms and exits Doom EXP MAP04")]
+    public void PlaytestBot_ActivatesBridgeLiftingSwitch_AndExitsMap04_DoomExp()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        // 1. Full Doom EXP MAP04 playthrough from natural spawn (-864, 1648, 0):
+        //    collects all 3 keys, activates bridge-lifting switch L553 (tag 20 -> s98), opens L546, and exits!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
+            var map = arch.FindMap("MAP04")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            for (int pre = 0; pre < 5; pre++)
+                world.Tick();
+
+            var p = world.Player;
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("BloxPlasmaRifle")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            bool raisedBridgeS98 = false;
+
+            for (int t = 0; t < 35 * 180 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                if (p.Health < 2000 && !p.IsDead())
+                    p.Health = 2000;
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (world.Sectors[98].Floor.Z >= -8.0 || world.Sectors[98].ActiveFloorMove != null)
+                    raisedBridgeS98 = true;
+
+                if (t % 175 == 0)
+                {
+                    int kc = 0;
+                    foreach (var it in p.Inventory.GetInventoryItems())
+                        if (it.Amount > 0 && it.Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName))
+                            kc++;
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) k={kc} {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) s98Z={world.Sectors[98].Floor.Z:F0} stk={bot.StuckSeconds:F1}] ");
+                }
+            }
+
+            raisedBridgeS98.Should().BeTrue($"PlaytestBot must drop into pit/teleporter L532 and press bridge-lifting switch L553 to raise s98 (trace={trace})");
+            world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"PlaytestBot must cross raised bridge s98, open Yellow door L546, and exit MAP04 (trace={trace})");
+        }
+
+        // 2. Cross-map commute across already-explored rooms to bridge-lifting switch L553 (exact live-log scenario):
+        //    must NOT fire false 8s stuck alarms or Euclidean-distance stall skips during the U-shaped s120 -> L532 -> L553 route!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
+            var map = arch.FindMap("MAP04")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            for (int pre = 0; pre < 5; pre++)
+                world.Tick();
+
+            var p = world.Player;
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("ModdedBlueCard")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("ModdedRedCard")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("ModdedYellowCard")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("BloxPlasmaRifle")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (e.Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName) ||
+                    (!e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill())))
+                {
+                    e.Dispose();
+                }
+                e = next;
+            }
+
+            world.Sectors[66].Ceiling.Z = 96.0;
+            world.Sectors[68].Ceiling.Z = 96.0;
+            world.Sectors[102].Ceiling.Z = 96.0;
+            world.Sectors[105].Ceiling.Z = 96.0;
+            world.Sectors[116].Ceiling.Z = 96.0;
+            world.Sectors[119].Ceiling.Z = 96.0;
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+
+            // Pre-stamp the entire eastern + west-pit commute route as already visited (so no ever-new subsectors appear mid-commute!)
+            (double X, double Y, double Z)[] preVisit =
+            [
+                (-378, 982, 0), (-560, 1000, 0), (-760, 1080, 0), (-960, 1140, 0),
+                (-1040, 1312, 0), (-1200, 1312, 0), (-1360, 1312, 0),
+                (-1360, 1200, -120), (-1360, 1040, -120), (-1360, 820, -120),
+                (-1632, 1088, 0), (-1708, 1080, 0)
+            ];
+            foreach (var pt in preVisit)
+            {
+                GameActions.SetEntityPosition(world, p, (pt.X, pt.Y, pt.Z));
+                bot.FillTickCommand(world, p, cmd);
+            }
+
+            // Now commute from far East (-378, 982, 0) across already-visited rooms to L553 (-1708, 1080) and exit!
+            GameActions.SetEntityPosition(world, p, (-378, 982, 0));
+            double peakStuckBeforeBridge = 0.0;
+            bool raisedBridgeS98 = false;
+            var trace = new System.Text.StringBuilder();
+
+            for (int t = 0; t < 35 * 55 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (!raisedBridgeS98 && bot.StuckSeconds > peakStuckBeforeBridge)
+                    peakStuckBeforeBridge = bot.StuckSeconds;
+                if (world.Sectors[98].Floor.Z >= -8.0 || world.Sectors[98].ActiveFloorMove != null)
+                    raisedBridgeS98 = true;
+
+                if (t % 105 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) s98Z={world.Sectors[98].Floor.Z:F0} stk={bot.StuckSeconds:F1}] ");
+                }
+            }
+
+            raisedBridgeS98.Should().BeTrue($"PlaytestBot must complete the already-explored cross-map commute to bridge switch L553 without deferring it (trace={trace})");
+            peakStuckBeforeBridge.Should().BeLessThan(3.0, $"Healthy cross-map commute to bridge switch L553 must NOT trip false stuck>=3.0s alarms (trace={trace})");
+            world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"PlaytestBot must cross raised bridge s98 and exit MAP04 cleanly (trace={trace})");
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot exits lowered MAP06 Red-Key hall via long-linedef ends, raises exit bridge L738, and detects hall pacing")]
+    public void PlaytestBot_ExitsLoweredRedKeyHall_ActivatesBridgeSwitch_AndDetectsHallPacing_Map06()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+
+        // 1. Vanilla MAP06 starting inside lowered Red-Key hall s176 (439, 1519, 0) with Blue+Red keys & ZERO monsters:
+        //    L179 is a single 576u BSP segment with 8u stair-wall backing across its middle 448u and a 64u East opening!
+        //    Bot must immediately plan out through East L179 into s141 (no pacing!), open Red Door L23, get YellowCard,
+        //    activate bridge-lifting switch L738 (raising s74), open Yellow Door L631, and exit MAP06!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP06")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("RedCard")!, null, pickupFlash: false);
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (e.Definition.IsType("BlueCard") || e.Definition.IsType("RedCard") ||
+                    (!e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill())))
+                {
+                    e.Dispose();
+                }
+                e = next;
+            }
+            // Lower s176 to Z=0 (exact live state after L179 triggered when picking up RedCard)
+            world.Sectors[176].Floor.Z = 0.0;
+            world.Lines[179].SetActivated(true);
+            GameActions.SetEntityPosition(world, p, (439, 1519, 0));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            string initialGoalType = "none";
+            int exitHallTick = -1;
+            bool openedRedDoor = false;
+            bool gotYellowCard = false;
+            bool raisedBridgeS74 = false;
+
+            for (int t = 0; t < 35 * 140 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (t == 2)
+                    initialGoalType = bot.CurrentGoalType;
+                if (exitHallTick < 0 && p.Position.Y > 1620.0)
+                    exitHallTick = t;
+                if (world.Sectors[34].Ceiling.Z > 150.0)
+                    openedRedDoor = true;
+                if (p.Inventory.HasItem("YellowCard"))
+                    gotYellowCard = true;
+                if (world.Sectors[74].Floor.Z >= 88.0 || world.Sectors[74].ActiveFloorMove != null)
+                    raisedBridgeS74 = true;
+
+                if (t % 175 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) yk={gotYellowCard} s74Z={world.Sectors[74].Floor.Z:F0} stk={bot.StuckSeconds:F1}] ");
+                }
+            }
+
+            initialGoalType.Should().NotBe("none", $"BFS must immediately traverse L179's 64u East opening out of lowered s176 (trace={trace})");
+            initialGoalType.Should().NotBe("explore", $"BFS must route directly to the YellowCard switch L710 through L179 instead of pacing s176 (trace={trace})");
+            exitHallTick.Should().BeInRange(0, 35 * 8, $"PlaytestBot must exit lowered MAP06 Red-Key hall s175/s176 within 8s via L179 East (trace={trace})");
+            openedRedDoor.Should().BeTrue($"PlaytestBot must progress from s141 -> L556/L577/L550 to open Red Door L23 (trace={trace})");
+            gotYellowCard.Should().BeTrue($"PlaytestBot must collect YellowCard behind MAP06 Red Door (trace={trace})");
+            raisedBridgeS74.Should().BeTrue($"PlaytestBot must activate bridge-lifting switch L738 to raise s74 before Exit door L631 (trace={trace})");
+            world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"PlaytestBot must cross raised bridge s74, open Yellow Door L631, and exit MAP06 (trace={trace})");
+        }
+
+        // 2. Doom EXP MAP06 lowered Red-Key hall s176 (439, 1519, 0) with ModdedBlueCard + ModdedRedCard:
+        //    must exit s176 cleanly via L179, open Red Door L23, collect ModdedYellowCard, press L738, and exit MAP06!
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (pk3Path != null)
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
+            var map = arch.FindMap("MAP06")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            for (int pre = 0; pre < 5; pre++)
+                world.Tick();
+
+            var p = world.Player;
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("ModdedBlueCard")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("ModdedRedCard")!, null, pickupFlash: false);
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (e.Definition.IsType("BlueCard") || e.Definition.IsType("RedCard") ||
+                    (!e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill())))
+                {
+                    e.Dispose();
+                }
+                e = next;
+            }
+            world.Sectors[176].Floor.Z = 0.0;
+            world.Lines[179].SetActivated(true);
+            GameActions.SetEntityPosition(world, p, (439, 1519, 0));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            int exitHallTick = -1;
+            bool raisedBridgeS74 = false;
+            var trace = new System.Text.StringBuilder();
+
+            for (int t = 0; t < 35 * 140 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (exitHallTick < 0 && p.Position.Y > 1620.0)
+                    exitHallTick = t;
+                if (world.Sectors[74].Floor.Z >= 88.0 || world.Sectors[74].ActiveFloorMove != null)
+                    raisedBridgeS74 = true;
+
+                if (t % 175 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) s74Z={world.Sectors[74].Floor.Z:F0} stk={bot.StuckSeconds:F1}] ");
+                }
+            }
+
+            exitHallTick.Should().BeInRange(0, 35 * 8, $"Doom EXP PlaytestBot must exit lowered MAP06 Red-Key hall s175/s176 within 8s via L179 East (trace={trace})");
+            raisedBridgeS74.Should().BeTrue($"Doom EXP PlaytestBot must press bridge-lifting switch L738 to raise s74 (trace={trace})");
+            world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"Doom EXP PlaytestBot must exit MAP06 cleanly (trace={trace})");
+        }
+
+        // 3. Zero-progress hall-pacing detector: when sealed inside an already-explored 576u wide hall (>96u pacing),
+        //    explore-epoch wraps must NOT reset m_lastMeaningfulProgressTick, so StuckSeconds climbs >= 3.0s cleanly!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP06")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (!e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
+                    e.Dispose();
+                e = next;
+            }
+            // Seal L179 completely (impassible) inside lowered 576u wide hall s175/s176 so the bot paces > 200u horizontally
+            world.Sectors[176].Floor.Z = 0.0;
+            world.Lines[179].Flags.Blocking.Players = true;
+            GameActions.SetEntityPosition(world, p, (439, 1519, 0));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            double peakStuck = 0.0;
+            bool enteredStuckMode = false;
+            double minX = p.Position.X;
+            double maxX = p.Position.X;
+
+            for (int t = 0; t < 35 * 16; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (p.Position.X < minX) minX = p.Position.X;
+                if (p.Position.X > maxX) maxX = p.Position.X;
+                if (bot.StuckSeconds > peakStuck)
+                    peakStuck = bot.StuckSeconds;
+                if (bot.CurrentMode == "stuck")
+                    enteredStuckMode = true;
+            }
+
+            (maxX - minX).Should().BeGreaterThan(200.0, "Sealed 576u hall test should exercise >96u horizontal hall pacing across explore-epoch wraps");
+            peakStuck.Should().BeGreaterThanOrEqualTo(3.0, "Zero-progress hall pacing across explore-epoch wraps must accumulate StuckSeconds >= 3.0s");
+            enteredStuckMode.Should().BeTrue("Bot pacing inside a sealed already-visited hall must report mode=stuck so recovery/assist triggers");
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot traverses opened key-locked doors over immediate pits and multi-stone bridges (MAP08 Vanilla & Doom EXP)")]
+    public void PlaytestBot_Map08_KeyDoorsAndSteppingStoneBridge_VanillaAndDoomExp()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+
+        // 1. Vanilla Doom 2 MAP08 Yellow Skull Door L111 -> 17u lava crack s79 -> s80 -> s90 RedSkull:
+        //    must open L111 and pass straight through without circling in front of the opened doorway!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP08")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP08");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP08", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("YellowSkull")!, null, pickupFlash: false);
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (e.Definition.IsType("YellowSkull") ||
+                    (!e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill())))
+                {
+                    e.Dispose();
+                }
+                e = next;
+            }
+            GameActions.SetEntityPosition(world, p, (1920, 2700, 0));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            bool openedYellowDoor = false;
+            bool enteredBeyondYellowDoor = false;
+            bool gotRedSkull = false;
+            double peakStuck = 0.0;
+
+            for (int t = 0; t < 35 * 45 && !gotRedSkull; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (world.Sectors[84].Ceiling.Z > 64.0)
+                    openedYellowDoor = true;
+                if (p.Sector.Id is 80 or 91 or 90)
+                    enteredBeyondYellowDoor = true;
+                if (p.Inventory.HasItem("RedSkull"))
+                    gotRedSkull = true;
+                if (bot.StuckSeconds > peakStuck)
+                    peakStuck = bot.StuckSeconds;
+
+                if (t % 70 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) d84={world.Sectors[84].Ceiling.Z:F0} stk={bot.StuckSeconds:F1}] ");
+                }
+            }
+
+            openedYellowDoor.Should().BeTrue($"Bot holding YellowSkull must open MAP08 Yellow Door L111 (trace={trace})");
+            enteredBeyondYellowDoor.Should().BeTrue($"Bot must walk cleanly through opened Yellow Door L111 across s79 into s80/s91/s90 instead of circling in front of L111 (trace={trace})");
+            gotRedSkull.Should().BeTrue($"Bot must collect RedSkull behind MAP08 Yellow Door L111 (trace={trace})");
+            peakStuck.Should().BeLessThan(3.0, $"Bot must not circle/stall in front of opened Yellow Door L111 (trace={trace})");
+        }
+
+        // 2. Vanilla Doom 2 MAP08 Red Skull Door L60 -> 6-stone sinking lava bridge (s41..s88) -> L541 -> Exit L546:
+        //    must plan directly to Exit, open L60, cross the stepping stones without circling or dropping into -80 lava, and exit!
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP08")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP08");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP08", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            var p = world.Player;
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("YellowSkull")!, null, pickupFlash: false);
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("RedSkull")!, null, pickupFlash: false);
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (e.Definition.IsType("YellowSkull") || e.Definition.IsType("RedSkull") ||
+                    (!e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill())))
+                {
+                    e.Dispose();
+                }
+                e = next;
+            }
+            GameActions.SetEntityPosition(world, p, (1900, 2592, 0));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            string initialGoalType = "none";
+            bool openedRedDoor = false;
+            bool fellInLavaPit = false;
+            double peakStuck = 0.0;
+
+            for (int t = 0; t < 35 * 45 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (t == 2)
+                    initialGoalType = bot.CurrentGoalType;
+                if (world.Sectors[43].Ceiling.Z > 64.0)
+                    openedRedDoor = true;
+                if (p.Sector.Id == 38 && p.Position.Z <= -60.0)
+                    fellInLavaPit = true;
+                if (bot.StuckSeconds > peakStuck)
+                    peakStuck = bot.StuckSeconds;
+
+                if (t % 70 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) d43={world.Sectors[43].Ceiling.Z:F0} stk={bot.StuckSeconds:F1}] ");
+                }
+            }
+
+            initialGoalType.Should().Be("exit", $"BFS from hub with RedSkull must discover the full 6-stone bridge to Exit L546 immediately (trace={trace})");
+            openedRedDoor.Should().BeTrue($"Bot holding RedSkull must open MAP08 Red Door L60 (trace={trace})");
+            fellInLavaPit.Should().BeFalse($"Bot must cross the MAP08 stepping-stone bridge cleanly without falling into -80 lava s38 (trace={trace})");
+            peakStuck.Should().BeLessThan(3.0, $"Bot must not circle/stall in front of opened Red Door L60 (trace={trace})");
+            world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"Bot must cross the stepping-stone bridge, open L541, and exit MAP08 (trace={trace})");
+        }
+
+        // 3. Doom EXP MAP08 end-to-end (Yellow Door L111 -> ModdedRedSkull -> Red Door L60 -> Stepping-Stone Bridge -> Exit L546)
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (pk3Path != null)
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
+            var map = arch.FindMap("MAP08")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP08");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP08", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            for (int pre = 0; pre < 5; pre++)
+                world.Tick();
+
+            var p = world.Player;
+            p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("ModdedYellowSkull")!, null, pickupFlash: false);
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (e.Definition.IsType("YellowSkull") ||
+                    (!e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill())))
+                {
+                    e.Dispose();
+                }
+                e = next;
+            }
+            GameActions.SetEntityPosition(world, p, (1920, 2700, 0));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            bool gotRedSkull = false;
+            bool openedYellowDoor = false;
+            bool openedRedDoor = false;
+
+            for (int t = 0; t < 35 * 90 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (world.Sectors[84].Ceiling.Z > 64.0)
+                    openedYellowDoor = true;
+                if (world.Sectors[43].Ceiling.Z > 64.0)
+                    openedRedDoor = true;
+                if (p.Inventory.HasItem("ModdedRedSkull") || p.Inventory.HasItem("RedSkull"))
+                    gotRedSkull = true;
+
+                if (t % 105 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) rk={gotRedSkull} d84={world.Sectors[84].Ceiling.Z:F0} d43={world.Sectors[43].Ceiling.Z:F0} stk={bot.StuckSeconds:F1}] ");
+                }
+            }
+
+            openedYellowDoor.Should().BeTrue($"Doom EXP bot must open MAP08 Yellow Door L111 (trace={trace})");
+            gotRedSkull.Should().BeTrue($"Doom EXP bot must pass cleanly through opened Yellow Door L111 and grab ModdedRedSkull (trace={trace})");
+            openedRedDoor.Should().BeTrue($"Doom EXP bot must open MAP08 Red Door L60 with ModdedRedSkull (trace={trace})");
+            world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"Doom EXP bot must cross MAP08 stepping-stone bridge and exit MAP08 (trace={trace})");
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot sprint-jumps from switch-activated lift platforms and avoids rising-bridge slime pits (MAP09 Vanilla & Doom EXP)")]
+    public void PlaytestBot_Map09_SwitchActivatedPlatforms_VanillaAndDoomExp()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+
+        static (bool ReachedS6, bool EverNoPath, double PeakStuck, string Trace) RunMap09PlatformEscape(string doom2, string? pk3, bool startOnLift, bool lowerSecretWall)
+        {
+            var config = WorldAllocator.CreateConfig();
+            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(doom2), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            string[] files = pk3 != null ? [pk3] : [];
+            archives.Load(files, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var map = archives.FindMap("MAP09")!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP09", out var outputMap).Should().BeTrue();
+            outputMap!.Behavior = map.Behavior;
+
+            using var globalData = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+                new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            // Clear monsters so we isolate pure switch-activated platform navigation & sprint-jump physics
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (!e.IsDisposed && !e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
+                    e.Dispose();
+                e = next;
+            }
+
+            // Activate L126 (raises s6 from -64 to 0, sealing s11 at -64) and optionally L131 (lowers s14 to -8)
+            var p = world.Player;
+            world.ActivateSpecialLine(p, world.Lines[126], Helion.World.Physics.ActivationContext.UseLine, 736, 1360).Should().BeTrue();
+            if (lowerSecretWall)
+                world.ActivateSpecialLine(p, world.Lines[131], Helion.World.Physics.ActivationContext.UseLine, 540, 1632).Should().BeTrue();
+            for (int w = 0; w < 35 * 5; w++)
+                world.Tick();
+
+            world.Sectors[6].Floor.Z.Should().BeApproximately(0.0, 0.5, "L126 must raise MAP09 s6 to Z=0");
+
+            // Place player either in s11 (-64) right beside L126 or atop s12 (-8)
+            Vec3D startPos = startOnLift ? new Vec3D(608, 1600, -8) : new Vec3D(720, 1380, -64);
+            GameActions.SetEntityPosition(world, p, startPos);
+            p.Velocity = Vec3D.Zero;
+            p.AngleRadians = Math.PI;
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = false };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            bool reachedS6 = false;
+            bool everNoPath = false;
+            double peakStuck = 0.0;
+
+            for (int t = 0; t < 35 * 30 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (bot.CurrentMode == "no_path")
+                    everNoPath = true;
+                if (bot.StuckSeconds > peakStuck)
+                    peakStuck = bot.StuckSeconds;
+
+                if (p.OnGround && (p.Sector.Id == 6 || p.Sector.Id == 0 || p.Sector.Id == 1 || p.Sector.Id == 4 || p.Sector.Id == 7))
+                {
+                    reachedS6 = true;
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture, $"ESCAPED@{t / 35.0:F1}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) ");
+                    break;
+                }
+
+                if (t % 35 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) v=({p.Velocity.X:F1},{p.Velocity.Y:F1}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) stk={bot.StuckSeconds:F1}] ");
+                }
+            }
+
+            return (reachedS6, everNoPath, peakStuck, trace.ToString());
+        }
+
+        // 1. Vanilla MAP09: standing atop lift s12 (-8) with s6 raised to Z=0 -> must sprint-jump cleanly onto s6
+        var vanOnLift = RunMap09PlatformEscape(doom2Path, null, startOnLift: true, lowerSecretWall: true);
+        vanOnLift.ReachedS6.Should().BeTrue($"Vanilla MAP09 bot atop s12 (-8) must sprint-jump across s11 onto s6 (Z=0) (noPath={vanOnLift.EverNoPath}, peakStuck={vanOnLift.PeakStuck:F2}, trace={vanOnLift.Trace})");
+
+        // 2. Vanilla MAP09: standing down in s11 (-64) right after L126 raises s6 (secret alcove s14 open) -> must ride s12 and sprint-jump onto s6
+        var vanFromPit = RunMap09PlatformEscape(doom2Path, null, startOnLift: false, lowerSecretWall: true);
+        vanFromPit.ReachedS6.Should().BeTrue($"Vanilla MAP09 bot in s11 (-64) must ride switch-activated lift s12 and sprint-jump onto s6 (Z=0) (noPath={vanFromPit.EverNoPath}, peakStuck={vanFromPit.PeakStuck:F2}, trace={vanFromPit.Trace})");
+
+        // 3. Vanilla MAP09: standing down in s11 (-64) with secret alcove s14 still CLOSED (s12 is a pure island lift top)
+        var vanIslandLift = RunMap09PlatformEscape(doom2Path, null, startOnLift: false, lowerSecretWall: false);
+        vanIslandLift.ReachedS6.Should().BeTrue($"Vanilla MAP09 bot in s11 (-64) with s14 closed must ride island lift s12 and sprint-jump onto s6 (Z=0) (noPath={vanIslandLift.EverNoPath}, peakStuck={vanIslandLift.PeakStuck:F2}, trace={vanIslandLift.Trace})");
+
+        // 4. Doom EXP MAP09: standing down in s11 (-64) after L126 raises s6 (live Doom EXP monsters + faster speed!)
+        if (pk3Path != null)
+        {
+            var modFromPit = RunMap09PlatformEscape(doom2Path, pk3Path, startOnLift: false, lowerSecretWall: true);
+            modFromPit.ReachedS6.Should().BeTrue($"Doom EXP MAP09 bot in s11 (-64) must ride switch-activated lift s12 and sprint-jump onto s6 (Z=0) (noPath={modFromPit.EverNoPath}, peakStuck={modFromPit.PeakStuck:F2}, trace={modFromPit.Trace})");
+        }
+
+        // 5. Vanilla MAP09 West rising-bridge slime room (s106 -> L639 raises s108 from 8 -> 80 -> s109/s118):
+        //    must ride rising bridge s108 cleanly up to Z=80 and never drop into inescapable 20% slime pits s104/s107!
+        {
+            var config = WorldAllocator.CreateConfig();
+            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var map = archives.FindMap("MAP09")!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP09", out var outputMap).Should().BeTrue();
+            outputMap!.Behavior = map.Behavior;
+
+            using var globalData = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+                new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (!e.IsDisposed && !e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
+                    e.Dispose();
+                e = next;
+            }
+
+            var p = world.Player;
+            // Open s105 via L218 and place player on s106 (Z=104) facing L639 (which raises s108 from 8 -> 80)
+            world.ActivateSpecialLine(p, world.Lines[218], Helion.World.Physics.ActivationContext.CrossLine, -1184, 750);
+            for (int w = 0; w < 35 * 4; w++)
+                world.Tick();
+
+            GameActions.SetEntityPosition(world, p, new Vec3D(-1060, 460, 104));
+            p.Velocity = Vec3D.Zero;
+            p.AngleRadians = Math.PI * 0.25;
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = false };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            bool reachedUpperPlatform = false;
+            bool fellInSlimePit = false;
+
+            for (int t = 0; t < 35 * 20 && world.WorldState == Helion.World.WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (p.Sector.Id is 104 or 107)
+                    fellInSlimePit = true;
+                if (p.OnGround && p.Sector.Id is 109 or 118 or 119 or 121 && p.Position.Z >= 72.0)
+                {
+                    reachedUpperPlatform = true;
+                    break;
+                }
+                if (t % 35 == 0)
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture, $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) s108z={world.Sectors[108].Floor.Z:F0}] ");
+            }
+
+            fellInSlimePit.Should().BeFalse($"MAP09 bot must ride rising bridge s108 (8 -> 80) without stepping into 20% slime pits s104/s107 (trace={trace})");
+            reachedUpperPlatform.Should().BeTrue($"MAP09 bot must cross rising bridge s108 cleanly onto s109/s118 (Z=80) (trace={trace})");
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot MAP09: ignores unreachable one-way back doors on raised stairs, completes s1->s6->s4->s34->BlueCard->L455->s101->s98, and avoids slime explore targets")]
+    public void PlaytestBot_Map09_RaisedStairsWallDoorAndFullProgression()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null)
+            return;
+
+        static (SinglePlayerWorld World, ArchiveCollection Archives, GlobalData GlobalData) LoadMap09(string wadPath, string? modPk3, bool clearMonsters)
+        {
+            var config = WorldAllocator.CreateConfig();
+            var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(wadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            string[] extra = modPk3 != null ? [modPk3] : [];
+            archives.Load(extra, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var map = archives.FindMap("MAP09")!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP09", out var outputMap).Should().BeTrue();
+            outputMap!.Behavior = map.Behavior;
+
+            var globalData = new GlobalData();
+            var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+                new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            if (clearMonsters)
+            {
+                for (var e = world.EntityManager.Head; e != null;)
+                {
+                    var next = e.Next;
+                    if (!e.IsDisposed && !e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
+                        e.Dispose();
+                    e = next;
+                }
+            }
+
+            return (world, archives, globalData);
+        }
+
+        // 1. Raised stairs s87..s89 facing CLOSED wall section s101 (L88 sp=0, L329 sp=61 on unreachable s98)
+        //    AND s73 facing CLOSED one-way door s77 (L96 sp=0, L97 sp=31 on unreachable s76):
+        //    neither native Priority 4.5 nor bot_state.json may ever treat L329 or L97 as reachable from their back walls!
+        {
+            var (world, archives, globalData) = LoadMap09(doom2Path, null, clearMonsters: true);
+            using (archives) using (globalData) using (world)
+            {
+                var p = world.Player;
+                // Trigger L380 to build raised stairs s87 (-48) -> s88 (-32) -> s89 (-16) in front of CLOSED s101
+                world.ActivateSpecialLine(p, world.Lines[380], Helion.World.Physics.ActivationContext.CrossLine, -160, 1632).Should().BeTrue();
+                for (int w = 0; w < 35 * 4; w++)
+                    world.Tick();
+                world.Sectors[89].Floor.Z.Should().BeApproximately(-16.0, 0.5, "L380 must raise s89 stairs to Z=-16");
+
+                string assistDir = Path.Combine(Path.GetTempPath(), $"helion_map09_oneway_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(assistDir);
+                string statePath = Path.Combine(assistDir, "bot_state.json");
+                try
+                {
+                    // Place player right atop raised stair s89 facing closed s101/L88
+                    GameActions.SetEntityPosition(world, p, new Vec3D(-320, 1810, -16));
+                    p.Velocity = Vec3D.Zero;
+                    p.AngleRadians = Math.PI * 0.75;
+
+                    var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = false, AssistDirectory = assistDir };
+                    world.PlaytestBot = bot;
+                    var cmd = new Helion.World.Entities.Players.TickCommand();
+                    bool everTargetedL329 = false;
+                    for (int t = 0; t < 35 * 4; t++)
+                    {
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                        if (bot.CurrentGoalLineId == 329)
+                            everTargetedL329 = true;
+                    }
+                    everTargetedL329.Should().BeFalse("bot on raised stairs s89 must never target one-way back-side door L329");
+
+                    File.Exists(statePath).Should().BeTrue();
+                    using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(statePath)))
+                    {
+                        foreach (var item in doc.RootElement.GetProperty("nearby").EnumerateArray())
+                        {
+                            if (item.GetProperty("id").GetInt32() == 329)
+                                item.GetProperty("reachable").GetBoolean().Should().BeFalse("L329 must not be exported as reachable from its sp=0 back wall s89/s32");
+                        }
+                    }
+
+                    // Also check s73 facing closed one-way door s77 (L96 sp=0, L97 sp=31 on unreachable s76)
+                    GameActions.SetEntityPosition(world, p, new Vec3D(-140, 1024, 128));
+                    p.Velocity = Vec3D.Zero;
+                    p.AngleRadians = Math.PI;
+                    bool everTargetedL97 = false;
+                    for (int t = 0; t < 35 * 4; t++)
+                    {
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                        if (bot.CurrentGoalLineId == 97)
+                            everTargetedL97 = true;
+                    }
+                    everTargetedL97.Should().BeFalse("bot in s73 must never target one-way back-side door L97");
+                    using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(statePath)))
+                    {
+                        foreach (var item in doc.RootElement.GetProperty("nearby").EnumerateArray())
+                        {
+                            if (item.GetProperty("id").GetInt32() == 97)
+                                item.GetProperty("reachable").GetBoolean().Should().BeFalse("L97 must not be exported as reachable from its sp=0 back wall s73");
+                        }
+                    }
+
+                    // Also check West raised bridge s108 (Z=80): exploreTargets must never recommend 20% slime pits s104/s107!
+                    world.ActivateSpecialLine(p, world.Lines[218], Helion.World.Physics.ActivationContext.CrossLine, -1184, 750);
+                    world.ActivateSpecialLine(p, world.Lines[639], Helion.World.Physics.ActivationContext.CrossLine, -1060, 480);
+                    for (int w = 0; w < 35 * 4; w++)
+                        world.Tick();
+                    GameActions.SetEntityPosition(world, p, new Vec3D(-880, 660, 80));
+                    p.Velocity = Vec3D.Zero;
+                    for (int t = 0; t < 35; t++)
+                    {
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                    }
+                    using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(statePath)))
+                    {
+                        foreach (var tgt in doc.RootElement.GetProperty("exploreTargets").EnumerateArray())
+                        {
+                            double tx = tgt.GetProperty("x").GetDouble();
+                            double ty = tgt.GetProperty("y").GetDouble();
+                            int tSecId = world.ToSubsector(tx, ty).Sector.Id;
+                            tSecId.Should().NotBe(104, "exploreTargets must never send Gemini into damaging slime pit s104");
+                            tSecId.Should().NotBe(107, "exploreTargets must never send Gemini into damaging slime pit s107");
+                        }
+                    }
+                }
+                finally
+                {
+                    if (Directory.Exists(assistDir))
+                        Directory.Delete(assistDir, recursive: true);
+                }
+            }
+        }
+
+        // 2. Full MAP09 North-East progression chain from raised stair landing s1 (after L126 raises s6):
+        //    s1 -> s6 -> corner sprint s6->s4 -> L250 opens s8 -> L143 opens s3 -> L157 opens s33 ->
+        //    diagonal sprint s2/s33->s34 -> L164/L165 lowers s66 BlueCard -> L180 raises s93 ->
+        //    Blue Door L446 -> L455 opens wall section s101 -> raised stairs s87..s89 -> enter s98!
+        {
+            var (world, archives, globalData) = LoadMap09(doom2Path, null, clearMonsters: true);
+            using (archives) using (globalData) using (world)
+            {
+                var p = world.Player;
+                world.ActivateSpecialLine(p, world.Lines[126], Helion.World.Physics.ActivationContext.UseLine, 736, 1344).Should().BeTrue();
+                for (int w = 0; w < 35 * 5; w++)
+                    world.Tick();
+                world.Sectors[6].Floor.Z.Should().BeApproximately(0.0, 0.5);
+
+                GameActions.SetEntityPosition(world, p, new Vec3D(200, 1248, 0));
+                p.Velocity = Vec3D.Zero;
+                p.AngleRadians = 0.0;
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = false };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                var trace = new System.Text.StringBuilder();
+
+                bool reachedS6 = false;
+                bool reachedS4 = false;
+                bool openedS8 = false;
+                bool openedS3 = false;
+                bool openedS33 = false;
+                bool reachedS34 = false;
+                bool gotBlueKey = false;
+                bool openedS101 = false;
+                bool enteredS98 = false;
+
+                for (int t = 0; t < 35 * 110 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (p.Sector.Id == 6) reachedS6 = true;
+                    if (p.Sector.Id is 4 or 18) reachedS4 = true;
+                    if (world.Sectors[8].Ceiling.Z >= 56.0) openedS8 = true;
+                    if (world.Sectors[3].Ceiling.Z >= 56.0) openedS3 = true;
+                    if (world.Sectors[33].Ceiling.Z >= 56.0) openedS33 = true;
+                    if (p.Sector.Id is 34 or 25) reachedS34 = true;
+                    if (p.Inventory.HasItem("BlueCard")) gotBlueKey = true;
+                    if (world.Sectors[101].Ceiling.Z >= 56.0) openedS101 = true;
+                    if (p.Sector.Id is 98 or 101 && openedS101 && p.Position.Z >= -8.0)
+                    {
+                        enteredS98 = true;
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture, $"ENTERED_S98@{t / 35.0:F1}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) ");
+                        break;
+                    }
+
+                    if (t % (35 * 2) == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}#L{bot.CurrentGoalLineId}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) bk={gotBlueKey} s101={world.Sectors[101].Ceiling.Z:F0}] ");
+                    }
+                }
+
+                reachedS6.Should().BeTrue($"must jump s1->s6 (trace={trace})");
+                reachedS4.Should().BeTrue($"must sprint corner s6->s4 around (512,1152) (trace={trace})");
+                openedS8.Should().BeTrue($"must cross L250 into s18 to open s8 (trace={trace})");
+                openedS3.Should().BeTrue($"must press L143 inside s10 to open s3 (trace={trace})");
+                openedS33.Should().BeTrue($"must press L157 inside s2 to open s33 (trace={trace})");
+                reachedS34.Should().BeTrue($"must sprint diagonally s2/s33->s34 around (192,1728) (trace={trace})");
+                gotBlueKey.Should().BeTrue($"must lower s66 via L164/L165 and collect BlueCard (trace={trace})");
+                openedS101.Should().BeTrue($"must unlock Blue Door L446 and press L455 to open wall section s101 (trace={trace})");
+                enteredS98.Should().BeTrue($"must climb raised stairs s87..s89 and cross into opened s101/s98 (trace={trace})");
+            }
+        }
+
+        // 3. Doom EXP MAP09: with L380 stairs raised and s93 step raised, bot stands in s26 facing timed
+        //    remote door switch L455 (SR Door Open-Wait-Close tag 21 -> s101), presses L455, and rushes
+        //    up raised stairs s87..s89 into s101 -> s98 before the 4-second door closes!
+        if (pk3Path != null)
+        {
+            var (world, archives, globalData) = LoadMap09(doom2Path, pk3Path, clearMonsters: true);
+            using (archives) using (globalData) using (world)
+            {
+                var p = world.Player;
+                world.ActivateSpecialLine(p, world.Lines[380], Helion.World.Physics.ActivationContext.CrossLine, -160, 1632).Should().BeTrue();
+                world.ActivateSpecialLine(p, world.Lines[180], Helion.World.Physics.ActivationContext.UseLine, 96, 1856).Should().BeTrue();
+                world.ActivateSpecialLine(p, world.Lines[446], Helion.World.Physics.ActivationContext.UseLine, 288, 1888);
+                // Force-open Blue Door s27 cleanly so bot starts directly in s25/s26 facing L455
+                world.Sectors[27].Ceiling.Z = 72.0;
+                for (int w = 0; w < 35 * 5; w++)
+                    world.Tick();
+
+                // Clear Doom EXP ZScript-replaced monsters that spawned on tick 1 so this tests pure navigation/timing
+                for (var e = world.EntityManager.Head; e != null;)
+                {
+                    var next = e.Next;
+                    if (!e.IsDisposed && !e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
+                        e.Dispose();
+                    e = next;
+                }
+
+                world.Sectors[89].Floor.Z.Should().BeApproximately(-16.0, 0.5);
+                world.Sectors[101].Ceiling.Z.Should().BeApproximately(0.0, 0.5, "s101 starts closed until L455 is pressed");
+
+                GameActions.SetEntityPosition(world, p, new Vec3D(260, 1888, 0));
+                p.Velocity = Vec3D.Zero;
+                p.AngleRadians = 0.0;
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = false };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                var trace = new System.Text.StringBuilder();
+                bool enteredS98 = false;
+
+                for (int t = 0; t < 35 * 50 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (p.OnGround && p.Sector.Id == 98)
+                    {
+                        enteredS98 = true;
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture, $"ENTERED_S98@{t / 35.0:F1}s ");
+                        break;
+                    }
+                    if (t % 35 == 0)
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture, $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}#L{bot.CurrentGoalLineId}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) s101={world.Sectors[101].Ceiling.Z:F0}] ");
+                }
+
+                enteredS98.Should().BeTrue($"Doom EXP MAP09 bot must press timed remote door switch L455, rush up raised stairs s87..s89, and enter s98 before s101 closes (trace={trace})");
+            }
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot MAP09: progresses through switch-opened walls (L455->s101->s98, 2-sided pedestal L358..L360->s130/s100/s129), collects YellowCard, escapes pit lifts, exits, and binds Assist goto cleanly")]
+    public void PlaytestBot_Map09_SwitchOpenedWallsPedestalSwitchesAndYellowKeyExit()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null)
+            return;
+
+        static (SinglePlayerWorld World, ArchiveCollection Archives, GlobalData GlobalData) LoadMap09Clean(string wadPath, string? modPk3)
+        {
+            var config = WorldAllocator.CreateConfig();
+            var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(wadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            string[] extra = modPk3 != null ? [modPk3] : [];
+            archives.Load(extra, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var map = archives.FindMap("MAP09")!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP09", out var outputMap).Should().BeTrue();
+            outputMap!.Behavior = map.Behavior;
+
+            var globalData = new GlobalData();
+            var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+                new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+            for (int pre = 0; pre < 10; pre++)
+                world.Tick();
+
+            // Clear living monsters (including Doom EXP ZScript replacements) so this tests pure navigation & switch-wall timing
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (!e.IsDisposed && !e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill() || e.Flags.IsMonster() || e.Flags.Shootable()))
+                {
+                    if (!e.Definition.Name.Contains("Barrel", StringComparison.OrdinalIgnoreCase))
+                        e.Dispose();
+                }
+                e = next;
+            }
+
+            return (world, archives, globalData);
+        }
+
+        static void PrepareMidMap09(SinglePlayerWorld world, Player p)
+        {
+            int[] doneLines = [126, 131, 143, 146, 157, 164, 165, 180, 250, 380, 217, 210, 212, 214, 216, 218, 639, 196, 258, 304, 635, 636, 637, 638];
+            foreach (int lid in doneLines)
+            {
+                if (lid < world.Lines.Count)
+                    world.Lines[lid].SetActivated(true);
+            }
+            world.Lines[180].SetActivated(false);
+            world.ActivateSpecialLine(p, world.Lines[180], Helion.World.Physics.ActivationContext.UseLine, 96, 1824);
+            world.Lines[380].SetActivated(false);
+            world.ActivateSpecialLine(p, world.Lines[380], Helion.World.Physics.ActivationContext.CrossLine, -160, 1632);
+            for (int w = 0; w < 35 * 4; w++)
+                world.Tick();
+        }
+
+        // 1. Full second-half MAP09 progression (Vanilla + Doom EXP w/ Jump Boost):
+        //    s25 -> L446 -> L455 -> s101 -> s98 -> 2-sided pedestal switches L358..L360 ->
+        //    s130 -> s123 -> s114 -> L442 -> s115 -> YellowCard -> L410 -> L403 -> s125 -> L428 -> s123 -> s98 -> Exit L609!
+        var variants = pk3Path != null
+            ? new (string Label, string? ModPk3, double JumpZ)[] { ("Vanilla", null, 8.0), ("DoomEXP_JumpBoost", pk3Path, 14.0) }
+            : new (string Label, string? ModPk3, double JumpZ)[] { ("Vanilla", null, 8.0) };
+
+        foreach (var (label, modPk3, jumpZ) in variants)
+        {
+            var (world, archives, globalData) = LoadMap09Clean(doom2Path, modPk3);
+            using (archives) using (globalData) using (world)
+            {
+                var p = world.Player;
+                var blueCardDef = world.EntityManager.DefinitionComposer.GetByName("ModdedBlueCard")
+                                  ?? world.EntityManager.DefinitionComposer.GetByName("BlueCard")!;
+                p.Inventory.Add(blueCardDef, 1);
+                if (jumpZ != 8.0)
+                    p.ScriptJumpZ = jumpZ;
+                PrepareMidMap09(world, p);
+
+                GameActions.SetEntityPosition(world, p, new Vec3D(200, 1888, 0));
+                p.Velocity = Vec3D.Zero;
+                p.AngleRadians = 0.0;
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = false };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                var trace = new System.Text.StringBuilder();
+
+                bool enteredS98 = false;
+                bool enteredS130 = false;
+                bool enteredS123 = false;
+                bool gotYellowKey = false;
+                bool escapedWithYellow = false;
+
+                for (int t = 0; t < 35 * 100 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    bool hasYk = p.Inventory.HasItem("YellowCard") || p.Inventory.HasItem("ModdedYellowCard");
+                    if (p.Sector.Id == 98) enteredS98 = true;
+                    if (p.Sector.Id == 130) enteredS130 = true;
+                    if (p.Sector.Id == 123) enteredS123 = true;
+                    if (hasYk) gotYellowKey = true;
+                    if (gotYellowKey && p.Sector.Id is 123 or 130 or 98) escapedWithYellow = true;
+
+                    if (t % (35 * 3) == 0)
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}#L{bot.CurrentGoalLineId} yk={hasYk}] ");
+                }
+
+                enteredS98.Should().BeTrue($"{label}: must press L455 and enter s98 through s101 (trace={trace})");
+                enteredS130.Should().BeTrue($"{label}: must press 2-sided pedestal switch L358 and cross s130 (trace={trace})");
+                enteredS123.Should().BeTrue($"{label}: must enter s123 beyond s130 (trace={trace})");
+                gotYellowKey.Should().BeTrue($"{label}: must ride L442->s115 and collect YellowCard (trace={trace})");
+                escapedWithYellow.Should().BeTrue($"{label}: must escape YellowCard pit via L403->s125->L428->s123 (trace={trace})");
+                world.WorldState.Should().NotBe(Helion.World.WorldState.Normal, $"{label}: must complete MAP09 via Exit L609 (trace={trace})");
+            }
+        }
+
+        // 2. Gemini Assist goto (292, 1888) with Blue Door L446 ALREADY OPEN must bind to alcove switch L455
+        //    (not already-open L446 4u away!), open s101, suppress pacing-stuck during timed rush, and enter s98!
+        {
+            var (world, archives, globalData) = LoadMap09Clean(doom2Path, null);
+            using (archives) using (globalData) using (world)
+            {
+                var p = world.Player;
+                p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
+                PrepareMidMap09(world, p);
+                world.ActivateSpecialLine(p, world.Lines[446], Helion.World.Physics.ActivationContext.UseLine, 280, 1888);
+                world.ActivateSpecialLine(p, world.Lines[455], Helion.World.Physics.ActivationContext.UseLine, 300, 1888);
+                for (int w = 0; w < 35 * 10; w++)
+                    world.Tick();
+
+                string assistDir = Path.Combine(Path.GetTempPath(), $"helion_map09_l455_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(assistDir);
+                try
+                {
+                    GameActions.SetEntityPosition(world, p, new Vec3D(100, 1831, 0));
+                    p.Velocity = Vec3D.Zero;
+                    p.AngleRadians = 0.0;
+
+                    var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = false, AssistDirectory = assistDir };
+                    world.PlaytestBot = bot;
+                    var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                    File.WriteAllText(Path.Combine(assistDir, "bot_cmd.json"),
+                        "{\"seq\":1,\"action\":\"goto\",\"x\":292,\"y\":1888,\"useOnArrive\":true,\"durationTicks\":420}");
+
+                    bool boundL455 = false;
+                    bool enteredS98 = false;
+                    double maxRushStuck = 0.0;
+
+                    for (int t = 0; t < 35 * 12; t++)
+                    {
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+
+                        if (bot.CurrentGoalType == "assist_goto" && bot.CurrentGoalLineId == 455)
+                            boundL455 = true;
+                        if (bot.CurrentGoalType == "timed_door" && bot.StuckSeconds > maxRushStuck)
+                            maxRushStuck = bot.StuckSeconds;
+                        if (p.Sector.Id == 98)
+                        {
+                            enteredS98 = true;
+                            break;
+                        }
+                    }
+
+                    boundL455.Should().BeTrue("Assist goto (292,1888) must bind to alcove switch L455, not already-open door L446");
+                    enteredS98.Should().BeTrue("bot must press L455 and rush through s101 into s98 before it closes");
+                    maxRushStuck.Should().BeLessThan(3.0, "timed_door rush must not falsely trip stuck mode");
+                }
+                finally
+                {
+                    if (Directory.Exists(assistDir))
+                        Directory.Delete(assistDir, recursive: true);
+                }
+            }
+        }
+
+        // 3. Gemini Assist goto (-547.7, 2013.2) inside s98 targeting 2-sided pedestal switch L360:
+        //    must export L360 as kind='switch', press L360 (never treat pedestal s99 as a walk-through door),
+        //    and immediately rush through s129 into s127!
+        {
+            var (world, archives, globalData) = LoadMap09Clean(doom2Path, null);
+            using (archives) using (globalData) using (world)
+            {
+                var p = world.Player;
+                p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
+                PrepareMidMap09(world, p);
+
+                string assistDir = Path.Combine(Path.GetTempPath(), $"helion_map09_l360_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(assistDir);
+                string statePath = Path.Combine(assistDir, "bot_state.json");
+                try
+                {
+                    GameActions.SetEntityPosition(world, p, new Vec3D(-720, 2200, 0));
+                    p.Velocity = Vec3D.Zero;
+                    p.AngleRadians = 0.0;
+
+                    var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = false, AssistDirectory = assistDir };
+                    world.PlaytestBot = bot;
+                    var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                    // Tick twice so bot_state.json is written immediately while all 3 pedestal switches are still closed
+                    for (int t = 0; t < 2; t++)
+                    {
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                    }
+
+                    File.Exists(statePath).Should().BeTrue();
+                    using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(statePath)))
+                    {
+                        bool sawL360Switch = false;
+                        foreach (var item in doc.RootElement.GetProperty("nearby").EnumerateArray())
+                        {
+                            if (item.GetProperty("id").GetInt32() == 360)
+                            {
+                                item.GetProperty("kind").GetString().Should().Be("switch", "2-sided remote ceiling switch L360 must be exported as 'switch', not 'door'");
+                                item.GetProperty("reachable").GetBoolean().Should().BeTrue();
+                                sawL360Switch = true;
+                            }
+                        }
+                        sawL360Switch.Should().BeTrue("L360 must appear in nearby[] from inside s98");
+                    }
+
+                    // Send Assist goto specifically to L360 (even though L359 is closer from (-720, 2200)!)
+                    File.WriteAllText(Path.Combine(assistDir, "bot_cmd.json"),
+                        "{\"seq\":1,\"action\":\"goto\",\"x\":-547.7,\"y\":2013.2,\"useOnArrive\":true,\"durationTicks\":420}");
+
+                    bool boundL360 = false;
+                    bool enteredS127 = false;
+                    for (int t = 0; t < 35 * 10; t++)
+                    {
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                        if (bot.CurrentGoalType == "assist_goto" && bot.CurrentGoalLineId == 360)
+                            boundL360 = true;
+                        if (p.Sector.Id == 127)
+                        {
+                            enteredS127 = true;
+                            break;
+                        }
+                    }
+
+                    boundL360.Should().BeTrue("Assist goto (-547.7, 2013.2) must bind specifically to 2-sided pedestal switch L360");
+                    enteredS127.Should().BeTrue("Assist goto to 2-sided pedestal switch L360 must open s129 and enter s127");
+                }
+                finally
+                {
+                    if (Directory.Exists(assistDir))
+                        Directory.Delete(assistDir, recursive: true);
+                }
+            }
+        }
+    }
+
     private static Helion.Render.OpenGL.Renderers.Legacy.World.SpotlightUniforms GetSpotlight(FlashlightMenuHarness h)
     {
         var cameraPosition = h.World.Player.Position.Float;
@@ -5111,6 +11504,2306 @@ actor Wave2Child : Wave2Base {
             Config = h.Config.Render
         };
         return Helion.Render.Renderer.GetShaderUniforms(h.Config, renderInfo).Spotlight;
+    }
+
+    [Fact(DisplayName = "Doom EXP Overlord Missile3 volley focuses all offset projectiles onto target")]
+    public void DoomExpOverlordVolleyFocusesOnTarget()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
+            ?? throw new Exception("Failed to load skill definition");
+        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)
+            ?? throw new Exception("Failed to create MAP01 world");
+        world.Start(null);
+        world.Finalize(false);
+        for (int i = 0; i < 10; i++)
+            world.Tick();
+
+        // Clear existing monsters so only Overlord and player exist in MAP01's open start courtyard
+        for (var e = world.EntityManager.Head; e != null;)
+        {
+            var next = e.Next;
+            if (!e.IsDisposed && !e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
+                e.Dispose();
+            e = next;
+        }
+
+        // Place player and OverLord 256u apart in open MAP01 courtyard (with 24u floor difference)
+        var player = world.Player;
+        GameActions.SetEntityPosition(world, player, new Vec3D(-96, 864, 0));
+        player.Velocity = Vec3D.Zero;
+
+        var overlordDef = world.EntityManager.DefinitionComposer.GetByName("OverLord");
+        overlordDef.Should().NotBeNull();
+        var overlord = world.EntityManager.Create(overlordDef!, new Vec3D(-96, 1120, 0), 0.0, -Math.PI / 2.0, 0, default);
+        overlord.SetTarget(player);
+        overlord.FrameState.SetState(overlord, overlord.Definition, "Missile3").Should().BeTrue();
+
+        var spawned = new List<(string Name, Vec3D Pos, Vec3D Vel, double ClosestDist3D, double ClosestDistXY, double ClosestDz)>();
+        var tracked = new Dictionary<int, int>();
+
+        // Tick until the 6 volley projectiles fire (8 ticks of OVER J A_FaceTarget + tick 9 OVER K volley)
+        for (int t = 0; t < 25; t++)
+        {
+            world.Tick();
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.IsDisposed || !e.Flags.Missile())
+                    continue;
+                if (tracked.ContainsKey(e.Id))
+                    continue;
+
+                Vec3D targetCenter = new(player.Position.X, player.Position.Y, player.Position.Z + player.Height * 0.5);
+                Vec3D projCenter = new(e.Position.X, e.Position.Y, e.Position.Z + e.Height * 0.5);
+                Vec3D rel = targetCenter - projCenter;
+                double vLenSq = e.Velocity.X * e.Velocity.X + e.Velocity.Y * e.Velocity.Y + e.Velocity.Z * e.Velocity.Z;
+                double s = vLenSq > 1e-6 ? Math.Max(0.0, (rel.X * e.Velocity.X + rel.Y * e.Velocity.Y + rel.Z * e.Velocity.Z) / vLenSq) : 0.0;
+                Vec3D closest = projCenter + e.Velocity * s;
+                double dist3D = closest.Distance(targetCenter);
+                double distXY = closest.XY.Distance(targetCenter.XY);
+                double dz = Math.Abs(closest.Z - targetCenter.Z);
+                tracked[e.Id] = spawned.Count;
+                spawned.Add((e.Definition.Name, e.Position, e.Velocity, dist3D, distXY, dz));
+            }
+            if (spawned.Count >= 6)
+                break;
+        }
+
+        string diag = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"ovAng={overlord.AngleRadians * 180.0 / Math.PI:F1}deg | ") +
+            string.Join("; ", spawned.ConvertAll(p => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{p.Name}@({p.Pos.X:F1},{p.Pos.Y:F1},{p.Pos.Z:F1}) vel=({p.Vel.X:F2},{p.Vel.Y:F2},{p.Vel.Z:F2}) miss3D={p.ClosestDist3D:F1} missXY={p.ClosestDistXY:F1} missZ={p.ClosestDz:F1}")));
+
+        // 1. OverLord must stay facing directly south (270 deg) toward player — A_FaceTarget must NOT read A_CustomMissile's spawnofs_xy!
+        double expectedAng = overlord.Position.Angle(player.Position);
+        Math.Abs(MathHelper.GetNormalAngle(overlord.AngleRadians - expectedAng)).Should().BeLessThan(0.02,
+            $"OverLord must remain aimed at target without A_FaceTarget leaking A_CustomMissile args ({diag})");
+
+        // 2. All 6 volley projectiles (4 HadesBall + 2 OverBall from z=92/8/54, ofs=±40/±50) must converge tightly on target!
+        spawned.Count.Should().BeGreaterThanOrEqualTo(6, $"OverLord Missile3 must fire 6 volley projectiles ({diag})");
+        for (int i = 0; i < 6; i++)
+        {
+            // With +/-3 deg horizontal spread at ~256u (~13.4u max lateral spread), every projectile aims straight at the target!
+            spawned[i].ClosestDistXY.Should().BeLessThan(22.0, $"Volley projectile #{i} must converge horizontally on target ({diag})");
+            spawned[i].ClosestDz.Should().BeLessThan(8.0, $"Volley projectile #{i} must converge vertically on target center ({diag})");
+        }
+
+        // 3. Verify CMF_AIMOFFSET (1) aims parallel (does NOT converge inward) and +SEEKERMISSILE sets Tracer = target
+        var parallelBall = Helion.World.Entities.Definition.States.EntityActionFunctions.SpawnCustomMissile(
+            overlord, "OverBall", 54.0, 50.0, 0.0, flags: 1 /* CMF_AIMOFFSET */, pitchDeg: 0.0);
+        parallelBall.Should().NotBeNull();
+        Math.Abs(parallelBall!.Velocity.X).Should().BeLessThan(0.1,
+            "CMF_AIMOFFSET must fire parallel to shooter facing instead of converging inward");
+
+        var seekerBlast = Helion.World.Entities.Definition.States.EntityActionFunctions.SpawnCustomMissile(
+            overlord, "OverlordBlast", 48.0, 0.0, 0.0, flags: 0, pitchDeg: 0.0);
+        seekerBlast.Should().NotBeNull();
+        seekerBlast!.Tracer().Should().BeSameAs(player, "+SEEKERMISSILE projectiles spawned via A_CustomMissile must acquire target as Tracer");
+    }
+
+    [Fact(DisplayName = "Doom EXP ammo capacity upgrade purchases increase max ammo across gameplay, Backpack, HUD, and transitions")]
+    public void DoomExpAmmoCapacityUpgradePurchasesWorkEndToEnd()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        var keyConf = archiveCollection.Definitions.KeyConf;
+        var expandedXp = keyConf.ExpandCommands("25AmmoCapacity");
+        var expandedToken = keyConf.ExpandCommands("25AmmoCapacityToken");
+        expandedXp.Should().Contain("pukename Capacity_Xp", $"KEYCONF alias 25AmmoCapacity expanded to: [{string.Join(", ", expandedXp)}]");
+        expandedToken.Should().Contain("pukename Capacity_Xp_Token", $"KEYCONF alias 25AmmoCapacityToken expanded to: [{string.Join(", ", expandedToken)}]");
+
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
+            ?? throw new Exception("Failed to load skill definition");
+        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)
+            ?? throw new Exception("Failed to create MAP01 world");
+        world.Start(null);
+        world.Finalize(false);
+        for (int i = 0; i < 15; i++)
+            world.Tick();
+
+        var p = world.Player;
+        var composer = world.EntityManager.DefinitionComposer;
+        var clipDef = composer.GetAmmoDefinition("Clip")!;
+        var shellDef = composer.GetAmmoDefinition("Shell")!;
+        var rocketDef = composer.GetAmmoDefinition("RocketAmmo")!;
+        var cellDef = composer.GetAmmoDefinition("Cell")!;
+        var bfgDef = composer.GetAmmoDefinition("BFGAM_xp")!;
+
+        int initClip = p.GetAmmoCapacity(clipDef);
+        int initShell = p.GetAmmoCapacity(shellDef);
+        int initRocket = p.GetAmmoCapacity(rocketDef);
+        int initCell = p.GetAmmoCapacity(cellDef);
+        int initBfg = p.GetAmmoCapacity(bfgDef);
+
+        // Give Rank 6 (Upgrade=6, Rank=6) so Rank.acs allows holding 10,000+ XP, plus currency for both purchases
+        p.Inventory.Add(composer.GetByName("Rank")!, 6);
+        p.Inventory.Add(composer.GetByName("Upgrade")!, 6);
+        p.Inventory.Add(composer.GetByName("PointDummy")!, 10000);
+        p.Inventory.Add(composer.GetByName("WeaponToken")!, 3);
+
+        // Purchase #1: 10,000 XP -> Capacity_Xp
+        var tInfo = Helion.ACS.WorldExecutor.CreateThreadInfoData(p, null, true);
+        world.AcsExecutor.ScriptStart("Capacity_Xp", 0, (uint)world.MapInfo.LevelNumber, [], tInfo).Should().BeTrue();
+        for (int i = 0; i < 10; i++)
+            world.Tick();
+
+        int afterXpClip = p.GetAmmoCapacity(clipDef);
+        int afterXpShell = p.GetAmmoCapacity(shellDef);
+        int afterXpRocket = p.GetAmmoCapacity(rocketDef);
+        int afterXpCell = p.GetAmmoCapacity(cellDef);
+        int afterXpBfg = p.GetAmmoCapacity(bfgDef);
+        int remXp = p.Inventory.Amount("PointDummy");
+
+        // Purchase #2: 3 Power Nodes -> Capacity_Xp_Token
+        int nodesBeforeTok = p.Inventory.Amount("WeaponToken");
+        nodesBeforeTok.Should().BeGreaterThanOrEqualTo(3);
+        var tInfo2 = Helion.ACS.WorldExecutor.CreateThreadInfoData(p, null, true);
+        world.AcsExecutor.ScriptStart("Capacity_Xp_Token", 0, (uint)world.MapInfo.LevelNumber, [], tInfo2).Should().BeTrue();
+        for (int i = 0; i < 10; i++)
+            world.Tick();
+
+        int afterTokClip = p.GetAmmoCapacity(clipDef);
+        int afterTokShell = p.GetAmmoCapacity(shellDef);
+        int afterTokRocket = p.GetAmmoCapacity(rocketDef);
+        int afterTokCell = p.GetAmmoCapacity(cellDef);
+        int afterTokBfg = p.GetAmmoCapacity(bfgDef);
+        int remNodes = p.Inventory.Amount("WeaponToken");
+
+        // Verify player can actually pick up ammo up to upgraded capacities (250, 100, 150, 350, 5)
+        p.GiveItem(composer.GetByName("XPClipBox")!, null, pickupFlash: false, amount: 500);
+        p.GiveItem(composer.GetByName("XPShellBox")!, null, pickupFlash: false, amount: 500);
+        p.GiveItem(composer.GetByName("XPRocketAmmo")!, null, pickupFlash: false, amount: 500);
+        p.GiveItem(composer.GetByName("XPCellPack")!, null, pickupFlash: false, amount: 500);
+        p.GiveItem(bfgDef, null, pickupFlash: false, amount: 20);
+
+        int heldClip = p.Inventory.Amount("Clip");
+        int heldShell = p.Inventory.Amount("Shell");
+        int heldRocket = p.Inventory.Amount("RocketAmmo");
+        int heldCell = p.Inventory.Amount("Cell");
+        int heldBfg = p.Inventory.Amount("BFGAM_xp");
+
+        // Verify Helion Detailed* SBARDEF HUD displays the upgraded Clip max ammo (250, NOT stale 200!)
+        archiveCollection.Definitions.StatusBarDefinition.TryGetLayoutByProtectedName(
+            Helion.Resources.Definitions.StatusBar.StatusBarDefinition.DetailedLayoutName, out var detailed).Should().BeTrue();
+        var sbarRenderer = new Helion.Layer.Worlds.StatusBar.StatusBarRenderer(archiveCollection);
+        var hudBeforeBp = new ZDoomHudSystemTests.CapturingHudContextProxy(archiveCollection, 1280, 720);
+        var sbarCtxBeforeBp = new Helion.World.StatusBar.StatusBarContext(
+            world, p, world.MapInfo, detailed, false, true, false, 60, null,
+            p.Inventory.HasItemOfClass(Helion.World.Entities.Inventories.Inventory.BackPackBaseClassName), true);
+        sbarRenderer.Draw(hudBeforeBp, detailed!, sbarCtxBeforeBp, hudNativePaddingX: 0);
+        // Detailed* draws active weapon max ammo using "Eternity Ammo (White)" digit patches (stem "ETM6": ETM62, ETM65, ETM60 for 250)
+        string drawnDigitsBeforeBp = string.Concat(
+            System.Linq.Enumerable.Select(
+                System.Linq.Enumerable.Where(hudBeforeBp.ImageDraws, d => d.Image.StartsWith("ETM6", StringComparison.OrdinalIgnoreCase)),
+                d => d.Image.Length > 4 ? d.Image[^1].ToString() : string.Empty));
+        drawnDigitsBeforeBp.Should().Contain("250",
+            $"Detailed* SBARDEF HUD must display upgraded Clip max ammo 250 instead of stale 200 (drew ETM6 digits: '{drawnDigitsBeforeBp}')");
+
+        // Pick up XPBackpack AFTER purchasing +50 ammo capacity:
+        // Must raise capacities below BackpackMaxAmount (400/100/200/600), preserve BFGAM_xp=5 (> 3), AND grant backpack bonus ammo!
+        var bpDef = composer.GetByName("XPBackpack")!;
+        p.GiveItem(bpDef, null, pickupFlash: false).Should().BeTrue();
+        int afterBpClip = p.GetAmmoCapacity(clipDef);
+        int afterBpShell = p.GetAmmoCapacity(shellDef);
+        int afterBpRocket = p.GetAmmoCapacity(rocketDef);
+        int afterBpCell = p.GetAmmoCapacity(cellDef);
+        int afterBpBfg = p.GetAmmoCapacity(bfgDef);
+        int heldClipAfterBp = p.Inventory.Amount("Clip");
+
+        // Purchase a 3rd +25 Max Ammo AFTER owning XPBackpack (400->425, 100->125, 200->225, 600->625, 5->6)
+        p.Inventory.Add(composer.GetByName("WeaponToken")!, 3);
+        var tInfo3 = Helion.ACS.WorldExecutor.CreateThreadInfoData(p, null, true);
+        world.AcsExecutor.ScriptStart("Capacity_Xp_Token", 0, (uint)world.MapInfo.LevelNumber, [], tInfo3).Should().BeTrue();
+        for (int i = 0; i < 10; i++)
+            world.Tick();
+
+        // Picking up a second XPBackpack must NEVER lower upgraded capacities above BackpackMaxAmount!
+        p.GiveItem(bpDef, null, pickupFlash: false).Should().BeTrue();
+        int afterBp2Clip = p.GetAmmoCapacity(clipDef);
+        int afterBp2Shell = p.GetAmmoCapacity(shellDef);
+        int afterBp2Rocket = p.GetAmmoCapacity(rocketDef);
+        int afterBp2Cell = p.GetAmmoCapacity(cellDef);
+        int afterBp2Bfg = p.GetAmmoCapacity(bfgDef);
+
+        // Verify Detailed* SBARDEF HUD now displays 425 for Clip max ammo!
+        var hudAfterBp = new ZDoomHudSystemTests.CapturingHudContextProxy(archiveCollection, 1280, 720);
+        var sbarCtxAfterBp = new Helion.World.StatusBar.StatusBarContext(
+            world, p, world.MapInfo, detailed, false, true, false, 60, null,
+            p.Inventory.HasItemOfClass(Helion.World.Entities.Inventories.Inventory.BackPackBaseClassName), true);
+        sbarRenderer.Draw(hudAfterBp, detailed!, sbarCtxAfterBp, hudNativePaddingX: 0);
+        string drawnDigitsAfterBp = string.Concat(
+            System.Linq.Enumerable.Select(
+                System.Linq.Enumerable.Where(hudAfterBp.ImageDraws, d => d.Image.StartsWith("ETM6", StringComparison.OrdinalIgnoreCase)),
+                d => d.Image.Length > 4 ? d.Image[^1].ToString() : string.Empty));
+        drawnDigitsAfterBp.Should().Contain("425",
+            $"Detailed* SBARDEF HUD must display post-backpack upgraded Clip max ammo 425 (drew ETM6 digits: '{drawnDigitsAfterBp}')");
+
+        string stateDiag = $"init=({initClip},{initShell},{initRocket},{initCell},{initBfg}) " +
+                           $"afterXp=({afterXpClip},{afterXpShell},{afterXpRocket},{afterXpCell},{afterXpBfg}) remXp={remXp} " +
+                           $"afterTok=({afterTokClip},{afterTokShell},{afterTokRocket},{afterTokCell},{afterTokBfg}) remNodes={remNodes} " +
+                           $"held=({heldClip},{heldShell},{heldRocket},{heldCell},{heldBfg}) " +
+                           $"afterBp=({afterBpClip},{afterBpShell},{afterBpRocket},{afterBpCell},{afterBpBfg}) clipAfterBp={heldClipAfterBp} " +
+                           $"afterBp2=({afterBp2Clip},{afterBp2Shell},{afterBp2Rocket},{afterBp2Cell},{afterBp2Bfg})";
+
+        remXp.Should().Be(0, $"Capacity_Xp must deduct 10000 XP ({stateDiag})");
+        remNodes.Should().Be(nodesBeforeTok - 3, $"Capacity_Xp_Token must deduct 3 Power Nodes ({stateDiag})");
+        afterXpClip.Should().Be(initClip + 25, stateDiag);
+        afterXpShell.Should().Be(initShell + 25, stateDiag);
+        afterXpRocket.Should().Be(initRocket + 25, stateDiag);
+        afterXpCell.Should().Be(initCell + 25, stateDiag);
+        afterXpBfg.Should().Be(initBfg + 1, stateDiag);
+        afterTokClip.Should().Be(initClip + 50, stateDiag);
+        afterTokShell.Should().Be(initShell + 50, stateDiag);
+        afterTokRocket.Should().Be(initRocket + 50, stateDiag);
+        afterTokCell.Should().Be(initCell + 50, stateDiag);
+        afterTokBfg.Should().Be(initBfg + 2, stateDiag);
+        heldClip.Should().Be(250, stateDiag);
+        heldShell.Should().Be(100, stateDiag);
+        heldRocket.Should().Be(150, stateDiag);
+        heldCell.Should().Be(350, stateDiag);
+        heldBfg.Should().Be(5, stateDiag);
+        afterBpClip.Should().Be(400, $"Backpack after +50 capacity upgrade must raise Clip capacity to 400 ({stateDiag})");
+        afterBpShell.Should().Be(100, stateDiag);
+        afterBpRocket.Should().Be(200, stateDiag);
+        afterBpCell.Should().Be(600, stateDiag);
+        afterBpBfg.Should().Be(5, $"Backpack must not reduce upgraded BFGAM_xp capacity ({stateDiag})");
+        heldClipAfterBp.Should().BeGreaterThan(250, $"First Backpack must grant bonus Clip ammo above pre-backpack 250 ({stateDiag})");
+        afterBp2Clip.Should().Be(425, stateDiag);
+        afterBp2Shell.Should().Be(125, stateDiag);
+        afterBp2Rocket.Should().Be(225, stateDiag);
+        afterBp2Cell.Should().Be(625, stateDiag);
+        afterBp2Bfg.Should().Be(6, stateDiag);
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot rides MAP06 downward drop-lift L570->s149 to RedCard and never loops on s9/L357 or MAP05 s98")]
+    public void PlaytestBot_Map06_DownwardDropLiftS149_AndNoLiftSwitchLoop()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (doom2Path == null)
+            return;
+
+        // Helper: load vanilla Doom 2 map with zero monsters to isolate lift & switch navigation
+        static (ArchiveCollection Arch, GlobalData Gd, SinglePlayerWorld World) LoadQuietDoom2Map(string iwadPath, string mapName)
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap(mapName)!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, mapName, out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+            var gd = new GlobalData();
+            var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+            for (int pre = 0; pre < 5; pre++)
+                world.Tick();
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (!e.IsDisposed && !e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
+                    e.Dispose();
+                e = next;
+            }
+            return (arch, gd, world);
+        }
+
+        // Scenario 1: MAP06 Blue-Key upper area starting right next to s9/L357 (exact user-log yo-yo trap area!)
+        // Must ride s9 cleanly onto s4 (no s9/L357 bounce loop), open s15, press L570, ride downward drop-lift s149
+        // into low-ceiling s150 (c=88), and collect RedCard @(336, 1312)!
+        {
+            var (arch, gd, world) = LoadQuietDoom2Map(doom2Path, "MAP06");
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
+                GameActions.SetEntityPosition(world, p, (1240, 1220, 56)); // right in front of switch L489 (tag 5 -> s9)
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                var trace = new System.Text.StringBuilder();
+                int s9Entries = 0;
+                int prevSec = p.Sector.Id;
+                bool reachedS150 = false;
+                bool gotRedKey = false;
+                double peakStuck = 0.0;
+
+                for (int t = 0; t < 35 * 45 && !gotRedKey; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (p.Sector.Id == 9 && prevSec != 9)
+                        s9Entries++;
+                    prevSec = p.Sector.Id;
+                    if (p.Sector.Id == 150)
+                        reachedS150 = true;
+                    if (p.Inventory.HasItem("RedCard"))
+                        gotRedKey = true;
+                    if (bot.StuckSeconds > peakStuck)
+                        peakStuck = bot.StuckSeconds;
+
+                    if (t % 35 == 0 && (t >= 35 * 8 && t <= 35 * 26))
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug} s9z={world.Sectors[9].Floor.Z:F0} s149z={world.Sectors[149].Floor.Z:F0}] ");
+                }
+
+                s9Entries.Should().BeLessThanOrEqualTo(3, $"must not yo-yo on MAP06 lift s9/L357 (s9Entries={s9Entries}, peakStuck={peakStuck:F1}, trace={trace})");
+                reachedS150.Should().BeTrue($"must press L570 and ride downward drop-lift s149 into low-ceiling s150 (trace={trace})");
+                gotRedKey.Should().BeTrue($"must collect RedCard after riding s149 down into s150 (trace={trace})");
+            }
+        }
+
+        // Scenario 2: MAP06 starting on s4 @(1296, 1344, 184) right beside L357 with Gemini Assist goto to lower switch L489 @(1240, 1196):
+        // Must ride s9 DOWN and step OFF onto s26/s8 at Z=56 instead of getting trapped at (1256, 1344, 56<->184)!
+        {
+            var (arch, gd, world) = LoadQuietDoom2Map(doom2Path, "MAP06");
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
+                GameActions.SetEntityPosition(world, p, (1296, 1344, 184));
+
+                string assistDir = Path.Combine(Path.GetTempPath(), "helion_map06_lift_test_" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(assistDir);
+                try
+                {
+                    var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                    world.PlaytestBot = bot;
+                    File.WriteAllText(Path.Combine(assistDir, "bot_cmd.json"),
+                        "{\"seq\":1,\"action\":\"goto\",\"x\":1240,\"y\":1196,\"useOnArrive\":true,\"durationTicks\":420}");
+
+                    var cmd = new Helion.World.Entities.Players.TickCommand();
+                    var trace = new System.Text.StringBuilder();
+                    int s9Entries = 0;
+                    int prevSec = p.Sector.Id;
+                    bool reachedLowerS26 = false;
+
+                    for (int t = 0; t < 35 * 20 && !reachedLowerS26; t++)
+                    {
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+
+                        if (p.Sector.Id == 9 && prevSec != 9)
+                            s9Entries++;
+                        prevSec = p.Sector.Id;
+                        if ((p.Sector.Id == 26 || p.Sector.Id == 8) && p.Position.Z <= 64.0)
+                            reachedLowerS26 = true;
+
+                        if (t % 35 == 0)
+                            trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                                $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug} s9z={world.Sectors[9].Floor.Z:F0}] ");
+                    }
+
+                    reachedLowerS26.Should().BeTrue($"must ride s9 down via L357 and exit cleanly onto s26/s8 at Z=56 instead of trapping at (1256,1344) (s9Entries={s9Entries}, trace={trace})");
+                    s9Entries.Should().BeLessThanOrEqualTo(2, $"must not bounce on s9 while descending (s9Entries={s9Entries}, trace={trace})");
+                }
+                finally
+                {
+                    try { Directory.Delete(assistDir, true); } catch { }
+                }
+            }
+        }
+
+        // Scenario 3: MAP05 east walkover lift L956/L957 -> s98 (f=96 -> 160 onto s99):
+        // Must cross L956/L957, board s98, and ride straight up to s99 without bouncing in/out 5 times!
+        {
+            var (arch, gd, world) = LoadQuietDoom2Map(doom2Path, "MAP05");
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                GameActions.SetEntityPosition(world, p, (1096, 32, 96));
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                var trace = new System.Text.StringBuilder();
+                int s98Entries = 0;
+                int prevSec = p.Sector.Id;
+                bool reachedUpperS99 = false;
+
+                for (int t = 0; t < 35 * 15 && !reachedUpperS99; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (p.Sector.Id == 98 && prevSec != 98)
+                        s98Entries++;
+                    prevSec = p.Sector.Id;
+                    if (p.Sector.Id == 99 && p.Position.Z >= 152.0)
+                        reachedUpperS99 = true;
+
+                    if (t % 35 == 0)
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug} s98z={world.Sectors[98].Floor.Z:F0}] ");
+                }
+
+                reachedUpperS99.Should().BeTrue($"must ride MAP05 lift s98 up to s99 (Z=160) cleanly (s98Entries={s98Entries}, trace={trace})");
+                s98Entries.Should().BeLessThanOrEqualTo(2, $"must not bounce in/out of MAP05 lift s98 (s98Entries={s98Entries}, trace={trace})");
+            }
+        }
+
+        // Scenario 4: Doom EXP MAP06 (faster Doom EXP player speed!) starting at L489 @(1240, 1220, 56) with ModdedBlueCard:
+        // Must ride s9 cleanly without slingshotting off L4/L357, press L570, ride blazing drop-lift s149 down to s150, and grab ModdedRedCard!
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (pk3Path != null)
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP06")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+            for (int pre = 0; pre < 5; pre++)
+                world.Tick();
+            for (var e = world.EntityManager.Head; e != null;)
+            {
+                var next = e.Next;
+                if (!e.IsDisposed && !e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
+                    e.Dispose();
+                e = next;
+            }
+
+            var p = world.Player;
+            p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("ModdedBlueCard")!, 1);
+            GameActions.SetEntityPosition(world, p, (1240, 1220, 56));
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            int s9Entries = 0;
+            int prevSec = p.Sector.Id;
+            bool gotRedKey = false;
+
+            for (int t = 0; t < 35 * 40 && !gotRedKey; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (p.Sector.Id == 9 && prevSec != 9)
+                    s9Entries++;
+                prevSec = p.Sector.Id;
+                if (p.Inventory.HasItem("ModdedRedCard") || p.Inventory.HasItem("RedCard"))
+                    gotRedKey = true;
+
+                if (t % 70 == 0)
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentNavDebug} s9z={world.Sectors[9].Floor.Z:F0} s149z={world.Sectors[149].Floor.Z:F0}] ");
+            }
+
+            s9Entries.Should().BeLessThanOrEqualTo(3, $"Doom EXP MAP06 bot must not bounce on s9/L357 (s9Entries={s9Entries}, trace={trace})");
+            gotRedKey.Should().BeTrue($"Doom EXP MAP06 bot must ride s9 up, press L570, ride s149 down to s150, and grab ModdedRedCard (trace={trace})");
+        }
+    }
+
+    [Fact(DisplayName = "Doom EXP stagger (IStagger/ShadedActor) and StunBomb (Pain.Stunlock) trigger, stay visible, and pack orange shade color")]
+    public void DoomExp_StaggerAndStunlock_WorkAndShadeActorRendersOrange()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var cfg = WorldAllocator.CreateConfig();
+        using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var map = arch.FindMap("MAP01")!;
+        var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var om).Should().BeTrue();
+        om!.Behavior = map.Behavior;
+
+        using var gd = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+            new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+        for (int pre = 0; pre < 5; pre++)
+            world.Tick();
+
+        var zRt = world.ZScriptRuntime!;
+        zRt.TryGetCVar("sv_staggerhealth", out var staggerHpCvar).Should().BeTrue();
+        staggerHpCvar!.FloatValue.Should().BeApproximately(0.20, 1e-4);
+        zRt.TryGetCVar("sv_glorystunchance", out var staggerChanceCvar).Should().BeTrue();
+        staggerChanceCvar!.IntValue.Should().Be(20);
+        zRt.TryGetCVar("sv_staggerlength", out var staggerLenCvar).Should().BeTrue();
+        staggerLenCvar!.IntValue.Should().Be(140);
+        zRt.TryGetCVar("xp_lock", out var xpLockCvar).Should().BeTrue();
+        xpLockCvar!.IntValue.Should().Be(0);
+
+        // Set 100% stagger chance so WorldThingDamaged -> CheckStagger is deterministic
+        staggerChanceCvar.SetInt(100);
+
+        Vec3D spawnPos = new(world.Player.Position.X + 128, world.Player.Position.Y, world.Player.Position.Z);
+        var imp = world.EntityManager.Create("DoomImp_xp", spawnPos)!;
+        imp.Should().NotBeNull();
+        imp.Flags.IsMonster().Should().BeTrue("DoomImp_xp must have bISMONSTER for lk_GGKHandler.WorldThingDamaged");
+
+        // Damage down to <= 20% of SpawnHealth via real WorldBase.DamageEntity -> OnWorldThingDamaged -> CheckStagger -> IStagger
+        int dmgToStagger = Math.Max(1, imp.Health - Math.Max(1, (int)(imp.Properties.Health * 0.15)));
+        world.DamageEntity(imp, world.Player, dmgToStagger, DamageType.Normal).Should().BeTrue();
+        imp.Health.Should().BeGreaterThan(0);
+
+        var staggerInv = zRt.FindScriptInventory(imp, "IStagger");
+        staggerInv.Should().NotBeNull("damaging a monster below sv_staggerhealth via DamageEntity must trigger lk_GGKHandler.CheckStagger -> IStagger");
+
+        // Tick 2 frames so IStagger.DoEffect freezes Owner.tics = -1 and ShadedActor.Tick copies sprite/frame/position
+        world.Tick();
+        world.Tick();
+        imp.FrameState.CurrentTick.Should().Be(-1, "IStagger.DoEffect must freeze the staggered enemy in place");
+
+        var ashaderField = staggerInv!.Class.FindField("ashader")!;
+        var ashaderObj = staggerInv.GetScriptField(ashaderField).RefVal as ZScriptObject;
+        ashaderObj.Should().NotBeNull();
+        var shadedEntity = ashaderObj!.NativeHost as Entity;
+        shadedEntity.Should().NotBeNull();
+
+        int invisibleSpriteIndex = arch.EntityFrameTable.InvisibleSpriteIndex;
+        invisibleSpriteIndex.Should().BeGreaterThanOrEqualTo(0);
+        shadedEntity!.FrameState.Frame.IsInvisible.Should().BeTrue("ShadedActor declares no States block so its default frame is TNT1");
+        shadedEntity.ScriptSpriteIndex.Should().BeGreaterThanOrEqualTo(0, "ShadedActor.Tick must copy act.sprite into ScriptSpriteIndex");
+        shadedEntity.ScriptSpriteIndex.Should().NotBe(invisibleSpriteIndex);
+        shadedEntity.ScriptFrame.Should().BeGreaterThanOrEqualTo(0);
+        shadedEntity.RenderStyle.Should().Be(Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Add);
+        shadedEntity.Alpha.Should().BeApproximately(1.0f, 1e-4f);
+        (shadedEntity.ScriptShadeColor & 0x00FFFFFFu).Should().Be(0x00FF8000u, "ShadedActor.BeginPlay sets Color(255, 128, 0) orange glory shade");
+
+        Helion.Render.OpenGL.Renderers.Legacy.World.LegacyWorldRenderer
+            .IsEntitySpriteInvisible(shadedEntity, invisibleSpriteIndex)
+            .Should().BeFalse("ShadedActor with valid ScriptSpriteIndex must NOT be culled as invisible");
+
+        // Verify EntityPackShadeColor produces a finite non-NaN, non-subnormal bit pattern matching GLSL unpack
+        float packedOrange = Helion.Render.OpenGL.Renderers.Legacy.World.VertexOptions.EntityPackShadeColor(shadedEntity.ScriptShadeColor);
+        float.IsNormal(packedOrange).Should().BeTrue("packed shade float must be a normal IEEE-754 float (never NaN/Inf/subnormal)");
+        int packedBits = BitConverter.SingleToInt32Bits(packedOrange);
+        ((packedBits >> 24) & 1).Should().Be(1);
+        ((packedBits >> 16) & 0xFF).Should().Be(255);
+        ((packedBits >> 8) & 0xFF).Should().Be(128);
+        (packedBits & 0xFF).Should().Be(0);
+        Helion.Render.OpenGL.Renderers.Legacy.World.VertexOptions.EntityPackShadeColor(0).Should().Be(0f);
+
+        // Verify TNT1-only helper entity (ShadedActor_Light) remains culled as invisible
+        var lightEntity = world.EntityManager.Create("ShadedActor_Light", spawnPos)!;
+        Helion.Render.OpenGL.Renderers.Legacy.World.LegacyWorldRenderer
+            .IsEntitySpriteInvisible(lightEntity, invisibleSpriteIndex)
+            .Should().BeTrue();
+        world.EntityManager.Destroy(lightEntity);
+        world.EntityManager.Destroy(imp);
+
+        // Part B: Verify Plasma Rifle StunBomb (A_Explode ... "Stunlock") puts Doom EXP enemies into Pain.Stunlock with bNOPAIN
+        var stunTarget = world.EntityManager.Create("ChainGunGuy_", spawnPos)!;
+        stunTarget.Should().NotBeNull();
+        stunTarget.Definition.States.Labels.ContainsKey("Pain.Stunlock").Should().BeTrue();
+        var stunBomb = world.EntityManager.Create("StunBomb", new Vec3D(spawnPos.X - 32, spawnPos.Y, spawnPos.Z))!;
+        stunBomb.Should().NotBeNull();
+        stunBomb.SetOwner(world.Player);
+        for (int i = 0; i < 4; i++)
+            world.Tick();
+
+        stunTarget.ScriptNoPain.Should().BeTrue("StunBomb A_Explode(\"Stunlock\") must enter Pain.Stunlock and set bNOPAIN = true");
+        int stunFrameIdx = stunTarget.FrameState.FrameIndex;
+        // Normal damage while stunlock-stunned must NOT interrupt the stunlock pain state
+        world.DamageEntity(stunTarget, world.Player, 5, DamageType.Normal).Should().BeTrue();
+        stunTarget.FrameState.FrameIndex.Should().Be(stunFrameIdx, "bNOPAIN during Pain.Stunlock must prevent normal hits from breaking the stun");
+        world.EntityManager.Destroy(stunTarget);
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP11 defers occluded pillar-barrier combat and solves L742->s134->L780->s125->L777 remote lift chain (Vanilla & Doom EXP)")]
+    public void PlaytestBot_Map11_PillarBarrierCombatDeferralAndRemoteLiftSwitchChain()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null)
+            return;
+
+        RunScenario(doom2Path, extraPk3: null, label: "Vanilla MAP11", arachnotronX: 2048.0);
+        if (pk3Path != null)
+            RunScenario(doom2Path, extraPk3: pk3Path, label: "Doom EXP MAP11", arachnotronX: 2176.0);
+
+        static void RunScenario(string iwadPath, string? extraPk3, string label, double arachnotronX)
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            string[] files = extraPk3 != null ? [extraPk3] : [];
+            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP11")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP11");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP11", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+            for (int pre = 0; pre < 5; pre++)
+                world.Tick();
+
+            var p = world.Player;
+            p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+            p.Flags.SetInvulnerable(true);
+
+            // Keep only the exit-chamber Arachnotron behind the raised tag=13 pillar barriers (s110/s111)
+            Entity? arachnotron = null;
+            List<Entity> toRemove = [];
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.IsDisposed || e.IsPlayer || e.IsDead() || (!e.Flags.CountKill() && !e.Definition.Flags.CountKill()))
+                    continue;
+                if (e.Position.X > 1950 && e.Position.Y > 2400 && e.Position.Y < 2800 && arachnotron == null)
+                    arachnotron = e;
+                else
+                    toRemove.Add(e);
+            }
+            for (int i = 0; i < toRemove.Count; i++)
+                toRemove[i].Dispose();
+
+            arachnotron.Should().NotBeNull($"{label} must contain the exit-chamber Arachnotron behind s110/s111");
+            GameActions.SetEntityPosition(world, arachnotron!, (arachnotronX, 2592.0, -232.0));
+
+            world.GiveInventory(p, extraPk3 != null ? "ModdedBlueCard" : "BlueCard", 1);
+            world.GiveInventory(p, extraPk3 != null ? "ModdedRedCard" : "RedCard", 1);
+            world.GiveInventory(p, "Cell", 300);
+            string plasmaName = extraPk3 != null ? "BloxPlasmaRifle" : "PlasmaRifle";
+            world.GiveInventory(p, plasmaName, 1);
+            var plasma = p.Inventory.Weapons.GetWeapon(plasmaName);
+            if (plasma != null)
+                p.ChangeWeapon(plasma);
+
+            GameActions.SetEntityPosition(world, p, (1880.0, 2592.0, -232.0));
+            p.AngleRadians = 0.0;
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            var trace = new System.Text.StringBuilder();
+            bool loweredPillars = false;
+            bool exited = false;
+
+            for (int t = 0; t < 35 * 55; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (world.Sectors[110].Floor.Z <= -220.0)
+                    loweredPillars = true;
+
+                if (t % 70 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentNavDebug} s110={world.Sectors[110].Floor.Z:F0} s134={world.Sectors[134].Floor.Z:F0} s125={world.Sectors[125].Floor.Z:F0}] ");
+                }
+
+                if (world.WorldState == WorldState.Exit)
+                {
+                    exited = true;
+                    break;
+                }
+            }
+
+            loweredPillars.Should().BeTrue($"{label} bot must defer occluded pillar-barrier combat and complete L742->s134->L780->s125->L777 to lower s110/s111 (trace={trace})");
+            exited.Should().BeTrue($"{label} bot must clear the lowered barrier chamber, kill the Arachnotron, and exit MAP11 (trace={trace})");
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP02 never blacklists Exit L495 on mid-route stuck deferral and bypasses chokepoint avoid-zones to exit")]
+    public void PlaytestBot_Map02_ExitNotBlacklistedByStuckAvoidanceOrChokepointAvoidZone()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null)
+            return;
+
+        RunScenario(doom2Path, extraPk3: null, label: "Vanilla MAP02");
+        if (pk3Path != null)
+            RunScenario(doom2Path, extraPk3: pk3Path, label: "Doom EXP MAP02");
+
+        static void RunScenario(string iwadPath, string? extraPk3, string label)
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            string[] files = extraPk3 != null ? [extraPk3] : [];
+            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP02")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+            for (int pre = 0; pre < 100; pre++)
+                world.Tick();
+
+            List<Entity> mobs = [];
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
+                    mobs.Add(e);
+            }
+            for (int i = 0; i < mobs.Count; i++)
+                mobs[i].Dispose();
+
+            var p = world.Player;
+            p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+            p.Flags.SetInvulnerable(true);
+            world.GiveInventory(p, extraPk3 != null ? "ModdedRedCard" : "RedCard", 1);
+            world.GiveInventory(p, extraPk3 != null ? "ModdedBlueCard" : "BlueCard", 1);
+            GameActions.SetEntityPosition(world, p, (701.0, 565.0, -96.0));
+
+            string tempAssist = Path.Combine(Path.GetTempPath(), "helion_map02_exit_test_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempAssist);
+            try
+            {
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot
+                {
+                    AutoRespawn = true,
+                    AssistDirectory = tempAssist,
+                };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                // Tick briefly so bot selects goal=exit#L495 from the blue-key sewer pit
+                for (int t = 0; t < 15; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                }
+                bot.CurrentGoalType.Should().Be("exit");
+                bot.CurrentGoalLineId.Should().Be(495);
+
+                // Inject a mid-route Assist override_move with deferCurrentGoal=true (previously blacklisted Exit L495 for 60s
+                // and dropped a 60s avoid zone across the sewer chokepoint!)
+                File.WriteAllText(
+                    Path.Combine(tempAssist, "bot_cmd.json"),
+                    """{"seq":1,"action":"override_move","yawDeltaDeg":45,"forward":1.0,"deferCurrentGoal":true,"durationTicks":20}""");
+
+                bool exited = false;
+                var trace = new System.Text.StringBuilder();
+                for (int t = 0; t < 35 * 30; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (t % 70 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}] ");
+                    }
+
+                    if (world.WorldState == WorldState.Exit)
+                    {
+                        exited = true;
+                        break;
+                    }
+                }
+
+                exited.Should().BeTrue($"{label} must never blacklist Exit L495 on mid-route stuck deferral and must bypass chokepoint avoid zones to exit (trace={trace})");
+            }
+            finally
+            {
+                if (Directory.Exists(tempAssist))
+                    Directory.Delete(tempAssist, recursive: true);
+            }
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP10 ignores monster-only teleport L903, fetches unowned Blue Key, and exits cleanly")]
+    public void PlaytestBot_Map10_IgnoresMonsterOnlyTeleport_FetchesBlueKeyAndExits()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null)
+            return;
+
+        RunScenario(doom2Path, extraPk3: null, label: "Vanilla MAP10");
+        if (pk3Path != null)
+            RunScenario(doom2Path, extraPk3: pk3Path, label: "Doom EXP MAP10");
+
+        static void RunScenario(string iwadPath, string? extraPk3, string label)
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            string[] files = extraPk3 != null ? [extraPk3] : [];
+            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP10")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP10");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP10", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+            for (int pre = 0; pre < 100; pre++)
+                world.Tick();
+
+            List<Entity> mobs = [];
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
+                    mobs.Add(e);
+            }
+            for (int i = 0; i < mobs.Count; i++)
+                mobs[i].Dispose();
+
+            string yellowKey = extraPk3 != null ? "ModdedYellowCard" : "YellowCard";
+            string blueKey = extraPk3 != null ? "ModdedBlueCard" : "BlueCard";
+
+            var p = world.Player;
+            p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+            p.Flags.SetInvulnerable(true);
+            world.GiveInventory(p, yellowKey, 1);
+            // Place the bot directly between Yellow-keyed door L700/L701 and Blue-keyed door L715,
+            // right beside monster-only teleport line L903 (targets s141 behind Blue Door L715).
+            GameActions.SetEntityPosition(world, p, (-1350.0, -990.0, 0.0));
+
+            string tempAssist = Path.Combine(Path.GetTempPath(), "helion_map10_keydoors_test_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempAssist);
+            try
+            {
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot
+                {
+                    AutoRespawn = true,
+                    AssistDirectory = tempAssist,
+                };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                // Tick long enough for initial BFS + Assist telemetry write (~18 ticks)
+                for (int t = 0; t < 20; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                }
+
+                bot.CurrentGoalType.Should().Be("key",
+                    $"{label} must target the unowned Blue Key instead of phantom-teleporting across monster-only L903 to Exit L784");
+
+                string statePath = Path.Combine(tempAssist, "bot_state.json");
+                File.Exists(statePath).Should().BeTrue();
+                using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(statePath)))
+                {
+                    var nearby = doc.RootElement.GetProperty("nearby");
+                    bool sawReachableBlueKey = false;
+                    bool sawUnreachableExit = false;
+                    bool sawMonsterOnlyTeleport = false;
+                    foreach (var item in nearby.EnumerateArray())
+                    {
+                        string kind = item.GetProperty("kind").GetString() ?? "";
+                        int id = item.GetProperty("id").GetInt32();
+                        bool reachable = item.GetProperty("reachable").GetBoolean();
+                        if (kind == "key" && reachable)
+                            sawReachableBlueKey = true;
+                        if (kind == "exit" && id == 784 && !reachable)
+                            sawUnreachableExit = true;
+                        if (kind == "teleport" && id is 903 or 904 or 905 or 907)
+                            sawMonsterOnlyTeleport = true;
+                    }
+                    sawReachableBlueKey.Should().BeTrue($"{label} telemetry must expose map-wide reachable unowned Blue Key");
+                    sawUnreachableExit.Should().BeTrue($"{label} telemetry must report Exit L784 as reachable=false before Blue Key is picked up");
+                    sawMonsterOnlyTeleport.Should().BeFalse($"{label} telemetry must never expose monster-only teleports as player teleporters");
+                }
+
+                bool pickedBlueKey = false;
+                bool exited = false;
+                var trace = new System.Text.StringBuilder();
+                for (int t = 0; t < 35 * 70; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (!pickedBlueKey && p.Inventory.HasItem(blueKey))
+                        pickedBlueKey = true;
+
+                    if (t % 105 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}] ");
+                    }
+
+                    if (world.WorldState == WorldState.Exit)
+                    {
+                        exited = true;
+                        break;
+                    }
+                }
+
+                pickedBlueKey.Should().BeTrue($"{label} must leave the Yellow-door room and collect {blueKey} (trace={trace})");
+                exited.Should().BeTrue($"{label} must return with {blueKey}, unlock Blue Door L715, and exit MAP10 (trace={trace})");
+            }
+            finally
+            {
+                if (Directory.Exists(tempAssist))
+                    Directory.Delete(tempAssist, recursive: true);
+            }
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP12 traverses lowering-floor wall-door L609/s62, perpetual platforms/mid-height landing, and 5-door exit gauntlet")]
+    public void PlaytestBot_Map12_LoweringFloorDoorAndPerpetualPlatformExitGauntlet()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null)
+            return;
+
+        // Test both outer-courtyard lift approach (spawn) and central-factory escape approach (Yellow Key room)
+        RunScenario(doom2Path, extraPk3: null, startPos: (1824.0, 2848.0, 0.0), label: "Vanilla MAP12 (outer spawn)");
+        if (pk3Path != null)
+            RunScenario(doom2Path, extraPk3: pk3Path, startPos: (1352.0, -160.0, 16.0), label: "Doom EXP MAP12 (yellow-key room)");
+
+        static void RunScenario(string iwadPath, string? extraPk3, (double X, double Y, double Z) startPos, string label)
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            string[] files = extraPk3 != null ? [extraPk3] : [];
+            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP12")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP12");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP12", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            using var gd = new GlobalData();
+            using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+            for (int pre = 0; pre < 100; pre++)
+                world.Tick();
+
+            List<Entity> mobs = [];
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
+                    mobs.Add(e);
+            }
+            for (int i = 0; i < mobs.Count; i++)
+                mobs[i].Dispose();
+
+            var p = world.Player;
+            p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+            p.Flags.SetInvulnerable(true);
+            world.GiveInventory(p, extraPk3 != null ? "ModdedBlueCard" : "BlueCard", 1);
+            world.GiveInventory(p, extraPk3 != null ? "ModdedYellowCard" : "YellowCard", 1);
+            GameActions.SetEntityPosition(world, p, startPos);
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+
+            bool enteredExitBuilding = false;
+            bool exited = false;
+            var trace = new System.Text.StringBuilder();
+            for (int t = 0; t < 35 * 110; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (p.Sector.Id == 2)
+                    enteredExitBuilding = true;
+
+                if (t % 140 == 0)
+                {
+                    trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}] ");
+                }
+
+                if (world.WorldState == WorldState.Exit)
+                {
+                    exited = true;
+                    break;
+                }
+            }
+
+            enteredExitBuilding.Should().BeTrue($"{label} must pass lowering-floor wall-door L609/s62 and Yellow Door L631 into exit building s2 (trace={trace})");
+            exited.Should().BeTrue($"{label} must flip all 5 perpetual-platform switches (L695/L698/L701/L704/L707) and exit MAP12 (trace={trace})");
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot: CryoBow fires last 10-cell shot (including auto-exiting 25-cell Cluster mode), never loops CryoBow<->PerkFist below 10 cells, and switches interchangeably across all loaded weapons")]
+    public void PlaytestBot_CryoBow_LowAmmoLastShot_ClusterFallbackAndMultiWeaponSwitching()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        static SinglePlayerWorld CreateDoomExpMap(string iwadPath, string modPk3, string mapName, out ArchiveCollection arch, out GlobalData gd)
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            arch.Load([modPk3], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap(mapName)!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, mapName, out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            gd = new GlobalData();
+            var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+            for (int pre = 0; pre < 100; pre++)
+                world.Tick();
+            return world;
+        }
+
+        // Scenario A: MAP13 with CryoBow in 25-cell Cluster mode (CRYOCLUSTAM=1) and 15 Cells + loaded BloxPlasmaRifle,
+        //             PerkSuperShotgun, Z86Chaingun, PerkShotgun, PerkRocketLauncher.
+        //   1. Bot MUST auto-toggle ChangeWepMode to exit 25-cell Cluster mode so CryoBow can fire its last 10-cell shot!
+        //   2. Once Cells drop below 10 (e.g. 5 Cells), bot MUST NEVER loop CryoBow <-> PerkFist; it must immediately
+        //      switch to another loaded ranged weapon (e.g. BloxPlasmaRifle / SSG / Chaingun) and score kills!
+        {
+            using var world = CreateDoomExpMap(doom2Path, pk3Path, "MAP13", out var arch, out var gd);
+            using var _arch = arch;
+            using var _gd = gd;
+
+            var p = world.Player;
+            p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+            p.Flags.SetInvulnerable(true);
+            var composer = world.EntityManager.DefinitionComposer;
+
+            foreach (string wName in new[] { "PerkShotgun", "PerkSuperShotgun", "Z86Chaingun", "PerkRocketLauncher", "BloxPlasmaRifle", "CryoBow" })
+                p.GiveItem(composer.GetByName(wName)!, null);
+
+            p.Inventory.Remove("Cell", 9999);
+            p.Inventory.Remove("Shell", 9999);
+            p.Inventory.Remove("Clip", 9999);
+            p.Inventory.Remove("RocketAmmo", 9999);
+            p.Inventory.Add(composer.GetAmmoDefinition("Cell")!, 15);
+            p.Inventory.Add(composer.GetAmmoDefinition("Shell")!, 80);
+            p.Inventory.Add(composer.GetAmmoDefinition("Clip")!, 120);
+            p.Inventory.Add(composer.GetAmmoDefinition("RocketAmmo")!, 20);
+            world.GiveInventory(p, "CRYOCLUST", 1);
+            world.GiveInventory(p, "CRYOCLUSTAM", 1);
+
+            var cryo = p.Inventory.Weapons.GetWeapon("CryoBow");
+            cryo.Should().NotBeNull();
+            p.ChangeWeapon(cryo!);
+            for (int r = 0; r < 25; r++)
+                world.Tick();
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+
+            bool exitedClusterMode = false;
+            bool firedLastCryoShot = false;
+            int perkFistTicks = 0;
+            int lowCellCryoReturnTicks = 0;
+            var weaponsFired = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int t = 0; t < 35 * 32 && world.WorldState == WorldState.Normal; t++)
+            {
+                if (p.Health < 100 && !p.IsDead())
+                    p.Health = 100;
+                bot.FillTickCommand(world, p, cmd);
+                if (p.Weapon != null && cmd.Has(Helion.World.Entities.Players.TickCommands.Attack))
+                    weaponsFired.Add(p.Weapon.Definition.Name);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (p.Inventory.CheckInventory("CRYOCLUSTAM") == 0)
+                    exitedClusterMode = true;
+                int cells = p.Inventory.Amount("Cell");
+                if (cells < 10)
+                {
+                    firedLastCryoShot = true;
+                    if (p.Weapon != null && p.Weapon.Definition.Name.Equals("PerkFist", StringComparison.OrdinalIgnoreCase))
+                        perkFistTicks++;
+                    if (p.Weapon != null && p.Weapon.Definition.Name.Equals("CryoBow", StringComparison.OrdinalIgnoreCase) &&
+                        p.PendingWeapon == null && t > 40)
+                    {
+                        lowCellCryoReturnTicks++;
+                    }
+                }
+                if (exitedClusterMode && firedLastCryoShot && weaponsFired.Count >= 2 && world.LevelStats.KillCount >= 2)
+                    break;
+            }
+
+            exitedClusterMode.Should().BeTrue("Bot holding CryoBow in 25-cell Cluster mode with 15 cells must auto-toggle ChangeWepMode to normal 10-cell Bolt mode");
+            bot.WeaponModeChangesCount.Should().BeGreaterThanOrEqualTo(1);
+            firedLastCryoShot.Should().BeTrue($"CryoBow should fire its final 10-cell shot once out of Cluster mode (remaining cells={p.Inventory.Amount("Cell")})");
+            perkFistTicks.Should().Be(0, "Bot with loaded ranged weapons must NEVER drop to PerkFist when CryoBow has < 10 cells");
+            lowCellCryoReturnTicks.Should().BeLessThanOrEqualTo(4, "Bot must immediately switch off CryoBow once cells < 10 and never loop back to unusable CryoBow");
+            weaponsFired.Count.Should().BeGreaterThanOrEqualTo(2, $"Bot should transition seamlessly from CryoBow to other loaded ranged weapons (fired: {string.Join(", ", weaponsFired)})");
+            world.LevelStats.KillCount.Should().BeGreaterThanOrEqualTo(1,
+                $"Bot should kill enemies on MAP13 after CryoBow low-ammo fallback (wpn={p.Weapon?.Definition.Name}, cells={p.Inventory.Amount("Cell")}, shells={p.Inventory.Amount("Shell")}, clips={p.Inventory.Amount("Clip")}, mode={bot.CurrentMode}, pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}), fired={string.Join(",", weaponsFired)})");
+        }
+
+        // Scenario B: Direct non-top SubSlot switching (Z86Chaingun -> BloxPlasmaRifle when dry CryoBow sits above
+        //             BloxPlasmaRifle in Slot 6!) + interchangeable multi-weapon combat across MAP13!
+        {
+            using var world = CreateDoomExpMap(doom2Path, pk3Path, "MAP13", out var arch, out var gd);
+            using var _arch = arch;
+            using var _gd = gd;
+
+            var p = world.Player;
+            p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+            p.Flags.SetInvulnerable(true);
+            var composer = world.EntityManager.DefinitionComposer;
+
+            foreach (string wName in new[] { "PerkShotgun", "PerkSuperShotgun", "Z86Chaingun", "PerkRocketLauncher", "BloxPlasmaRifle", "CryoBow" })
+                p.GiveItem(composer.GetByName(wName)!, null);
+
+            // Only Cells (7) — CryoBow (Slot 6 SubSlot 3) CANNOT fire (< 10), while BloxPlasmaRifle (Slot 6 SubSlot 0) CAN!
+            p.Inventory.Remove("Cell", 9999);
+            p.Inventory.Remove("Shell", 9999);
+            p.Inventory.Remove("Clip", 9999);
+            p.Inventory.Remove("RocketAmmo", 9999);
+            p.Inventory.Add(composer.GetByName("Cell")!, 7);
+
+            var cg = p.Inventory.Weapons.GetWeapon("Z86Chaingun")!;
+            p.ChangeWeapon(cg);
+            for (int r = 0; r < 25; r++)
+                world.Tick();
+
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+
+            bool switchedDirectlyToPlasma = false;
+            bool touchedDryCryo = false;
+            for (int t = 0; t < 45; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+
+                if (p.Weapon != null && p.Weapon.Definition.Name.Equals("CryoBow", StringComparison.OrdinalIgnoreCase))
+                    touchedDryCryo = true;
+                if (p.Weapon != null && p.Weapon.Definition.Name.Equals("BloxPlasmaRifle", StringComparison.OrdinalIgnoreCase))
+                {
+                    switchedDirectlyToPlasma = true;
+                    break;
+                }
+            }
+
+            switchedDirectlyToPlasma.Should().BeTrue("Bot must select BloxPlasmaRifle (Slot 6 SubSlot 0) directly via WeaponScroll even when dry CryoBow sits at a higher subslot in Slot 6");
+            touchedDryCryo.Should().BeFalse("Direct WeaponScroll switching must bypass unusable higher-subslot CryoBow cleanly");
+
+            // Now restock balanced ammo across all pools and verify interchangeable multi-weapon usage in combat!
+            p.Inventory.Add(composer.GetAmmoDefinition("Cell")!, 160);
+            p.Inventory.Add(composer.GetAmmoDefinition("Shell")!, 100);
+            p.Inventory.Add(composer.GetAmmoDefinition("Clip")!, 200);
+            p.Inventory.Add(composer.GetAmmoDefinition("RocketAmmo")!, 30);
+
+            var distinctRangedFired = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int t = 0; t < 35 * 30 && world.WorldState == WorldState.Normal; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                if (p.Weapon != null &&
+                    !p.Weapon.Definition.Name.Equals("PerkFist", StringComparison.OrdinalIgnoreCase) &&
+                    (cmd.Has(Helion.World.Entities.Players.TickCommands.Attack) || cmd.Has(Helion.World.Entities.Players.TickCommands.AltAttack)))
+                {
+                    distinctRangedFired.Add(p.Weapon.Definition.Name);
+                }
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+            }
+
+            distinctRangedFired.Count.Should().BeGreaterThanOrEqualTo(3,
+                $"With balanced ammo across the full Doom EXP arsenal, PlaytestBot should use at least 3 distinct ranged weapons interchangeably (fired: {string.Join(", ", distinctRangedFired)})");
+        }
+
+        // Scenario C: After firing CryoBow charged AltFire (AltFire -> AltHold -> Charge1 -> Release1 -> Goto Ready),
+        //             Weapon.IsAltFire MUST clear back to false upon reaching idle A_WeaponReady, so the bot never
+        //             freezes primary Attack or weapon switching after any weapon's AltFire!
+        {
+            using var world = CreateDoomExpMap(doom2Path, pk3Path, "MAP13", out var arch, out var gd);
+            using var _arch = arch;
+            using var _gd = gd;
+
+            var p = world.Player;
+            p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+            p.Flags.SetInvulnerable(true);
+            var composer = world.EntityManager.DefinitionComposer;
+
+            foreach (string wName in new[] { "PerkSuperShotgun", "Z86Chaingun", "BloxPlasmaRifle", "CryoBow" })
+                p.GiveItem(composer.GetByName(wName)!, null);
+
+            p.Inventory.Remove("Cell", 9999);
+            p.Inventory.Remove("Shell", 9999);
+            p.Inventory.Remove("Clip", 9999);
+            p.Inventory.Add(composer.GetAmmoDefinition("Cell")!, 200);
+            p.Inventory.Add(composer.GetAmmoDefinition("Shell")!, 100);
+            p.Inventory.Add(composer.GetAmmoDefinition("Clip")!, 150);
+
+            var cryo = p.Inventory.Weapons.GetWeapon("CryoBow")!;
+            p.ChangeWeapon(cryo);
+            for (int r = 0; r < 25; r++)
+                world.Tick();
+
+            // Trigger CryoBow AltFire explicitly, hold across the 30-tic charge windup, then release to fire Release1 -> Goto Ready
+            var manualCmd = new Helion.World.Entities.Players.TickCommand();
+            for (int t = 0; t < 36; t++)
+            {
+                manualCmd.Clear();
+                manualCmd.Add(Helion.World.Entities.Players.TickCommands.AltAttack);
+                world.SetTickCommand(p, manualCmd);
+                world.Tick();
+            }
+            for (int t = 0; t < 60; t++)
+            {
+                manualCmd.Clear();
+                world.SetTickCommand(p, manualCmd);
+                world.Tick();
+                if (cryo.ReadyToFire && cryo.ReadyToAltFire)
+                    break;
+            }
+
+            cryo.ReadyToFire.Should().BeTrue("CryoBow should return cleanly to Ready after charged AltFire");
+            cryo.IsAltFire.Should().BeFalse("Returning to idle A_WeaponReady after AltFire must clear Weapon.IsAltFire so firing and weapon switching never lock up");
+            p.Inventory.Amount("Cell").Should().BeLessThanOrEqualTo(180, "CryoBow charged AltFire Release1 should consume 20 cells");
+
+            // Now let PlaytestBot take over and verify it immediately fires primary Attack and switches weapons cleanly!
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+            int postAltAttackTicks = 0;
+            int postAltAltTicks = 0;
+            var postAltWeapons = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var cTrace = new System.Text.StringBuilder();
+
+            for (int t = 0; t < 35 * 18 && world.WorldState == WorldState.Normal; t++)
+            {
+                if (p.Health < 100 && !p.IsDead())
+                    p.Health = 100;
+                bot.FillTickCommand(world, p, cmd);
+                if (cmd.Has(Helion.World.Entities.Players.TickCommands.Attack))
+                    postAltAttackTicks++;
+                if (cmd.Has(Helion.World.Entities.Players.TickCommands.AltAttack))
+                    postAltAltTicks++;
+                if (p.Weapon != null)
+                    postAltWeapons.Add(p.Weapon.Definition.Name);
+                if (t % 70 == 0)
+                {
+                    cTrace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"[{t / 35}s wpn={p.Weapon?.Definition.Name} isAlt={p.Weapon?.IsAltFire} rf={p.Weapon?.ReadyToFire} ra={p.Weapon?.ReadyToAltFire} cell={p.Inventory.Amount("Cell")} sh={p.Inventory.Amount("Shell")} cl={p.Inventory.Amount("Clip")} k={world.LevelStats.KillCount} m={bot.CurrentMode} clr={bot.CurrentTargetHasClearShot} atk={postAltAttackTicks} alt={postAltAltTicks}] ");
+                }
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+            }
+
+            postAltAttackTicks.Should().BeGreaterThanOrEqualTo(10,
+                $"PlaytestBot must keep firing primary Attack normally after CryoBow charged AltFire completes ({cTrace})");
+            postAltWeapons.Count.Should().BeGreaterThanOrEqualTo(2,
+                $"PlaytestBot must continue switching weapons cleanly after CryoBow AltFire (weapons seen: {string.Join(", ", postAltWeapons)}, trace={cTrace})");
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot: saves XP & Power Nodes for permanent weapon upgrades instead of burning them on capacity/powerups, keeps +User2 ammo upgrades active, and cycles ChangeWepMode safely")]
+    public void PlaytestBot_SavesForPermanentWeaponUpgrades_AndUsesUpgradedModesInterchangeably()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var cfg = WorldAllocator.CreateConfig();
+        using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+        var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var map = arch.FindMap("MAP04")!;
+        var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
+        om!.Behavior = map.Behavior;
+
+        using var gd = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+            new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        var p = world.Player;
+        p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+        var composer = world.EntityManager.DefinitionComposer;
+
+        foreach (string wName in new[] { "PerkShotgun", "PerkSuperShotgun", "Z86Chaingun", "PerkRocketLauncher", "BloxPlasmaRifle", "CryoBow" })
+            p.GiveItem(composer.GetByName(wName)!, null);
+
+        p.Inventory.Add(composer.GetAmmoDefinition("Shell")!, 80);
+        p.Inventory.Add(composer.GetAmmoDefinition("Clip")!, 160);
+        p.Inventory.Add(composer.GetAmmoDefinition("Cell")!, 150);
+        p.Inventory.Add(composer.GetAmmoDefinition("RocketAmmo")!, 12);
+
+        // Pre-grant XP-only equipment/defensives so we isolate the exact MAP12 bottleneck:
+        // 7,500 XP + 3 Power Nodes with permanent weapon upgrades (5..20 PN, 5k..20k XP) still unpurchased!
+        world.GiveInventory(p, "XPSucker", 1);
+        world.GiveInventory(p, "PROXP", 1);
+        world.GiveInventory(p, "FPROXP", 1);
+        world.GiveInventory(p, "PistolXp", 1);
+        world.GiveInventory(p, "DualPistol", 1);
+        p.Inventory.Add(composer.GetByName("PointDummy")!, 7500);
+        p.Inventory.Add(composer.GetByName("WeaponToken")!, 3);
+
+        var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+        world.PlaytestBot = bot;
+        var cmd = new Helion.World.Entities.Players.TickCommand();
+
+        // Phase 1: With 7,500 XP and 3 PN (and permanent weapon upgrades needing >= 5 PN),
+        //          must NOT waste 3 PN on "+25 Max Ammo (3 Power Nodes)" and must NOT waste XP on Double/Fast/Quad Damage!
+        for (int t = 0; t < 35 * 6; t++)
+        {
+            bot.FillTickCommand(world, p, cmd);
+            world.SetTickCommand(p, cmd);
+            world.Tick();
+        }
+
+        p.Inventory.Amount("WeaponToken").Should().BeGreaterThanOrEqualTo(3,
+            $"Bot must save its 3 Power Nodes for permanent weapon upgrades instead of burning them on repeatable +25 Max Ammo (last={bot.LastPurchasedItem})");
+        p.Inventory.CheckInventory("PowerDoubleDamage").Should().Be(0,
+            "Bot must not burn XP on temporary Double Damage while saving for permanent weapon upgrades");
+        p.Inventory.CheckInventory("PowerQuadDamage").Should().Be(0,
+            "Bot must not burn XP on temporary Quad Damage while saving for permanent weapon upgrades");
+        p.Inventory.CheckInventory("PowerDoubleFiringSpeed").Should().Be(0,
+            "Bot must not burn XP on temporary Fast Weapons while saving for permanent weapon upgrades");
+
+        // Phase 2: Grant +12 Power Nodes (total >= 15 PN) and +5,000 XP -> bot MUST purchase permanent weapon upgrades!
+        p.Inventory.Add(composer.GetByName("WeaponToken")!, 12);
+        p.Inventory.Add(composer.GetByName("PointDummy")!, 5000);
+        for (int t = 0; t < 35 * 12; t++)
+        {
+            bot.FillTickCommand(world, p, cmd);
+            world.SetTickCommand(p, cmd);
+            world.Tick();
+        }
+
+        int ownedWeaponUpgrades =
+            (p.Inventory.CheckInventory("SGXp") > 0 ? 1 : 0) +
+            (p.Inventory.CheckInventory("SSGXp") > 0 ? 1 : 0) +
+            (p.Inventory.CheckInventory("ChainXp") > 0 ? 1 : 0) +
+            (p.Inventory.CheckInventory("RLXp") > 0 ? 1 : 0) +
+            (p.Inventory.CheckInventory("CGAM") > 0 ? 1 : 0) +
+            (p.Inventory.CheckInventory("SGPXp") > 0 ? 1 : 0) +
+            (p.Inventory.CheckInventory("SGUXp") > 0 ? 1 : 0) +
+            (p.Inventory.CheckInventory("GREXp") > 0 ? 1 : 0) +
+            (p.Inventory.CheckInventory("CGSHXp") > 0 ? 1 : 0) +
+            (p.Inventory.CheckInventory("DBXP") > 0 ? 1 : 0);
+        ownedWeaponUpgrades.Should().BeGreaterThanOrEqualTo(2,
+            $"Once Power Nodes & XP reach upgrade thresholds, bot must autonomously purchase real permanent weapon upgrades (buys={bot.ModPurchasesCount}, last={bot.LastPurchasedItem}, remPn={p.Inventory.Amount("WeaponToken")}, remXp={p.Inventory.Amount("PointDummy")})");
+
+        // Phase 3: Verify +User2 does NOT turn already-active upgraded ammo OFF (e.g. CryoBow High Powered Ballista CRYOUP=1),
+        //          and ChangeWepMode auto-recovers RocketLauncher Mini Nuke (needs 25 rockets) when only 12 rockets remain!
+        world.GiveInventory(p, "CRYOUP", 1);
+        world.GiveInventory(p, "CRYOSWITCH", 1);
+        world.GiveInventory(p, "RLXp", 1);
+        world.GiveInventory(p, "RLAM", 1);
+        world.GiveInventory(p, "RLAM_SWITCH", 1);
+        world.GiveInventory(p, "RLNUK", 1);
+        world.GiveInventory(p, "RLNUKAM", 1);
+
+        var cryo = p.Inventory.Weapons.GetWeapon("CryoBow")!;
+        p.ChangeWeapon(cryo);
+        for (int t = 0; t < 45; t++)
+        {
+            bot.FillTickCommand(world, p, cmd);
+            world.SetTickCommand(p, cmd);
+            world.Tick();
+        }
+        p.Inventory.CheckInventory("CRYOUP").Should().Be(1,
+            "Bot must NOT pulse +User2 to accidentally disable an already-active High Powered Ballista (CRYOUP) upgrade!");
+
+        var rl = p.Inventory.Weapons.GetWeapon("PerkRocketLauncher")!;
+        p.ChangeWeapon(rl);
+        for (int r = 0; r < 25; r++)
+            world.Tick();
+        p.Inventory.Remove("Cell", 9999);
+        p.Inventory.Remove("Shell", 9999);
+        p.Inventory.Remove("Clip", 9999);
+        p.Inventory.Remove("RocketAmmo", 9999);
+        p.Inventory.Add(composer.GetAmmoDefinition("RocketAmmo")!, 12);
+        int rocketsAfterAdd = p.Inventory.Amount("RocketAmmo");
+        string wpnAfterRaise = p.Weapon?.Definition.Name ?? "null";
+        int rlnukAfterRaise = p.Inventory.CheckInventory("RLNUKAM");
+        bool sawRlNukamZero = false;
+        for (int t = 0; t < 35 * 5; t++)
+        {
+            if (p.Health < 100 && !p.IsDead())
+                p.Health = 100;
+            bot.FillTickCommand(world, p, cmd);
+            world.SetTickCommand(p, cmd);
+            world.Tick();
+            if (p.Inventory.CheckInventory("RLNUKAM") == 0)
+            {
+                sawRlNukamZero = true;
+                break;
+            }
+        }
+        p.Inventory.CheckInventory("RLAM").Should().Be(1,
+            "Bot must NOT pulse +User2 to disable already-active Heatseeking Rockets (RLAM)");
+        sawRlNukamZero.Should().BeTrue(
+            $"With only 12 rockets (< 25 needed for Mini Nuke), bot should auto-toggle ChangeWepMode off Mini Nuke back to Triple Fire (rocketsAfterAdd={rocketsAfterAdd}, wpnAfterRaise={wpnAfterRaise}, rlnukAfterRaise={rlnukAfterRaise}, worldState={world.WorldState}, wpn={p.Weapon?.Definition.Name}, pending={p.PendingWeapon?.Definition.Name}, rockets={p.Inventory.Amount("RocketAmmo")}, shells={p.Inventory.Amount("Shell")}, clips={p.Inventory.Amount("Clip")}, cells={p.Inventory.Amount("Cell")}, modeChanges={bot.WeaponModeChangesCount}, RLXp={p.Inventory.CheckInventory("RLXp")}, RLNUK={p.Inventory.CheckInventory("RLNUK")})");
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP13 Downtown collects Red & Yellow keys and exits without overshooting building leaps")]
+    public void PlaytestBot_Map13_RooftopJumpsAndKeyProgression_NoBuildingOvershoot()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var cfg = WorldAllocator.CreateConfig();
+        using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+        var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var map = arch.FindMap("MAP13")!;
+        var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP13");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP13", out var om).Should().BeTrue();
+        om!.Behavior = map.Behavior;
+
+        using var gd = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+            new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        var p = world.Player;
+        p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+        p.Flags.SetInvulnerable(true);
+
+        // Let Doom EXP RandomSpawners finish spawning, then clear monsters to isolate pure MAP13 navigation & rooftop jumps
+        for (int w = 0; w < 12; w++)
+            world.Tick();
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill())
+                e.Kill(null);
+        }
+
+        // 1. Direct rooftop leap test: starting on tall central building s240 (Z=344) with Blue Key,
+        //    even under Doom EXP's SpectreLatch air thrust (+0.5 u/tic) and sv_maxjumps=1, PlaytestBot
+        //    must ballistically brake onto building s116 (Z=64) instead of overshooting 945u into the street!
+        world.GiveInventory(p, "ModdedBlueCard", 1);
+        world.ZScriptRuntime?.GetCVar("sv_maxjumps")?.SetInt(1);
+
+        var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+        world.PlaytestBot = bot;
+        var cmd = new Helion.World.Entities.Players.TickCommand();
+        var trace = new System.Text.StringBuilder();
+
+        // Check planned path from street with Blue Key: must prefer safe SW Lift L490/s111 -> Teleport L517 -> L1077 -> RedCard
+        // over the risky 280u-drop s240 -> s116 building chasm leap!
+        world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(1426, -450, 0));
+        bot.Reset();
+        bot.FillTickCommand(world, p, cmd);
+        string streetPath = bot.DumpCurrentPath();
+        trace.Append(System.Globalization.CultureInfo.InvariantCulture, $"\n[seStreet goal={bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) path={streetPath}]");
+        streetPath.Should().NotContain("edge=(-416,-1792)",
+            $"From street with Blue Key, PlaytestBot should prefer the safe SW lift + teleporter route over leaping off building s240 ({streetPath})");
+
+        // Test s240 (Z=344) -> s116 (Z=64) building leap landing accuracy
+        world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(-416, -1696, 344));
+        bot.Reset();
+        bool landedOnS116 = false;
+        bool overshotS116 = false;
+        double maxAirSpd = 0.0;
+        for (int t = 0; t < 35 * 10 && world.WorldState == WorldState.Normal; t++)
+        {
+            bot.FillTickCommand(world, p, cmd);
+            world.SetTickCommand(p, cmd);
+            world.Tick();
+            if (!p.OnGround)
+                maxAirSpd = Math.Max(maxAirSpd, p.Velocity.XY.Length());
+            if (p.OnGround && p.Sector.Id == 116 && p.Position.Z >= 56.0)
+            {
+                landedOnS116 = true;
+                trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                    $"\n[S240_LAND t={t / 35.0:F2}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id} maxSpd={maxAirSpd:F1}]");
+                break;
+            }
+            if (p.OnGround && p.Position.Z < 16.0 && p.Position.Y < -2560.0)
+            {
+                overshotS116 = true;
+                trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                    $"\n[S240_OVERSHOOT t={t / 35.0:F2}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id} maxSpd={maxAirSpd:F1}]");
+                break;
+            }
+            if (t % 35 == 0)
+            {
+                trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                    $"\n[S240 t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) vel=({p.Velocity.X:F1},{p.Velocity.Y:F1},{p.Velocity.Z:F1}) s={p.Sector.Id} gnd={(p.OnGround ? 1 : 0)} {bot.CurrentNavDebug}]");
+            }
+        }
+        overshotS116.Should().BeFalse($"Bot leaping from s240 (Z=344) to s116 (Z=64) must NOT overshoot into the south street ({trace})");
+        landedOnS116.Should().BeTrue($"Bot leaping from s240 (Z=344) must land cleanly on building s116 (Z=64) ({trace})");
+
+        // 2. Full end-to-end MAP13 progression starting right after Blue Key at (896, -3424, 0):
+        //    collects Red Key, opens Red Door, rides s20 perpetual lift, lands diagonal sprint onto Yellow Key (s24) without overshooting,
+        //    opens Yellow Door L844, and exits MAP13!
+        world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(896, -3424, 0));
+        bot.Reset();
+        bool gotRed = false;
+        bool gotYellow = false;
+        for (int t = 0; t < 35 * 140 && world.WorldState == WorldState.Normal; t++)
+        {
+            bot.FillTickCommand(world, p, cmd);
+            world.SetTickCommand(p, cmd);
+            world.Tick();
+
+            if (!gotRed && (p.Inventory.CheckInventory("ModdedRedCard") > 0 || p.Inventory.CheckInventory("RedCard") > 0))
+            {
+                gotRed = true;
+                trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                    $"\n[GOT_RED t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id}]");
+            }
+            if (!gotYellow && (p.Inventory.CheckInventory("ModdedYellowCard") > 0 || p.Inventory.CheckInventory("YellowCard") > 0))
+            {
+                gotYellow = true;
+                trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                    $"\n[GOT_YELLOW t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id}]");
+            }
+            if (t % 175 == 0)
+            {
+                trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                    $"\n[RUN t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id} R={(gotRed ? 1 : 0)} Y={(gotYellow ? 1 : 0)} goal={bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug}]");
+            }
+        }
+
+        gotRed.Should().BeTrue($"PlaytestBot carrying Blue Key on MAP13 must collect Red Key ({trace})");
+        gotYellow.Should().BeTrue($"PlaytestBot carrying Red Key on MAP13 must ride s20 and land on s24 to collect Yellow Key without overshooting ({trace})");
+        world.WorldState.Should().Be(WorldState.Exit,
+            $"PlaytestBot on Doom EXP MAP13 should collect Red & Yellow keys and exit cleanly ({trace})");
+
+        // 3. Also verify Vanilla Doom 2 MAP13 (no mod jump boost / air thrust) collects Red & Yellow keys and exits cleanly!
+        {
+            var vCfg = WorldAllocator.CreateConfig();
+            using var vArch = new ArchiveCollection(new FilesystemArchiveLocator(), vCfg, new DataCache());
+            var vIw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            vArch.Load([], iwad: null, iwadOverride: vIw, checkGameConfArchives: false).Should().BeTrue();
+            var vSk = vArch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var vMap = vArch.FindMap("MAP13")!;
+            var vMapDef = vArch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP13");
+            var vZdbsp = new Zdbsp();
+            vZdbsp.RunZdbsp(vMap.ArchivePath, "MAP13", out var vOm).Should().BeTrue();
+            vOm!.Behavior = vMap.Behavior;
+
+            using var vGd = new GlobalData();
+            using var vWorld = WorldLayer.CreateWorldGeometry(vGd, vCfg, new MockAudioSystem(), vArch,
+                new Profiler(), vMapDef, vSk, vOm, null, null, new DoomRandom(), unitTest: true)!;
+            vWorld.Start(null);
+            vWorld.Finalize(false);
+
+            var vp = vWorld.Player;
+            vp.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+            vp.Flags.SetInvulnerable(true);
+            for (var e = vWorld.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill())
+                    e.Kill(null);
+            }
+
+            vWorld.GiveInventory(vp, "BlueCard", 1);
+            vWorld.SetEntityPosition(vp, new Helion.Geometry.Vectors.Vec3D(896, -3424, 0));
+
+            var vBot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            vWorld.PlaytestBot = vBot;
+            var vCmd = new Helion.World.Entities.Players.TickCommand();
+            for (int t = 0; t < 35 * 140 && vWorld.WorldState == WorldState.Normal; t++)
+            {
+                vBot.FillTickCommand(vWorld, vp, vCmd);
+                vWorld.SetTickCommand(vp, vCmd);
+                vWorld.Tick();
+            }
+
+            (vp.Inventory.CheckInventory("RedCard") > 0).Should().BeTrue("Vanilla MAP13 PlaytestBot must collect RedCard");
+            (vp.Inventory.CheckInventory("YellowCard") > 0).Should().BeTrue("Vanilla MAP13 PlaytestBot must collect YellowCard via s20 -> s24 diagonal rooftop sprint");
+            vWorld.WorldState.Should().Be(WorldState.Exit, "Vanilla MAP13 PlaytestBot carrying BlueCard must exit MAP13 cleanly");
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot activates MAP15 tall switches (L634 stairs, L1077/L1135/L1149), escapes Yellow Key citadel, collects Blue Key, and exits MAP15 (Doom EXP & Vanilla)")]
+    public void PlaytestBot_Map15_TallSwitchesStairsAndFullProgression()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        // Part 1: Doom EXP MAP15 starting right in the Yellow Key citadel teleport destination (768, -2144, 232)
+        // with RedCard: must grab YellowCard, activate raised tall switch L634 (s101), climb stairs s238..s244 -> s230,
+        // collect BlueCard, and reach MAP15 exit!
+        var cfg = WorldAllocator.CreateConfig();
+        using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var map = arch.FindMap("MAP15")!;
+        var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP15");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP15", out var om).Should().BeTrue();
+        om!.Behavior = map.Behavior;
+
+        using var gd = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+            new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        var p = world.Player;
+        p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+        p.Flags.SetInvulnerable(true);
+
+        // Part 1: Back-side approach to tall freestanding raised switch L634 (s101 raised to Z=296):
+        // Trigger L680 first to raise s101, then place player directly on the WEST/BACK side of s101 at (623, -2142, 240)
+        // with RedCard + YellowCard (exact live-run stall spot!). Must walk cleanly around s101 to the east front face,
+        // never blacklist L634 from the back/side, activate L634, and climb s238..s244 -> s230 within 15s!
+        for (int pre = 0; pre < 12; pre++)
+            world.Tick();
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill())
+                e.Kill(null);
+        }
+
+        world.GiveInventory(p, "ModdedRedCard", 1);
+        world.GiveInventory(p, "ModdedYellowCard", 1);
+        // Trigger L675 (tag 15) + L680 (tag 16) so s101 rises to Z=296 just like after grabbing YellowCard
+        world.ActivateSpecialLine(p, world.Lines[675], Helion.World.Physics.ActivationContext.CrossLine, p.Position.X, p.Position.Y);
+        world.ActivateSpecialLine(p, world.Lines[680], Helion.World.Physics.ActivationContext.CrossLine, p.Position.X, p.Position.Y);
+        for (int r = 0; r < 140; r++)
+            world.Tick();
+        world.Sectors[101].Floor.Z.Should().BeGreaterThanOrEqualTo(290.0, "L680 must raise MAP15 switch pillar s101");
+
+        var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+        world.PlaytestBot = bot;
+        var cmd = new Helion.World.Entities.Players.TickCommand();
+        var trace = new System.Text.StringBuilder();
+
+        // Start directly WEST/BEHIND raised s101 at (623, -2142, 240)
+        world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(623, -2142, 240));
+        bool escapedFromBackSide = false;
+        for (int t = 0; t < 35 * 20 && !escapedFromBackSide; t++)
+        {
+            bot.FillTickCommand(world, p, cmd);
+            world.SetTickCommand(p, cmd);
+            world.Tick();
+
+            if (p.Position.X < 420 || p.Position.Z >= 360)
+                escapedFromBackSide = true;
+            if (t % 35 == 0)
+            {
+                trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                    $"\n[BACK_L634 t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id} s101z={world.Sectors[101].Floor.Z:F0} L634act={world.Lines[634].Activated} s238z={world.Sectors[238].Floor.Z:F0} goal={bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug}]");
+            }
+        }
+        world.Lines[634].Activated.Should().BeTrue($"PlaytestBot starting behind raised s101 must walk around to L634 front face and activate it ({trace})");
+        escapedFromBackSide.Should().BeTrue($"PlaytestBot must climb L634 stairs s238..s244 -> s230 after activating L634 ({trace})");
+
+        // Part 2: Blue Key tower starting just inside Yellow Door L1621 at (-704, -2700, 8) (s186) with RedCard + YellowCard
+        // (and L819 already opened so the bot focuses directly on the Blue Key tower: L1095 stairs -> L1029 lift ->
+        //  L1077 tall 88u lift switch -> L1149 tag-29 door switch -> ModdedBlueCard!):
+        world.ActivateSpecialLine(p, world.Lines[819], Helion.World.Physics.ActivationContext.UseLine, p.Position.X, p.Position.Y);
+        for (int r = 0; r < 40; r++)
+            world.Tick();
+        // Clear any stray Lost Souls spawned by Pain Elemental death
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (!e.IsDisposed && !e.IsPlayer && !e.IsDead() && e.Flags.Shootable() && !e.Flags.Friendly())
+                e.Kill(null);
+        }
+        world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(-820, -3740, 0));
+        bot.Reset();
+        bool gotBlue = false;
+        for (int t = 0; t < 35 * 90 && !gotBlue && world.WorldState == WorldState.Normal; t++)
+        {
+            bot.FillTickCommand(world, p, cmd);
+            world.SetTickCommand(p, cmd);
+            world.Tick();
+
+            if (p.Inventory.CheckInventory("ModdedBlueCard") > 0 || p.Inventory.CheckInventory("BlueCard") > 0)
+            {
+                gotBlue = true;
+                trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                    $"\n[GOT_BLUE t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id}]");
+            }
+            if (t % 70 == 0)
+            {
+                trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                    $"\n[BLUE t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id} L1095={world.Lines[1095].Activated} L1077={world.Lines[1077].Activated} L1149={world.Lines[1149].Activated} goal={bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug}]");
+            }
+        }
+        gotBlue.Should().BeTrue($"PlaytestBot in MAP15 Blue Key tower must activate L1095/L1029/L1077/L1149 and collect BlueCard ({trace})");
+
+        // Part 3: Normal Exit building starting at (1280, -3264, 0) with all 3 keys:
+        world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(1280, -3264, 0));
+        bot.Reset();
+        for (int t = 0; t < 35 * 90 && world.WorldState == WorldState.Normal; t++)
+        {
+            if (p.Health < 2000 && !p.IsDead())
+                p.Health = 2000;
+            bot.FillTickCommand(world, p, cmd);
+            world.SetTickCommand(p, cmd);
+            world.Tick();
+            if (t % 105 == 0)
+            {
+                trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                    $"\n[EXIT t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id} goal={bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug}]");
+            }
+        }
+        world.WorldState.Should().Be(WorldState.Exit, $"PlaytestBot with all 3 keys must reach MAP15 exit cleanly ({trace})");
+
+        // Part 4: Vanilla Doom 2 MAP15 verification (back-side raised L634 + Blue Key tower L1095/L1077/L1149 + 48u alcove BlueCard)
+        {
+            var vCfg = WorldAllocator.CreateConfig();
+            using var vArch = new ArchiveCollection(new FilesystemArchiveLocator(), vCfg, new DataCache());
+            var vIw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            vArch.Load([], iwad: null, iwadOverride: vIw, checkGameConfArchives: false).Should().BeTrue();
+            var vSk = vArch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var vMap = vArch.FindMap("MAP15")!;
+            var vMapDef = vArch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP15");
+            var vZdbsp = new Zdbsp();
+            vZdbsp.RunZdbsp(vMap.ArchivePath, "MAP15", out var vOm).Should().BeTrue();
+            vOm!.Behavior = vMap.Behavior;
+
+            using var vGd = new GlobalData();
+            using var vWorld = WorldLayer.CreateWorldGeometry(vGd, vCfg, new MockAudioSystem(), vArch,
+                new Profiler(), vMapDef, vSk, vOm, null, null, new DoomRandom(), unitTest: true)!;
+            vWorld.Start(null);
+            vWorld.Finalize(false);
+
+            var vp = vWorld.Player;
+            vp.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+            vp.Flags.SetInvulnerable(true);
+            for (var e = vWorld.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill())
+                    e.Kill(null);
+            }
+
+            vWorld.GiveInventory(vp, "RedCard", 1);
+            vWorld.GiveInventory(vp, "YellowCard", 1);
+            vWorld.ActivateSpecialLine(vp, vWorld.Lines[675], Helion.World.Physics.ActivationContext.CrossLine, vp.Position.X, vp.Position.Y);
+            vWorld.ActivateSpecialLine(vp, vWorld.Lines[680], Helion.World.Physics.ActivationContext.CrossLine, vp.Position.X, vp.Position.Y);
+            vWorld.ActivateSpecialLine(vp, vWorld.Lines[819], Helion.World.Physics.ActivationContext.UseLine, vp.Position.X, vp.Position.Y);
+            for (int r = 0; r < 140; r++)
+                vWorld.Tick();
+            // Clear any Lost Souls spawned by Pain Elemental death during setup ticks
+            for (var e = vWorld.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && !e.IsDead() && e.Flags.Shootable() && !e.Flags.Friendly())
+                    e.Kill(null);
+            }
+
+            var vBot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            vWorld.PlaytestBot = vBot;
+            var vCmd = new Helion.World.Entities.Players.TickCommand();
+
+            // 4a: Start directly behind raised s101 pillar -> activate L634 and escape citadel
+            var vTrace = new System.Text.StringBuilder();
+            vWorld.SetEntityPosition(vp, new Helion.Geometry.Vectors.Vec3D(623, -2142, 240));
+            bool vEscaped = false;
+            for (int t = 0; t < 35 * 20 && !vEscaped; t++)
+            {
+                vBot.FillTickCommand(vWorld, vp, vCmd);
+                vWorld.SetTickCommand(vp, vCmd);
+                vWorld.Tick();
+                if (vp.Position.X < 420 || vp.Position.Z >= 360)
+                    vEscaped = true;
+                if (t % 35 == 0)
+                {
+                    vTrace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"\n[V_BACK t={t / 35.0:F1}s pos=({vp.Position.X:F0},{vp.Position.Y:F0},{vp.Position.Z:F0}) s={vp.Sector.Id} s101z={vWorld.Sectors[101].Floor.Z:F0} L634={vWorld.Lines[634].Activated} goal={vBot.CurrentGoalType}@({vBot.CurrentGoalPos.X:F0},{vBot.CurrentGoalPos.Y:F0}) {vBot.CurrentNavDebug}]");
+                }
+            }
+            vWorld.Lines[634].Activated.Should().BeTrue($"Vanilla MAP15 PlaytestBot behind raised s101 must activate L634 ({vTrace})");
+            vEscaped.Should().BeTrue($"Vanilla MAP15 PlaytestBot must escape Yellow Key citadel after pressing L634 ({vTrace})");
+
+            // 4b: Climb Blue Key tower (L1095 -> L1077 -> L1149) and grab BlueCard from 48u alcove s214
+            vWorld.SetEntityPosition(vp, new Helion.Geometry.Vectors.Vec3D(-820, -3740, 0));
+            vBot.Reset();
+            bool vGotBlue = false;
+            for (int t = 0; t < 35 * 90 && !vGotBlue && vWorld.WorldState == WorldState.Normal; t++)
+            {
+                vBot.FillTickCommand(vWorld, vp, vCmd);
+                vWorld.SetTickCommand(vp, vCmd);
+                vWorld.Tick();
+                if (vp.Inventory.CheckInventory("BlueCard") > 0)
+                    vGotBlue = true;
+                if (t % 70 == 0)
+                {
+                    vTrace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                        $"\n[V_BLUE t={t / 35.0:F1}s pos=({vp.Position.X:F0},{vp.Position.Y:F0},{vp.Position.Z:F0}) s={vp.Sector.Id} L1095={vWorld.Lines[1095].Activated} L1077={vWorld.Lines[1077].Activated} L1149={vWorld.Lines[1149].Activated} goal={vBot.CurrentGoalType}@({vBot.CurrentGoalPos.X:F0},{vBot.CurrentGoalPos.Y:F0}) {vBot.CurrentNavDebug}]");
+                }
+            }
+            vGotBlue.Should().BeTrue($"Vanilla MAP15 PlaytestBot must activate L1095/L1077/L1149 and collect BlueCard from s214 ({vTrace})");
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot on MAP15 with Red+Yellow keys enters Yellow Door L1621 from s139 and returns from North City to collect Blue Key and exit")]
+    public void PlaytestBot_Map15_TwoKeys_EntersBlueKeyBuildingAndExits()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        static (SinglePlayerWorld World, ArchiveCollection Archives, GlobalData GlobalData) LoadMap15MidRun(string iwadPath, string? extraPk3)
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            string[] files = extraPk3 != null ? [extraPk3] : [];
+            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP15")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP15");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP15", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            var gd = new GlobalData();
+            var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+            for (int pre = 0; pre < 10; pre++)
+                world.Tick();
+
+            var p = world.Player;
+            p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+            p.Flags.SetInvulnerable(true);
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill())
+                    e.Kill(null);
+            }
+            world.GiveInventory(p, extraPk3 != null ? "ModdedRedCard" : "RedCard", 1);
+            world.GiveInventory(p, extraPk3 != null ? "ModdedYellowCard" : "YellowCard", 1);
+            // Simulate post-Yellow-Key citadel state: L669, L675, L680, L634 (stairs built), L819 (Red bars open)
+            world.ActivateSpecialLine(p, world.Lines[669], Helion.World.Physics.ActivationContext.CrossLine, 1056, -2144);
+            world.ActivateSpecialLine(p, world.Lines[675], Helion.World.Physics.ActivationContext.CrossLine, p.Position.X, p.Position.Y);
+            world.ActivateSpecialLine(p, world.Lines[680], Helion.World.Physics.ActivationContext.CrossLine, p.Position.X, p.Position.Y);
+            world.ActivateSpecialLine(p, world.Lines[634], Helion.World.Physics.ActivationContext.UseLine, 720, -2144);
+            world.ActivateSpecialLine(p, world.Lines[819], Helion.World.Physics.ActivationContext.UseLine, 710, -3672);
+            for (int r = 0; r < 180; r++)
+                world.Tick();
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && !e.IsDead() && e.Flags.Shootable() && !e.Flags.Friendly())
+                    e.Kill(null);
+            }
+            return (world, arch, gd);
+        }
+
+        // Case A (Doom EXP): Starting in s139 at (-192, -2850, 0) (exact stall spot at 584.7s in live log) with Red+Yellow keys
+        {
+            var (world, arch, gd) = LoadMap15MidRun(doom2Path, pk3Path);
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(-192, -2850, 0));
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                var trace = new System.Text.StringBuilder();
+                bool enteredL1621 = false;
+                bool gotBlue = false;
+
+                for (int t = 0; t < 35 * 90 && !gotBlue && world.WorldState == WorldState.Normal; t++)
+                {
+                    if (p.Health < 2000 && !p.IsDead())
+                        p.Health = 2000;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (p.Sector.Id is 206 or 186 or 176 or 191)
+                        enteredL1621 = true;
+                    if (p.Inventory.CheckInventory("ModdedBlueCard") > 0 || p.Inventory.CheckInventory("BlueCard") > 0)
+                        gotBlue = true;
+                    if (t % 70 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"\n[CASE_A t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id} goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug}]");
+                    }
+                }
+                enteredL1621.Should().BeTrue($"Case A: from s139 (-192,-2850) must enter Yellow Door L1621 into Blue Key building ({trace})");
+                (gotBlue || world.WorldState == WorldState.Exit).Should().BeTrue($"Case A: from s139 (-192,-2850) must collect BlueCard or exit MAP15 ({trace})");
+            }
+        }
+
+        // Case B (Doom EXP): Starting in North City at (600, -500, 0) with Red+Yellow keys & L669/L265 already triggered
+        {
+            var (world, arch, gd) = LoadMap15MidRun(doom2Path, pk3Path);
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                world.ActivateSpecialLine(p, world.Lines[265], Helion.World.Physics.ActivationContext.UseLine, 612, 288);
+                world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(600, -500, 0));
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                var trace = new System.Text.StringBuilder();
+                bool reachedSouthIsland = false;
+                bool enteredL1621 = false;
+                bool gotBlue = false;
+
+                for (int t = 0; t < 35 * 140 && !gotBlue && world.WorldState == WorldState.Normal; t++)
+                {
+                    if (p.Health < 2000 && !p.IsDead())
+                        p.Health = 2000;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (p.Sector.Id is 139 or 18 or 207 or 206 or 186)
+                        reachedSouthIsland = true;
+                    if (p.Sector.Id is 206 or 186 or 176 or 191)
+                        enteredL1621 = true;
+                    if (p.Inventory.CheckInventory("ModdedBlueCard") > 0 || p.Inventory.CheckInventory("BlueCard") > 0)
+                        gotBlue = true;
+                    if (t % 105 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"\n[CASE_B t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id} goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug}]");
+                    }
+                }
+                reachedSouthIsland.Should().BeTrue($"Case B: from North City (600,-500) must cross back to South Island s139 ({trace})");
+                enteredL1621.Should().BeTrue($"Case B: from North City (600,-500) must enter Yellow Door L1621 ({trace})");
+                (gotBlue || world.WorldState == WorldState.Exit).Should().BeTrue($"Case B: from North City (600,-500) must collect BlueCard or complete MAP15 ({trace})");
+            }
+        }
+
+        // Case C (Vanilla Doom 2): Starting in s139 at (-192, -2850, 0) with Red+Yellow keys
+        {
+            var (world, arch, gd) = LoadMap15MidRun(doom2Path, extraPk3: null);
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(-192, -2850, 0));
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                var trace = new System.Text.StringBuilder();
+                bool enteredL1621 = false;
+                bool gotBlue = false;
+
+                for (int t = 0; t < 35 * 90 && !gotBlue && world.WorldState == WorldState.Normal; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (p.Sector.Id is 206 or 186 or 176 or 191)
+                        enteredL1621 = true;
+                    if (p.Inventory.CheckInventory("BlueCard") > 0)
+                        gotBlue = true;
+                    if (t % 105 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"\n[CASE_C t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id} goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug}]");
+                    }
+                }
+                enteredL1621.Should().BeTrue($"Case C (Vanilla): from s139 (-192,-2850) must enter Yellow Door L1621 ({trace})");
+                (gotBlue || world.WorldState == WorldState.Exit).Should().BeTrue($"Case C (Vanilla): from s139 (-192,-2850) must collect BlueCard or exit MAP15 ({trace})");
+            }
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot on MAP16 escapes s17 lift barrier, climbs NE s107/s105/s106 compound, opens Red Door s109, and exits (Doom EXP & Vanilla)")]
+    public void PlaytestBot_Map16_LiftBarrierAndExitCompound()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        static (SinglePlayerWorld World, ArchiveCollection Archives, GlobalData GlobalData) LoadMap16(string iwadPath, string? extraPk3)
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            string[] files = extraPk3 != null ? [extraPk3] : [];
+            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP16")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP16");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP16", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            var gd = new GlobalData();
+            var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+            for (int pre = 0; pre < 10; pre++)
+                world.Tick();
+
+            var p = world.Player;
+            p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+            p.Flags.SetInvulnerable(true);
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill())
+                    e.Kill(null);
+            }
+            for (int r = 0; r < 60; r++)
+                world.Tick();
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && !e.IsDead() && e.Flags.Shootable() && !e.Flags.Friendly())
+                    e.Kill(null);
+            }
+            world.GiveInventory(p, extraPk3 != null ? "ModdedBlueSkull" : "BlueSkull", 1);
+            world.GiveInventory(p, extraPk3 != null ? "ModdedRedSkull" : "RedSkull", 1);
+            return (world, arch, gd);
+        }
+
+        // Case B (Doom EXP): Starting directly outside NE Exit Compound at (1000, 1800, 0)
+        {
+            var (world, arch, gd) = LoadMap16(doom2Path, pk3Path);
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(1000, 1800, 0));
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 60 && world.WorldState == WorldState.Normal; t++)
+                {
+                    if (p.Health < 2000 && !p.IsDead())
+                        p.Health = 2000;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    if (t % 70 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"\n[M16_B t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id} s107z={world.Sectors[107].Floor.Z:F0} s105z={world.Sectors[105].Floor.Z:F0} s106z={world.Sectors[106].Floor.Z:F0} mode={bot.CurrentMode} goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug}]");
+                    }
+                }
+                world.WorldState.Should().Be(WorldState.Exit, $"Case B (Doom EXP MAP16 NE compound): must solve s107->s105->s106->s109 and exit ({trace})");
+            }
+        }
+
+        // Case A (Doom EXP): Starting right inside s16 at (1440, -39, 0) (exact stall spot at 845.7s;
+        // L591 one-way inward building door already opened from entering the building, just like live run 764.7s)
+        {
+            var (world, arch, gd) = LoadMap16(doom2Path, pk3Path);
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                world.ActivateSpecialLine(p, world.Lines[591], Helion.World.Physics.ActivationContext.UseLine, 1820, 128);
+                for (int r = 0; r < 60; r++)
+                    world.Tick();
+                world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(1440, -39, 0));
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 60 && world.WorldState == WorldState.Normal; t++)
+                {
+                    if (p.Health < 2000 && !p.IsDead())
+                        p.Health = 2000;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    if (t % 70 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"\n[M16_A t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id} s17z={world.Sectors[17].Floor.Z:F0} s106z={world.Sectors[106].Floor.Z:F0} mode={bot.CurrentMode} goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug}]");
+                    }
+                }
+                world.WorldState.Should().Be(WorldState.Exit, $"Case A (Doom EXP MAP16 from s16): must escape s17 barrier, solve NE compound s107->s105->s106->s109, and exit ({trace})");
+            }
+        }
+
+        // Case C (Vanilla Doom 2): Starting in s16 at (1440, -39, 0) with L591 open -> escape s17 -> NE exit compound -> Exit
+        {
+            var (world, arch, gd) = LoadMap16(doom2Path, extraPk3: null);
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                world.ActivateSpecialLine(p, world.Lines[591], Helion.World.Physics.ActivationContext.UseLine, 1820, 128);
+                for (int r = 0; r < 60; r++)
+                    world.Tick();
+                world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(1440, -39, 0));
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 60 && world.WorldState == WorldState.Normal; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    if (t % 70 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"\n[M16_C t={t / 35.0:F1}s pos=({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s={p.Sector.Id} s17z={world.Sectors[17].Floor.Z:F0} s106z={world.Sectors[106].Floor.Z:F0} mode={bot.CurrentMode} goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug}]");
+                    }
+                }
+                world.WorldState.Should().Be(WorldState.Exit, $"Case C (Vanilla MAP16 from s16): must escape s17 barrier, solve NE compound s107->s105->s106->s109, and exit ({trace})");
+            }
+        }
     }
 }
 
