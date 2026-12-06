@@ -340,6 +340,9 @@ public abstract partial class WorldBase : IWorld
         AcsExecutor = GlobalData.GetOrCreateAcsExecutor(this, worldModel != null && !sameAsPreviousMap);
         LoadAcsHubMap(map, 0);
 
+        if (worldModel != null)
+            LoadSavedServerCVars(worldModel);
+
         if (ArchiveCollection.Definitions.ZScriptProgram != null)
             ZScriptRuntime = new ZScriptWorldRuntime(this, ArchiveCollection.Definitions.ZScriptProgram);
 
@@ -377,6 +380,24 @@ public abstract partial class WorldBase : IWorld
         m_acsStateLoaded = AcsExecutor.LoadStateFromBuffer(hubId, mapId, acsState);
         if (!m_acsStateLoaded)
             HelionLog.Error("Failed load ACS state.");
+    }
+
+    protected void ReconcileLoadedLevelStats()
+    {
+        int livingCountKill = 0;
+        for (var entity = EntityManager.Head; entity != null; entity = entity.Next)
+        {
+            if (entity.Flags.CountKill() && !entity.Flags.Friendly() && !entity.IsDead())
+                livingCountKill++;
+        }
+
+        // TotalMonsters can legitimately be <= KillCount + livingCountKill (e.g., Arch-vile
+        // resurrections or Nightmare respawns), but can never exceed the sum of already-recorded
+        // kills plus remaining living CountKill monsters. Reconciling here heals older saves that
+        // leaked TotalMonsters before spawn/flag counter synchronization was fixed.
+        int maxReachableMonsters = LevelStats.KillCount + livingCountKill;
+        if (LevelStats.TotalMonsters > maxReachableMonsters)
+            LevelStats.TotalMonsters = maxReachableMonsters;
     }
 
     private bool m_hasAcsModules;
@@ -926,6 +947,46 @@ public abstract partial class WorldBase : IWorld
             ZScriptSerializer.Load(ZScriptRuntime, worldModel.ZScriptState);
     }
 
+    private void LoadSavedServerCVars(WorldModel worldModel)
+    {
+        GlobalData.SessionServerCVars.Clear();
+        if (worldModel.ServerCVars == null || worldModel.ServerCVars.Count == 0)
+            return;
+
+        var cvarEntries = ArchiveCollection.Definitions.CVarInfo.Entries;
+        var menuDef = ArchiveCollection.Definitions.MenuDef;
+        foreach (var (name, value) in worldModel.ServerCVars)
+        {
+            if (cvarEntries.TryGetValue(name, out var entry) &&
+                entry.IsServerScope &&
+                !menuDef.IsMenuCVar(entry.Name))
+            {
+                GlobalData.SessionServerCVars[entry.Name] = value ?? string.Empty;
+            }
+        }
+    }
+
+    public static string ResolveCVarInfoValue(IWorld world, Helion.Resources.Definitions.ZDoom.CVarInfoEntry entry)
+    {
+        if (world.ZScriptRuntime != null && world.ZScriptRuntime.TryGetCVar(entry.Name, out var cv))
+            return cv.StringValue;
+
+        bool isMenuCVar = world.ArchiveCollection.Definitions.MenuDef.IsMenuCVar(entry.Name);
+        if (entry.IsServerScope && !isMenuCVar &&
+            world.GlobalData.SessionServerCVars.TryGetValue(entry.Name, out string? sessionVal))
+        {
+            return sessionVal;
+        }
+
+        if ((entry.SaveToUserConfig || isMenuCVar) &&
+            world.Config.TryGetSavedCVarValue(entry.Name, out string savedVal))
+        {
+            return savedVal;
+        }
+
+        return entry.DefaultValue;
+    }
+
     private void RecoverOrphanedFlashlightAcsState()
     {
         if (!m_hasAcsModules || ZScriptRuntime == null || Player == null)
@@ -1319,50 +1380,57 @@ public abstract partial class WorldBase : IWorld
         Profiler.World.TickEntity.Start();
         bool globalFreeze = ZScriptRuntime?.GlobalFreeze == true || Player?.Inventory.IsPowerupActive(PowerupType.TimeFreezer) == true;
         var entity = EntityManager.Head;
-        var nextEntity = entity;
 
-        while (entity != null)
+        try
         {
-            nextEntity = entity.Next;
-            entity.PrevPosition = entity.Position;
-
-            if (globalFreeze && !entity.IsPlayer && (entity.ZDoomFlags & ZDoomEntityFlags.NoTimeFreeze) == 0)
+            while (entity != null)
             {
-                entity.PrevAngleRadians = entity.AngleRadians;
-                entity.PrevPitchRadians = entity.PitchRadians;
-                entity.PrevRollRadians = entity.RollRadians;
-                entity = nextEntity;
-                continue;
-            }
+                EntityManager.TickNextEntity = entity.Next;
+                entity.PrevPosition = entity.Position;
 
-            // Entities can be disposed after Tick() (rocket explosion, blood spatter etc.)
-            if (!entity.IsDisposed)
-            {
-                PhysicsManager.Move(entity);
-
-                if (entity.Respawn)
-                    HandleRespawn(entity);
-
-                m_sectorDamageSpecials[entity.SectorId]?.Tick(entity, DamageTickOptions.CheckOnFloor);
-
-                if (WorldStatic.Sector3D && entity.Sector.HasDamageSector3D)
-                    CheckDamageSector3D(entity);
-
-                if (!WorldStatic.InfinitelyTallThings &&
-                    (entity.HadOnEntity || entity.OnEntity() != null) &&
-                    !entity.Flags.NoGravity() && !entity.Flags.NoBlockmap() &&
-                    entity.Velocity.Z == 0 && entity.Position.Z > entity.HighestFloorSector.Floor.Z)
+                if (globalFreeze && !entity.IsPlayer && (entity.ZDoomFlags & ZDoomEntityFlags.NoTimeFreeze) == 0)
                 {
-                    m_fallCheckEntities.Add(entity);
+                    entity.PrevAngleRadians = entity.AngleRadians;
+                    entity.PrevPitchRadians = entity.PitchRadians;
+                    entity.PrevRollRadians = entity.RollRadians;
+                    entity = EntityManager.TickNextEntity;
+                    continue;
                 }
+
+                // Entities can be disposed after Tick() (rocket explosion, blood spatter etc.)
+                if (!entity.IsDisposed)
+                {
+                    PhysicsManager.Move(entity);
+
+                    if (entity.Respawn)
+                        HandleRespawn(entity);
+
+                    m_sectorDamageSpecials[entity.SectorId]?.Tick(entity, DamageTickOptions.CheckOnFloor);
+
+                    if (WorldStatic.Sector3D && entity.Sector.HasDamageSector3D)
+                        CheckDamageSector3D(entity);
+
+                    if (!WorldStatic.InfinitelyTallThings &&
+                        (entity.HadOnEntity || entity.OnEntity() != null) &&
+                        !entity.Flags.NoGravity() && !entity.Flags.NoBlockmap() &&
+                        entity.Velocity.Z == 0 && entity.Position.Z > entity.HighestFloorSector.Floor.Z)
+                    {
+                        m_fallCheckEntities.Add(entity);
+                    }
+                }
+
+                if (!entity.IsDisposed)
+                    entity.Tick();
+
+                if (WorldState == WorldState.Exit)
+                    break;
+
+                entity = EntityManager.TickNextEntity;
             }
-
-            entity.Tick();
-
-            if (WorldState == WorldState.Exit)
-                break;
-
-            entity = nextEntity;
+        }
+        finally
+        {
+            EntityManager.TickNextEntity = null;
         }
 
         // Check entities that are subject to falling and may have been on top of another entity that is no longer valid.
@@ -2041,12 +2109,11 @@ public abstract partial class WorldBase : IWorld
         GetAutoAimAngle(startEntity, start, angle, distance, out pitch, out _, out entity, 1, 0);
 
     public virtual Entity? FireProjectile(Entity shooter, double angle, double pitch, double autoAimDistance, bool autoAim, EntityDefinition projectileDef, out Entity? autoAimEntity,
-        double addAngle = 0, double addPitch = 0, double zOffset = 0)
+        double addAngle = 0, double addPitch = 0, double zOffset = 0, Vec3D? spawnPosOverride = null)
     {
         autoAimEntity = null;
         Player? player = shooter.PlayerObj;
-        Vec3D start = shooter.ProjectileAttackPos;
-        start.Z += zOffset;
+        Vec3D start = spawnPosOverride ?? new Vec3D(shooter.ProjectileAttackPos.X, shooter.ProjectileAttackPos.Y, shooter.ProjectileAttackPos.Z + zOffset);
 
         if (autoAim && player != null &&
             GetAutoAimAngle(shooter, start, shooter.AngleRadians, autoAimDistance, out double autoAimPitch, out double autoAimAngle,
@@ -2083,7 +2150,18 @@ public abstract partial class WorldBase : IWorld
 
         Vec3D testPos = projectile.Position;
         if (projectile.Properties.MissileMovementSpeed > 0)
-            testPos += Vec3D.UnitSphere(angle, pitch) * (shooter.Radius - 2.0);
+        {
+            // When spawned already offset laterally beyond the shooter's radius (e.g. ZDoom A_CustomMissile
+            // spawnofs_xy), advance by GZDoom's half-tic P_CheckMissileSpawn step rather than jumping an
+            // extra shooter.Radius forward into nearby walls or past close targets.
+            double forwardStep = spawnPosOverride.HasValue && start.XY.Distance(shooter.Position.XY) >= shooter.Radius
+                ? speed * 0.5
+                : Math.Max(0.0, shooter.Radius - 2.0);
+            testPos += Vec3D.UnitSphere(angle, pitch) * forwardStep;
+        }
+
+        if (projectile.NoExplodeFloor && projectile.IsBlockedOnlyByFloorPlane())
+            projectile.BlockingSectorPlane = null;
 
         // TryMoveXY will use the velocity of the projectile
         // A projectile spawned where it can't fit can cause BlockingSectorPlane or BlockingEntity (IsBlocked = true)
@@ -2220,6 +2298,9 @@ public abstract partial class WorldBase : IWorld
         BlockmapIntersect? returnValue = null;
         var hitValues3D = new HitValues3D();
         var passThrough = (options & HitScanOptions.PassThroughEntities) != 0;
+        var isRail = (options & HitScanOptions.DrawRail) != 0;
+        double railCosAngle = isRail ? Math.Cos(angle) : 0.0;
+        double railSinAngle = isRail ? Math.Sin(angle) : 0.0;
         var noCrossCheck = true;
         var seg = new Seg2D(start.XY, end.XY);
         var intersections = WorldStatic.Intersections;
@@ -2372,7 +2453,8 @@ public abstract partial class WorldBase : IWorld
                             {
                                 string? dmgType = customDamageType ?? customPuff?.Properties.DamageType;
                                 DamageEntity(entity, shooter, damage, DamageType.AlwaysApply, Thrust.Horizontal, customDamageType: dmgType);
-                                CreateBloodOrPulletPuff(entity, intersect, angle, distance, damage, customPuff: customPuff, noRandomPuffZ: noRandomPuffZ);
+                                var puffPos = isRail ? GetRailEntityHitPos(entity, start, intersect, railCosAngle, railSinAngle, tanPitch) : intersect;
+                                CreateBloodOrPulletPuff(entity, puffPos, angle, distance, damage, customPuff: customPuff, noRandomPuffZ: noRandomPuffZ, shooter: shooter);
                             }
                             continue;
                         }
@@ -2393,7 +2475,8 @@ public abstract partial class WorldBase : IWorld
                         {
                             string? dmgType = customDamageType ?? customPuff?.Properties.DamageType;
                             DamageEntity(entity, shooter, damage, DamageType.AlwaysApply, Thrust.Horizontal, customDamageType: dmgType);
-                            CreateBloodOrPulletPuff(entity, intersect, angle, distance, damage, customPuff: customPuff, noRandomPuffZ: noRandomPuffZ);
+                            var puffPos = isRail ? GetRailEntityHitPos(entity, start, intersect, railCosAngle, railSinAngle, tanPitch) : intersect;
+                            CreateBloodOrPulletPuff(entity, puffPos, angle, distance, damage, customPuff: customPuff, noRandomPuffZ: noRandomPuffZ, shooter: shooter);
                         }
                         if (!passThrough)
                             break;
@@ -2456,7 +2539,10 @@ public abstract partial class WorldBase : IWorld
                 {
                     string? dmgType = customDamageType ?? customPuff?.Properties.DamageType;
                     DamageEntity(hitValues3D.ValidateEntity3D, shooter, damage, DamageType.AlwaysApply, Thrust.Horizontal, customDamageType: dmgType);
-                    CreateBloodOrPulletPuff(hitValues3D.ValidateEntity3D, hitValues3D.ValidateEntityIntersect3D, angle, distance, damage, customPuff: customPuff, noRandomPuffZ: noRandomPuffZ);
+                    var puffPos = isRail
+                        ? GetRailEntityHitPos(hitValues3D.ValidateEntity3D, start, hitValues3D.ValidateEntityIntersect3D, railCosAngle, railSinAngle, tanPitch)
+                        : hitValues3D.ValidateEntityIntersect3D;
+                    CreateBloodOrPulletPuff(hitValues3D.ValidateEntity3D, puffPos, angle, distance, damage, customPuff: customPuff, noRandomPuffZ: noRandomPuffZ, shooter: shooter);
                     return new()
                     {
                         Index = hitValues3D.ValidateEntity3D.Index | BlockmapIntersect.EntityFlag
@@ -2492,7 +2578,7 @@ public abstract partial class WorldBase : IWorld
             if (hitValues3D.MinHitSectorPlane3D != null && hitValues3D.MinHitSectorPlane3D.Facing == SectorPlaneFace.Floor)
                 intersect.Z -= Constants.CeilingPlaneOffset;
 
-            CreateBloodOrPulletPuff(isLine ? null : DataCache.Entities[index], intersect, angle, distance, damage, customPuff: customPuff, noRandomPuffZ: noRandomPuffZ);
+            CreateBloodOrPulletPuff(isLine ? null : DataCache.Entities[index], intersect, angle, distance, damage, customPuff: customPuff, noRandomPuffZ: noRandomPuffZ, shooter: shooter);
         }
 
         return returnValue;
@@ -3088,6 +3174,8 @@ public abstract partial class WorldBase : IWorld
     public virtual bool GiveInventory(Player player, ReadOnlySpan<char> className, int amount)
     {
         var def = EntityManager.DefinitionComposer.GetByName(className);
+        if (def != null && def.IsType("RandomSpawner"))
+            def = EntityManager.DefinitionComposer.GetByExactName(className.ToString()) ?? def;
         if (def == null)
             return false;
 
@@ -3217,26 +3305,43 @@ public abstract partial class WorldBase : IWorld
             }
 
             // Reflective / MirrorReflect / AimReflect deflects incoming missiles back at their shooter.
-            if (hitEntity != null && entity.Flags.Missile() &&
-                (hitEntity.ZDoomFlags & (ZDoomEntityFlags.Reflective | ZDoomEntityFlags.MirrorReflect | ZDoomEntityFlags.AimReflect)) != 0)
+            if (hitEntity != null && entity.Flags.Missile() && hitEntity.IsReflective())
             {
                 var oldOwner = entity.Owner();
-                entity.SetOwner(hitEntity);
+                var newOwner = hitEntity.ResolveReflectorOwner();
+                entity.SetOwner(newOwner);
+
+                double spd = previousVelocity.Length();
+                if (spd < 1e-4)
+                    spd = Math.Max(1.0, entity.Properties.MissileMovementSpeed);
+
                 if ((hitEntity.ZDoomFlags & ZDoomEntityFlags.AimReflect) != 0 && oldOwner != null && !oldOwner.IsDisposed)
                 {
-                    double spd = Math.Max(1.0, previousVelocity.Length());
-                    Vec3D dir = (oldOwner.CenterPoint - entity.Position);
+                    Vec3D dir = oldOwner.CenterPoint - entity.CenterPoint;
                     double len = dir.Length();
                     if (len > 1e-4)
                         entity.Velocity = dir * (spd / len);
-                    else
+                    else if (previousVelocity.LengthSquared() > 1e-8)
                         entity.Velocity = -previousVelocity;
+                    else
+                    {
+                        double backAngle = entity.AngleRadians + Math.PI;
+                        entity.Velocity = new Vec3D(Math.Cos(backAngle) * spd, Math.Sin(backAngle) * spd, 0);
+                    }
                 }
-                else
+                else if (previousVelocity.LengthSquared() > 1e-8)
                 {
                     entity.Velocity = -previousVelocity;
                 }
+                else
+                {
+                    double backAngle = entity.AngleRadians + Math.PI;
+                    entity.Velocity = new Vec3D(Math.Cos(backAngle) * spd, Math.Sin(backAngle) * spd, 0);
+                }
+
                 entity.AngleRadians = Math.Atan2(entity.Velocity.Y, entity.Velocity.X);
+                entity.BlockingEntity = null;
+                entity.MarkReflectedBy(hitEntity, newOwner, Gametick);
                 return;
             }
 
@@ -3291,7 +3396,7 @@ public abstract partial class WorldBase : IWorld
                 bool bloodless = hitEntity.Flags.NoBlood() || (entity.ZDoomFlags & ZDoomEntityFlags.BloodlessImpact) != 0;
                 if (!bloodless && entity.Definition.XDeathState.HasValue)
                     entity.SetXDeathState(null, DamageType.Normal);
-                else if (bloodless && entity.Definition.States.Labels.TryGetValue("Crash", out int crashState))
+                else if (bloodless && entity.Definition.CrashState is int crashState)
                 {
                     entity.SetDeathState(null, DamageType.Normal);
                     if (!entity.IsDisposed)
@@ -3373,7 +3478,7 @@ public abstract partial class WorldBase : IWorld
         int damage = GetProjectileDamage(source);
         if (DamageEntity(target, source, damage, DamageType.Normal, Thrust.None))
         {
-            CreateBloodOrPulletPuff(target, source.Position, source.AngleRadians, 0, damage, true);
+            CreateBloodOrPulletPuff(target, source.Position, source.AngleRadians, 0, damage, true, shooter: source);
             string sound = "misc/ripslop";
             if (source.Properties.RipSound.Length > 0)
                 sound = source.Properties.RipSound;
@@ -3669,7 +3774,11 @@ public abstract partial class WorldBase : IWorld
 
     private bool ShouldApplyExplosionDamage(Entity entity, Entity damageSource)
     {
-        if ((entity.Flags.Boss() || entity.Flags.NoRadiusDmg()) && !damageSource.Flags.ForceRadiusDmg())
+        bool noRadiusDmg = entity.Flags.NoRadiusDmg() ||
+            (HasDehacked && entity.Flags.Boss() && !entity.Definition.ExplicitAllowRadiusDmg);
+        bool forceRadiusDmg = damageSource.Flags.ForceRadiusDmg() ||
+            (damageSource.ZDoomFlags & ZDoomEntityFlags.ForceRadiusDmg) != 0;
+        if (noRadiusDmg && !forceRadiusDmg)
             return false;
 
         if (!entity.CanApplyRadiusExplosionDamage(damageSource) || !CheckLineOfSight(entity, damageSource))
@@ -3709,9 +3818,20 @@ public abstract partial class WorldBase : IWorld
     {
         CheckDropItem(deathEntity);
 
+        Entity? killer = null;
+        if (deathSource != null && !deathSource.IsDisposed)
+        {
+            Entity? originator = EntityActionFunctions.ResolveOriginator(deathSource.Owner());
+            if (originator != null)
+                killer = originator;
+            else if (!deathSource.Definition.Flags.Missile() && !deathSource.Flags.Missile() &&
+                     (deathSource.IsPlayer || deathSource.Flags.IsMonster()))
+                killer = deathSource;
+        }
+
         if (deathEntity.Flags.CountKill())
         {
-            var player = deathSource?.PlayerObj;
+            var player = (killer ?? deathSource)?.PlayerObj;
 
             if (!deathEntity.Flags.Friendly())
             {
@@ -3732,16 +3852,16 @@ public abstract partial class WorldBase : IWorld
             ApplyVooDooKill(deathEntity.PlayerObj, deathSource, gibbed);
             StartScript(HelionACS.ScriptType.Death, [], deathEntity, null, false);
         }
-        else if (!deathEntity.Definition.Flags.Missile() &&
-            deathEntity.Flags.Corpse() &&
-            !deathEntity.Flags.NoKillScripts() &&
-            (deathEntity.Flags.UseKillScripts() || ArchiveCollection.Definitions.MapInfoDefinition.GameDefinition.ForceKillScripts))
+        else if (!deathEntity.Definition.Flags.Missile() && (deathEntity.Flags.Corpse() || deathEntity.DontCorpse))
         {
-            Entity? killer = deathSource?.Owner() ?? deathSource;
             if (killer != null && killer != deathEntity && !killer.IsDisposed)
                 deathEntity.SetTarget(killer);
 
-            StartScriptForced(HelionACS.ScriptType.Kill, [], deathEntity, null, false);
+            if (!deathEntity.Flags.NoKillScripts() &&
+                (deathEntity.Flags.UseKillScripts() || ArchiveCollection.Definitions.MapInfoDefinition.GameDefinition.ForceKillScripts))
+            {
+                StartScriptForced(HelionACS.ScriptType.Kill, [], deathEntity, null, false);
+            }
         }
 
         ActivateEntitySpecial(deathSource ?? deathEntity, deathEntity);
@@ -4002,10 +4122,16 @@ public abstract partial class WorldBase : IWorld
         if (applyDamage <= 0)
             return;
 
+        bool selfSource = ReferenceEquals(attackSource, source);
         Entity? originalOwner = source.Owner();
-        source.SetOwner(attackSource);
-        DamageEntity(entity, source, applyDamage, DamageType.AlwaysApply, thrust, options: DamageEntityOptions.IgnoreNullDamageSource, customDamageType: m_radiusExplosion.DamageType);
-        source.SetOwner(originalOwner);
+        if (!selfSource)
+            source.SetOwner(attackSource);
+        DamageEntityOptions dmgOpts = selfSource
+            ? DamageEntityOptions.Default
+            : DamageEntityOptions.IgnoreNullDamageSource;
+        DamageEntity(entity, source, applyDamage, DamageType.AlwaysApply, thrust, options: dmgOpts, customDamageType: m_radiusExplosion.DamageType);
+        if (!selfSource)
+            source.SetOwner(originalOwner);
     }
 
     private static int CalcRadiusExplosionDamage(Entity source, Entity entity, double radius, int maxDamage, bool approxDistance2D,
@@ -4081,7 +4207,7 @@ public abstract partial class WorldBase : IWorld
     }
 
     private void CreateBloodOrPulletPuff(Entity? entity, Vec3D intersect, double angle, double attackDistance, int damage, bool ripper = false,
-        EntityDefinition? customPuff = null, bool noRandomPuffZ = false)
+        EntityDefinition? customPuff = null, bool noRandomPuffZ = false, Entity? shooter = null)
     {
         if (entity != null && entity.IsDisposed)
             return;
@@ -4089,11 +4215,12 @@ public abstract partial class WorldBase : IWorld
         bool customBloodless = customPuff != null && (customPuff.ZDoomFlags & ZDoomEntityFlags.BloodlessImpact) != 0;
         bool bulletPuff = entity == null || entity.Definition.Flags.NoBlood() || entity.Flags.Dormant() || customBloodless;
         EntityDefinition? def = null;
+        Vec3D puffIntersect = intersect;
         if (bulletPuff)
         {
             def = customPuff ?? EntityManager.DefinitionComposer.BulletPuffDefinition;
             if (!noRandomPuffZ)
-                intersect.Z += Random.NextDiff() * Constants.PuffRandZ;
+                puffIntersect.Z += Random.NextDiff() * Constants.PuffRandZ;
         }
         else if (entity != null)
         {
@@ -4103,10 +4230,13 @@ public abstract partial class WorldBase : IWorld
         if (def == null)
             return;
 
-        var create = EntityManager.Create(def, intersect, 0, angle, 0, default);
+        var create = EntityManager.Create(def, bulletPuff ? puffIntersect : intersect, 0, angle, 0, default);
         if (bulletPuff)
         {
-            create.Velocity.Z = 1;
+            if (shooter != null)
+                create.SetOwner(EntityActionFunctions.ResolveOriginator(shooter));
+
+            create.Velocity.Z = create.Definition.Properties.VSpeed;
             if (create.Flags.RandomizeProjectile())
                 create.SetRandomizeTicks();
 
@@ -4118,7 +4248,49 @@ public abstract partial class WorldBase : IWorld
         else
         {
             SetBloodValues(entity, create, damage, ripper);
+
+            // ZDoom +ALWAYSPUFF / +PUFFONACTORS also spawns the puff actor on bleeding actor hits.
+            if (customPuff != null &&
+                (customPuff.ZDoomFlags & (ZDoomEntityFlags.AlwaysPuff | ZDoomEntityFlags.PuffOnActors)) != 0)
+            {
+                Vec3D extraPuffPos = intersect;
+                if (!noRandomPuffZ)
+                    extraPuffPos.Z += Random.NextDiff() * Constants.PuffRandZ;
+                var extraPuff = EntityManager.Create(customPuff, extraPuffPos, 0, angle, 0, default);
+                if (shooter != null)
+                    extraPuff.SetOwner(EntityActionFunctions.ResolveOriginator(shooter));
+                extraPuff.Velocity.Z = extraPuff.Definition.Properties.VSpeed;
+                if (extraPuff.Flags.RandomizeProjectile())
+                    extraPuff.SetRandomizeTicks();
+                if (attackDistance == Constants.EntityMeleeDistance)
+                    extraPuff.SetMeleeState();
+            }
         }
+    }
+
+    private static Vec3D GetRailEntityHitPos(Entity entity, in Vec3D start, in Vec3D intersect, double cosAngle, double sinAngle, double tanPitch)
+    {
+        // Doom/ZDoom P_RailAttack intercepts actors along the cross-section passing through the actor's center
+        // (PIT_AddThingIntercepts) rather than stopping at the front bounding-box face. Project the actor center
+        // onto the ray and clamp inside the actor's 3D box so puffs and spawned sub-actors originate within the target.
+        double entryDistXY = (intersect.X - start.X) * cosAngle + (intersect.Y - start.Y) * sinAngle;
+        double centerDistXY = (entity.Position.X - start.X) * cosAngle + (entity.Position.Y - start.Y) * sinAngle;
+        if (centerDistXY <= entryDistXY)
+            return intersect;
+
+        double px = start.X + cosAngle * centerDistXY;
+        double py = start.Y + sinAngle * centerDistXY;
+        double pz = start.Z + tanPitch * centerDistXY;
+        double minX = entity.Position.X - entity.Radius;
+        double maxX = entity.Position.X + entity.Radius;
+        double minY = entity.Position.Y - entity.Radius;
+        double maxY = entity.Position.Y + entity.Radius;
+        double minZ = entity.Position.Z;
+        double maxZ = entity.Position.Z + entity.Height;
+        return new Vec3D(
+            Math.Clamp(px, minX, maxX),
+            Math.Clamp(py, minY, maxY),
+            Math.Clamp(pz, minZ, maxZ));
     }
 
     private void SetBloodValues(Entity? entity, Entity blood, int damage, bool ripper)
@@ -4993,7 +5165,12 @@ public abstract partial class WorldBase : IWorld
 
     public void SetEntitySound(Entity entity, ReadOnlySpan<char> sound, float volume)
     {
-        SoundManager.CreateSoundOn(entity, sound, new SoundParams(entity, volume: volume));
+        if (volume <= 0f)
+            return;
+
+        // ZDoom ActivatorSound and ThingSound play on CHAN_AUTO so they overlap cleanly
+        // without cutting off or being cut off by CHAN_BODY (Default) sounds on the same actor.
+        SoundManager.CreateSoundOn(entity, sound, new SoundParams(entity, volume: volume, channel: SoundChannel.Auto));
     }
 
     public void PlayStaticSound(Player? player, ReadOnlySpan<char> sound, float volume)
@@ -5554,10 +5731,10 @@ public abstract partial class WorldBase : IWorld
             switch (options)
             {
                 case SummonOptions.Friend:
-                    entity.Flags.SetFriendly();
+                    entity.SetFriendlyFlag(true);
                     break;
                 case SummonOptions.Foe:
-                    entity.Flags.ClearFriendly();
+                    entity.SetFriendlyFlag(false);
                     break;
                 case SummonOptions.Static:
                     entity.Position.Z = source.ProjectileAttackPos.Z;

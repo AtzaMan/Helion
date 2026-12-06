@@ -158,6 +158,11 @@ public static class ZScriptEntityBridge
         dst.XDeathState = src.XDeathState;
         dst.RaiseState = src.RaiseState;
         dst.HealState = src.HealState;
+        dst.CrashState = src.CrashState;
+        dst.XCrashState = src.XCrashState;
+        dst.HasTypedCrashStates = src.HasTypedCrashStates;
+        dst.DontCorpse = src.DontCorpse;
+        dst.NoExplodeFloor = src.NoExplodeFloor;
         dst.Type = src.Type;
         dst.IsInventory = src.IsInventory;
         dst.IsAmmo = src.IsAmmo;
@@ -745,7 +750,14 @@ public static class ZScriptEntityBridge
             case "countitem": flags.SetCountItem(set); break;
             case "invisible": flags.SetInvisible(set); break;
             case "ismonster": flags.SetIsMonster(set); break;
-            case "boss": flags.SetBoss(set); break;
+            case "boss":
+                flags.SetBoss(set);
+                if (set)
+                {
+                    flags.SetNoRadiusDmg(true);
+                    def.ExplicitAllowRadiusDmg = false;
+                }
+                break;
             case "friendly": flags.SetFriendly(set); break;
             case "dormant": flags.SetDormant(set); break;
             case "bright": flags.SetBright(set); break;
@@ -756,7 +768,10 @@ public static class ZScriptEntityBridge
                 flags.SetNoClip(set);
                 SetZDoomFlag(def, ZDoomEntityFlags.NoInteraction, set);
                 break;
-            case "noradiusdmg": flags.SetNoRadiusDmg(set); break;
+            case "noradiusdmg":
+                flags.SetNoRadiusDmg(set);
+                def.ExplicitAllowRadiusDmg = !set;
+                break;
             case "noteleport": flags.SetNoTeleport(set); break;
             case "invulnerable": flags.SetInvulnerable(set); break;
             case "missilemore": flags.SetMissileMore(set); break;
@@ -808,6 +823,8 @@ public static class ZScriptEntityBridge
             case "touchy": flags.SetTouchy(set); break;
             case "special": flags.SetSpecial(set); break;
             case "dontgib": flags.SetDontGib(set); break;
+            case "dontcorpse": def.DontCorpse = set; break;
+            case "noexplodefloor": def.NoExplodeFloor = set; break;
             case "fullvolsee": flags.SetFullVolSee(set); break;
             case "fullvoldeath": flags.SetFullVolDeath(set); break;
             case "quicktoretaliate": flags.SetQuickToRetaliate(set); break;
@@ -821,7 +838,10 @@ public static class ZScriptEntityBridge
             case "puffgetsowner": SetZDoomFlag(def, ZDoomEntityFlags.PuffGetsOwner, set); break;
             case "thruspecies": SetZDoomFlag(def, ZDoomEntityFlags.ThruSpecies, set); break;
             case "mthruspecies": SetZDoomFlag(def, ZDoomEntityFlags.MThruSpecies, set); break;
-            case "forceradiusdmg": SetZDoomFlag(def, ZDoomEntityFlags.ForceRadiusDmg, set); break;
+            case "forceradiusdmg":
+                flags.SetForceRadiusDmg(set);
+                SetZDoomFlag(def, ZDoomEntityFlags.ForceRadiusDmg, set);
+                break;
             case "causepain": SetZDoomFlag(def, ZDoomEntityFlags.CausePain, set); break;
             case "dontsplash": SetZDoomFlag(def, ZDoomEntityFlags.DontSplash, set); break;
             case "notautoaimed": SetZDoomFlag(def, ZDoomEntityFlags.NotAutoaimed, set); break;
@@ -830,8 +850,14 @@ public static class ZScriptEntityBridge
             case "extremedeath": SetZDoomFlag(def, ZDoomEntityFlags.ExtremeDeath, set); break;
             case "foilinvul": SetZDoomFlag(def, ZDoomEntityFlags.FoilInvul, set); break;
             case "foilbuddha": SetZDoomFlag(def, ZDoomEntityFlags.FoilBuddha, set); break;
-            case "lowgravity": SetZDoomFlag(def, ZDoomEntityFlags.LowGravity, set); break;
-            case "quartergravity": SetZDoomFlag(def, ZDoomEntityFlags.QuarterGravity, set); break;
+            case "lowgravity":
+                SetZDoomFlag(def, ZDoomEntityFlags.LowGravity, set);
+                def.Properties.Gravity = set ? 0.125 : 1.0;
+                break;
+            case "quartergravity":
+                SetZDoomFlag(def, ZDoomEntityFlags.QuarterGravity, set);
+                def.Properties.Gravity = set ? 0.25 : 1.0;
+                break;
             case "floatbob": SetZDoomFlag(def, ZDoomEntityFlags.FloatBob, set); break;
             case "dontharmspecies": SetZDoomFlag(def, ZDoomEntityFlags.DontHarmSpecies, set); break;
             case "bloodlessimpact": SetZDoomFlag(def, ZDoomEntityFlags.BloodlessImpact, set); break;
@@ -1092,6 +1118,22 @@ public static class ZScriptEntityBridge
             case "xdeath": def.XDeathState = null; break;
             case "raise": def.RaiseState = null; break;
             case "heal": def.HealState = null; break;
+            case "crash": def.CrashState = null; break;
+            case "xcrash": def.XCrashState = null; break;
+        }
+        if (label.StartsWith("Crash.", StringComparison.OrdinalIgnoreCase) ||
+            label.StartsWith("XCrash.", StringComparison.OrdinalIgnoreCase))
+        {
+            def.HasTypedCrashStates = false;
+            foreach (var existing in def.States.Labels.Keys)
+            {
+                if (existing.StartsWith("Crash.", StringComparison.OrdinalIgnoreCase) ||
+                    existing.StartsWith("XCrash.", StringComparison.OrdinalIgnoreCase))
+                {
+                    def.HasTypedCrashStates = true;
+                    break;
+                }
+            }
         }
     }
 
@@ -1109,6 +1151,13 @@ public static class ZScriptEntityBridge
             case "xdeath": def.XDeathState = frameIndex; break;
             case "raise": def.RaiseState = frameIndex; break;
             case "heal": def.HealState = frameIndex; break;
+            case "crash": def.CrashState = frameIndex; break;
+            case "xcrash": def.XCrashState = frameIndex; break;
+        }
+        if (label.StartsWith("Crash.", StringComparison.OrdinalIgnoreCase) ||
+            label.StartsWith("XCrash.", StringComparison.OrdinalIgnoreCase))
+        {
+            def.HasTypedCrashStates = true;
         }
     }
 }

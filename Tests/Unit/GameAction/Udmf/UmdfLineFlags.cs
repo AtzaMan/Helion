@@ -67,6 +67,15 @@ public class UmdfLineFlags
         AssertLineMoveBlocking(28, BlockFlags.Player, false);
     }
 
+    [Fact(DisplayName = "ZDoom NoBlockMonst ignores block monsters line")]
+    public void NoBlockMonstIgnoresBlockMonsters()
+    {
+        Imp.ZDoomFlags |= Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.NoBlockMonst;
+        LostSoul.ZDoomFlags |= Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.NoBlockMonst;
+        AssertLineMoveBlocking(28, BlockFlags.Monsters, false);
+        AssertLineMoveBlocking(18, BlockFlags.Monsters, true);
+    }
+
     [Fact(DisplayName = "Udmf block land monsters")]
     public void BlockLandMonsters()
     {

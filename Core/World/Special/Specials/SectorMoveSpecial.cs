@@ -32,6 +32,8 @@ public class SectorMoveSpecial : ISectorSpecial
     public virtual bool MultiSector => false;
     public virtual void GetSectors(List<(Sector, SectorPlane)> data) { }
     public double DestZ;
+    public double MinZ => m_minZ;
+    public double MaxZ => m_maxZ;
     public bool IsDoor;
 
     protected IWorld m_world;

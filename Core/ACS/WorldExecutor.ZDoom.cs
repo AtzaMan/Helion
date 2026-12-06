@@ -23,6 +23,7 @@ public partial class WorldExecutor
 
     private sealed class ThreadHudContext
     {
+        public int InvocationId = -1;
         public string CurrentFont = string.Empty;
         public int HudWidth;
         public int HudHeight;
@@ -39,16 +40,40 @@ public partial class WorldExecutor
         public double X;
         public double Y;
         public double Hold;
+
+        public void Reset(int invocationId)
+        {
+            InvocationId = invocationId;
+            CurrentFont = string.Empty;
+            HudWidth = 0;
+            HudHeight = 0;
+            StatusBar = false;
+            ClipX = 0;
+            ClipY = 0;
+            ClipW = 0;
+            ClipH = 0;
+            WrapWidth = 0;
+            SawOpt = false;
+            Type = 0;
+            Id = 0;
+            Color = 0;
+            X = 0;
+            Y = 0;
+            Hold = 0;
+        }
     }
 
-    private readonly struct ThreadActivatorOverride(int nativeActivatorId, int overrideActivatorId)
+    private readonly struct ThreadActivatorOverride(int invocationId, int nativeActivatorId, int overrideActivatorId)
     {
+        public readonly int InvocationId = invocationId;
         public readonly int NativeActivatorId = nativeActivatorId;
         public readonly int OverrideActivatorId = overrideActivatorId;
     }
 
     private readonly Dictionary<ulong, ThreadHudContext> m_threadHud = [];
     private readonly Dictionary<ulong, ThreadActivatorOverride> m_threadActivators = [];
+    private readonly Dictionary<int, ThreadHudContext> m_restoredInvocationHud = [];
+    private readonly Dictionary<int, ThreadActivatorOverride> m_restoredInvocationActivators = [];
     private readonly Dictionary<string, int> m_acsStringIndexCache = new(StringComparer.OrdinalIgnoreCase);
     private uint m_indexedTableLength;
 
@@ -65,24 +90,54 @@ public partial class WorldExecutor
 
     private ThreadHudContext GetThreadHud(ThreadHandle thread)
     {
+        int invocationId = thread.GetThreadInfo().PolyObj;
         ulong key = GetThreadKey(thread);
+
+        if (invocationId > 0 && m_restoredInvocationHud.Count > 0 &&
+            m_restoredInvocationHud.Remove(invocationId, out var restored))
+        {
+            if (m_threadHud.Count > 512)
+                m_threadHud.Clear();
+            m_threadHud[key] = restored;
+            return restored;
+        }
+
         if (!m_threadHud.TryGetValue(key, out var ctx))
         {
             if (m_threadHud.Count > 512)
                 m_threadHud.Clear();
-            ctx = new ThreadHudContext();
+            ctx = new ThreadHudContext { InvocationId = invocationId };
             m_threadHud[key] = ctx;
+        }
+        else if (ctx.InvocationId != invocationId)
+        {
+            ctx.Reset(invocationId);
         }
         return ctx;
     }
 
     public Entity? ResolveActivator(ThreadHandle thread)
     {
-        int nativeId = thread.GetThreadInfo().Activator;
+        var info = thread.GetThreadInfo();
+        int invocationId = info.PolyObj;
+        int nativeId = info.Activator;
         ulong key = GetThreadKey(thread);
+
+        if (invocationId > 0 && m_restoredInvocationActivators.Count > 0 &&
+            m_restoredInvocationActivators.Remove(invocationId, out var restoredOv))
+        {
+            if (restoredOv.NativeActivatorId == nativeId)
+            {
+                if (m_threadActivators.Count > 512)
+                    m_threadActivators.Clear();
+                m_threadActivators[key] = restoredOv;
+                return restoredOv.OverrideActivatorId < 0 ? null : m_world.EntityManager.FindById(restoredOv.OverrideActivatorId);
+            }
+        }
+
         if (m_threadActivators.TryGetValue(key, out var ov))
         {
-            if (ov.NativeActivatorId == nativeId)
+            if (ov.InvocationId == invocationId && ov.NativeActivatorId == nativeId)
                 return ov.OverrideActivatorId < 0 ? null : m_world.EntityManager.FindById(ov.OverrideActivatorId);
             m_threadActivators.Remove(key);
         }
@@ -94,17 +149,22 @@ public partial class WorldExecutor
 
     private void SetThreadActivator(ThreadHandle thread, Entity? newActivator)
     {
-        int nativeId = thread.GetThreadInfo().Activator;
+        var info = thread.GetThreadInfo();
+        int invocationId = info.PolyObj;
         ulong key = GetThreadKey(thread);
+        if (invocationId > 0 && m_restoredInvocationActivators.Count > 0)
+            m_restoredInvocationActivators.Remove(invocationId);
         if (m_threadActivators.Count > 512)
             m_threadActivators.Clear();
-        m_threadActivators[key] = new ThreadActivatorOverride(nativeId, newActivator?.Id ?? -1);
+        m_threadActivators[key] = new ThreadActivatorOverride(invocationId, info.Activator, newActivator?.Id ?? -1);
     }
 
     public void ResetHudContexts()
     {
         m_threadHud.Clear();
         m_threadActivators.Clear();
+        m_restoredInvocationHud.Clear();
+        m_restoredInvocationActivators.Clear();
         m_acsStringIndexCache.Clear();
         m_indexedTableLength = 0;
         Hud.Clear();
@@ -231,6 +291,11 @@ public partial class WorldExecutor
         AddFuncDataACS0I(35, CF_CheckSight);
         AddFuncDataACS0V(37, CF_NoOpVoid);
         AddFuncDataACS0B(38, CF_SetPointer);
+        AddFuncDataACS0I(39, CF_AcsNamedExecute);
+        AddFuncDataACS0I(40, CF_AcsNamedSuspend);
+        AddFuncDataACS0I(41, CF_AcsNamedTerminate);
+        AddFuncDataACS0I(44, CF_AcsNamedExecuteWithResult);
+        AddFuncDataACS0I(45, CF_AcsNamedExecuteAlways);
         AddFuncDataACS0V(51, CF_SetHudClipRect);
         AddFuncDataACS0V(52, CF_SetHudWrapWidth);
         AddFuncDataACS0V(53, CF_SetCVar);
@@ -431,8 +496,13 @@ public partial class WorldExecutor
             case 3: // PROP_FLY
                 player.Flags.SetNoGravity(set != 0);
                 break;
-            case 5: // PROP_INVULNERABILITY
-                ApplyPowerupProperty(player, m_world, "InvulnerabilitySphere", set);
+            case 5: // PROP_INVULNERABILITY (ZDoom sets CF_GODMODE / CF_GODMODE2 without a screen colormap)
+                if (set == 2)
+                    player.ScriptCheatsMask = (player.ScriptCheatsMask & ~2) | 131072;
+                else if (set != 0)
+                    player.ScriptCheatsMask = (player.ScriptCheatsMask & ~131072) | 2;
+                else
+                    player.ScriptCheatsMask &= ~(2 | 131072);
                 break;
             case 6: // PROP_STRENGTH
                 ApplyPowerupProperty(player, m_world, "Berserk", set);
@@ -776,6 +846,78 @@ public partial class WorldExecutor
         return m_acsStringIndexCache.TryGetValue(value, out int cached) ? cached : notFoundValue;
     }
 
+    private ThreadInfoData CreateInheritedThreadInfo(ThreadHandle thread)
+    {
+        var info = thread.GetThreadInfo();
+        var activator = thread.GetActivator(m_world);
+        return new ThreadInfoData(activator?.Id ?? -1, info.Line, info.Side, AllocateThreadInvocationId());
+    }
+
+    private uint ResolveAcsTargetMapId(ReadOnlySpan<uint> args, int mapArgIndex)
+    {
+        uint mapNum = args.Length > mapArgIndex ? args[mapArgIndex] : 0;
+        return mapNum != 0 ? mapNum : (uint)m_world.MapInfo.LevelNumber;
+    }
+
+    private int CF_AcsNamedExecute(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        if (args.Length < 1)
+            return 0;
+        string name = args.GetString(thread, 0);
+        uint mapId = ResolveAcsTargetMapId(args, 1);
+        int argc = Math.Max(0, Math.Min(3, args.Length - 2));
+        uint[] scriptArgs = argc == 0 ? [] : new uint[argc];
+        for (int i = 0; i < argc; i++)
+            scriptArgs[i] = args[i + 2];
+        var tInfo = CreateInheritedThreadInfo(thread);
+        return ScriptStart(name, 0, mapId, scriptArgs, tInfo) ? 1 : 0;
+    }
+
+    private int CF_AcsNamedExecuteAlways(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        if (args.Length < 1)
+            return 0;
+        string name = args.GetString(thread, 0);
+        uint mapId = ResolveAcsTargetMapId(args, 1);
+        int argc = Math.Max(0, Math.Min(3, args.Length - 2));
+        uint[] scriptArgs = argc == 0 ? [] : new uint[argc];
+        for (int i = 0; i < argc; i++)
+            scriptArgs[i] = args[i + 2];
+        var tInfo = CreateInheritedThreadInfo(thread);
+        return ScriptStartForced(name, 0, mapId, scriptArgs, tInfo) ? 1 : 0;
+    }
+
+    private int CF_AcsNamedExecuteWithResult(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        if (args.Length < 1)
+            return 0;
+        string name = args.GetString(thread, 0);
+        int argc = Math.Max(0, Math.Min(4, args.Length - 1));
+        uint[] scriptArgs = argc == 0 ? [] : new uint[argc];
+        for (int i = 0; i < argc; i++)
+            scriptArgs[i] = args[i + 1];
+        var tInfo = CreateInheritedThreadInfo(thread);
+        return unchecked((int)ScriptStartResult(name, scriptArgs, tInfo));
+    }
+
+    private int CF_AcsNamedSuspend(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        if (args.Length < 1)
+            return 0;
+        string name = args.GetString(thread, 0);
+        uint mapId = ResolveAcsTargetMapId(args, 1);
+        return ScriptPause(name, 0, mapId) ? 1 : 0;
+    }
+
+    private int CF_AcsNamedTerminate(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        if (args.Length < 1)
+            return 0;
+        string name = args.GetString(thread, 0);
+        uint mapId = ResolveAcsTargetMapId(args, 1);
+        return ScriptStop(name, 0, mapId) ? 1 : 0;
+    }
+
     private int CF_GetWeaponIndex(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
         var player = thread.GetActivator(m_world)?.PlayerObj ?? m_world.Player;
@@ -1023,11 +1165,12 @@ public partial class WorldExecutor
             .GetAlternateLookup<ReadOnlySpan<char>>()
             .TryGetValue(name, out var entry))
         {
-            if (entry.Type == CVarInfoType.Float && double.TryParse(entry.DefaultValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double dv))
+            string val = Helion.World.WorldBase.ResolveCVarInfoValue(m_world, entry);
+            if (entry.Type == CVarInfoType.Float && double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out double dv))
                 return MathHelper.ToFixed(dv);
-            if (int.TryParse(entry.DefaultValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out int iv))
+            if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int iv))
                 return iv;
-            if (bool.TryParse(entry.DefaultValue, out bool bv))
+            if (bool.TryParse(val, out bool bv))
                 return bv ? 1 : 0;
         }
 
@@ -1046,11 +1189,12 @@ public partial class WorldExecutor
             return;
 
         string strVal = val.ToString(CultureInfo.InvariantCulture);
+        CVarInfoType cvarType = CVarInfoType.Int;
         if (m_world.ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var entry))
         {
+            cvarType = entry.Type;
             if (entry.Type == CVarInfoType.Float)
                 strVal = MathHelper.FromFixed(val).ToString(CultureInfo.InvariantCulture);
-            entry.DefaultValue = strVal;
         }
 
         var rt = m_world.ZScriptRuntime;
@@ -1060,7 +1204,17 @@ public partial class WorldExecutor
             if (cv != null)
                 cv.SetString(strVal);
             else
-                rt.SetOrCreateCVar(name, CVarInfoType.Int, strVal);
+                rt.SetOrCreateCVar(name, cvarType, strVal);
+            return;
+        }
+
+        if (entry != null)
+        {
+            bool isMenuCVar = m_world.ArchiveCollection.Definitions.MenuDef.IsMenuCVar(entry.Name);
+            if (entry.IsServerScope && !isMenuCVar)
+                m_world.GlobalData.SessionServerCVars[entry.Name] = strVal;
+            if (entry.SaveToUserConfig || isMenuCVar)
+                m_world.Config.SetSavedCVarValue(entry.Name, strVal);
         }
     }
 
@@ -1077,7 +1231,7 @@ public partial class WorldExecutor
         if (m_world.ArchiveCollection.Definitions.CVarInfo.Entries
             .GetAlternateLookup<ReadOnlySpan<char>>()
             .TryGetValue(name, out var entry))
-            return entry.DefaultValue;
+            return Helion.World.WorldBase.ResolveCVarInfoValue(m_world, entry);
         return string.Empty;
     }
 
@@ -1091,8 +1245,11 @@ public partial class WorldExecutor
     {
         if (string.IsNullOrEmpty(name))
             return;
+
+        CVarInfoType cvarType = CVarInfoType.String;
         if (m_world.ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var entry))
-            entry.DefaultValue = value;
+            cvarType = entry.Type;
+
         var rt = m_world.ZScriptRuntime;
         if (rt != null)
         {
@@ -1100,7 +1257,17 @@ public partial class WorldExecutor
             if (cv != null)
                 cv.SetString(value);
             else
-                rt.SetOrCreateCVar(name, CVarInfoType.String, value);
+                rt.SetOrCreateCVar(name, cvarType, value);
+            return;
+        }
+
+        if (entry != null)
+        {
+            bool isMenuCVar = m_world.ArchiveCollection.Definitions.MenuDef.IsMenuCVar(entry.Name);
+            if (entry.IsServerScope && !isMenuCVar)
+                m_world.GlobalData.SessionServerCVars[entry.Name] = value;
+            if (entry.SaveToUserConfig || isMenuCVar)
+                m_world.Config.SetSavedCVarValue(entry.Name, value);
         }
     }
 
@@ -1298,7 +1465,7 @@ public partial class WorldExecutor
             case 12: // PROP_FLIGHT
                 return (player.Flags.NoGravity() || player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.Flight)) ? 1 : 0;
             case 5: // PROP_INVULNERABILITY
-                return ((player.ScriptCheatsMask & 2) != 0 || player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.Invulnerable)) ? 1 : 0;
+                return ((player.ScriptCheatsMask & (2 | 131072)) != 0 || player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.Invulnerable)) ? 1 : 0;
             case 6: // PROP_STRENGTH
                 return player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.Strength) ? 1 : 0;
             case 7: // PROP_INVISIBILITY
@@ -1737,7 +1904,10 @@ public partial class WorldExecutor
         double attn = args.Length > 5 ? args.GetDouble(5) : 1.0;
         var soundChannel = (SoundChannel)(channel & 7);
         bool loop = looping || (channel & (256 | 4096)) != 0;
+        bool overlap = (channel & 8192) != 0;
         bool noStop = (channel & 16384) != 0;
+        if (!loop && vol <= 0f)
+            return;
         var attenMode = attn <= 0.0001 ? Helion.Audio.Attenuation.None : Helion.Audio.Attenuation.Default;
         float attenFactor = (float)Math.Max(0.01, attn);
 
@@ -1752,7 +1922,7 @@ public partial class WorldExecutor
                 return;
             }
             m_world.SoundManager.CreateSoundOn(e, sound,
-                new Helion.Audio.SoundParams(e, loop: loop, attenuation: attenMode, volume: vol, channel: soundChannel, attenuationFactor: attenFactor));
+                new Helion.Audio.SoundParams(e, loop: loop, attenuation: attenMode, volume: vol, channel: soundChannel, attenuationFactor: attenFactor, overlap: overlap));
         }
 
         if (tid != 0)
@@ -1883,6 +2053,8 @@ public partial class WorldExecutor
         if (flag.Equals("ISMONSTER", StringComparison.OrdinalIgnoreCase)) return ent.Flags.IsMonster();
         if (flag.Equals("BOSS", StringComparison.OrdinalIgnoreCase)) return ent.Flags.Boss();
         if (flag.Equals("CORPSE", StringComparison.OrdinalIgnoreCase)) return ent.Flags.Corpse();
+        if (flag.Equals("DONTCORPSE", StringComparison.OrdinalIgnoreCase)) return ent.DontCorpse;
+        if (flag.Equals("NOEXPLODEFLOOR", StringComparison.OrdinalIgnoreCase)) return ent.NoExplodeFloor;
         if (flag.Equals("INVULNERABLE", StringComparison.OrdinalIgnoreCase)) return ent.Flags.Invulnerable() || ent.ScriptNoDamage;
         if (flag.Equals("NODAMAGE", StringComparison.OrdinalIgnoreCase)) return ent.ScriptNoDamage;
         if (flag.Equals("NOPAIN", StringComparison.OrdinalIgnoreCase)) return ent.ScriptNoPain;
@@ -1897,6 +2069,8 @@ public partial class WorldExecutor
         if (flag.Equals("DONTTHRUST", StringComparison.OrdinalIgnoreCase)) return (ent.ZDoomFlags & ZDoomEntityFlags.DontThrust) != 0;
         if (flag.Equals("NODAMAGETHRUST", StringComparison.OrdinalIgnoreCase)) return (ent.ZDoomFlags & ZDoomEntityFlags.NoDamageThrust) != 0;
         if (flag.Equals("FLOORCLIP", StringComparison.OrdinalIgnoreCase)) return (ent.ZDoomFlags & ZDoomEntityFlags.FloorClip) != 0;
+        if (flag.Equals("MOVEWITHSECTOR", StringComparison.OrdinalIgnoreCase)) return (ent.ZDoomFlags & ZDoomEntityFlags.MoveWithSector) != 0;
+        if (flag.Equals("NOBLOCKMONST", StringComparison.OrdinalIgnoreCase)) return (ent.ZDoomFlags & ZDoomEntityFlags.NoBlockMonst) != 0;
         if (flag.Equals("NOTIMEFREEZE", StringComparison.OrdinalIgnoreCase)) return (ent.ZDoomFlags & ZDoomEntityFlags.NoTimeFreeze) != 0;
         if (flag.Equals("ICEDAMAGE", StringComparison.OrdinalIgnoreCase)) return (ent.ZDoomFlags & ZDoomEntityFlags.IceDamage) != 0;
         if (flag.Equals("MISSILE", StringComparison.OrdinalIgnoreCase)) return ent.Flags.Missile();
@@ -2239,11 +2413,15 @@ public partial class WorldExecutor
             case "DONTTHRUST": SetZDoomFlag(ent, ZDoomEntityFlags.DontThrust, set); return true;
             case "NODAMAGETHRUST": SetZDoomFlag(ent, ZDoomEntityFlags.NoDamageThrust, set); return true;
             case "FLOORCLIP": SetZDoomFlag(ent, ZDoomEntityFlags.FloorClip, set); return true;
+            case "MOVEWITHSECTOR": SetZDoomFlag(ent, ZDoomEntityFlags.MoveWithSector, set); return true;
+            case "NOBLOCKMONST": SetZDoomFlag(ent, ZDoomEntityFlags.NoBlockMonst, set); return true;
             case "NOTIMEFREEZE": SetZDoomFlag(ent, ZDoomEntityFlags.NoTimeFreeze, set); return true;
             case "ICEDAMAGE": SetZDoomFlag(ent, ZDoomEntityFlags.IceDamage, set); return true;
             case "FRIGHTENED": ent.ScriptFrightened = set; SetZDoomFlag(ent, ZDoomEntityFlags.Frightened, set); return true;
             case "INVISIBLE": ent.Flags.SetInvisible(set); return true;
             case "CORPSE": ent.Flags.SetCorpse(set); return true;
+            case "DONTCORPSE": ent.DontCorpse = set; return true;
+            case "NOEXPLODEFLOOR": ent.NoExplodeFloor = set; return true;
             case "COUNTKILL": ent.SetCountKillFlag(set); return true;
             case "COUNTITEM": ent.SetCountItemFlag(set); return true;
             case "ISMONSTER": ent.Flags.SetIsMonster(set); return true;

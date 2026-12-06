@@ -7,6 +7,7 @@ using Helion.World.Geometry.Sectors;
 using Helion.World.Special;
 using Helion.ZScript.Serialization;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace Helion.World;
@@ -21,6 +22,8 @@ public partial class WorldBase
     private static readonly DynamicArray<ConfigValueModel> s_configValueModels = [];
     private static readonly DynamicArray<FileModel> s_fileModels = [];
     private static readonly DynamicArray<string> s_visitedMaps = [];
+    private static readonly Dictionary<string, string> s_serverCVars = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> s_serializeMenuCVars = new(StringComparer.OrdinalIgnoreCase);
     private static readonly SpecialModelData s_specialModelData = new();
     private static readonly WorldModel s_worldModel = new();
     private static int s_entityModelAlloc;
@@ -35,10 +38,12 @@ public partial class WorldBase
         s_configValueModels.Clear();
         s_fileModels.Clear();
         s_visitedMaps.Clear();
+        s_serverCVars.Clear();
         s_specialModelData.Clear();
         s_worldModel.AcsState = ReadOnlyMemory<byte>.Empty;
         s_worldModel.AcsHudState = ReadOnlyMemory<byte>.Empty;
         s_worldModel.ZScriptState = ReadOnlyMemory<byte>.Empty;
+        s_worldModel.ServerCVars = null;
 
         // This may need to change later but don't waste time on maps that don't have ACS
         if (m_hasAcsModules)
@@ -49,6 +54,10 @@ public partial class WorldBase
 
         if (ZScriptRuntime != null)
             s_worldModel.ZScriptState = ZScriptSerializer.Save(ZScriptRuntime);
+
+        PopulateServerCVarsModel(s_serverCVars);
+        if (s_serverCVars.Count > 0)
+            s_worldModel.ServerCVars = s_serverCVars;
 
         SetSectorModels(s_sectorModels, s_specialModelData.SectorDamageSpecials, s_sectorLinks);
         SpecialManager.GetSpecialModels(s_specialModelData);
@@ -128,6 +137,34 @@ public partial class WorldBase
             s_configValueModels.Add(new ConfigValueModel(path, component.Value.ObjectValueSerialize));
         }
         return s_configValueModels;
+    }
+
+    private void PopulateServerCVarsModel(Dictionary<string, string> target)
+    {
+        var entries = ArchiveCollection.Definitions.CVarInfo.Entries;
+        if (entries.Count == 0)
+            return;
+
+        s_serializeMenuCVars.Clear();
+        ArchiveCollection.Definitions.MenuDef.PopulateMenuCVars(s_serializeMenuCVars);
+
+        foreach (var entry in entries.Values)
+        {
+            if (!entry.IsServerScope || s_serializeMenuCVars.Contains(entry.Name))
+                continue;
+
+            string val;
+            if (ZScriptRuntime != null && ZScriptRuntime.TryGetCVar(entry.Name, out var cv))
+                val = cv.StringValue;
+            else if (GlobalData.SessionServerCVars.TryGetValue(entry.Name, out string? sessionVal))
+                val = sessionVal;
+            else if (entry.SaveToUserConfig && Config.TryGetSavedCVarValue(entry.Name, out string savedVal))
+                val = savedVal;
+            else
+                val = entry.DefaultValue;
+
+            target[entry.Name] = val;
+        }
     }
 
     public GameFilesModel GetGameFilesModel() => GetGameFilesModel([]);

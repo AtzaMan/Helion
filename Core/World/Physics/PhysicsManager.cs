@@ -150,6 +150,7 @@ public sealed partial class PhysicsManager
         entity.BlockingBlockLineIndex = -1;
         entity.BlockingSectorPlane = null;
         entity.BlockingSector3D = null;
+        entity.ClearBouncedThisHit();
         if ((entity.ZDoomFlags & ZDoomEntityFlags.FastProjectile) != 0 && entity.Flags.Missile())
         {
             MoveFastProjectile(entity);
@@ -199,7 +200,7 @@ public sealed partial class PhysicsManager
             if (dx != 0.0 || dy != 0.0)
             {
                 TryMoveXY(entity, entity.Position.X + dx, entity.Position.Y + dy);
-                if (entity.IsDisposed || !entity.Flags.Missile())
+                if (entity.IsDisposed || !entity.Flags.Missile() || entity.BouncedThisHit)
                     break;
             }
 
@@ -669,11 +670,14 @@ public sealed partial class PhysicsManager
         {
             var entity = node.Value;
             if (!EntityHasMovementSector(entity, sectorEntities))
+            {
+                node = node.Next;
                 continue;
-            if (entity.Flags.NoBlockmap())
+            }
+            if (entity.Flags.NoBlockmap() && (entity.ZDoomFlags & ZDoomEntityFlags.MoveWithSector) == 0)
                 noBlockMapEntities.Add(entity);
             else
-                m_sectorMoveEntities.Add(entity);
+                entities.Add(entity);
 
             node = node.Next;
         }
@@ -1796,6 +1800,17 @@ doneLinkToSectors:
                                 continue;
                             }
 
+                            // Allow a previously reflected missile that is overlapped by a respawning or
+                            // adjacent block of the same reflective shield to escape strictly outward
+                            // instead of getting re-trapped inside the shield.
+                            if (isMissile &&
+                                overlapsZ &&
+                                entity.WasReflectedBySameShieldGroup(nextEntity) &&
+                                CanMoveOutOfEntity(entity, nextEntity, x, y, blockDist))
+                            {
+                                continue;
+                            }
+
                             if (BlocksEntityZ(entity, nextEntity, tryMove, overlapsZ, m_lineOpening))
                             {
                                 if ((entity.Definition.HasScriptCanCollideWith || nextEntity.Definition.HasScriptCanCollideWith) &&
@@ -2568,22 +2583,74 @@ doneLinkToSectors:
         var noVelocity = entity.Velocity.Z == 0;
         var shouldApplyGravity = entity.ShouldApplyGravity();
         if (noVelocity && !shouldApplyGravity && (entity.Flags.Flags1 & EntityFlags.FloatFlag) == 0 && IgnoreOnEntityMoveZ(entity))
+        {
+            if (entity.OnGround)
+            {
+                if (entity.HasPendingCorpseCrash())
+                    entity.TryEnterCorpseCrash();
+                else if (entity.MoveLinked &&
+                         entity.Velocity.X == 0 &&
+                         entity.Velocity.Y == 0 &&
+                         entity.Flags.Missile() &&
+                         !entity.Flags.NoGravity() &&
+                         !entity.NoExplodeFloor &&
+                         entity.HasZDoomBounceAutoOff())
+                {
+                    entity.BlockingSectorPlane = entity.HighestFloorSector.Floor;
+                    entity.DisableZDoomBounce();
+                    m_world.HandleEntityHit(entity, Vec3D.Zero, null);
+                }
+            }
             return;
+        }
 
         var floatZ = entity.GetEnemyFloatMove();
         var previousVelocity = entity.Velocity;
+        bool bouncedInMoveXY = entity.BouncedThisHit;
+        var prevBlockingEntity = entity.BlockingEntity;
+        var prevBlockingPlane = entity.BlockingSectorPlane;
         entity.Position.Z = entity.Position.Z + entity.Velocity.Z + floatZ;
 
         // Passing MoveLinked emulates some vanilla functionality where things are not checked against linked sectors when they haven't moved
         ClampBetweenFloorAndCeiling(entity, null, smoothZ: true, entity.MoveLinked || floatZ > 0);
 
+        if (!bouncedInMoveXY && entity.Flags.Missile() && !entity.Flags.NoClip() && entity.BlockingEntity == null &&
+            (previousVelocity.Z != 0 || floatZ != 0 || (previousVelocity.X == 0 && previousVelocity.Y == 0)))
+        {
+            var hitEntity = FindVerticalMissileHitEntity(entity);
+            if (hitEntity != null)
+                entity.BlockingEntity = hitEntity;
+        }
+
+        bool hitInMoveZ = false;
         if (entity.IsBlocked())
-            m_world.HandleEntityHit(entity, previousVelocity, null);
+        {
+            // If MoveXY already handled a ZDoom wall bounce this tick, only invoke HandleEntityHit in MoveZ
+            // when MoveZ itself hit a floor/ceiling plane or a new blocking entity (avoids double-reflecting off the wall).
+            if (!bouncedInMoveXY ||
+                entity.BlockingSectorPlane != prevBlockingPlane ||
+                entity.BlockingEntity != prevBlockingEntity)
+            {
+                m_world.HandleEntityHit(entity, previousVelocity, null);
+                if (entity.IsDisposed)
+                    return;
+                hitInMoveZ = true;
+            }
+        }
+
+        if (!entity.IsDisposed && entity.OnGround && previousVelocity.Z <= 0 && entity.HasPendingCorpseCrash())
+        {
+            entity.TryEnterCorpseCrash();
+            if (entity.IsDisposed)
+                return;
+        }
 
         if ((entity.Flags.NoGravity() && entity.ShouldApplyFriction()) || (!entity.Flags.Missile() && entity.WaterSubmersionLevel != SubmersionLevel.None))
             entity.Velocity.Z *= Constants.DefaultFriction;
 
-        if (!shouldApplyGravity)
+        // Skip same-tick gravity after a ZDoom floor/ceiling bounce (matching GZDoom's P_ZMovement)
+        // so reflected upward velocity cannot cancel to 0 while OnGround is still true.
+        if (!shouldApplyGravity || (hitInMoveZ && entity.BouncedThisHit))
             return;
 
         if (entity.Flags.MbfBouncer() && entity.Velocity.Z != 0)
@@ -2620,5 +2687,59 @@ doneLinkToSectors:
 
             entity.SetSectorProperties3D();
         }
+    }
+
+    private Entity? FindVerticalMissileHitEntity(Entity entity)
+    {
+        int checkCounter = ++WorldStatic.CheckCounter;
+        double x = entity.Position.X;
+        double y = entity.Position.Y;
+        var boxMinX = x - entity.Radius;
+        var boxMaxX = x + entity.Radius;
+        var boxMinY = y - entity.Radius;
+        var boxMaxY = y + entity.Radius;
+        int blockStartX = MathHelper.Max(0, (int)(boxMinX - m_blockmap.Bounds.Min.X) >> m_blockmap.DimensionShift);
+        int blockStartY = MathHelper.Max(0, (int)(boxMinY - m_blockmap.Bounds.Min.Y) >> m_blockmap.DimensionShift);
+        int blockEndX = MathHelper.Min((int)(boxMaxX - m_blockmap.Bounds.Min.X) >> m_blockmap.DimensionShift, m_blockmap.Width - 1);
+        int blockEndY = MathHelper.Min((int)(boxMaxY - m_blockmap.Bounds.Min.Y) >> m_blockmap.DimensionShift, m_blockmap.Height - 1);
+
+        for (int by = blockStartY; by <= blockEndY; by++)
+        {
+            for (int bx = blockStartX; bx <= blockEndX; bx++)
+            {
+                ref var blockEntities = ref m_blockmap.Entities[by * m_blockmap.Width + bx];
+                var entityIndices = blockEntities.EntityIndices;
+                for (int i = blockEntities.EntityIndicesLength - 1; i >= 0; i--)
+                {
+                    var nextEntity = m_dataCache.Entities[entityIndices[i]];
+                    if (nextEntity.BlockmapCount == checkCounter)
+                        continue;
+
+                    nextEntity.BlockmapCount = checkCounter;
+                    if (entity == nextEntity || nextEntity.IsDisposed ||
+                        ((nextEntity.Flags.Flags1 & PositionValidFlags1) == 0 && (nextEntity.Flags.Flags2 & PositionValidFlags2) == 0))
+                        continue;
+
+                    var blockDist = nextEntity.Radius + entity.Radius;
+                    if (Math.Abs(nextEntity.Position.X - x) >= blockDist || Math.Abs(nextEntity.Position.Y - y) >= blockDist)
+                        continue;
+
+                    if (!entity.CanBlockEntity(nextEntity))
+                        continue;
+
+                    if (!entity.OverlapsMissileClipZ(nextEntity, WorldStatic.MissileClip))
+                        continue;
+
+                    if ((entity.Definition.HasScriptCanCollideWith || nextEntity.Definition.HasScriptCanCollideWith) &&
+                        m_world.ZScriptRuntime != null &&
+                        !m_world.ZScriptRuntime.InvokeCanCollideWith(entity, nextEntity))
+                        continue;
+
+                    return nextEntity;
+                }
+            }
+        }
+
+        return null;
     }
 }

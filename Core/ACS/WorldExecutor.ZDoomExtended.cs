@@ -34,35 +34,46 @@ public partial class WorldExecutor
         using var ms = new MemoryStream(512);
         using var bw = new BinaryWriter(ms);
         bw.Write(ExtraStateMagic);
-        bw.Write(1); // version
+        bw.Write(2); // version
 
         Hud.Serialize(bw);
 
-        bw.Write(m_threadHud.Count);
+        bw.Write(m_threadHud.Count + m_restoredInvocationHud.Count);
         foreach (var kv in m_threadHud)
-        {
-            bw.Write(kv.Key);
-            var c = kv.Value;
-            bw.Write(c.CurrentFont ?? string.Empty);
-            bw.Write(c.HudWidth);
-            bw.Write(c.HudHeight);
-            bw.Write(c.StatusBar);
-            bw.Write(c.ClipX);
-            bw.Write(c.ClipY);
-            bw.Write(c.ClipW);
-            bw.Write(c.ClipH);
-            bw.Write(c.WrapWidth);
-        }
+            WriteThreadHudContext(bw, kv.Key, kv.Value);
+        foreach (var kv in m_restoredInvocationHud)
+            WriteThreadHudContext(bw, 0UL, kv.Value);
 
-        bw.Write(m_threadActivators.Count);
+        bw.Write(m_threadActivators.Count + m_restoredInvocationActivators.Count);
         foreach (var kv in m_threadActivators)
-        {
-            bw.Write(kv.Key);
-            bw.Write(kv.Value.NativeActivatorId);
-            bw.Write(kv.Value.OverrideActivatorId);
-        }
+            WriteThreadActivatorOverride(bw, kv.Key, kv.Value);
+        foreach (var kv in m_restoredInvocationActivators)
+            WriteThreadActivatorOverride(bw, 0UL, kv.Value);
 
         return ms.ToArray();
+    }
+
+    private static void WriteThreadHudContext(BinaryWriter bw, ulong key, ThreadHudContext c)
+    {
+        bw.Write(key);
+        bw.Write(c.InvocationId);
+        bw.Write(c.CurrentFont ?? string.Empty);
+        bw.Write(c.HudWidth);
+        bw.Write(c.HudHeight);
+        bw.Write(c.StatusBar);
+        bw.Write(c.ClipX);
+        bw.Write(c.ClipY);
+        bw.Write(c.ClipW);
+        bw.Write(c.ClipH);
+        bw.Write(c.WrapWidth);
+    }
+
+    private static void WriteThreadActivatorOverride(BinaryWriter bw, ulong key, ThreadActivatorOverride ov)
+    {
+        bw.Write(key);
+        bw.Write(ov.InvocationId);
+        bw.Write(ov.NativeActivatorId);
+        bw.Write(ov.OverrideActivatorId);
     }
 
     public void LoadExtraState(ReadOnlyMemory<byte> data)
@@ -76,18 +87,21 @@ public partial class WorldExecutor
             if (br.ReadUInt32() != ExtraStateMagic)
                 return;
             int ver = br.ReadInt32();
-            if (ver != 1)
+            if (ver != 1 && ver != 2)
                 return;
 
             Hud.Deserialize(br);
 
             m_threadHud.Clear();
+            m_restoredInvocationHud.Clear();
             int hudCount = br.ReadInt32();
             for (int i = 0; i < hudCount; i++)
             {
                 ulong key = br.ReadUInt64();
-                m_threadHud[key] = new ThreadHudContext
+                int invocationId = ver >= 2 ? br.ReadInt32() : -1;
+                var ctx = new ThreadHudContext
                 {
+                    InvocationId = invocationId,
                     CurrentFont = br.ReadString(),
                     HudWidth = br.ReadInt32(),
                     HudHeight = br.ReadInt32(),
@@ -98,16 +112,28 @@ public partial class WorldExecutor
                     ClipH = br.ReadInt32(),
                     WrapWidth = br.ReadInt32()
                 };
+                if (invocationId > 0)
+                    m_restoredInvocationHud[invocationId] = ctx;
+                else
+                    m_threadHud[key] = ctx;
+                AdvanceThreadInvocationId(invocationId);
             }
 
             m_threadActivators.Clear();
+            m_restoredInvocationActivators.Clear();
             int actCount = br.ReadInt32();
             for (int i = 0; i < actCount; i++)
             {
                 ulong key = br.ReadUInt64();
+                int invocationId = ver >= 2 ? br.ReadInt32() : -1;
                 int nativeId = br.ReadInt32();
                 int overrideId = br.ReadInt32();
-                m_threadActivators[key] = new ThreadActivatorOverride(nativeId, overrideId);
+                var ov = new ThreadActivatorOverride(invocationId, nativeId, overrideId);
+                if (invocationId > 0)
+                    m_restoredInvocationActivators[invocationId] = ov;
+                else
+                    m_threadActivators[key] = ov;
+                AdvanceThreadInvocationId(invocationId);
             }
         }
         catch (Exception ex)

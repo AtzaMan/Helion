@@ -191,6 +191,55 @@ namespace Helion.Tests.Unit.GameAction
             Player.Velocity.ApproxEquals(new(0, -10.875, 5.532654554741212));
         }
 
+        [Fact(DisplayName = "ZDoom DOOMBOUNCE projectile auto-offs cleanly on low floor bounce without stalling")]
+        public void ZDoomDoomBounceFloorAutoOff()
+        {
+            var def = World.EntityManager.DefinitionComposer.GetByName("DoomImpBall")!;
+            var prevBounceType = def.Properties.BounceType;
+            var prevBounceFactor = def.Properties.BounceFactor;
+            bool prevNoGrav = def.Flags.NoGravity();
+            bool prevNoBlockmap = def.Flags.NoBlockmap();
+
+            def.Properties.BounceType = Helion.Resources.Definitions.Decorate.Properties.Enums.DecorateBounceType.Doom;
+            def.Properties.BounceFactor = 0.2;
+            def.Flags.ClearNoGravity();
+            def.Flags.ClearNoBlockmap();
+
+            try
+            {
+                // Low-energy floor impact (-5.0 * 0.2 = +1.0 < 3.0) must immediately stop bouncing and enter Death
+                var lowProj = GameActions.CreateEntity(World, "DoomImpBall", MissileCenterPlayerPos.XY.To3D(2));
+                int lowId = lowProj.Id;
+                lowProj.Velocity = new Vec3D(1.0, 0.0, -5.0);
+                GameActions.TickWorld(World, 1);
+                (lowProj.IsDisposed || lowProj.Id != lowId || !lowProj.Flags.Missile()).Should().BeTrue(
+                    "DOOMBOUNCE auto-off must enter Death on sub-threshold floor bounce instead of stalling with Velocity.Z=0");
+
+                // High-energy floor impact (-20.0 * 0.2 = +4.0 >= 3.0) must bounce once with full reflected velocity (no same-tick gravity eat) and then die on next low hit
+                var highProj = GameActions.CreateEntity(World, "DoomImpBall", MissileCenterPlayerPos.XY.To3D(4));
+                int highId = highProj.Id;
+                highProj.Velocity = new Vec3D(2.0, 0.0, -20.0);
+                GameActions.TickWorld(World, 1);
+                highProj.IsDisposed.Should().BeFalse();
+                highProj.Id.Should().Be(highId);
+                highProj.Flags.Missile().Should().BeTrue();
+                highProj.Velocity.Z.Should().BeApproximately(4.0, 0.001, "floor bounce must not lose same-tick gravity");
+
+                for (int t = 0; t < 30 && !highProj.IsDisposed && highProj.Id == highId && highProj.Flags.Missile(); t++)
+                    World.Tick();
+
+                (highProj.IsDisposed || highProj.Id != highId || !highProj.Flags.Missile()).Should().BeTrue(
+                    "bouncing projectile must eventually decay below 3.0 and enter Death");
+            }
+            finally
+            {
+                def.Properties.BounceType = prevBounceType;
+                def.Properties.BounceFactor = prevBounceFactor;
+                def.Flags.SetNoGravity(prevNoGrav);
+                def.Flags.SetNoBlockmap(prevNoBlockmap);
+            }
+        }
+
         private void RunMissileExplode(Entity rocket)
         {
             GameActions.TickWorld(World, () =>

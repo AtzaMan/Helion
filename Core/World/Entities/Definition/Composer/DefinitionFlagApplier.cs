@@ -105,7 +105,10 @@ public static class DefinitionFlagApplier
         if (flags.NoGravity != null)
             definition.Flags.SetNoGravity(flags.NoGravity.Value);
         if (flags.NoRadiusDmg != null)
+        {
             definition.Flags.SetNoRadiusDmg(flags.NoRadiusDmg.Value);
+            definition.ExplicitAllowRadiusDmg = !flags.NoRadiusDmg.Value;
+        }
         if (flags.NoSector != null)
             definition.Flags.SetNoSector(flags.NoSector.Value);
         if (flags.NoTarget != null)
@@ -224,6 +227,10 @@ public static class DefinitionFlagApplier
         ApplyZDoomFlag(definition, flags.NoDamageThrust, ZDoomEntityFlags.NoDamageThrust);
         ApplyZDoomFlag(definition, flags.DontThrust, ZDoomEntityFlags.DontThrust);
         ApplyZDoomFlag(definition, flags.NoTimeFreeze, ZDoomEntityFlags.NoTimeFreeze);
+        if (flags.DontCorpse.HasValue)
+            definition.DontCorpse = flags.DontCorpse.Value;
+        if (flags.NoExplodeFloor.HasValue)
+            definition.NoExplodeFloor = flags.NoExplodeFloor.Value;
         ApplyZDoomFlag(definition, flags.FloorClip, ZDoomEntityFlags.FloorClip);
         ApplyZDoomFlag(definition, flags.DontHarmClass, ZDoomEntityFlags.DontHarmClass);
         ApplyZDoomFlag(definition, flags.NoIceDeath, ZDoomEntityFlags.NoIceDeath);
@@ -284,6 +291,11 @@ public static class DefinitionFlagApplier
         ApplyZDoomFlag(definition, flags.BounceOnFloors, ZDoomEntityFlags.BounceOnFloors);
         ApplyZDoomFlag(definition, flags.BounceOnWalls, ZDoomEntityFlags.BounceOnWalls);
         ApplyZDoomFlag(definition, flags.BounceOnActors, ZDoomEntityFlags.BounceOnActors);
+        if (flags.BounceAutoOff.HasValue)
+            definition.Properties.BounceAutoOff = flags.BounceAutoOff.Value;
+        else if (flags.BounceAutoOffFloorOnly.HasValue)
+            definition.Properties.BounceAutoOff = flags.BounceAutoOffFloorOnly.Value;
+
         if ((flags.BounceOnFloors == true || flags.BounceOnWalls == true || flags.BounceOnCeilings == true) &&
             definition.Properties.BounceType == DecorateBounceType.None)
         {

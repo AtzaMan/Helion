@@ -19,6 +19,7 @@ public class EntityProperties
     public string BloodColor = string.Empty;
     public string BloodType = string.Empty;
     public DecorateBounceType BounceType = DecorateBounceType.None;
+    public bool? BounceAutoOff;
     public double BounceFactor = 0.7;
     public double WallBounceFactor = 0.75;
     public int BounceCount;

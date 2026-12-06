@@ -67,7 +67,8 @@ public class AutomapMarker(IConfig config) : IBspHeuristics
 
         m_dummyEntity.Set(0, 0, 0, EntityDefinition.Default, default, 0, m_world.Sectors[0], m_world, default);
 
-        m_thread = new Thread(() => AutomapTask(m_cancelTasks.Token))
+        var token = m_cancelTasks.Token;
+        m_thread = new Thread(() => AutomapTask(token))
         {
             IsBackground = true
         };
@@ -90,8 +91,8 @@ public class AutomapMarker(IConfig config) : IBspHeuristics
             return;
 
         m_cancelTasks.Cancel();
-        m_cancelTasks.Dispose();
         m_thread.Join();
+        m_cancelTasks.Dispose();
 
         ClearData();
 

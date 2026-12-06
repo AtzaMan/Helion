@@ -98,6 +98,14 @@ public class Player : Entity
     private int m_lastQuakeTick;
 
     private readonly OldCamera m_camera = new(Vec3F.Zero, Vec3F.Zero, 0, 0);
+    private bool m_botVisualCamInitialized;
+    private double m_botVisualCamTime;
+    private double m_botVisualPrevRawYaw;
+    private double m_botVisualPrevRawPitch;
+    private double m_botVisualYaw;
+    private double m_botVisualPitch;
+    private double m_botVisualYawVel;
+    private double m_botVisualPitchVel;
 
     public IAudioSource?[] SoundChannels = new IAudioSource[Constants.MaxSoundChannels];
 
@@ -169,8 +177,13 @@ public class Player : Entity
                 continue;
 
             IPowerup? powerup = Inventory.GetPowerup(powerupType);
-            if (powerup != null)
-                return powerup.DrawPowerupEffect;
+            if (powerup == null)
+                continue;
+
+            if (powerupType == PowerupType.Invulnerable && powerup.EffectType != PowerupEffectType.ColorMap)
+                continue;
+
+            return powerup.DrawPowerupEffect;
         }
 
         return false;
@@ -301,10 +314,12 @@ public class Player : Entity
         ScriptSideMove = 0;
         ScriptLastYawInput = 0;
         ScriptLastPitchInput = 0;
-        ScriptSpeedMultiplier = 1.0;
-        ScriptJumpZ = null;
+        ScriptSpeedMultiplier = playerModel.ScriptSpeedMultiplier ?? 1.0;
+        ScriptJumpZ = playerModel.ScriptJumpZ;
         ScriptViewHeight = null;
-        ScriptAmmoCapacities = null;
+        ScriptAmmoCapacities = playerModel.ScriptAmmoCapacities is { Count: > 0 }
+            ? new Dictionary<string, int>(playerModel.ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase)
+            : null;
         ScriptZoomFactor = 1.0;
         ScriptFov = 0;
         ScriptHideWeapon = false;
@@ -421,6 +436,11 @@ public class Player : Entity
         playerModel.Armor = Armor;
         playerModel.PlayerStats = PlayerStats;
         playerModel.AirTicks = AirTicks;
+        playerModel.ScriptAmmoCapacities = ScriptAmmoCapacities is { Count: > 0 }
+            ? new Dictionary<string, int>(ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase)
+            : null;
+        playerModel.ScriptSpeedMultiplier = ScriptSpeedMultiplier != 1.0 ? ScriptSpeedMultiplier : null;
+        playerModel.ScriptJumpZ = ScriptJumpZ;
 
         Inventory.ToInventoryModel(playerModel.Inventory);
 
@@ -437,6 +457,8 @@ public class Player : Entity
     {
         Armor = player.Armor;
         ArmorDefinition = player.ArmorDefinition;
+        if (player.ScriptAmmoCapacities != null && player.ScriptAmmoCapacities.Count > 0)
+            ScriptAmmoCapacities = new Dictionary<string, int>(player.ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase);
         base.CopyProperties(player);
         // NoClip did not apply to the player
         Flags.ClearNoClip();
@@ -445,10 +467,7 @@ public class Player : Entity
         for (int i = 0; i < items.Count; i++)
         {
             InventoryItem item = items[i];
-            if (!Inventory.HasItem(item.Definition))
-                Inventory.Add(item.Definition, item.Amount);
-            else
-                Inventory.SetAmount(item.Definition, item.Amount);
+            Inventory.SetOrAddExact(item.Definition, item.Amount);
         }
     }
 
@@ -457,10 +476,15 @@ public class Player : Entity
         if (entity.PlayerObj != null)
         {
             Player player = entity.PlayerObj;
+            if (player.ScriptAmmoCapacities != null && player.ScriptAmmoCapacities.Count > 0)
+                ScriptAmmoCapacities = new Dictionary<string, int>(player.ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase);
+            ScriptSpeedMultiplier = player.ScriptSpeedMultiplier;
+            ScriptJumpZ = player.ScriptJumpZ;
+
             foreach (InventoryItem item in player.Inventory.GetInventoryItems())
             {
                 if (!Inventory.IsPowerup(item.Definition))
-                    Inventory.Add(item.Definition, item.Amount);
+                    Inventory.SetOrAddExact(item.Definition, item.Amount);
             }
 
             foreach (Weapon weapon in player.Inventory.Weapons.GetWeaponsInSelectionOrder())
@@ -478,10 +502,6 @@ public class Player : Entity
 
             ArmorDefinition = player.ArmorDefinition;
             Armor = player.Armor;
-            if (player.ScriptAmmoCapacities != null && player.ScriptAmmoCapacities.Count > 0)
-                ScriptAmmoCapacities = new Dictionary<string, int>(player.ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase);
-            ScriptSpeedMultiplier = player.ScriptSpeedMultiplier;
-            ScriptJumpZ = player.ScriptJumpZ;
         }
 
         base.CopyProperties(entity);
@@ -627,6 +647,7 @@ public class Player : Entity
 
         ViewAngleRadians = 0;
         ViewPitchRadians = 0;
+        m_botVisualCamInitialized = false;
 
         base.ResetInterpolation();
     }
@@ -852,6 +873,8 @@ public class Player : Entity
         // the player rotates from 359 degrees -> 2 degrees since that will
         // interpolate in the wrong direction.
         float roll = (float)(PrevRollRadians + t * (RollRadians - PrevRollRadians));
+        double rawYaw;
+        double rawPitch;
         if (m_interpolateAngle)
         {
             double prev = MathHelper.GetPositiveAngle(PrevAngle);
@@ -866,18 +889,113 @@ public class Player : Entity
                     current -= MathHelper.TwoPi;
             }
 
-            float yaw = (float)(prev + t * (current - prev));
-            float pitch = (float)(m_prevPitch + t * (playerPitch - m_prevPitch));
-            m_camera.Set(position.Float, originalPos.Float, yaw, pitch, roll);
+            rawYaw = MathHelper.GetPositiveAngle(prev + t * (current - prev));
+            rawPitch = m_prevPitch + t * (playerPitch - m_prevPitch);
         }
         else
         {
-            float yaw = (float)MathHelper.GetPositiveAngle(playerAngle);
-            float pitch = (float)(playerPitch);
-            m_camera.Set(position.Float, originalPos.Float, yaw, pitch, roll);
+            rawYaw = MathHelper.GetPositiveAngle(playerAngle);
+            rawPitch = playerPitch;
+        }
+
+        if (World is WorldBase { PlaytestBot: not null } && !IsDead() && !World.IsFreeCamMode && !IsMaxFpsTickRate())
+        {
+            SmoothBotVisualCamera(rawYaw, rawPitch, t, out float smoothYaw, out float smoothPitch);
+            m_camera.Set(position.Float, originalPos.Float, smoothYaw, smoothPitch, roll);
+        }
+        else
+        {
+            m_botVisualCamInitialized = false;
+            m_camera.Set(position.Float, originalPos.Float, (float)rawYaw, (float)rawPitch, roll);
         }
 
         return m_camera;
+    }
+
+    private void SmoothBotVisualCamera(double rawYaw, double rawPitch, double tickFraction, out float yaw, out float pitch)
+    {
+        // Render-only One-Euro filter on the bot's visual camera orientation:
+        // attenuates high-frequency obstacle-detour / aim micro-jitter while keeping cutoff wide open
+        // on deliberate turns and snapping cleanly on large target switches or teleports.
+        // Never touches gameplay AngleRadians / PitchRadians, aiming, movement, strafing, or steering.
+        const double MinCutoffHz = 2.6;
+        const double SpeedBeta = 4.5;
+        const double DerivCutoffHz = 2.0;
+        const double SnapYawRad = 0.78;   // ~45 deg instant target jump snap
+        const double SnapPitchRad = 0.65;
+
+        double clampedFrac = Math.Clamp(tickFraction, 0.0, 1.0);
+        double now = (World.Gametick + clampedFrac) / Constants.TicksPerSecond;
+        double dt = now - m_botVisualCamTime;
+
+        if (!m_botVisualCamInitialized || Flags.Teleported() || dt < -1e-6 || dt > 0.25)
+        {
+            m_botVisualYaw = rawYaw;
+            m_botVisualPitch = rawPitch;
+            m_botVisualPrevRawYaw = rawYaw;
+            m_botVisualPrevRawPitch = rawPitch;
+            m_botVisualYawVel = 0.0;
+            m_botVisualPitchVel = 0.0;
+            m_botVisualCamTime = now;
+            m_botVisualCamInitialized = true;
+            yaw = (float)rawYaw;
+            pitch = (float)rawPitch;
+            return;
+        }
+
+        if (dt > 1e-6)
+        {
+            double yawErr = NormalizeSignedAngle(rawYaw - m_botVisualYaw);
+            double pitchErr = rawPitch - m_botVisualPitch;
+
+            if (Math.Abs(yawErr) > SnapYawRad || Math.Abs(pitchErr) > SnapPitchRad)
+            {
+                m_botVisualYaw = rawYaw;
+                m_botVisualPitch = rawPitch;
+                m_botVisualYawVel = 0.0;
+                m_botVisualPitchVel = 0.0;
+            }
+            else
+            {
+                double derivAlpha = ComputeOneEuroAlpha(DerivCutoffHz, dt);
+                double rawYawVel = NormalizeSignedAngle(rawYaw - m_botVisualPrevRawYaw) / dt;
+                double rawPitchVel = (rawPitch - m_botVisualPrevRawPitch) / dt;
+
+                m_botVisualYawVel += derivAlpha * (rawYawVel - m_botVisualYawVel);
+                m_botVisualPitchVel += derivAlpha * (rawPitchVel - m_botVisualPitchVel);
+
+                double yawCutoff = MinCutoffHz + SpeedBeta * Math.Abs(m_botVisualYawVel);
+                double pitchCutoff = MinCutoffHz + SpeedBeta * Math.Abs(m_botVisualPitchVel);
+
+                double yawAlpha = ComputeOneEuroAlpha(yawCutoff, dt);
+                double pitchAlpha = ComputeOneEuroAlpha(pitchCutoff, dt);
+
+                m_botVisualYaw = MathHelper.GetPositiveAngle(m_botVisualYaw + yawAlpha * yawErr);
+                m_botVisualPitch = MathHelper.Clamp(m_botVisualPitch + pitchAlpha * pitchErr, -MaxPitch, MaxPitch);
+            }
+
+            m_botVisualPrevRawYaw = rawYaw;
+            m_botVisualPrevRawPitch = rawPitch;
+            m_botVisualCamTime = now;
+        }
+
+        yaw = (float)m_botVisualYaw;
+        pitch = (float)m_botVisualPitch;
+    }
+
+    private static double ComputeOneEuroAlpha(double cutoffHz, double dt)
+    {
+        double tau = 1.0 / (MathHelper.TwoPi * cutoffHz);
+        return 1.0 / (1.0 + tau / dt);
+    }
+
+    private static double NormalizeSignedAngle(double delta)
+    {
+        while (delta > MathHelper.Pi)
+            delta -= MathHelper.TwoPi;
+        while (delta < -MathHelper.Pi)
+            delta += MathHelper.TwoPi;
+        return delta;
     }
 
     private Vec3D UpdateQuake(double t)
@@ -1028,7 +1146,8 @@ public class Player : Entity
     public override bool TryClearSound(string sound, SoundChannel channel, out IAudioSource? clearedSound)
     {
         IAudioSource? audioSource = SoundChannels[(int)channel];
-        if (audioSource != null)
+        if (audioSource != null &&
+            (string.IsNullOrEmpty(sound) || audioSource.AudioDataRef().SoundInfo.Name.Equals(sound, StringComparison.OrdinalIgnoreCase)))
         {
             clearedSound = audioSource;
             SoundChannels[(int)channel] = null;
@@ -1118,7 +1237,7 @@ public class Player : Entity
         if (WorldStatic.World.Config.ShouldInterpolateMouse())
             return true;
 
-        return TickCommand.AngleTurn != 0 || TickCommand.PitchTurn != 0 || IsDead() || WorldStatic.World.PlayingDemo;
+        return TickCommand.AngleTurn != 0 || TickCommand.PitchTurn != 0 || IsDead() || WorldStatic.World.PlayingDemo || World is WorldBase { PlaytestBot: not null };
     }
 
     public int GetAmmoCapacity(EntityDefinition definition)
@@ -1132,7 +1251,7 @@ public class Player : Entity
         if (baseDef.IsType(Inventory.AmmoClassName) && Inventory.HasItemOfClass(Inventory.BackPackBaseClassName))
         {
             int bpCap = baseDef.Properties.Ammo.BackpackMaxAmount;
-            cap = bpCap > cap ? bpCap : cap * 2;
+            cap = bpCap > 0 ? Math.Max(cap, bpCap) : cap * 2;
         }
         return cap;
     }
@@ -1143,6 +1262,32 @@ public class Player : Entity
         string baseName = Inventory.GetBaseInventoryName(baseDef);
         ScriptAmmoCapacities ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         ScriptAmmoCapacities[baseName] = Math.Max(0, amount);
+    }
+
+    /// <summary>
+    /// Matches GZDoom BackpackItem::AttachToOwner: on first backpack pickup, raise any
+    /// script-adjusted ammo capacity below the ammo's BackpackMaxAmount up to BackpackMaxAmount
+    /// without ever lowering capacities already upgraded above it.
+    /// </summary>
+    public void ApplyBackpackAmmoCapacities(EntityDefinitionComposer definitionComposer)
+    {
+        if (ScriptAmmoCapacities == null || ScriptAmmoCapacities.Count == 0)
+            return;
+
+        var ammoDefinitions = definitionComposer.GetAmmoDefinitions();
+        for (int i = 0; i < ammoDefinitions.Count; i++)
+        {
+            var baseDef = Inventory.GetBaseAmmoDef(ammoDefinitions[i]);
+            string baseName = Inventory.GetBaseInventoryName(baseDef);
+            if (!ScriptAmmoCapacities.TryGetValue(baseName, out int currentCap))
+                continue;
+
+            int baseCap = baseDef.Properties.Inventory.MaxAmount;
+            int bpCap = baseDef.Properties.Ammo.BackpackMaxAmount;
+            int targetCap = bpCap > 0 ? Math.Max(baseCap, bpCap) : baseCap * 2;
+            if (currentCap < targetCap)
+                ScriptAmmoCapacities[baseName] = targetCap;
+        }
     }
 
     private void UpdateScriptButtons()
@@ -1164,6 +1309,10 @@ public class Player : Entity
         if (TickCommand.Has(TickCommands.TurnLeft)) btns |= 0x8000;
         if (TickCommand.Has(TickCommands.LookUp)) btns |= 0x10000;
         if (TickCommand.Has(TickCommands.LookDown)) btns |= 0x20000;
+        if (TickCommand.Has(TickCommands.User1)) btns |= 0x200000;
+        if (TickCommand.Has(TickCommands.User2)) btns |= 0x400000;
+        if (TickCommand.Has(TickCommands.User3)) btns |= 0x800000;
+        if (TickCommand.Has(TickCommands.User4)) btns |= 0x1000000;
         ScriptButtons = btns;
 
         double fwdNorm = ForwardMovementSpeedRun > 0 ? TickCommand.ForwardMoveSpeed / ForwardMovementSpeedRun : 0;
@@ -1532,8 +1681,9 @@ public class Player : Entity
         }
         else if (isArmor)
         {
+            bool canIncrease = Armor < GetMaxAmount(definition, true);
             bool success = AddHealthOrArmor(definition, flags, ref Armor, definition.Properties.Armor.SaveAmount, true);
-            if (success)
+            if (success && (canIncrease || ArmorDefinition == null))
                 ArmorDefinition = GetArmorDefinition(definition);
             return success;
         }
@@ -1572,8 +1722,12 @@ public class Player : Entity
 
         if (definition.IsType(Inventory.BackPackBaseClassName))
         {
-            Inventory.AddBackPackAmmo(WorldStatic.EntityManager.DefinitionComposer, flags.HasValue && flags.Value.Dropped());
+            var composer = WorldStatic.EntityManager.DefinitionComposer;
+            bool firstBackpack = !Inventory.HasItemOfClass(Inventory.BackPackBaseClassName);
             Inventory.Add(definition, invData.Amount, flags);
+            if (firstBackpack)
+                ApplyBackpackAmmoCapacities(composer);
+            Inventory.AddBackPackAmmo(composer, flags.HasValue && flags.Value.Dropped());
             return true;
         }
 
@@ -1667,8 +1821,14 @@ public class Player : Entity
     private bool AddHealthOrArmor(EntityDefinition definition, EntityFlags? flags, ref int value, int amount, bool isArmor)
     {
         int max = GetMaxAmount(definition, isArmor);
-        if (flags != null && !flags.Value.InventoryAlwaysPickup() && value >= max)
-            return false;
+        bool alwaysPickup = flags.HasValue
+            ? flags.Value.InventoryAlwaysPickup()
+            : definition.Flags.InventoryAlwaysPickup();
+
+        // A health or armor grant (world pickup or script GiveInventory/UseInventory) must never reduce
+        // existing overheal or over-armor when the player is already at or above the item's cap.
+        if (value >= max)
+            return alwaysPickup;
 
         value = MathHelper.Clamp(value + amount, 0, max);
         return true;
@@ -1686,9 +1846,9 @@ public class Player : Entity
         }
 
         if (def.Properties.Inventory.MaxAmount > 0)
-            return Math.Max(def.Properties.Inventory.MaxAmount, Health);
+            return def.Properties.Inventory.MaxAmount;
 
-        return Properties.Player.MaxHealth;
+        return ScriptSpawnHealthOverride > 0 ? ScriptSpawnHealthOverride : Properties.Player.MaxHealth;
     }
 
     private void CheckAutoSwitchAmmo(EntityDefinition ammoDef, int oldCount)
@@ -1853,10 +2013,11 @@ public class Player : Entity
         if (instantSwitch || currentStopped)
         {
             BringupWeapon();
-            if (instantSwitch)
+            if (instantSwitch && AnimationWeapon != null &&
+                !AnimationWeapon.Definition.States.Labels.ContainsKey(Constants.FrameStates.Select))
             {
                 SetWeaponTop();
-                AnimationWeapon?.SetReadyState();
+                AnimationWeapon.SetReadyState();
             }
             return true;
         }
@@ -1870,14 +2031,14 @@ public class Player : Entity
 
     public bool FireWeapon()
     {
+        if (PendingWeapon != null || Weapon == null || !Weapon.ReadyToFire)
+            return false;
+
         if (!CheckAmmo())
         {
             TrySwitchWeapon();
             return false;
         }
-
-        if (PendingWeapon != null || Weapon == null || !Weapon.ReadyToFire)
-            return false;
 
         SetWeaponTop(resetWeaponBob: !WorldStatic.World.Config.Hud.WeaponFireBob);
         Weapon.RequestFire();
@@ -1974,6 +2135,7 @@ public class Player : Entity
     {
         if (Weapon != null)
         {
+            Weapon.IsAltFire = false;
             if (setTop)
                 SetWeaponTop();
             SetWeaponFrameState(Weapon, Constants.FrameStates.Deselect);
@@ -2026,6 +2188,7 @@ public class Player : Entity
 
         AnimationWeapon = PendingWeapon;
         Weapon = PendingWeapon;
+        Weapon.IsAltFire = false;
 
         var slot = Inventory.Weapons.GetWeaponSlot(Weapon.Definition);
         WeaponSlot = slot.Slot;

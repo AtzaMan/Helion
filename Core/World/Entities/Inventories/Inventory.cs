@@ -285,7 +285,8 @@ public sealed class Inventory
             if (findDefinition == null)
                 return false;
 
-            InventoryItem inventoryItem = new(findDefinition, isKey ? 1 : amount);
+            int initialAmount = isKey ? 1 : (definition.IsType(AmmoClassName) && maxAmount > 0 ? Math.Min(amount, maxAmount) : amount);
+            InventoryItem inventoryItem = new(findDefinition, initialAmount);
             AddItem(findDefinition, inventoryItem);
 
             if (isKey)
@@ -293,6 +294,33 @@ public sealed class Inventory
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Copies or updates an already-owned inventory item directly without applying pickup-time
+    /// capacity clamping so map transitions and voodoo-doll syncs preserve backpack and
+    /// script-upgraded ammo amounts regardless of item iteration order.
+    /// </summary>
+    public void SetOrAddExact(EntityDefinition definition, int amount)
+    {
+        if (amount <= 0)
+            return;
+
+        var resolvedDef = EntityDefinitionComposer.GetByExactName(definition.Name) ?? definition;
+        string name = GetBaseInventoryName(resolvedDef);
+
+        if (Items.TryGetValue(name, out InventoryItem? existing))
+        {
+            existing.Amount = amount;
+            return;
+        }
+
+        bool isKey = resolvedDef.IsType(KeyClassName);
+        InventoryItem inventoryItem = new(resolvedDef, isKey ? 1 : amount);
+        AddItem(resolvedDef, inventoryItem);
+
+        if (isKey)
+            SortKeys();
     }
 
     public bool SetAmount(EntityDefinition definition, int amount)
@@ -383,9 +411,21 @@ public sealed class Inventory
 
         if (existingPowerup != null)
         {
-            existingPowerup.Reset();
-            SetPriorityPowerupEffects();
-            return;
+            bool sameGiver = existingPowerup.GiverDefinition?.Id == giverDef?.Id &&
+                             existingPowerup.EntityDefinition.Id == powerupDef.Id;
+            if (sameGiver)
+            {
+                existingPowerup.Reset();
+                SetPriorityPowerupEffects();
+                return;
+            }
+
+            int newDurationTics = PowerupBase.ComputeDurationTics(powerupDef, giverDef);
+            if (newDurationTics < existingPowerup.Ticks)
+                return;
+
+            existingPowerup.Destroy();
+            Powerups.Remove(existingPowerup);
         }
 
         Powerups.Add(new PowerupBase(Owner, powerupDef, powerupType, giverDef));
@@ -553,13 +593,19 @@ public sealed class Inventory
     {
         EntityDefinition? backpackDef = definitionComposer.GetByName(BackPackBaseClassName);
         if (backpackDef != null)
+        {
+            bool firstBackpack = !HasItemOfClass(BackPackBaseClassName);
             Add(backpackDef, 1);
+            if (firstBackpack)
+                Owner.ApplyBackpackAmmoCapacities(definitionComposer);
+        }
         var ammoDefinitions = definitionComposer.GetAmmoDefinitions();
         foreach (var ammo in ammoDefinitions)
         {
             if (ammo.Name.EqualsIgnoreCase(AmmoClassName))
                 continue;
-            Add(ammo, Math.Max(ammo.Properties.Ammo.BackpackMaxAmount, ammo.Properties.Inventory.Amount));
+            int cap = Owner.GetAmmoCapacity(ammo);
+            Add(ammo, Math.Max(cap, Math.Max(ammo.Properties.Ammo.BackpackMaxAmount, ammo.Properties.Inventory.Amount)));
         }
     }
 

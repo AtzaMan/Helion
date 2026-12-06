@@ -125,6 +125,7 @@ public class SinglePlayerWorld : WorldBase
             CreateDamageSpecials(worldModel);
 
             EntityManager.FinalizeFromWorldLoad(result);
+            ReconcileLoadedLevelStats();
             LoadZScriptState(worldModel);
             SpecialManager.AddSpecialModels(worldModel);
         }

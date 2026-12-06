@@ -148,7 +148,7 @@ public interface IWorld : IDisposable
     bool ActivateSpecialLine(Entity entity, Line line, ActivationContext context, double originX, double originY);
     bool GetAutoAimEntity(Entity startEntity, in Vec3D start, double angle, double distance, out double pitch, out Entity? entity);
     Entity? FireProjectile(Entity shooter, double angle, double pitch, double autoAimDistance, bool autoAim, EntityDefinition projectileDef, out Entity? autoAimEntity,
-        double addAngle = 0, double addPitch = 0, double zOffset = 0);
+        double addAngle = 0, double addPitch = 0, double zOffset = 0, Vec3D? spawnPosOverride = null);
     void FirePlayerHitscanBullets(Player shooter, int bulletCount, double spreadAngleRadians, double spreadPitchRadians, double pitch, double distance, bool autoAim,
         Func<DamageFuncParams, int>? damageFunc = null, DamageFuncParams damageParams = default);
     Entity? FireHitscan(Entity shooter, double angle, double pitch, double distance, int damage,

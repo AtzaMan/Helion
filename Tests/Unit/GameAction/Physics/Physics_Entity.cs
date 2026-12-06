@@ -437,6 +437,38 @@ namespace Helion.Tests.Unit.GameAction
             def.Flags.ClearNoBlockmap();
         }
 
+        [Fact(DisplayName = "Entity with NoBlockmap and MoveWithSector moves with the floor")]
+        public void EntityMovesWithMoveWithSectorAndNoBlockMap()
+        {
+            var sector = GameActions.GetSectorByTag(World, 1);
+            var def = World.EntityManager.DefinitionComposer.GetByName(Zombieman)!;
+            var prevZDoomFlags = def.ZDoomFlags;
+            def.Flags.SetNoSector();
+            def.Flags.SetNoBlockmap();
+            def.ZDoomFlags |= Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.MoveWithSector;
+
+            try
+            {
+                var entity = GameActions.CreateEntity(World, Zombieman, LiftCenter1.To3D(0));
+                entity.Flags.NoBlockmap().Should().BeTrue();
+                (entity.ZDoomFlags & Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.MoveWithSector).Should().NotBe(0);
+
+                GameActions.ActivateLine(World, Player, LiftLine1, ActivationContext.UseLine).Should().BeTrue();
+                sector.ActiveFloorMove.Should().NotBeNull();
+
+                GameActions.TickWorld(World, () => sector.ActiveFloorMove != null, () =>
+                {
+                    entity.Position.Z.Should().Be(sector.Floor.Z);
+                });
+            }
+            finally
+            {
+                def.Flags.ClearNoSector();
+                def.Flags.ClearNoBlockmap();
+                def.ZDoomFlags = prevZDoomFlags;
+            }
+        }
+
 
         [Fact(DisplayName = "Player entity can walk on bridge with top z = entity z")]
         public void PlayerWalksOnBridge()

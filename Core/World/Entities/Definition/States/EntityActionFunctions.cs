@@ -637,7 +637,7 @@ public static partial class EntityActionFunctions
 
         if (spawnShot != null)
         {
-            spawnShot.Flags.SetFriendly(entity.Flags.Friendly());
+            spawnShot.SetFriendlyFlag(entity.Flags.Friendly());
             double distance = entity.Position.Distance(target.Position);
             double speed = spawnShot.Definition.Properties.MissileMovementSpeed;
             double reactionTime = distance / speed;
@@ -672,7 +672,7 @@ public static partial class EntityActionFunctions
         Entity? enemy = WorldStatic.EntityManager.Create(GetRandomBossSpawn(WorldStatic.Random), target.Position);
         if (enemy != null)
         {
-            enemy.Flags.SetFriendly(entity.Flags.Friendly());
+            enemy.SetFriendlyFlag(entity.Flags.Friendly());
             enemy.SetNewTarget(true);
             if (WorldStatic.MbfTelefrag || WorldStatic.World.MapInfo.HasOption(MapOptions.AllowMonsterTelefrags))
                 WorldStatic.World.TelefragBlockingEntities(enemy);
@@ -933,7 +933,8 @@ public static partial class EntityActionFunctions
             return;
 
         player.ForceLowerWeapon(true);
-        player.TrySwitchWeapon();
+        if (player.PendingWeapon == null)
+            player.TrySwitchWeapon();
     }
 
     private static void A_CheckSight(Entity entity)
@@ -1108,37 +1109,67 @@ public static partial class EntityActionFunctions
         // TODO
     }
 
+    public static Entity? ResolveOriginator(Entity? entity)
+    {
+        Entity? current = entity;
+        for (int depth = 0; depth < 8 && current != null; depth++)
+        {
+            if (current.IsDisposed)
+                return null;
+
+            Entity? owner = current.Owner();
+            if (owner == null || ReferenceEquals(owner, current) || owner.IsDisposed)
+                return current;
+
+            current = owner;
+        }
+
+        return current != null && !current.IsDisposed ? current : null;
+    }
+
     public static void A_Explode(Entity entity)
     {
-        var args = GetActionArgs(entity);
-        if (args.Count == 0)
+        if (GetActionFrame(entity).ActionFunction != A_Explode)
         {
-            int? propDamage = entity.Definition.Properties.ExplosionDamage;
-            int? propRadius = entity.Definition.Properties.ExplosionRadius;
-            if (!propDamage.HasValue && !propRadius.HasValue)
-            {
-                // Preserve exact vanilla/Dehacked/MBF behavior when no DECORATE arguments or ExplosionDamage/Radius properties are present.
-                Entity? attackSource = entity.Owner() ?? entity.Target();
-                WorldStatic.World.RadiusExplosion(entity, attackSource ?? entity, 128, 128);
-                return;
-            }
-
-            int damage = propDamage ?? 128;
-            int distance = propRadius ?? damage;
-            ExecuteExplode(entity, damage, distance, flags: 1, alert: false, fullDamageDistance: 0, useZDoomFalloff: true);
+            ExplodeDefault(entity);
             return;
         }
 
+        var args = GetActionArgs(entity);
+        if (args.Count == 0)
+        {
+            ExplodeDefault(entity);
+            return;
+        }
+
+        // ZDoom signature: A_Explode(damage, distance, flags, alert, fulldamagedistance, nails, naildamage, pufftype, damagetype)
         int argDamage = args.EvalInt(0, entity, -1);
         int argDistance = args.Count > 1 ? args.EvalInt(1, entity, -1) : -1;
         int argFlags = args.Count > 2 ? args.EvalInt(2, entity, 1) : 1; // XF_HURTSOURCE = 1
         bool argAlert = args.Count > 3 && args.EvalBool(3, entity, false);
         int argFullDamageDistance = args.Count > 4 ? Math.Max(0, args.EvalInt(4, entity, 0)) : 0;
-        string? argDamageType = args.Count > 7 ? args.GetString(7) : null;
-        if (string.IsNullOrWhiteSpace(argDamageType))
+        string? argDamageType = args.Count > 8 ? args.GetString(8) : null;
+        if (string.IsNullOrWhiteSpace(argDamageType) || argDamageType.Equals("none", StringComparison.OrdinalIgnoreCase))
             argDamageType = null;
 
         ExecuteExplode(entity, argDamage, argDistance, argFlags, argAlert, argFullDamageDistance, useZDoomFalloff: true, customDamageType: argDamageType);
+    }
+
+    private static void ExplodeDefault(Entity entity)
+    {
+        int? propDamage = entity.Definition.Properties.ExplosionDamage;
+        int? propRadius = entity.Definition.Properties.ExplosionRadius;
+        if (!propDamage.HasValue && !propRadius.HasValue)
+        {
+            // Preserve exact vanilla/Dehacked/MBF behavior when no DECORATE arguments or ExplosionDamage/Radius properties are present.
+            Entity? attackSource = ResolveOriginator(entity.Owner()) ?? entity.Target();
+            WorldStatic.World.RadiusExplosion(entity, attackSource ?? entity, 128, 128);
+            return;
+        }
+
+        int damage = propDamage ?? 128;
+        int distance = propRadius ?? damage;
+        ExecuteExplode(entity, damage, distance, flags: 1, alert: false, fullDamageDistance: 0, useZDoomFalloff: true);
     }
 
     public static void ExecuteExplode(Entity entity, int damage, int distance, int flags, bool alert, int fullDamageDistance, bool useZDoomFalloff, string? customDamageType = null)
@@ -1159,13 +1190,15 @@ public static partial class EntityActionFunctions
         bool thrustless = (flags & 64) != 0;  // XF_THRUSTLESS
         bool circular = (flags & 256) != 0;   // XF_CIRCULAR
 
-        // Pass through owner if set (usually a projectile), or who shot a barrel (Target).
-        // XF_NOTMISSILE treats the exploding actor itself as the attack source.
-        Entity? attackSource = notMissile ? entity : (entity.Owner() ?? entity.Target());
+        // Pass through originator if set (projectile/sub-explosion/puff), or who shot a barrel (Target).
+        // XF_NOTMISSILE or a player calling A_Explode directly from a weapon state treats the caller itself as the attack source.
+        Entity? attackSource = (notMissile || entity.IsPlayer)
+            ? entity
+            : (ResolveOriginator(entity.Owner()) ?? entity.Target());
 
         if (damage > 0 && distance > 0)
         {
-            entity.World.RadiusExplosion(entity, attackSource ?? entity, distance, damage,
+            entity.World.RadiusExplosion(entity, attackSource, distance, damage,
                 hurtSource: hurtSource, fullDamageDistance: fullDamageDistance,
                 thrustless: thrustless, circular: circular, zdoomFalloff: useZDoomFalloff,
                 customDamageType: customDamageType);
@@ -1194,6 +1227,25 @@ public static partial class EntityActionFunctions
 
     public static void A_FaceTarget(Entity entity)
     {
+        if (GetActionFrame(entity).ActionFunction == A_FaceTarget)
+        {
+            var args = GetActionArgs(entity);
+            if (args.Count > 0)
+            {
+                double maxTurn = args.EvalDouble(0, entity, 0.0) * DegToRad;
+                double maxPitch = args.Count > 1 ? args.EvalDouble(1, entity, 270.0) * DegToRad : 270.0 * DegToRad;
+                double angOfs = args.Count > 2 ? args.EvalDouble(2, entity, 0.0) * DegToRad : 0.0;
+                double pitchOfs = args.Count > 3 ? -args.EvalDouble(3, entity, 0.0) * DegToRad : 0.0;
+                FaceTarget(entity, maxTurn, maxPitch, angOfs, pitchOfs);
+                return;
+            }
+        }
+
+        FaceTarget(entity);
+    }
+
+    public static void FaceTarget(Entity entity, double maxTurnRad = 0.0, double maxPitchRad = 270.0 * DegToRad, double angOfsRad = 0.0, double pitchOfsRad = 0.0)
+    {
         var target = entity.Target();
         if (target == null)
             return;
@@ -1203,35 +1255,25 @@ public static partial class EntityActionFunctions
         if (target.Flags.Shadow())
             desiredAngle += WorldStatic.Random.NextDiff() * Constants.ShadowRandomSpread / 255;
 
-        var args = GetActionArgs(entity);
-        if (args.Count > 0)
+        if (angOfsRad != 0.0)
+            desiredAngle = MathHelper.GetPositiveAngle(desiredAngle + angOfsRad);
+
+        if (maxTurnRad > 0.0)
         {
-            double maxTurn = args.EvalDouble(0, entity, 0.0) * DegToRad;
-            double maxPitch = args.Count > 1 ? args.EvalDouble(1, entity, 270.0) * DegToRad : 270.0 * DegToRad;
-            double angOfs = args.Count > 2 ? args.EvalDouble(2, entity, 0.0) * DegToRad : 0.0;
-            double pitchOfs = args.Count > 3 ? -args.EvalDouble(3, entity, 0.0) * DegToRad : 0.0;
-
-            desiredAngle = MathHelper.GetPositiveAngle(desiredAngle + angOfs);
-            if (maxTurn > 0.0)
-            {
-                double diff = MathHelper.GetNormalAngle(desiredAngle - entity.AngleRadians);
-                entity.AngleRadians = MathHelper.GetPositiveAngle(entity.AngleRadians + Math.Clamp(diff, -maxTurn, maxTurn));
-            }
-            else
-            {
-                entity.AngleRadians = desiredAngle;
-            }
-
-            if (maxPitch > 0.0 && maxPitch < Math.PI)
-            {
-                double desiredPitch = Math.Clamp(entity.PitchTo(target) + pitchOfs, -1.45, 1.45);
-                double pdiff = desiredPitch - entity.PitchRadians;
-                entity.PitchRadians = Math.Clamp(entity.PitchRadians + Math.Clamp(pdiff, -maxPitch, maxPitch), -1.45, 1.45);
-            }
-            return;
+            double diff = MathHelper.GetNormalAngle(desiredAngle - entity.AngleRadians);
+            entity.AngleRadians = MathHelper.GetPositiveAngle(entity.AngleRadians + Math.Clamp(diff, -maxTurnRad, maxTurnRad));
+        }
+        else
+        {
+            entity.AngleRadians = desiredAngle;
         }
 
-        entity.AngleRadians = desiredAngle;
+        if (maxPitchRad > 0.0 && maxPitchRad < Math.PI)
+        {
+            double desiredPitch = Math.Clamp(entity.PitchTo(target) + pitchOfsRad, -1.45, 1.45);
+            double pdiff = desiredPitch - entity.PitchRadians;
+            entity.PitchRadians = Math.Clamp(entity.PitchRadians + Math.Clamp(pdiff, -maxPitchRad, maxPitchRad), -1.45, 1.45);
+        }
     }
 
     private static void A_FaceTracer(Entity entity)
@@ -1919,12 +1961,12 @@ public static partial class EntityActionFunctions
         if (skull == null)
             return;
 
-        skull.Flags.SetFriendly(entity.Flags.Friendly());
+        skull.SetFriendlyFlag(entity.Flags.Friendly());
         double step = 4 + (3 * (entity.Radius + skull.Radius) / 2);
         skullPos += Vec3D.UnitSphere(angle, 0.0) * step;
         startPos += Vec3D.UnitSphere(angle, 0.0) * (entity.Radius + skull.Radius - 2);
         skull.Position = startPos;
-        skull.Flags.ClearCountKill();
+        skull.SetCountKillFlag(false);
         skull.Flags.SetIsMonster();
 
         // Ignore parent for clip checking
@@ -2072,9 +2114,14 @@ public static partial class EntityActionFunctions
             raiseSpeed = args.EvalDouble(0, entity, Constants.WeaponRaiseSpeed);
 
         if ((entity.PlayerObj.ScriptCheatsMask & 1024) != 0)
-            entity.PlayerObj.WeaponOffset.Y = Constants.WeaponTop;
-        else
-            entity.PlayerObj.WeaponOffset.Y -= raiseSpeed;
+        {
+            entity.PlayerObj.SetWeaponUp();
+            entity.PlayerObj.ForceWeaponTop();
+            entity.PlayerObj.AnimationWeapon.SetReadyState();
+            return;
+        }
+
+        entity.PlayerObj.WeaponOffset.Y -= raiseSpeed;
 
         if (entity.PlayerObj.WeaponOffset.Y > Constants.WeaponTop)
             return;
@@ -2129,6 +2176,8 @@ public static partial class EntityActionFunctions
             entity.PlayerObj.LowerWeapon();
             return;
         }
+        if (!noPrimary && !noSecondary)
+            player.Weapon.IsAltFire = false;
         bool noAutoFire = player.Weapon.Definition.Flags.WeaponNoAutofire();
         if (!noPrimary && (!noAutoFire || !player.AttackDown))
             player.Weapon.ReadyToFire = true;
@@ -3191,7 +3240,7 @@ public static partial class EntityActionFunctions
         if (spawnEntity == null)
             return;
 
-        spawnEntity.Flags.SetFriendly(entity.Flags.Friendly());
+        spawnEntity.SetFriendlyFlag(entity.Flags.Friendly());
     }
 
     private static void A_Face(Entity entity)
@@ -3242,7 +3291,7 @@ public static partial class EntityActionFunctions
         double oldAngle = entity.AngleRadians;
 
         if ((flags & 2) == 0) // !MSF_DONTHURT
-            A_Explode(entity);
+            ExplodeDefault(entity);
 
         if (spawnDef != null)
         {

@@ -68,6 +68,8 @@ public class TickCommand
         return true;
     }
 
+    public bool Remove(TickCommands command) => m_commands.Remove(command);
+
     public bool Has(TickCommands command)
     {
         if (!SearchCommand(m_commands.Data, m_commands.Length, command))

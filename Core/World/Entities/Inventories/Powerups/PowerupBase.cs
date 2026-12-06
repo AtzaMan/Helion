@@ -1,7 +1,9 @@
 using Helion.Graphics;
 using Helion.Models;
+using Helion.Resources.Definitions.Decorate.Properties.Enums;
 using Helion.Util;
 using Helion.World.Entities.Definition;
+using Helion.World.Entities.Definition.Flags;
 using Helion.World.Entities.Definition.Properties.Components;
 using Helion.World.Entities.Players;
 using System;
@@ -12,6 +14,7 @@ namespace Helion.World.Entities.Inventories.Powerups;
 public class PowerupBase : IPowerup
 {
     public EntityDefinition EntityDefinition { get; private set; }
+    public EntityDefinition? GiverDefinition => m_giverDef;
     public PowerupType PowerupType { get; private set; }
     public Color? DrawColor { get; private set; }
     public float DrawAlpha { get; private set; }
@@ -33,6 +36,7 @@ public class PowerupBase : IPowerup
     private float m_subAlpha;
     private int m_regenCounter;
     private bool m_grantedFlight;
+    private bool m_grantedReflective;
 
     public PowerupBase(Player player, EntityDefinition definition, PowerupType type, EntityDefinition? giverDef = null)
     {
@@ -41,23 +45,50 @@ public class PowerupBase : IPowerup
         EntityDefinition = definition;
         PowerupType = type;
 
-        var colorProp = giverDef?.Properties.Powerup.Color ?? EntityDefinition.Properties.Powerup.Color;
-        if (colorProp != null && !colorProp.Color.Equals("none", StringComparison.OrdinalIgnoreCase))
+        bool giverSpecifiesVisual = giverDef != null &&
+            (giverDef.Properties.Powerup.Color != null || giverDef.Properties.Powerup.Colormap != null);
+        var colorProp = giverSpecifiesVisual ? giverDef!.Properties.Powerup.Color : EntityDefinition.Properties.Powerup.Color;
+        var colormapProp = giverSpecifiesVisual ? giverDef!.Properties.Powerup.Colormap : EntityDefinition.Properties.Powerup.Colormap;
+
+        if (colorProp != null)
         {
-            PowerupColor = GetColor(colorProp);
+            if (colorProp.Color.Equals("none", StringComparison.OrdinalIgnoreCase))
+            {
+                EffectType = PowerupEffectType.None;
+            }
+            else if (colorProp.Color.Equals("InverseMap", StringComparison.OrdinalIgnoreCase))
+            {
+                EffectType = PowerupEffectType.ColorMap;
+            }
+            else if (TryGetNamedColormapTint(colorProp.Color, out Color namedTint, out float namedAlpha))
+            {
+                PowerupColor = namedTint;
+                DrawColor = namedTint;
+                PowerupAlpha = namedAlpha;
+                DrawAlpha = namedAlpha;
+                EffectType = PowerupEffectType.Color;
+            }
+            else if (colorProp.Alpha > 0)
+            {
+                PowerupColor = GetColor(colorProp);
+                if (PowerupColor.HasValue)
+                {
+                    DrawColor = PowerupColor;
+                    PowerupAlpha = (float)colorProp.Alpha;
+                    DrawAlpha = PowerupAlpha;
+                    EffectType = PowerupEffectType.Color;
+                }
+            }
+        }
+        else if (colormapProp != null)
+        {
+            ApplyColormapVisual(colormapProp, out PowerupColor, out PowerupAlpha);
             DrawColor = PowerupColor;
-            PowerupAlpha = (float)colorProp.Alpha;
             DrawAlpha = PowerupAlpha;
         }
 
         SetTics();
         InitType();
-
-        var colormapProp = giverDef?.Properties.Powerup.Colormap ?? EntityDefinition.Properties.Powerup.Colormap;
-        if (colormapProp != null)
-            EffectType = PowerupEffectType.ColorMap;
-        else if (DrawColor.HasValue)
-            EffectType = PowerupEffectType.Color;
     }
 
     public PowerupBase(Player player, EntityDefinition definition, PowerupModel model)
@@ -73,8 +104,13 @@ public class PowerupBase : IPowerup
         EffectType = (PowerupEffectType)model.EffectType;
         m_tics = model.Tics;
         m_effectTics = model.EffectTics;
-        m_subAlpha = model.SubAlpha;
         PowerupAlpha = model.PowerupAlpha;
+        m_subAlpha = PowerupType == PowerupType.Strength && PowerupAlpha > 0
+            ? PowerupAlpha / BerserkEffectTicks
+            : model.SubAlpha;
+        m_grantedReflective = model.GrantedReflective;
+        if (m_grantedReflective)
+            m_player.ZDoomFlags |= ZDoomEntityFlags.Reflective;
     }
 
     public PowerupModel ToPowerupModel()
@@ -92,8 +128,19 @@ public class PowerupBase : IPowerup
             Tics = m_tics,
             EffectTics = m_effectTics,
             SubAlpha = m_subAlpha,
-            PowerupAlpha = PowerupAlpha
+            PowerupAlpha = PowerupAlpha,
+            GrantedReflective = m_grantedReflective
         };
+    }
+
+    public static int ComputeDurationTics(EntityDefinition definition, EntityDefinition? giverDef)
+    {
+        int duration = giverDef != null && giverDef.Properties.Powerup.Duration != 0
+            ? giverDef.Properties.Powerup.Duration
+            : definition.Properties.Powerup.Duration;
+        if (duration == 0)
+            duration = -30;
+        return duration < 0 ? -duration * (int)Constants.TicksPerSecond : duration;
     }
 
     private int GetEffectiveDuration()
@@ -102,6 +149,82 @@ public class PowerupBase : IPowerup
             return m_giverDef.Properties.Powerup.Duration;
         int d = EntityDefinition.Properties.Powerup.Duration;
         return d != 0 ? d : -30;
+    }
+
+    private PowerupModeType GetEffectiveMode()
+    {
+        if (m_giverDef != null && m_giverDef.Properties.Powerup.Mode != PowerupModeType.None)
+            return m_giverDef.Properties.Powerup.Mode;
+        return EntityDefinition.Properties.Powerup.Mode;
+    }
+
+    private void ApplyColormapVisual(PowerupColorMap colormap, out Color? color, out float alpha)
+    {
+        color = null;
+        alpha = 0f;
+
+        // DecoratePropertyParser stores 6-arg Powerup.Colormap(start, end) with Destination=start, Source=end (Source.A=255),
+        // and 3-arg Powerup.Colormap(dest) with Source.A=0 and Destination=dest.
+        if (colormap.Source.A > 0)
+        {
+            int startLum = colormap.Destination.R + colormap.Destination.G + colormap.Destination.B;
+            int endLum = colormap.Source.R + colormap.Source.G + colormap.Source.B;
+            if (startLum > endLum)
+            {
+                EffectType = PowerupEffectType.ColorMap;
+                return;
+            }
+
+            // Non-inverted 6-arg tinted colormap
+            if (colormap.Source.R != colormap.Source.G || colormap.Source.G != colormap.Source.B)
+            {
+                color = Color.FromInts(0, colormap.Source.R, colormap.Source.G, colormap.Source.B);
+                alpha = 0.2f;
+                EffectType = PowerupEffectType.Color;
+            }
+            return;
+        }
+
+        // Non-inverted 3-arg colormap (0,0,0 -> Destination): neutral greyscale (e.g. 1.0,1.0,1.0) must not trigger
+        // the inverted invulnerability colormap; chromatic tints render as a subtle screen tint.
+        if (colormap.Destination.R != colormap.Destination.G || colormap.Destination.G != colormap.Destination.B)
+        {
+            color = Color.FromInts(0, colormap.Destination.R, colormap.Destination.G, colormap.Destination.B);
+            alpha = 0.2f;
+            EffectType = PowerupEffectType.Color;
+        }
+    }
+
+    private static bool TryGetNamedColormapTint(string name, out Color color, out float alpha)
+    {
+        if (name.Equals("GoldMap", StringComparison.OrdinalIgnoreCase))
+        {
+            color = Color.FromInts(0, 255, 200, 0);
+            alpha = 0.25f;
+            return true;
+        }
+        if (name.Equals("RedMap", StringComparison.OrdinalIgnoreCase))
+        {
+            color = Color.FromInts(0, 255, 0, 0);
+            alpha = 0.25f;
+            return true;
+        }
+        if (name.Equals("GreenMap", StringComparison.OrdinalIgnoreCase))
+        {
+            color = Color.FromInts(0, 0, 255, 0);
+            alpha = 0.25f;
+            return true;
+        }
+        if (name.Equals("BlueMap", StringComparison.OrdinalIgnoreCase))
+        {
+            color = Color.FromInts(0, 0, 0, 255);
+            alpha = 0.25f;
+            return true;
+        }
+
+        color = default;
+        alpha = 0f;
+        return false;
     }
 
     private void SetTics()
@@ -115,7 +238,7 @@ public class PowerupBase : IPowerup
         if (PowerupType == PowerupType.Strength)
         {
             m_effectTics = BerserkEffectTicks;
-            m_subAlpha = DrawAlpha / BerserkEffectTicks;
+            m_subAlpha = PowerupAlpha / BerserkEffectTicks;
         }
         else
         {
@@ -158,17 +281,25 @@ public class PowerupBase : IPowerup
 
     private static Color? GetColor(PowerupColor color)
     {
-        if (color.Color.Length < 8)
+        var span = color.Color.AsSpan().Trim();
+        if (span.Length >= 8 && span[2] == ' ' && span[5] == ' ')
+        {
+            if (int.TryParse(span.Slice(0, 2), NumberStyles.HexNumber, null, out int r) &&
+                int.TryParse(span.Slice(3, 2), NumberStyles.HexNumber, null, out int g) &&
+                int.TryParse(span.Slice(6, 2), NumberStyles.HexNumber, null, out int b))
+                return Color.FromInts(0, r, g, b);
             return null;
+        }
 
-        if (!int.TryParse(color.Color.AsSpan(0, 2), NumberStyles.HexNumber, null, out int r))
-            return null;
-        if (!int.TryParse(color.Color.AsSpan(3, 2), NumberStyles.HexNumber, null, out int g))
-            return null;
-        if (!int.TryParse(color.Color.AsSpan(6, 2), NumberStyles.HexNumber, null, out int b))
-            return null;
+        if (span.Length == 6)
+        {
+            if (int.TryParse(span.Slice(0, 2), NumberStyles.HexNumber, null, out int r) &&
+                int.TryParse(span.Slice(2, 2), NumberStyles.HexNumber, null, out int g) &&
+                int.TryParse(span.Slice(4, 2), NumberStyles.HexNumber, null, out int b))
+                return Color.FromInts(0, r, g, b);
+        }
 
-        return Color.FromInts(0, r, g, b);
+        return null;
     }
 
     public virtual InventoryTickStatus Tick(Player player)
@@ -188,6 +319,7 @@ public class PowerupBase : IPowerup
         {
             DrawEffectActive = false;
             DrawColor = null;
+            DrawAlpha = 0f;
         }
 
         if (PowerupType == PowerupType.Regeneration && !player.IsDead())
@@ -219,7 +351,7 @@ public class PowerupBase : IPowerup
     {
         if (PowerupType == PowerupType.Strength && PowerupColor.HasValue)
         {
-            DrawAlpha -= m_subAlpha;
+            DrawAlpha = Math.Clamp(PowerupAlpha * (m_effectTics / (float)BerserkEffectTicks), 0f, PowerupAlpha);
             return;
         }
 
@@ -242,8 +374,11 @@ public class PowerupBase : IPowerup
         }
         else if (PowerupType == PowerupType.Invulnerable)
         {
-            EntityDefinition.Properties.Powerup.Color = new PowerupColor("00 00 00");
-            EntityDefinition.Properties.Powerup.Colormap = new PowerupColorMap((0, 0, 0, 0));
+            if (GetEffectiveMode() == PowerupModeType.Reflective && (m_player.ZDoomFlags & ZDoomEntityFlags.Reflective) == 0)
+            {
+                m_player.ZDoomFlags |= ZDoomEntityFlags.Reflective;
+                m_grantedReflective = true;
+            }
         }
     }
 
@@ -256,14 +391,19 @@ public class PowerupBase : IPowerup
             m_player.Flags.ClearNoGravity();
             m_grantedFlight = false;
         }
+        else if (PowerupType == PowerupType.Invulnerable && m_grantedReflective)
+        {
+            m_player.ZDoomFlags &= ~ZDoomEntityFlags.Reflective;
+            m_grantedReflective = false;
+        }
     }
 
     public void Reset()
     {
-        SetTics();
-
+        DrawPowerupEffect = true;
         DrawEffectActive = true;
         DrawColor = PowerupColor;
         DrawAlpha = PowerupAlpha;
+        SetTics();
     }
 }

@@ -138,6 +138,12 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public double SpotOuterAngle;
     public bool LevelStatsCounted;
     public bool AllowOverlapEscape;
+    public bool HasCrashed;
+    public bool IsIceCorpse;
+    public bool DontCorpse;
+    public bool NoExplodeFloor;
+    public bool WasExtremeDeath;
+    public string? LastDeathDamageType;
     public Dictionary<string, int>? ActorInventory;
 
     public void SetCountItemFlag(bool set)
@@ -304,6 +310,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     private int m_remainingBounces;
     private bool m_zdoomBounceActive;
     private bool m_bouncedThisHit;
+    private int m_lastReflectTick = int.MinValue / 2;
+    private int m_lastReflectDefId = -1;
+    private int m_lastReflectOwnerId = -1;
     public Vec3D Position;
     public Vec3D Velocity;
     public IAudioSource? AudioSource;
@@ -526,10 +535,19 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         SpotOuterAngle = 0;
         LevelStatsCounted = false;
         AllowOverlapEscape = false;
+        HasCrashed = false;
+        IsIceCorpse = false;
+        DontCorpse = definition.DontCorpse;
+        NoExplodeFloor = definition.NoExplodeFloor;
+        WasExtremeDeath = false;
+        LastDeathDamageType = null;
         ActorInventory?.Clear();
         m_remainingBounces = definition.Properties.BounceCount;
         m_zdoomBounceActive = definition.Properties.BounceType != DecorateBounceType.None;
         m_bouncedThisHit = false;
+        m_lastReflectTick = int.MinValue / 2;
+        m_lastReflectDefId = -1;
+        m_lastReflectOwnerId = -1;
         Height = definition.Properties.Height;
         Radius = definition.Properties.Radius;
         Position = position;
@@ -643,9 +661,18 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         SpotInnerAngle = entityModel.SpotInnerAngle ?? 0;
         SpotOuterAngle = entityModel.SpotOuterAngle ?? 0;
         AllowOverlapEscape = false;
+        HasCrashed = entityModel.HasCrashed ?? false;
+        IsIceCorpse = false;
+        DontCorpse = definition.DontCorpse;
+        NoExplodeFloor = definition.NoExplodeFloor;
+        WasExtremeDeath = false;
+        LastDeathDamageType = null;
         m_remainingBounces = definition.Properties.BounceCount;
         m_zdoomBounceActive = definition.Properties.BounceType != DecorateBounceType.None;
         m_bouncedThisHit = false;
+        m_lastReflectTick = int.MinValue / 2;
+        m_lastReflectDefId = -1;
+        m_lastReflectOwnerId = -1;
 
         Position = entityModel.Box.GetCenter();
         Height = entityModel.Box.Height;
@@ -776,6 +803,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         entityModel.Args = Args;
         entityModel.SpotInnerAngle = SpotInnerAngle != 0 ? SpotInnerAngle : null;
         entityModel.SpotOuterAngle = SpotOuterAngle != 0 ? SpotOuterAngle : null;
+        entityModel.HasCrashed = HasCrashed ? true : null;
         if (ActorInventory != null && ActorInventory.Count > 0)
         {
             var list = new List<InventoryItemModel>(ActorInventory.Count);
@@ -967,6 +995,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public virtual void Tick()
     {
+        if (IsDisposed)
+            return;
+
         PrevAngleRadians = AngleRadians;
         PrevPitchRadians = PitchRadians;
         PrevRollRadians = RollRadians;
@@ -1108,6 +1139,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         int stateIdx;
         bool gib = isExtreme;
+        LastDeathDamageType = string.IsNullOrEmpty(customDamageType) ? null : customDamageType;
         if (!string.IsNullOrEmpty(customDamageType))
         {
             if (isExtreme && Definition.XDeathState.HasValue)
@@ -1172,6 +1204,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (WorldStatic.MirrorCorpse && IsDead() && Flags.IsMonster() && !Flags.DontMirrorCorpse() && (World.SecondaryRandom.NextByte() & 1) != 0)
             Flags.FlipMirror();
 
+        LastDeathDamageType = string.IsNullOrEmpty(customDamageType) ? null : customDamageType;
         if (!string.IsNullOrEmpty(customDamageType))
         {
             if (gib && Definition.States.Labels.TryGetValue($"XDeath.{customDamageType}", out int xTypedIdx))
@@ -1262,6 +1295,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     private void SetDeathRandomizeTicks()
     {
+        if (FrameState.CurrentTick == -1)
+            return;
+
         if (Flags.Missile())
         {
             if (Flags.RandomizeProjectile())
@@ -1282,6 +1318,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (FrameState.SetState(this, Definition, Constants.FrameStates.Crush, warn: false) ||
             FrameState.SetState(this, Definition, Constants.FrameStates.GenericCrush, warn: false))
         {
+            HasCrashed = true;
             Flags.SetDontGib();
             Flags.ClearSolid();
             Height = 0.0;
@@ -1291,6 +1328,39 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasPendingCorpseCrash() =>
+        Flags.Corpse() &&
+        !HasCrashed &&
+        !IsIceCorpse &&
+        !Flags.Missile() &&
+        !Flags.NoGravity() &&
+        (Definition.CrashState.HasValue || Definition.XCrashState.HasValue || Definition.HasTypedCrashStates);
+
+    public bool TryEnterCorpseCrash()
+    {
+        int? crashState = null;
+        if (!string.IsNullOrEmpty(LastDeathDamageType) && Definition.HasTypedCrashStates)
+        {
+            if (WasExtremeDeath && Definition.States.Labels.TryGetValue($"XCrash.{LastDeathDamageType}", out int xTypedIdx))
+                crashState = xTypedIdx;
+            else if (Definition.States.Labels.TryGetValue($"Crash.{LastDeathDamageType}", out int typedIdx))
+                crashState = typedIdx;
+        }
+
+        if (!crashState.HasValue && WasExtremeDeath && Definition.XCrashState.HasValue)
+            crashState = Definition.XCrashState.Value;
+        else if (!crashState.HasValue && Definition.CrashState.HasValue)
+            crashState = Definition.CrashState.Value;
+
+        HasCrashed = true;
+        if (!crashState.HasValue)
+            return false;
+
+        FrameState.SetFrameIndex(this, crashState.Value);
+        return true;
+    }
+
     public virtual void SetRaiseState(bool restoreFlags = true)
     {        
         if (Definition.RaiseState != null)
@@ -1298,9 +1368,17 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             FrameState.SetFrameIndex(this, Definition.RaiseState.Value);
             Health = Definition.Properties.Health;
             Height = Definition.Properties.Height;
+            HasCrashed = false;
+            IsIceCorpse = false;
+            WasExtremeDeath = false;
+            LastDeathDamageType = null;
             Flags.ClearCrushGiblets();
             if (restoreFlags)
+            {
                 Flags = Definition.Flags;
+                DontCorpse = Definition.DontCorpse;
+                NoExplodeFloor = Definition.NoExplodeFloor;
+            }
             World?.ZScriptRuntime?.Events.OnWorldThingRevived(this);
         }
     }
@@ -1324,8 +1402,11 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             return;
 
         Attenuation attenuation = (Flags.FullVolDeath() || Flags.Boss()) ? Attenuation.None : Attenuation.Default;
+        // Missiles play DeathSound on CHAN_VOICE (matching GZDoom P_ExplodeMissile) so impact/explosion
+        // sounds never cut off the projectile's launch SeeSound playing on CHAN_BODY (Default).
+        SoundChannel channel = Flags.Missile() ? SoundChannel.Voice : SoundChannel.Default;
         WorldStatic.SoundManager.CreateSoundOn(this, Definition.Properties.DeathSound,
-            new SoundParams(this, attenuation: attenuation));
+            new SoundParams(this, attenuation: attenuation, channel: channel));
     }
 
     public void PlayAttackSound()
@@ -1512,6 +1593,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public bool CanBlockEntity(Entity other)
     {
         if (this == other || Owner() == other || other.Flags.NoClip() || Flags.Ripper() || Flags.ThruActors() || other.Flags.ThruActors())
+            return false;
+
+        if (m_lastReflectDefId >= 0 && Flags.Missile() && ShouldIgnoreReflectiveSibling(other, World.Gametick))
             return false;
 
         if (((ZDoomFlags & ZDoomEntityFlags.ThruGhost) != 0 && (other.ZDoomFlags & ZDoomEntityFlags.Ghost) != 0) ||
@@ -1722,6 +1806,81 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         }
     }
 
+    private const int ReflectSameDefGraceTicks = 6;
+
+    public bool BouncedThisHit => m_bouncedThisHit;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ClearBouncedThisHit() => m_bouncedThisHit = false;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsReflective() =>
+        (ZDoomFlags & (ZDoomEntityFlags.Reflective | ZDoomEntityFlags.MirrorReflect | ZDoomEntityFlags.AimReflect)) != 0;
+
+    public Entity ResolveReflectorOwner()
+    {
+        Entity current = this;
+        for (int depth = 0; depth < 8; depth++)
+        {
+            var owner = current.Owner();
+            if (owner == null || owner.IsDisposed || ReferenceEquals(owner, current))
+                break;
+            current = owner;
+        }
+        return current;
+    }
+
+    public void MarkReflectedBy(Entity reflector, Entity newOwner, int gametick)
+    {
+        m_bouncedThisHit = true;
+        m_lastReflectTick = gametick;
+        m_lastReflectDefId = reflector.Definition.Id;
+        m_lastReflectOwnerId = ReferenceEquals(newOwner, reflector) ? -1 : newOwner.Id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool WasReflectedBySameShieldGroup(Entity other)
+    {
+        if (m_lastReflectDefId < 0 || !other.IsReflective() || other.Definition.Id != m_lastReflectDefId)
+            return false;
+
+        if (m_lastReflectOwnerId >= 0)
+        {
+            var otherOwner = other.ResolveReflectorOwner();
+            if (!ReferenceEquals(otherOwner, other) && otherOwner.Id != m_lastReflectOwnerId)
+                return false;
+        }
+
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool ShouldIgnoreReflectiveSibling(Entity other, int gametick)
+    {
+        if (!WasReflectedBySameShieldGroup(other))
+            return false;
+
+        int elapsed = gametick - m_lastReflectTick;
+        return (uint)elapsed <= ReflectSameDefGraceTicks;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void DisableZDoomBounce()
+    {
+        m_zdoomBounceActive = false;
+        m_bouncedThisHit = false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasZDoomBounceAutoOff()
+    {
+        if (Properties.BounceAutoOff.HasValue)
+            return Properties.BounceAutoOff.Value;
+
+        return Properties.BounceType is DecorateBounceType.Doom or DecorateBounceType.DoomCompat
+            or DecorateBounceType.Grenade or DecorateBounceType.Classic;
+    }
+
     private void HandleZDoomBounce(in Vec3D velocity)
     {
         if (BlockingSectorPlane != null)
@@ -1743,17 +1902,23 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
                 return;
             }
 
-            Velocity = new Vec3D(velocity.X * factor, velocity.Y * factor, -velocity.Z * factor);
+            bool isFloorHit = velocity.Z <= 0;
+            double newVelZ = -velocity.Z * factor;
+
+            // GZDoom FloorBounceMissile: BOUNCE_AutoOff (DOOMBOUNCE / Grenade / Classic) stops bouncing
+            // and enters Death immediately when a gravity-affected projectile's reflected upward velocity
+            // drops below 3 map units/tic, preventing low-energy floor stall and infinite spin loops.
+            if (isFloorHit && !Flags.NoGravity() && (newVelZ <= 0.0 || (HasZDoomBounceAutoOff() && newVelZ < 3.0)))
+            {
+                m_zdoomBounceActive = false;
+                return;
+            }
+
+            Velocity = new Vec3D(velocity.X * factor, velocity.Y * factor, newVelZ);
             if (Velocity.X != 0 || Velocity.Y != 0)
                 AngleRadians = Math.Atan2(Velocity.Y, Velocity.X);
 
             PlayBounceSound(isWall: false);
-
-            bool isDoomAutoOff = Properties.BounceType is DecorateBounceType.Doom or DecorateBounceType.DoomCompat
-                or DecorateBounceType.Grenade or DecorateBounceType.Classic;
-            if (isDoomAutoOff && !Flags.NoGravity() && (velocity.Z > 0 || Velocity.Z < 3.0))
-                m_zdoomBounceActive = false;
-
             m_bouncedThisHit = true;
             return;
         }
@@ -1810,9 +1975,19 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         return 0.45;
     }
 
+    public bool IsBlockedOnlyByFloorPlane() =>
+        BlockingEntity == null &&
+        BlockingBlockLineIndex == -1 &&
+        BlockingSectorPlane != null &&
+        (ReferenceEquals(BlockingSectorPlane, HighestFloorSector.Floor) ||
+         (HighestFloorEntity()?.Sector3D is { } floor3D && ReferenceEquals(BlockingSectorPlane, floor3D.ControlTop)));
+
     public bool ShouldDieOnCollision()
     {
         if (m_bouncedThisHit)
+            return false;
+
+        if (NoExplodeFloor && Flags.Missile() && IsBlockedOnlyByFloorPlane())
             return false;
 
         if (Flags.MbfBouncer() && Flags.Missile())
@@ -1901,8 +2076,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         // Stop any looping sounds (playing, queued, or waiting out-of-range) since they would play indefinitely.
         World?.SoundManager.StopLoopingSoundsBySource(this);
 
-        // The sound has a reference back to this entity to update based on position it can't be reused until the sound is complete.
-        WaitSoundDispose = AudioSource != null;
+        // The sound has a reference back to this entity to update based on position it can't be reused until all sounds complete.
+        WaitSoundDispose = AudioSource != null || World?.SoundManager.FindBySource(this) != null;
 
         Id = int.MinValue;
         IsDisposed = true;
@@ -1969,10 +2144,19 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         SpotOuterAngle = 0;
         LevelStatsCounted = false;
         AllowOverlapEscape = false;
+        HasCrashed = false;
+        IsIceCorpse = false;
+        DontCorpse = false;
+        NoExplodeFloor = false;
+        WasExtremeDeath = false;
+        LastDeathDamageType = null;
         ActorInventory?.Clear();
         m_remainingBounces = 0;
         m_zdoomBounceActive = false;
         m_bouncedThisHit = false;
+        m_lastReflectTick = int.MinValue / 2;
+        m_lastReflectDefId = -1;
+        m_lastReflectOwnerId = -1;
 
         m_onEntity = null;
         m_onEntityId = 0;
@@ -2052,7 +2236,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         }
         else
         {
-            Flags.SetCorpse();
+            WasExtremeDeath = gibbed;
+            if (!DontCorpse)
+                Flags.SetCorpse();
             Flags.SetDropoff();
             Flags.ClearSkullfly();
             Flags.ClearShootable();
@@ -2096,7 +2282,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         clearedSound = AudioSource;
         AudioSource = null;
 
-        if (IsDisposed && WaitSoundDispose)
+        if (IsDisposed && WaitSoundDispose &&
+            World != null && !World.IsDisposed && World.SoundManager.FindBySource(this) == null)
         {
             WaitSoundDispose = false;
             FreeToDataCache();
@@ -2112,7 +2299,15 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public virtual void ClearSound(IAudioSource audioSource, SoundChannel channel)
     {
-        AudioSource = null;
+        if (ReferenceEquals(AudioSource, audioSource))
+            AudioSource = null;
+
+        if (IsDisposed && WaitSoundDispose && AudioSource == null &&
+            World != null && !World.IsDisposed && World.SoundManager.FindBySource(this) == null)
+        {
+            WaitSoundDispose = false;
+            FreeToDataCache();
+        }
     }
 
     public Vec3D? GetSoundPosition(Entity listenerEntity)

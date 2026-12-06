@@ -23,7 +23,32 @@ namespace Helion.Tests.Unit.GameAction
         public void InvulnerabilitySphere()
         {
             AssertNoPowerups(Player);
-            AssertPowerUp(World, Player, PowerupType.Invulnerable, "InvulnerabilitySphere", () => { }, colorMap: true);
+            AssertPowerUp(World, Player, PowerupType.Invulnerable, "InvulnerabilitySphere", () =>
+            {
+                Player.DrawInvulnerableColorMap().Should().BeTrue();
+                Player.DrawFullBright().Should().BeTrue();
+            }, colorMap: true);
+        }
+
+        [Fact(DisplayName = "Direct PowerInvulnerable has no colormap or fullbright overlay")]
+        public void DirectPowerInvulnerableHasNoOverlay()
+        {
+            AssertNoPowerups(Player);
+            var def = World.EntityManager.DefinitionComposer.GetByExactName("PowerInvulnerable")!;
+            Player.GiveItem(def, null, pickupFlash: false);
+            Player.IsInvulnerable.Should().BeTrue();
+            Player.Inventory.PowerupEffectColorMap.Should().BeNull();
+            Player.Inventory.PowerupEffectColor.Should().BeNull();
+            Player.DrawInvulnerableColorMap().Should().BeFalse();
+            Player.DrawFullBright().Should().BeFalse();
+
+            // Upgrading from a shorter/direct PowerInvulnerable to InvulnerabilitySphere applies InverseMap.
+            var sphere = GameActions.CreateEntity(World, "InvulnerabilitySphere", Vec3D.Zero);
+            World.PerformItemPickup(Player, sphere);
+            Player.Inventory.PowerupEffectColorMap.Should().NotBeNull();
+            Player.DrawInvulnerableColorMap().Should().BeTrue();
+            Player.DrawFullBright().Should().BeTrue();
+            Player.Inventory.RemovePowerup(Player.Inventory.GetPowerup(PowerupType.Invulnerable)!);
         }
 
         [Fact(DisplayName = "Soulsphere")]
@@ -90,6 +115,35 @@ namespace Helion.Tests.Unit.GameAction
             Player.Inventory.IsPowerupActive(PowerupType.Strength);
 
             AssertPowerUp(World, Player, PowerupType.Strength, "Berserk", () => { }, color: true, effectTimeout: false, checkActive: false, alpha: 0.5f);
+
+            // Second Berserk after the first faded must fade gradually rather than staying stuck at 0.5f and snapping off.
+            var strength = Player.Inventory.GetPowerup(PowerupType.Strength)!;
+            strength.DrawAlpha.Should().BeApproximately(0.5f, 0.001f);
+
+            GameActions.TickWorld(World, 383);
+            Player.Inventory.PowerupEffectColor.Should().Be(strength);
+            strength.DrawAlpha.Should().BeApproximately(0.25f, 0.005f, "second Berserk must fade smoothly to half alpha at midpoint");
+
+            GameActions.TickWorld(World, 382);
+            Player.Inventory.PowerupEffectColor.Should().Be(strength);
+            strength.DrawAlpha.Should().BeLessThan(0.01f, "second Berserk must approach zero alpha before clearing");
+
+            GameActions.TickWorld(World, 1);
+            Player.Inventory.PowerupEffectColor.Should().BeNull();
+            strength.DrawAlpha.Should().Be(0f);
+
+            // Picking up another Berserk mid-fade must also reset cleanly to 0.5f and fade linearly to 0.
+            var third = GameActions.CreateEntity(World, "Berserk", Vec3D.Zero);
+            World.PerformItemPickup(Player, third);
+            GameActions.TickWorld(World, 200);
+            float midAlpha = strength.DrawAlpha;
+            midAlpha.Should().BeLessThan(0.4f).And.BeGreaterThan(0.3f);
+
+            var fourth = GameActions.CreateEntity(World, "Berserk", Vec3D.Zero);
+            World.PerformItemPickup(Player, fourth);
+            strength.DrawAlpha.Should().BeApproximately(0.5f, 0.001f);
+            GameActions.TickWorld(World, 383);
+            strength.DrawAlpha.Should().BeApproximately(0.25f, 0.005f, "mid-fade Berserk reset must fade linearly at full rate");
         }
 
         [Fact(DisplayName = "Stacked powerup effects")]

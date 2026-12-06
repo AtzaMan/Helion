@@ -19,9 +19,6 @@ namespace Helion.World.Entities.Definition.States;
 
 public static partial class EntityActionFunctions
 {
-    private const int CorpseQueueLimit = 64;
-    private static readonly Queue<Entity> CorpseQueue = new(CorpseQueueLimit + 4);
-
     // --- Extended ACS Action Functions ---
 
     private static void ZD_AcsNamedLockedExecute(Entity entity, bool isDoor)
@@ -385,7 +382,8 @@ public static partial class EntityActionFunctions
         var soul = WorldStatic.EntityManager.Create(spawnDef, pos, 0, angle, 0, default);
         if (soul == null)
             return;
-        soul.Flags.SetFriendly(entity.Flags.Friendly());
+        soul.SetFriendlyFlag(entity.Flags.Friendly());
+        soul.SetCountKillFlag(false);
         soul.SetTarget(entity.Target());
         A_SkullAttack(soul);
     }
@@ -473,7 +471,7 @@ public static partial class EntityActionFunctions
         if (gren == null)
             return;
         gren.SetOwner(entity);
-        gren.Flags.SetFriendly(entity.Flags.Friendly());
+        gren.SetFriendlyFlag(entity.Flags.Friendly());
         double spd = xyVel != 0.0 ? xyVel : Math.Max(8.0, def.Properties.MissileMovementSpeed);
         gren.Velocity = new Vec3D(Math.Cos(entity.AngleRadians) * spd, Math.Sin(entity.AngleRadians) * spd, zVel != 0.0 ? zVel : 6.0);
     }
@@ -639,6 +637,7 @@ public static partial class EntityActionFunctions
         entity.Flags.SetSolid(true);
         entity.Flags.SetNoGravity(false);
         entity.Flags.SetCorpse(true);
+        entity.IsIceCorpse = true;
         entity.Flags.ClearShootable();
         entity.Velocity.X *= 0.25;
         entity.Velocity.Y *= 0.25;
@@ -1115,8 +1114,8 @@ public static partial class EntityActionFunctions
         var args = GetActionArgs(entity);
         int kill = args.Count > 0 ? args.EvalInt(0, entity, -1) : -1;
         int item = args.Count > 1 ? args.EvalInt(1, entity, -1) : -1;
-        if (kill >= 0) entity.Flags.SetCountKill(kill != 0);
-        if (item >= 0) entity.Flags.SetCountItem(item != 0);
+        if (kill >= 0) entity.SetCountKillFlag(kill != 0);
+        if (item >= 0) entity.SetCountItemFlag(item != 0);
     }
 
     private static void ZD_ClearLastHeard(Entity entity) => entity.Sector.SoundTarget = WeakEntity.Default;
@@ -1147,7 +1146,7 @@ public static partial class EntityActionFunctions
         int ptr = args.Count > 0 ? args.EvalInt(0, entity, 4) : 4; // AAPTR_MASTER default
         Entity? src = ResolveDecoratePointer(entity, ptr);
         if (src != null && !src.IsDisposed)
-            entity.Flags.SetFriendly(src.Flags.Friendly());
+            entity.SetFriendlyFlag(src.Flags.Friendly());
     }
 
     private static void ZD_CopySpriteFrame(Entity entity)
@@ -1179,28 +1178,12 @@ public static partial class EntityActionFunctions
 
     private static void ZD_QueueCorpse(Entity entity)
     {
-        if (entity.IsPlayer || entity.IsDisposed)
-            return;
-        CorpseQueue.Enqueue(entity);
-        while (CorpseQueue.Count > CorpseQueueLimit)
-        {
-            var oldest = CorpseQueue.Dequeue();
-            if (!oldest.IsDisposed && oldest.Flags.Corpse() && !oldest.IsPlayer)
-                WorldStatic.EntityManager.Destroy(oldest);
-        }
+        WorldStatic.EntityManager.QueueCorpse(entity);
     }
 
     private static void ZD_DeQueueCorpse(Entity entity)
     {
-        if (CorpseQueue.Count == 0)
-            return;
-        int n = CorpseQueue.Count;
-        for (int i = 0; i < n; i++)
-        {
-            var e = CorpseQueue.Dequeue();
-            if (!ReferenceEquals(e, entity) && !e.IsDisposed)
-                CorpseQueue.Enqueue(e);
-        }
+        WorldStatic.EntityManager.DeQueueCorpse(entity);
     }
 
     private static void ZD_DropInventory(Entity entity)
@@ -1279,7 +1262,7 @@ public static partial class EntityActionFunctions
         var spawned = WorldStatic.EntityManager.Create(def, pos, 0, ang, entity.ThingId, entity.Args);
         if (spawned != null)
         {
-            spawned.Flags.SetFriendly(entity.Flags.Friendly());
+            spawned.SetFriendlyFlag(entity.Flags.Friendly());
             spawned.SetTarget(entity.Target());
             WorldStatic.EntityManager.Destroy(entity);
         }

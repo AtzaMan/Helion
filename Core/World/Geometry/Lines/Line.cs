@@ -10,6 +10,7 @@ using Helion.Resources;
 using Helion.Util;
 using Helion.World.Entities;
 using Helion.World.Entities.Definition;
+using Helion.World.Entities.Definition.Flags;
 using Helion.World.Geometry.Sectors;
 using Helion.World.Geometry.Sides;
 using Helion.World.Geometry.Walls;
@@ -337,6 +338,7 @@ public sealed class Line
             return true;
 
         if (!isPlayerOrFriendly && !entity.Flags.Missile() &&
+            (entity.ZDoomFlags & ZDoomEntityFlags.NoBlockMonst) == 0 &&
             (blockFlags.Monsters || (mbf21 && blockFlags.LandMonstersMbf21 && !entity.Flags.Float()) || (blockFlags.LandMonsters && !entity.Flags.Float()) || (blockFlags.FloatMonsters && entity.Flags.Float())))
             return true;
 

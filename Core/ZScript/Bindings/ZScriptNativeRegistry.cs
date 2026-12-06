@@ -1105,6 +1105,8 @@ public static class ZScriptNativeRegistry
         AddActorFlag(actorCls, "bSHADOW", e => e.Flags.Shadow(), (e, v) => e.Flags.SetShadow(v));
         AddActorFlag(actorCls, "bNOBLOOD", e => e.Flags.NoBlood(), (e, v) => e.Flags.SetNoBlood(v));
         AddActorFlag(actorCls, "bCORPSE", e => e.Flags.Corpse(), (e, v) => e.Flags.SetCorpse(v));
+        AddActorFlag(actorCls, "bDONTCORPSE", e => e.DontCorpse, (e, v) => e.DontCorpse = v);
+        AddActorFlag(actorCls, "bNOEXPLODEFLOOR", e => e.NoExplodeFloor, (e, v) => e.NoExplodeFloor = v);
         AddActorFlag(actorCls, "bCOUNTKILL", e => e.Flags.CountKill(), (e, v) => e.SetCountKillFlag(v));
         AddActorFlag(actorCls, "bCOUNTITEM", e => e.Flags.CountItem(), (e, v) => e.SetCountItemFlag(v));
         AddActorFlag(actorCls, "bINVISIBLE", e => e.Flags.Invisible(), (e, v) => e.Flags.SetInvisible(v));
@@ -1588,8 +1590,17 @@ public static class ZScriptNativeRegistry
         AddMethod(actorCls, "A_Chase", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
             (_, self, _, _, out rc) => { rc = 0; if (GetEntity(self) is Entity e) EntityActionFunctions.A_Chase(e); });
 
-        AddMethod(actorCls, "A_FaceTarget", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
-            (_, self, _, _, out rc) => { rc = 0; if (GetEntity(self) is Entity e) EntityActionFunctions.A_FaceTarget(e); });
+        AddMethod(actorCls, "A_FaceTarget", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
+            (_, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self) is not Entity e) return;
+                double maxTurn = args.Length > 0 ? args[0].AsDouble() * ZScriptMath.DegToRad : 0.0;
+                double maxPitch = args.Length > 1 ? args[1].AsDouble() * ZScriptMath.DegToRad : 270.0 * ZScriptMath.DegToRad;
+                double angOfs = args.Length > 2 ? args[2].AsDouble() * ZScriptMath.DegToRad : 0.0;
+                double pitchOfs = args.Length > 3 ? -args[3].AsDouble() * ZScriptMath.DegToRad : 0.0;
+                EntityActionFunctions.FaceTarget(e, maxTurn, maxPitch, angOfs, pitchOfs);
+            });
 
         AddMethod(actorCls, "A_SetAngle", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
             (_, self, args, _, out rc) =>
@@ -1864,12 +1875,13 @@ public static class ZScriptNativeRegistry
                 double attn = args.Length > 4 ? args[4].AsDouble() : 1.0;
                 float pitch = args.Length > 5 ? (float)args[5].AsDouble() : 0.0f;
                 bool looping = (flags & (256 | 4096)) != 0;
+                bool overlap = (flags & 8192) != 0;
                 bool noStop = (flags & 16384) != 0;
                 Helion.World.Entities.Definition.States.EntityActionFunctions.PlaySoundByName(
                     e, snd, channel, vol,
                     attn <= 0.0001 ? Helion.Audio.Attenuation.None : Helion.Audio.Attenuation.Default,
                     loop: looping, attenuationFactor: (float)Math.Max(0.01, attn),
-                    pitch: pitch > 0f ? pitch : 1.0f, noStop: noStop);
+                    pitch: pitch > 0f ? pitch : 1.0f, noStop: noStop, overlap: overlap);
             }, ("whattoplay", ZScriptType.Null, null));
 
         AddMethod(actorCls, "A_PlaySound", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
@@ -1890,7 +1902,7 @@ public static class ZScriptNativeRegistry
             }, ("whattoplay", ZScriptType.Null, null));
 
         AddMethod(actorCls, "A_Explode", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
-            (_, self, args, _, out rc) =>
+            (vm, self, args, _, out rc) =>
             {
                 rc = 0;
                 if (GetEntity(self) is not Entity e) return;
@@ -1899,14 +1911,21 @@ public static class ZScriptNativeRegistry
                 int flags = args.Length > 2 ? args[2].AsInt() : 1; // XF_HURTSOURCE
                 bool alert = args.Length > 3 && args[3].AsBool();
                 int fullDmgDist = args.Length > 4 ? Math.Max(0, args[4].AsInt()) : 0;
+                string? dmgType = args.Length > 8 ? ReadStringOrName(vm, args[8]) : null;
+                if (string.IsNullOrWhiteSpace(dmgType) || dmgType.Equals("none", StringComparison.OrdinalIgnoreCase))
+                    dmgType = null;
                 Helion.World.Entities.Definition.States.EntityActionFunctions.ExecuteExplode(
-                    e, dmg, dist, flags, alert, fullDmgDist, useZDoomFalloff: true);
+                    e, dmg, dist, flags, alert, fullDmgDist, useZDoomFalloff: true, customDamageType: dmgType);
             },
             ("damage", ZScriptType.Int, ZScriptValue.FromInt(-1)),
             ("distance", ZScriptType.Int, ZScriptValue.FromInt(-1)),
             ("flags", ZScriptType.Int, ZScriptValue.FromInt(1)),
             ("alert", ZScriptType.Bool, ZScriptValue.FromBool(false)),
-            ("fulldamagedistance", ZScriptType.Int, ZScriptValue.FromInt(0)));
+            ("fulldamagedistance", ZScriptType.Int, ZScriptValue.FromInt(0)),
+            ("nails", ZScriptType.Int, ZScriptValue.Zero),
+            ("naildamage", ZScriptType.Int, ZScriptValue.FromInt(10)),
+            ("pufftype", ZScriptType.Null, ZScriptValue.FromString("BulletPuff")),
+            ("damagetype", ZScriptType.Null, ZScriptValue.FromString("none")));
 
         AddMethod(actorCls, "A_RadiusThrust", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
             (_, self, args, _, out rc) =>
@@ -1954,16 +1973,20 @@ public static class ZScriptNativeRegistry
                 rc = 1;
                 res[0] = ZScriptValue.FromBool(false);
                 var rt = GetRuntime(vm);
-                if (rt == null || GetEntity(self) is not Entity e || args.Length == 0) return;
+                if (rt == null || GetEntity(self) is not Entity e || e.IsDisposed || args.Length == 0) return;
                 string type = ReadStringOrName(vm, args[0]);
                 double dist = args.Length > 1 ? args[1].AsDouble() : 0;
                 double zheight = args.Length > 2 ? args[2].AsDouble() : 0;
                 var pos = new Vec3D(e.Position.X + Math.Cos(e.AngleRadians) * dist, e.Position.Y + Math.Sin(e.AngleRadians) * dist, e.Position.Z + zheight);
                 var spawned = rt.World.EntityManager.Create(type, pos);
-                if (spawned != null)
+                if (spawned != null && !spawned.IsDisposed)
                 {
-                    spawned.AngleRadians = e.AngleRadians;
-                    spawned.SetMaster(e);
+                    if (!e.IsDisposed)
+                    {
+                        spawned.AngleRadians = e.AngleRadians;
+                        spawned.SetMaster(e);
+                        spawned.SetOwner(Helion.World.Entities.Definition.States.EntityActionFunctions.ResolveOriginator(e.Owner()) ?? e);
+                    }
                     res[0] = ZScriptValue.FromBool(true);
                 }
             });
@@ -1993,7 +2016,7 @@ public static class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromBool(false);
                 res[1] = ZScriptValue.Null;
                 var rt = GetRuntime(vm);
-                if (rt == null || GetEntity(self) is not Entity e || args.Length == 0) return;
+                if (rt == null || GetEntity(self) is not Entity e || e.IsDisposed || args.Length == 0) return;
                 int failchance = args.Length > 9 ? args[9].AsInt() : 0;
                 if (failchance > 0 && rt.World.Random.NextByte() < failchance) return;
                 string type = ReadStringOrName(vm, args[0]);
@@ -2019,17 +2042,20 @@ public static class ZScriptNativeRegistry
                 }
 
                 var spawned = rt.World.EntityManager.Create(type, pos);
-                if (spawned != null)
+                if (spawned != null && !spawned.IsDisposed)
                 {
                     spawned.AngleRadians = spawnAng;
-                    if ((flags & 512) != 0) // SXF_TRANSFERPITCH
-                        spawned.PitchRadians = e.PitchRadians;
-                    if ((flags & 16384) != 0) // SXF_TRANSFERSCALE
-                        spawned.Scale = e.Scale;
-                    if ((flags & 262144) != 0) // SXF_TRANSFERALPHA
-                        spawned.Alpha = e.Alpha;
-                    if ((flags & 524288) != 0) // SXF_TRANSFERRENDERSTYLE
-                        spawned.RenderStyle = e.RenderStyle;
+                    if (!e.IsDisposed)
+                    {
+                        if ((flags & 512) != 0) // SXF_TRANSFERPITCH
+                            spawned.PitchRadians = e.PitchRadians;
+                        if ((flags & 16384) != 0) // SXF_TRANSFERSCALE
+                            spawned.Scale = e.Scale;
+                        if ((flags & 262144) != 0) // SXF_TRANSFERALPHA
+                            spawned.Alpha = e.Alpha;
+                        if ((flags & 524288) != 0) // SXF_TRANSFERRENDERSTYLE
+                            spawned.RenderStyle = e.RenderStyle;
+                    }
 
                     if ((flags & 8) != 0) // SXF_ABSOLUTEVELOCITY
                     {
@@ -2042,14 +2068,18 @@ public static class ZScriptNativeRegistry
                     }
 
                     bool noPointers = (flags & 4194304) != 0; // SXF_NOPOINTERS
-                    if (!noPointers)
+                    if (!noPointers && !e.IsDisposed)
                     {
+                        bool originator = (flags & 8388608) != 0; // SXF_ORIGINATOR
+                        Entity? owner = originator
+                            ? e
+                            : (Helion.World.Entities.Definition.States.EntityActionFunctions.ResolveOriginator(e.Owner()) ?? e);
                         if ((flags & 1024) != 0) // SXF_TRANSFERPOINTERS
                         {
                             spawned.SetTarget(e.Target());
                             spawned.SetMaster(e.Master());
                             spawned.SetTracer(e.Tracer());
-                            spawned.SetOwner(e.Owner() ?? e);
+                            spawned.SetOwner(owner);
                         }
                         else
                         {
@@ -2059,14 +2089,16 @@ public static class ZScriptNativeRegistry
                                 spawned.SetTarget(e);
                             if ((flags & 2097152) != 0) // SXF_SETTRACER
                                 spawned.SetTracer(e);
-                            if (spawned.Flags.Missile())
-                                spawned.SetOwner(e);
+                            spawned.SetOwner(owner);
                         }
                     }
 
-                    if ((flags & 16777216) != 0) e.SetTarget(spawned); // SXF_ISTARGET
-                    if ((flags & (1 << 25)) != 0) e.SetMaster(spawned); // SXF_ISMASTER
-                    if ((flags & 67108864) != 0) e.SetTracer(spawned); // SXF_ISTRACER
+                    if (!e.IsDisposed)
+                    {
+                        if ((flags & 16777216) != 0) e.SetTarget(spawned); // SXF_ISTARGET
+                        if ((flags & (1 << 25)) != 0) e.SetMaster(spawned); // SXF_ISMASTER
+                        if ((flags & 67108864) != 0) e.SetTracer(spawned); // SXF_ISTRACER
+                    }
 
                     res[0] = ZScriptValue.FromBool(true);
                     res[1] = ZScriptValue.FromRef(rt.GetOrWrapEntity(spawned));
@@ -2081,82 +2113,16 @@ public static class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 if (rt == null || GetEntity(self) is not Entity e || args.Length == 0) return;
                 string type = ReadStringOrName(vm, args[0]);
-                double spawnHeight = args.Length > 1 ? args[1].AsDouble() : 32.0;
+                double defaultH = e.Definition.Properties.MissileHeight > 0 ? e.Definition.Properties.MissileHeight : 32.0;
+                double spawnHeight = args.Length > 1 ? args[1].AsDouble() : defaultH;
                 double spawnOfsXy = args.Length > 2 ? args[2].AsDouble() : 0.0;
                 double angleOfs = args.Length > 3 ? args[3].AsDouble() : 0.0;
                 int flags = args.Length > 4 ? args[4].AsInt() : 0;
                 double pitchArg = args.Length > 5 ? args[5].AsDouble() : 0.0;
 
-                bool aimDirection = (flags & 2) != 0;   // CMF_AIMDIRECTION
-                bool absPitch = (flags & 16) != 0;      // CMF_ABSOLUTEPITCH
-                bool offsetPitch = (flags & 32) != 0;   // CMF_OFFSETPITCH
-                bool absAngle = (flags & 128) != 0;     // CMF_ABSOLUTEANGLE
-
-                var target = e.Target();
-                double baseAng = absAngle
-                    ? 0.0
-                    : (!aimDirection && target != null ? e.Position.Angle(target.Position) : e.AngleRadians);
-                double angRad = baseAng + angleOfs * ZScriptMath.DegToRad;
-
-                // Positive spawnofs_xy shifts to the shooter's right (angle - 90 deg)
-                double rightX = Math.Sin(baseAng);
-                double rightY = -Math.Cos(baseAng);
-                var pos = new Vec3D(e.Position.X + rightX * spawnOfsXy, e.Position.Y + rightY * spawnOfsXy, e.Position.Z + spawnHeight);
-
-                var proj = rt.World.EntityManager.Create(type, pos);
+                var proj = EntityActionFunctions.SpawnCustomMissile(e, type, spawnHeight, spawnOfsXy, angleOfs, flags, pitchArg);
                 if (proj != null)
-                {
-                    if (target != null && !aimDirection && !absAngle && spawnOfsXy != 0)
-                        angRad = pos.Angle(target.Position) + angleOfs * ZScriptMath.DegToRad;
-
-                    proj.AngleRadians = angRad;
-                    proj.SetOwner(e);
-                    proj.SetTarget(e);
-
-                    double spd = rt.World.IsFastMonsters && proj.Properties.FastSpeed > 0
-                        ? proj.Properties.FastSpeed
-                        : (proj.Properties.MissileMovementSpeed > 0 ? proj.Properties.MissileMovementSpeed : 20.0);
-
-                    double pitchRad = 0;
-                    if (!aimDirection && !absPitch && target != null)
-                    {
-                        double dist2D = Math.Max(1.0, pos.XY.Distance(target.Position.XY));
-                        pitchRad = Math.Atan2((target.Position.Z + target.Height * 0.5) - pos.Z, dist2D);
-                        if (offsetPitch)
-                            pitchRad += -pitchArg * ZScriptMath.DegToRad;
-                    }
-                    else if (args.Length > 5)
-                    {
-                        pitchRad = -pitchArg * ZScriptMath.DegToRad;
-                    }
-
-                    Vec3D velocity = Vec3D.UnitSphere(angRad, pitchRad) * spd;
-                    proj.Velocity = velocity;
-                    proj.PlaySeeSound(default);
-
-                    if (!proj.Flags.NoClip())
-                    {
-                        Vec3D testPos = proj.Position;
-                        if (spd > 0)
-                            testPos += Vec3D.UnitSphere(angRad, pitchRad) * Math.Max(0.0, e.Radius - 2.0);
-
-                        if (!proj.IsBlocked() && rt.World.PhysicsManager.TryMoveXY(proj, testPos.X, testPos.Y).Success)
-                        {
-                            proj.Position = testPos;
-                            proj.PrevPosition = testPos;
-                            proj.Velocity = velocity;
-                        }
-                        else
-                        {
-                            proj.Position = testPos;
-                            proj.PrevPosition = testPos;
-                            rt.World.HandleEntityHit(proj, velocity, null);
-                            return;
-                        }
-                    }
-
                     res[0] = ZScriptValue.FromRef(rt.GetOrWrapEntity(proj));
-                }
             });
 
         AddMethod(actorCls, "A_SpawnParticle", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
@@ -2474,9 +2440,14 @@ public static class ZScriptNativeRegistry
                 if (GetEntity(self) is not Player p || p.AnimationWeapon == null) return;
                 double speed = args.Length > 0 ? args[0].AsDouble() : Constants.WeaponRaiseSpeed;
                 if ((p.ScriptCheatsMask & 1024) != 0)
-                    p.WeaponOffset.Y = Constants.WeaponTop;
-                else
-                    p.WeaponOffset.Y -= speed;
+                {
+                    p.SetWeaponUp();
+                    p.ForceWeaponTop();
+                    p.AnimationWeapon.SetReadyState();
+                    return;
+                }
+
+                p.WeaponOffset.Y -= speed;
 
                 if (p.WeaponOffset.Y > Constants.WeaponTop)
                     return;
@@ -5330,9 +5301,12 @@ public static class ZScriptNativeRegistry
                 if (rt?.World.Player != null && args.Length > 0)
                 {
                     string name = ReadStringOrName(vm, args[0]);
-                    var def = rt.World.EntityManager.DefinitionComposer.GetByName(name);
+                    var def = rt.World.EntityManager.DefinitionComposer.GetAmmoDefinition(name)
+                        ?? rt.World.EntityManager.DefinitionComposer.GetByName(name);
                     if (def != null)
-                        maxAmt = Math.Max(def.Properties.Inventory.MaxAmount, def.Properties.Ammo.BackpackMaxAmount);
+                        maxAmt = def.IsType(Inventory.AmmoClassName)
+                            ? rt.World.Player.GetAmmoCapacity(def)
+                            : def.Properties.Inventory.MaxAmount;
                     else if (rt.FindScriptInventory(rt.World.Player, name)?.NativeHost is ZScriptAttachedInventory att)
                         maxAmt = att.MaxAmount;
                 }

@@ -690,9 +690,10 @@ namespace Helion.World.Entities.Definition.States
                     return cv.Type == CVarInfoType.Float ? cv.FloatValue : cv.IntValue;
                 if (entity.World.ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var def))
                 {
+                    string val = WorldBase.ResolveCVarInfoValue(entity.World, def);
                     if (def.Type == CVarInfoType.Bool)
-                        return def.DefaultValue.Equals("true", StringComparison.OrdinalIgnoreCase) || def.DefaultValue == "1" ? 1.0 : 0.0;
-                    if (double.TryParse(def.DefaultValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
+                        return val.Equals("true", StringComparison.OrdinalIgnoreCase) || val == "1" ? 1.0 : 0.0;
+                    if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
                         return d;
                 }
                 return 0.0;

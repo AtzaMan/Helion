@@ -60,6 +60,80 @@ public class Serialization : IDisposable
         AssertWorldEqual(NewWorld);
     }
 
+    [Fact(DisplayName = "Reconcile leaked TotalMonsters on savegame load without altering valid or >100% kills saves")]
+    public void ReconcileLeakedTotalMonstersOnLoad()
+    {
+        // Kill all living CountKill monsters on the map so 0 remain alive.
+        for (var entity = NewWorld.EntityManager.Head; entity != null; entity = entity.Next)
+        {
+            if (entity.Flags.CountKill() && !entity.Flags.Friendly() && !entity.IsDead())
+                entity.Kill(NewWorld.Player);
+        }
+
+        int expectedKills = NewWorld.LevelStats.KillCount;
+        expectedKills.Should().BeGreaterThan(0);
+
+        // Simulate a pre-fix leaked save (like MAP08 144/164 with 0 living monsters).
+        var leakedModel = NewWorld.ToWorldModel();
+        leakedModel.TotalMonsters = expectedKills + 20;
+        NewWorld.ArchiveCollection.Dispose();
+        if (!ReferenceEquals(PreviousWorld, NewWorld))
+            PreviousWorld.Dispose();
+        PreviousWorld = NewWorld;
+        NewWorld = LoadMap(leakedModel, WorldLoadInit);
+
+        NewWorld.LevelStats.KillCount.Should().Be(expectedKills);
+        NewWorld.LevelStats.TotalMonsters.Should().Be(expectedKills,
+            "loading a save where TotalMonsters exceeds KillCount + living monsters must reconcile to reachable monsters");
+
+        // Verify saves with Arch-vile / Nightmare >100% kills + living monsters are preserved verbatim.
+        GameActions.CreateEntity(NewWorld, "ZombieMan", (-192, 808, 0));
+        var over100Model = NewWorld.ToWorldModel();
+        over100Model.KillCount = 10;
+        over100Model.TotalMonsters = 8;
+        NewWorld.ArchiveCollection.Dispose();
+        if (!ReferenceEquals(PreviousWorld, NewWorld))
+            PreviousWorld.Dispose();
+        PreviousWorld = NewWorld;
+        NewWorld = LoadMap(over100Model, WorldLoadInit);
+
+        NewWorld.LevelStats.KillCount.Should().Be(10);
+        NewWorld.LevelStats.TotalMonsters.Should().Be(8,
+            "valid saves where TotalMonsters <= KillCount + living monsters must remain untouched");
+    }
+
+    [Fact(DisplayName = "Persist ScriptAmmoCapacities, ScriptSpeedMultiplier, and ScriptJumpZ across save/load")]
+    public void PersistScriptAmmoCapacitiesAndPhysicsAcrossSaveLoad()
+    {
+        var clipDef = GameActions.GetEntityDefinition(NewWorld, "Clip");
+        var shellDef = GameActions.GetEntityDefinition(NewWorld, "Shell");
+
+        NewWorld.Player.SetAmmoCapacity(clipDef, 525);
+        NewWorld.Player.SetAmmoCapacity(shellDef, 125);
+        NewWorld.Player.ScriptSpeedMultiplier = 1.25;
+        NewWorld.Player.ScriptJumpZ = 11.5;
+        NewWorld.Player.Inventory.Add(clipDef, 500);
+        NewWorld.Player.Inventory.Add(shellDef, 120);
+
+        NewWorld.Player.Inventory.Amount("Clip").Should().Be(525);
+        NewWorld.Player.Inventory.Amount("Shell").Should().Be(120);
+
+        NewWorld = ReloadWorldFromModel(NewWorld);
+
+        var reloadedClipDef = GameActions.GetEntityDefinition(NewWorld, "Clip");
+        var reloadedShellDef = GameActions.GetEntityDefinition(NewWorld, "Shell");
+        NewWorld.Player.GetAmmoCapacity(reloadedClipDef).Should().Be(525);
+        NewWorld.Player.GetAmmoCapacity(reloadedShellDef).Should().Be(125);
+        NewWorld.Player.ScriptSpeedMultiplier.Should().Be(1.25);
+        NewWorld.Player.ScriptJumpZ.Should().Be(11.5);
+        NewWorld.Player.Inventory.Amount("Clip").Should().Be(525);
+        NewWorld.Player.Inventory.Amount("Shell").Should().Be(120);
+
+        // Verify subsequent ammo pickup respects the restored upgraded capacity.
+        NewWorld.Player.Inventory.Add(reloadedShellDef, 10);
+        NewWorld.Player.Inventory.Amount("Shell").Should().Be(125);
+    }
+
     private SinglePlayerWorld LoadMap(WorldModel? worldModel, Action<SinglePlayerWorld> onInit, bool disposeExistingWorld = false)
     {
         // Need to dispose the first world's archive collection because it locks the file

@@ -165,7 +165,8 @@ public class WorldIntegrationAndSerializationTests
     {
         const string cvarInfo = """
             server noarchive int zs_bonus_dmg = 5;
-            server int zs_runtime_only = 3;
+            server noarchive int zs_runtime_only = 3;
+            server int zs_server_archived = 1;
             user bool zs_show_hud = true;
             """;
 
@@ -288,7 +289,10 @@ public class WorldIntegrationAndSerializationTests
         config.TryGetSavedCVarValue("zs_bonus_dmg", out string savedBonusValue).Should().BeTrue();
         savedBonusValue.Should().Be("9", "CVars exposed as mod menu settings should persist regardless of scope");
         rt.GetCVar("zs_runtime_only")!.SetInt(7);
-        config.TryGetSavedCVarValue("zs_runtime_only", out _).Should().BeFalse("unexposed server CVars should not be persisted");
+        config.TryGetSavedCVarValue("zs_runtime_only", out _).Should().BeFalse("unexposed noarchive server CVars should not be persisted to user config");
+        rt.GetCVar("zs_server_archived")!.SetInt(4);
+        config.TryGetSavedCVarValue("zs_server_archived", out string savedServerArchived).Should().BeTrue("archived server CVars should persist to user config per ZDoom CVARINFO semantics");
+        savedServerArchived.Should().Be("4");
 
         rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
         var handler = rt.Events.FindHandler("TelemetryHandler");
@@ -1431,5 +1435,879 @@ public class WorldIntegrationAndSerializationTests
         {
             world.GameInfo.PlayerClasses.Clear();
         }
+    }
+
+    [Fact(DisplayName = "Server CVars persist across save slots and map transitions without reverting menu preferences")]
+    public void ServerCVarsPersistAcrossSaveSlotsAndMapTransitionsWithoutOverwritingMenuOptions()
+    {
+        const string cvarInfo = """
+            server int zs_mode = 0;
+            server noarchive int zs_jumps = 0;
+            server int zs_menu_pref = 100;
+            user bool zs_user_pref = false;
+            """;
+
+        const string menuDef = """
+            OptionMenu "GenericCVarTestMenu"
+            {
+                Title "Test"
+                Slider "Menu Pref", "zs_menu_pref", 0, 500, 10
+            }
+            """;
+
+        const string modScript = """
+            version "4.14"
+            class DummyCVarMarker : Actor {}
+            """;
+
+        var config = WorldAllocator.CreateConfig();
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(ServerCVarsPersistAcrossSaveSlotsAndMapTransitionsWithoutOverwritingMenuOptions),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.CVarInfo.Parse(cvarInfo);
+                archives.Definitions.MenuDef.Parse(menuDef);
+                archives.Definitions.AddZScriptSource(modScript, "cvar_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            },
+            config: config);
+
+        var rt = world.ZScriptRuntime!;
+        rt.GetCVar("zs_jumps")!.SetInt(1);
+        rt.GetCVar("zs_menu_pref")!.SetInt(150);
+        rt.GetCVar("zs_user_pref")!.SetBool(true);
+
+        // Save Slot A with zs_mode = 0 (default), zs_jumps = 1, zs_menu_pref = 150
+        byte[] slotABytes = Helion.World.Save.SaveGame.SerializeWorldModel(world.ToWorldModel());
+
+        // Advance gameplay state and save Slot B with zs_mode = 2, zs_jumps = 3
+        rt.GetCVar("zs_mode")!.SetInt(2);
+        rt.GetCVar("zs_jumps")!.SetInt(3);
+        config.TryGetSavedCVarValue("zs_mode", out string archivedMode).Should().BeTrue();
+        archivedMode.Should().Be("2");
+        config.TryGetSavedCVarValue("zs_jumps", out _).Should().BeFalse("noarchive server CVars must not be written to user config");
+        world.ArchiveCollection.Definitions.CVarInfo.Entries["zs_mode"].DefaultValue.Should().Be("0", "CVARINFO DefaultValue must remain immutable");
+        world.ArchiveCollection.Definitions.CVarInfo.Entries["zs_jumps"].DefaultValue.Should().Be("0", "CVARINFO DefaultValue must remain immutable");
+
+        byte[] slotBBytes = Helion.World.Save.SaveGame.SerializeWorldModel(world.ToWorldModel());
+
+        // User later changes menu option zs_menu_pref = 420 in config
+        rt.GetCVar("zs_menu_pref")!.SetInt(420);
+        config.TryGetSavedCVarValue("zs_menu_pref", out string savedPref).Should().BeTrue();
+        savedPref.Should().Be("420");
+
+        var slotAModel = System.Text.Json.JsonSerializer.Deserialize(
+            slotABytes, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+        var slotBModel = System.Text.Json.JsonSerializer.Deserialize(
+            slotBBytes, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+
+        slotAModel.ServerCVars.Should().NotBeNull();
+        slotAModel.ServerCVars!["zs_mode"].Should().Be("0");
+        slotAModel.ServerCVars["zs_jumps"].Should().Be("1");
+        slotAModel.ServerCVars.Should().NotContainKey("zs_menu_pref", "menu preference CVars should not be overwritten by savegames");
+        slotAModel.ServerCVars.Should().NotContainKey("zs_user_pref", "user CVars should not be saved in savegames");
+
+        slotBModel.ServerCVars!["zs_mode"].Should().Be("2");
+        slotBModel.ServerCVars["zs_jumps"].Should().Be("3");
+
+        // Reload Slot A while config still has zs_mode = 2 and zs_menu_pref = 420
+        var worldA = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(ServerCVarsPersistAcrossSaveSlotsAndMapTransitionsWithoutOverwritingMenuOptions) + "_SlotA",
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            worldModel: slotAModel,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.CVarInfo.Parse(cvarInfo);
+                archives.Definitions.MenuDef.Parse(menuDef);
+                archives.Definitions.AddZScriptSource(modScript, "cvar_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            },
+            config: config);
+
+        worldA.ZScriptRuntime!.GetCVar("zs_mode")!.IntValue.Should().Be(0, "Slot A must restore its saved server CVar value over a newer config value");
+        worldA.ZScriptRuntime.GetCVar("zs_jumps")!.IntValue.Should().Be(1, "Slot A must restore its saved noarchive server CVar");
+        worldA.ZScriptRuntime.GetCVar("zs_menu_pref")!.IntValue.Should().Be(420, "reloading an older save must preserve the user's current menu preference");
+        worldA.ZScriptRuntime.GetCVar("zs_user_pref")!.BoolValue.Should().BeTrue();
+        config.TryGetSavedCVarValue("zs_mode", out string configModeAfterLoadA).Should().BeTrue();
+        configModeAfterLoadA.Should().Be("2", "loading an older save must not mutate user config until changed");
+
+        // Reload Slot B with a completely fresh config (simulating fresh restart without config entry)
+        var freshConfig = WorldAllocator.CreateConfig();
+        var worldB = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(ServerCVarsPersistAcrossSaveSlotsAndMapTransitionsWithoutOverwritingMenuOptions) + "_SlotB",
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            worldModel: slotBModel,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.CVarInfo.Parse(cvarInfo);
+                archives.Definitions.MenuDef.Parse(menuDef);
+                archives.Definitions.AddZScriptSource(modScript, "cvar_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            },
+            config: freshConfig);
+
+        worldB.ZScriptRuntime!.GetCVar("zs_mode")!.IntValue.Should().Be(2);
+        worldB.ZScriptRuntime.GetCVar("zs_jumps")!.IntValue.Should().Be(3);
+    }
+
+    [Fact(DisplayName = "Falling zero-XY missiles collide vertically in MoveZ, honor NoExplodeFloor/Ripper, and rail puffs use center cross-section and VSpeed")]
+    public void FallingMissileCollidesInMoveZ_AndRailPuffHonorsCenterHitAndVSpeed()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class TestArmorBonus : Inventory
+            {
+                Default
+                {
+                    Radius 8;
+                    Height 8;
+                }
+                States
+                {
+                Spawn:
+                    BON2 A -1;
+                    Stop;
+                }
+            }
+
+            class TestFallingFire : Actor
+            {
+                Default
+                {
+                    Radius 4;
+                    Height 20;
+                    Projectile;
+                    DamageType "Fire";
+                    Damage 1;
+                    +NOEXPLODEFLOOR;
+                    +BLOODLESSIMPACT;
+                }
+                States
+                {
+                Spawn:
+                    TNT1 A 2;
+                    TNT1 A 0 A_LowGravity();
+                    TNT1 A 40;
+                    Stop;
+                Death:
+                    TNT1 A 1;
+                    Stop;
+                }
+            }
+
+            class TestFallingRipperFire : TestFallingFire
+            {
+                Default
+                {
+                    +RIPPER;
+                }
+            }
+
+            class TestRailIncendiaryPuff : BulletPuff
+            {
+                Default
+                {
+                    +ALWAYSPUFF;
+                    Radius 1;
+                    Height 1;
+                    VSpeed 0;
+                }
+                States
+                {
+                Spawn:
+                    TNT1 A 1;
+                    TNT1 A 1 A_SpawnItem("TestFallingFire");
+                    TNT1 A 4;
+                    Stop;
+                }
+            }
+
+            class TestBurnTarget : Actor
+            {
+                Default
+                {
+                    Health 500;
+                    Radius 24;
+                    Height 64;
+                    Mass 500;
+                    PainChance 0;
+                    PainChance "Fire", 256;
+                    Monster;
+                }
+                States
+                {
+                Spawn:
+                    POSS A -1;
+                    Stop;
+                Pain.Fire:
+                    POSS G 3 A_SpawnItemEx("TestArmorBonus", 0, 0, 0, 0, 0, 0, 0, SXF_NOCHECKPOSITION);
+                    POSS G 20;
+                    Goto Spawn;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(FallingMissileCollidesInMoveZ_AndRailPuffHonorsCenterHitAndVSpeed),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(zscript, "falling_missile.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var player = world.Player;
+        var startPos = player.Position;
+        player.AngleRadians = 0;
+        player.PitchRadians = 0;
+
+        // 1. Rail hitscan with +ALWAYSPUFF and VSpeed 0 must place puff at actor's center cross-section with Velocity.Z == 0,
+        //    then spawned TestFallingFire must collide in MoveZ despite knockback and trigger Pain.Fire -> TestArmorBonus.
+        var targetDef = world.EntityManager.DefinitionComposer.GetByExactName("TestBurnTarget")!;
+        var targetPos = startPos + new Vec3D(160, 0, 0);
+        var target = world.EntityManager.Create(targetDef, targetPos, 0, Math.PI, 0, default)!;
+        var puffDef = world.EntityManager.DefinitionComposer.GetByExactName("TestRailIncendiaryPuff")!;
+
+        for (int i = 0; i < 7; i++)
+            world.FireHitscan(player, 0, 0, 512, 18, HitScanOptions.DrawRail | HitScanOptions.PassThroughEntities,
+                customPuff: puffDef, noRandomPuffZ: true);
+
+        Entity? actorHitPuff = null;
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (!e.IsDisposed && e.Definition.Name.Equals("TestRailIncendiaryPuff", StringComparison.OrdinalIgnoreCase))
+            {
+                e.Velocity.Z.Should().Be(0.0, "puff declaring VSpeed 0 must not be forced to Velocity.Z = 1");
+                if (Math.Abs(e.Position.X - targetPos.X) <= 1.0)
+                    actorHitPuff = e;
+            }
+        }
+
+        actorHitPuff.Should().NotBeNull(
+            "rail attack with +ALWAYSPUFF must spawn a puff at the actor's center cross-section (matching Doom/ZDoom P_RailAttack)");
+
+        bool sawArmorBonus = false;
+        bool sawPainFire = false;
+        int painFireFrame = target.Definition.States.Labels["Pain.Fire"];
+        for (int t = 0; t < 25; t++)
+        {
+            world.Tick();
+            if (target.FrameState.FrameIndex == painFireFrame)
+                sawPainFire = true;
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && e.Definition.Name.Equals("TestArmorBonus", StringComparison.OrdinalIgnoreCase))
+                    sawArmorBonus = true;
+            }
+        }
+
+        sawPainFire.Should().BeTrue("falling TestFallingFire must collide with target in MoveZ and trigger Pain.Fire");
+        sawArmorBonus.Should().BeTrue("Pain.Fire state must spawn TestArmorBonus");
+        world.EntityManager.Destroy(target);
+
+        // 2. TestFallingFire over empty floor must fall onto the floor and keep burning (+NoExplodeFloor).
+        var fireDef = world.EntityManager.DefinitionComposer.GetByExactName("TestFallingFire")!;
+        var floorFire = world.EntityManager.Create(fireDef, startPos + new Vec3D(128, 64, 24), 0, 0, 0, default)!;
+        floorFire.SetOwner(player);
+        for (int t = 0; t < 25; t++)
+            world.Tick();
+        floorFire.IsDisposed.Should().BeFalse("+NoExplodeFloor missile landing on open floor must stay alive");
+        floorFire.OnGround.Should().BeTrue("A_LowGravity must pull TestFallingFire down to the floor");
+        world.EntityManager.Destroy(floorFire);
+
+        // 3. +RIPPER falling projectile must NOT explode on the target in MoveZ.
+        var target2 = world.EntityManager.Create(targetDef, targetPos, 0, Math.PI, 0, default)!;
+        var ripperDef = world.EntityManager.DefinitionComposer.GetByExactName("TestFallingRipperFire")!;
+        var ripperFire = world.EntityManager.Create(ripperDef, targetPos + new Vec3D(0, 0, 32), 0, 0, 0, default)!;
+        ripperFire.SetOwner(player);
+        for (int t = 0; t < 15; t++)
+            world.Tick();
+        ripperFire.IsDisposed.Should().BeFalse("+RIPPER falling missile must not detonate on actor overlap in MoveZ");
+        world.EntityManager.Destroy(ripperFire);
+        world.EntityManager.Destroy(target2);
+    }
+
+    [Fact(DisplayName = "Per-world CorpseQueue, NoDelay self-destruct, and TickEntities safe cursor prevent use-after-free crashes under pooled entity reuse")]
+    public void CorpseQueueAndNoDelaySelfDestructDoNotCrashOnPooledEntityReuse()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class TestCorpseGib : Actor
+            {
+                Default
+                {
+                    +CORPSE;
+                    +NOINTERACTION;
+                    Radius 4;
+                    Height 4;
+                }
+                States
+                {
+                Spawn:
+                    TNT1 A 0 NoDelay A_QueueCorpse();
+                    TNT1 A 2;
+                    TNT1 A 1 A_FadeOut(1.0);
+                    Wait;
+                }
+            }
+
+            class TestSelfDestructNoDelay : Actor
+            {
+                Default
+                {
+                    +NOINTERACTION;
+                    Radius 4;
+                    Height 4;
+                }
+                States
+                {
+                Spawn:
+                    TNT1 A 0 NoDelay A_FadeOut(1.0);
+                    Stop;
+                }
+            }
+
+            class TestGibBurst : Actor
+            {
+                Default
+                {
+                    +NOINTERACTION;
+                }
+                States
+                {
+                Spawn:
+                    TNT1 AAAAAAAA 0 NoDelay A_SpawnItemEx("TestCorpseGib", 0, 0, 0, 0, 0, 0, 0, SXF_NOCHECKPOSITION);
+                    TNT1 A 0 A_SpawnItemEx("TestSelfDestructNoDelay", 0, 0, 0, 0, 0, 0, 0, SXF_NOCHECKPOSITION);
+                    Stop;
+                }
+            }
+
+            class TestTickSentinel : Actor
+            {
+                int tickCounter;
+                Default
+                {
+                    +NOINTERACTION;
+                }
+                override void Tick()
+                {
+                    Super.Tick();
+                    tickCounter++;
+                }
+                States
+                {
+                Spawn:
+                    TNT1 A -1;
+                    Stop;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(CorpseQueueAndNoDelaySelfDestructDoNotCrashOnPooledEntityReuse),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(zscript, "corpse_queue_uaf.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var pos = world.Player.Position + new Vec3D(96, 0, 16);
+        var sentinelDef = world.EntityManager.DefinitionComposer.GetByExactName("TestTickSentinel")!;
+        var burstDef = world.EntityManager.DefinitionComposer.GetByExactName("TestGibBurst")!;
+
+        // Place sentinel at the tail of the entity list so any broken TickEntities cursor truncation is caught.
+        var sentinel = world.EntityManager.Create(sentinelDef, pos, 0, 0, 0, default)!;
+        int totalTicks = 0;
+
+        // Spawn 25 bursts (200+ TestCorpseGib + 25 NoDelay self-destructors) across multiple DataCache pool recycling cycles
+        // exceeding CorpseQueueLimit = 64 repeatedly. Previously crashed with NullReferenceException in FinishCreatingEntity / ZD_SpawnItemEx.
+        for (int wave = 0; wave < 25; wave++)
+        {
+            world.EntityManager.Create(burstDef, pos, 0, 0, 0, default);
+            for (int t = 0; t < 4; t++)
+            {
+                world.Tick();
+                totalTicks++;
+            }
+        }
+
+        sentinel.IsDisposed.Should().BeFalse();
+        var sentinelObj = world.ZScriptRuntime!.GetOrWrapEntity(sentinel)!;
+        sentinelObj.GetScriptField(sentinelObj.Class.FindField("tickCounter")!).AsInt().Should().Be(totalTicks,
+            "destroying queued corpses during TickEntities must never truncate or double-tick remaining entities");
+    }
+
+    [Fact(DisplayName = "Overlapping AimReflect shield walls reflect rockets cleanly without same-tick MoveZ reversal or sibling trapping")]
+    public void OverlappingAimReflectShieldReflectsRocketsBackWithoutTrapping()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class TestTallShooter : Actor
+            {
+                Default
+                {
+                    Health 4000;
+                    Radius 40;
+                    Height 110;
+                    +SOLID;
+                    +SHOOTABLE;
+                    +NOGRAVITY;
+                }
+                States
+                {
+                Spawn:
+                    POSS A -1;
+                    Stop;
+                }
+            }
+
+            class TestReflectBlock : Actor
+            {
+                Default
+                {
+                    Radius 10;
+                    Height 64;
+                    +SHOOTABLE;
+                    +NOGRAVITY;
+                    +NODAMAGE;
+                    +REFLECTIVE;
+                    +AIMREFLECT;
+                    +GHOST;
+                }
+                States
+                {
+                Spawn:
+                    TNT1 A 2;
+                    Stop;
+                }
+            }
+
+            class TestEnemyReflector : Actor
+            {
+                Default
+                {
+                    Health 1000;
+                    Radius 24;
+                    Height 64;
+                    +SOLID;
+                    +SHOOTABLE;
+                    +NOGRAVITY;
+                    +REFLECTIVE;
+                }
+                States
+                {
+                Spawn:
+                    POSS A -1;
+                    Stop;
+                }
+            }
+
+            class TestReflectRocket : Actor
+            {
+                Default
+                {
+                    Radius 11;
+                    Height 8;
+                    Speed 20;
+                    Damage 20;
+                    Projectile;
+                }
+                States
+                {
+                Spawn:
+                    MISL A 1 Bright;
+                    Loop;
+                Death:
+                    MISL B 4 Bright;
+                    Stop;
+                }
+            }
+
+            class TestFastReflectRocket : FastProjectile
+            {
+                Default
+                {
+                    Radius 11;
+                    Height 8;
+                    Speed 60;
+                    Damage 20;
+                    Projectile;
+                }
+                States
+                {
+                Spawn:
+                    MISL A 1 Bright;
+                    Loop;
+                Death:
+                    MISL B 4 Bright;
+                    Stop;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(OverlappingAimReflectShieldReflectsRocketsBackWithoutTrapping),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(zscript, "reflective_shield.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var origin = world.Player.Position;
+        var shooterDef = world.EntityManager.DefinitionComposer.GetByExactName("TestTallShooter")!;
+        var blockDef = world.EntityManager.DefinitionComposer.GetByExactName("TestReflectBlock")!;
+        var enemyReflDef = world.EntityManager.DefinitionComposer.GetByExactName("TestEnemyReflector")!;
+        var rocketDef = world.EntityManager.DefinitionComposer.GetByExactName("TestReflectRocket")!;
+        var fastRocketDef = world.EntityManager.DefinitionComposer.GetByExactName("TestFastReflectRocket")!;
+
+        void SpawnShieldWall(Vec3D center, double angleRad)
+        {
+            double ca = Math.Cos(angleRad);
+            double sa = Math.Sin(angleRad);
+            for (int yofs = -32; yofs <= 32; yofs += 8)
+            {
+                Vec3D pos = new(center.X + ca * 48 + sa * yofs, center.Y + sa * 48 - ca * yofs, center.Z + 16);
+                world.EntityManager.Create(blockDef, pos, 0, angleRad, 0, default);
+            }
+        }
+
+        // 1. Cardinal heading: Tall shooter (CenterPoint.Z = 55) shoots rocket at Z = 32 into overlapping
+        //    +REFLECTIVE +AIMREFLECT shield wall respawned every tick while advancing forward.
+        var shooter = world.EntityManager.Create(shooterDef, origin + new Vec3D(240, 0, 0), 0, Math.PI, 0, default)!;
+        int startHealth = shooter.Health;
+        var rocket = world.EntityManager.Create(rocketDef, origin + new Vec3D(180, 0, 32), 0, Math.PI, 0, default)!;
+        rocket.SetOwner(shooter);
+        rocket.Velocity = new Vec3D(-20, 0, 0);
+
+        bool reflectedOutward = false;
+        for (int t = 0; t < 35; t++)
+        {
+            // Advance shield center slightly each tick to verify respawning overlapping blocks never re-trap the rocket.
+            SpawnShieldWall(origin + new Vec3D(Math.Min(t * 2.0, 20.0), 0, 0), 0.0);
+            world.Tick();
+            if (!rocket.IsDisposed && rocket.Velocity.X > 10.0)
+                reflectedOutward = true;
+            if (shooter.Health < startHealth)
+                break;
+        }
+
+        reflectedOutward.Should().BeTrue("rocket hitting AimReflect shield must reverse outward toward shooter without same-tick MoveZ reversal");
+        shooter.Health.Should().BeLessThan(startHealth, "reflected rocket must escape overlapping respawning shield blocks and damage the shooter");
+
+        // 2. Angled (35 deg staircase) shield wall + FastProjectile reflection.
+        int healthBeforeFast = shooter.Health;
+        double angledRad = 35.0 * Math.PI / 180.0;
+        var fastRocket = world.EntityManager.Create(fastRocketDef, origin + new Vec3D(180, 0, 32), 0, Math.PI, 0, default)!;
+        fastRocket.SetOwner(shooter);
+        fastRocket.Velocity = new Vec3D(-60, 0, 0);
+
+        for (int t = 0; t < 20; t++)
+        {
+            SpawnShieldWall(origin, angledRad);
+            world.Tick();
+            if (shooter.Health < healthBeforeFast)
+                break;
+        }
+
+        shooter.Health.Should().BeLessThan(healthBeforeFast, "FastProjectile hitting angled overlapping AimReflect shield must reflect cleanly back to shooter");
+        world.EntityManager.Destroy(shooter);
+
+        // 3. Distinct reflective actor classes still bounce projectiles back and forth.
+        var enemyReflector = world.EntityManager.Create(enemyReflDef, origin + new Vec3D(160, 0, 0), 0, Math.PI, 0, default)!;
+        var pingRocket = world.EntityManager.Create(rocketDef, origin + new Vec3D(110, 0, 32), 0, Math.PI, 0, default)!;
+        pingRocket.SetOwner(enemyReflector);
+        pingRocket.Velocity = new Vec3D(-20, 0, 0);
+
+        bool sawForward = false;
+        bool sawReturnBounce = false;
+        for (int t = 0; t < 30; t++)
+        {
+            SpawnShieldWall(origin, 0.0);
+            world.Tick();
+            if (!pingRocket.IsDisposed)
+            {
+                if (pingRocket.Velocity.X > 10.0)
+                    sawForward = true;
+                else if (sawForward && pingRocket.Velocity.X < -10.0)
+                    sawReturnBounce = true;
+            }
+        }
+
+        sawForward.Should().BeTrue("shield must reflect incoming rocket toward enemy reflector");
+        sawReturnBounce.Should().BeTrue("distinct enemy reflective actor must still reflect the rocket back");
+    }
+
+    [Fact(DisplayName = "PROP_INSTANTWEAPONSWITCH (CF_INSTANTWEAPSWITCH) enters Ready state once without clobbering token-consuming Ready jumps")]
+    public void InstantWeaponSwitch_DoesNotInvokeReadyStateTwice()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class TestWaveToken : Inventory
+            {
+                Default
+                {
+                    Inventory.Amount 1;
+                    Inventory.MaxAmount 1;
+                }
+            }
+
+            class TestWaveShot : FastProjectile
+            {
+                Default
+                {
+                    Radius 10;
+                    Height 8;
+                    Speed 40;
+                    Damage 10;
+                    Projectile;
+                }
+                States
+                {
+                Spawn:
+                    MISL A 4 Bright;
+                    Stop;
+                }
+            }
+
+            class TestInstantAbilityWeapon : Weapon
+            {
+                States
+                {
+                Select:
+                    TNT1 A 1 A_Raise;
+                    Wait;
+                Deselect:
+                    TNT1 A 1 A_Lower;
+                    Wait;
+                Ready:
+                    TNT1 A 0 A_JumpIfInventory("TestWaveToken", 1, "ReadyUp");
+                    TNT1 A 1 A_WeaponReady;
+                    Loop;
+                ReadyUp:
+                    TNT1 A 0 A_TakeInventory("TestWaveToken", 1);
+                    TNT1 A 2;
+                    TNT1 A 0 A_FireProjectile("TestWaveShot", 0, false);
+                    TNT1 A 1 A_WeaponReady;
+                    Goto Ready;
+                Fire:
+                    TNT1 A 1;
+                    Goto Ready;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(InstantWeaponSwitch_DoesNotInvokeReadyStateTwice),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(zscript, "instant_switch.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var player = world.Player;
+        world.GiveInventory(player, "TestWaveToken", 1);
+        player.Inventory.CheckInventory("TestWaveToken").Should().Be(1);
+
+        // Enable PROP_INSTANTWEAPONSWITCH (CF_INSTANTWEAPSWITCH = 1024), give weapon, and switch to it.
+        player.ScriptCheatsMask |= 1024;
+        var weaponDef = world.EntityManager.DefinitionComposer.GetByExactName("TestInstantAbilityWeapon")!;
+        player.GiveWeapon(weaponDef, autoSwitch: false).Should().BeTrue();
+        var abilityWeapon = player.Inventory.Weapons.GetWeapon("TestInstantAbilityWeapon")!;
+
+        player.ChangeWeapon(abilityWeapon).Should().BeTrue();
+        player.WeaponOffset.Y.Should().Be(Helion.Util.Constants.WeaponTop);
+        player.PrevWeaponOffset.Y.Should().Be(Helion.Util.Constants.WeaponTop, "instant weapon switch must snap PrevWeaponOffset.Y to avoid rise flicker");
+        player.Inventory.CheckInventory("TestWaveToken").Should().Be(0, "ReadyUp must consume the token on first entry");
+
+        // Tick forward so ReadyUp reaches A_FireProjectile; if Ready had been called twice, the second entry
+        // would have seen TestWaveToken == 0 and overwritten ReadyUp back to the normal Ready loop.
+        bool spawnedShot = false;
+        for (int t = 0; t < 10; t++)
+        {
+            world.Tick();
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && e.Definition.Name.Equals("TestWaveShot", StringComparison.OrdinalIgnoreCase))
+                    spawnedShot = true;
+            }
+        }
+
+        spawnedShot.Should().BeTrue("PROP_INSTANTWEAPONSWITCH must not re-invoke SetReadyState() after A_Raise already entered Ready/ReadyUp");
+    }
+
+    [Fact(DisplayName = "Native ZScript inventory stubs never shadow Player.Inventory and finite TakeScriptInventory never wipes native ammo")]
+    public void NativeInventoryGiveTakeAndLegacySave_DoNotCreateShadowOrWipePlayerAmmo()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class CustomPersistToken : Inventory
+            {
+                int charges;
+                Default
+                {
+                    Inventory.MaxAmount 25;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(NativeInventoryGiveTakeAndLegacySave_DoNotCreateShadowOrWipePlayerAmmo),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(zscript, "native_inv_sync.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+        var player = world.Player;
+
+        // 1. GiveScriptInventory on built-in native inventory classes (RocketAmmo, Clip, Cell)
+        // must NOT create shadow ZScriptAttachedInventory entries on Player.ScriptInventory,
+        // while custom scripted Inventory subclasses still attach normally.
+        world.GiveInventory(player, "Backpack", 1);
+        world.GiveInventory(player, "RocketAmmo", 50);
+        rt.GiveScriptInventory(player, "RocketAmmo", 2, includeNativePlayerInventory: false);
+        rt.GiveScriptInventory(player, "RocketAmmo", 2, includeNativePlayerInventory: true);
+        rt.GiveScriptInventory(player, "Clip", 10, includeNativePlayerInventory: false);
+        rt.GiveScriptInventory(player, "Cell", 5, includeNativePlayerInventory: false);
+        rt.GiveScriptInventory(player, "CustomPersistToken", 5, includeNativePlayerInventory: true).Should().BeTrue();
+
+        player.ScriptInventory.Should().NotBeNull();
+        player.ScriptInventory!.Should().NotContain(
+            o => o.Class.IsNative && o.NativeHost is ZScriptAttachedInventory,
+            "native built-in inventory stubs are owned by Player.Inventory and must not be shadowed in ScriptInventory");
+        player.ScriptInventory!.Should().ContainSingle(o => o.Class.Name == "CustomPersistToken");
+
+        int rocketsNow = player.Inventory.CheckInventory("RocketAmmo");
+        rocketsNow.Should().BeGreaterThanOrEqualTo(50);
+
+        // FindScriptInventory reflects real Player.Inventory amount & capacity
+        var foundRockets = rt.FindScriptInventory(player, "RocketAmmo");
+        foundRockets.Should().NotBeNull();
+        foundRockets!.NativeHost.Should().BeOfType<ZScriptAttachedInventory>();
+        ((ZScriptAttachedInventory)foundRockets.NativeHost!).Amount.Should().Be(rocketsNow);
+
+        // 2. Even if a stale low-amount ScriptInventory entry exists (e.g. legacy state or desynced counter),
+        // finite TakeScriptInventory must NEVER wipe Player.Inventory to 0 via RemoveScriptInventory(int.MaxValue).
+        var rocketCls = rt.Program.FindClass("RocketAmmo")!;
+        var staleShadow = rocketCls.CreateInstance(rt.Thinkers.AllocateObjectId(), new ZScriptAttachedInventory(player, 1, 1));
+        player.ScriptInventory!.Add(staleShadow);
+
+        // includeNativePlayerInventory: false (ACS / DECORATE path where caller already decremented Player.Inventory)
+        rt.TakeScriptInventory(player, "RocketAmmo", 2, includeNativePlayerInventory: false).Should().BeTrue();
+        player.Inventory.CheckInventory("RocketAmmo").Should().Be(rocketsNow,
+            "TakeScriptInventory(includeNativePlayerInventory: false) must never wipe Player.Inventory when a script entry depletes");
+        staleShadow.IsDestroyed.Should().BeTrue();
+
+        // includeNativePlayerInventory: true (ZScript path): deducts only the requested amount (2), never wipes all rockets
+        var staleShadow2 = rocketCls.CreateInstance(rt.Thinkers.AllocateObjectId(), new ZScriptAttachedInventory(player, 1, 1));
+        player.ScriptInventory!.Add(staleShadow2);
+        rt.TakeScriptInventory(player, "RocketAmmo", 2, includeNativePlayerInventory: true).Should().BeTrue();
+        player.Inventory.CheckInventory("RocketAmmo").Should().Be(rocketsNow - 2,
+            "TakeScriptInventory(includeNativePlayerInventory: true) must deduct only the requested amount");
+        staleShadow2.IsDestroyed.Should().BeTrue();
+
+        // 3. Legacy v3 savegame backward compatibility: loading a save that contains serialized native shadow
+        // entries (RocketAmmo) alongside real scripted items (CustomPersistToken) drops the legacy shadow
+        // cleanly while preserving stream alignment and restoring CustomPersistToken intact.
+        byte[] legacyV3;
+        using (var ms = new System.IO.MemoryStream())
+        using (var bw = new System.IO.BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            bw.Write(0x54535A48u); // Magic "HZST"
+            bw.Write((ushort)3);   // FormatVersion 3
+            bw.Write(0);           // thinkers
+            bw.Write(0);           // handlers
+            bw.Write(0);           // entities
+            bw.Write(2);           // 2 attached ScriptInventory items: 1 legacy native shadow + 1 real scripted token
+            // Item 1: legacy native RocketAmmo shadow (amt=1, max=1)
+            bw.Write(player.Id);
+            bw.Write(101);
+            bw.Write("RocketAmmo");
+            bw.Write(1);           // amount
+            bw.Write(1);           // maxAmount
+            bw.Write(false);       // keepDepleted
+            bw.Write(0);           // 0 custom fields
+            // Item 2: real scripted CustomPersistToken (amt=5, max=25, charges=77)
+            bw.Write(player.Id);
+            bw.Write(102);
+            bw.Write("CustomPersistToken");
+            bw.Write(5);           // amount
+            bw.Write(25);          // maxAmount
+            bw.Write(false);       // keepDepleted
+            bw.Write(1);           // 1 field
+            bw.Write("charges");
+            bw.Write((byte)1);     // Tag.Int
+            bw.Write(77L);
+            bw.Write(0);           // weapons
+            bw.Write(0);           // plain objects
+            bw.Write(false);       // GlobalFreeze
+            bw.Write(false);       // customStatusBar
+            bw.Write(0);           // static fields
+            bw.Flush();
+            legacyV3 = ms.ToArray();
+        }
+
+        player.ScriptInventory!.Clear();
+        var rtLoaded = new ZScriptWorldRuntime(world, rt.Program);
+        ZScriptSerializer.Load(rtLoaded, legacyV3);
+
+        player.ScriptInventory!.Should().NotContain(o => o.Class.IsNative && o.NativeHost is ZScriptAttachedInventory,
+            "ZScriptSerializer.Load must drop legacy native shadow entries on Players");
+        var restoredTok = rtLoaded.FindScriptInventory(player, "CustomPersistToken");
+        restoredTok.Should().NotBeNull();
+        ((ZScriptAttachedInventory)restoredTok!.NativeHost!).Amount.Should().Be(5);
+        restoredTok.GetScriptField(restoredTok.Class.FindField("charges")!).AsInt().Should().Be(77);
     }
 }

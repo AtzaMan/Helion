@@ -193,5 +193,23 @@ namespace Helion.Tests.Unit.GameAction
             Player.ArmorDefinition.Should().NotBeNull();
             Player.ArmorDefinition!.Name.EqualsIgnoreCase("GreenArmor").Should().BeTrue();
         }
+
+        [Fact(DisplayName = "Script GiveInventory and ArmorBonus never reduce over-max armor or downgrade armor class")]
+        public void OverMaxArmorNotReducedByLowerCapPickups()
+        {
+            var blueArmor = GameActions.CreateEntity(World, "BlueArmor", Vec3D.Zero);
+            var armorBonus = GameActions.CreateEntity(World, "ArmorBonus", Vec3D.Zero);
+
+            Player.GiveItem(blueArmor.Definition, blueArmor.Flags).Should().BeTrue();
+            Player.Armor = 250;
+
+            World.GiveInventory(Player, "GreenArmor", 1).Should().BeFalse();
+            Player.Armor.Should().Be(250);
+            Player.ArmorDefinition.Should().Be(blueArmor.Definition);
+
+            Player.GiveItem(armorBonus.Definition, armorBonus.Flags).Should().BeTrue();
+            Player.Armor.Should().Be(250);
+            Player.ArmorDefinition.Should().Be(blueArmor.Definition);
+        }
     }
 }

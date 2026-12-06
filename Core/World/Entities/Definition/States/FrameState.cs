@@ -269,7 +269,10 @@ public struct FrameState
                     PendingJumpFrameIndex = prevJump;
                 }
 
-                if (jumpIdx >= 0 && jumpIdx < WorldStatic.Frames.Count && entity != null && !entity.IsDisposed)
+                if (entity == null || entity.IsDisposed)
+                    return;
+
+                if (jumpIdx >= 0 && jumpIdx < WorldStatic.Frames.Count)
                 {
                     index = jumpIdx;
                     continue;

@@ -156,6 +156,7 @@ public static class Constants
         public const string Raise = "Raise";
         public const string Heal = "Heal";
         public const string Crash = "Crash";
+        public const string XCrash = "XCrash";
         public const string GenericCrush = "GenericCrush";
         public const string Crush = "Crush";
         public const string Wound = "Wound";

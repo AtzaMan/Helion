@@ -8,6 +8,7 @@ namespace Helion.World.Entities.Inventories.Powerups;
 public interface IPowerup
 {
     EntityDefinition EntityDefinition { get; }
+    EntityDefinition? GiverDefinition => null;
     PowerupType PowerupType { get; }
     Color? DrawColor { get; }
     float DrawAlpha { get; }

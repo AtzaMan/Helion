@@ -44,12 +44,18 @@ public class EntityDefinition
     public int? SeeState;
     public int? PainState;
     public int? HealState;
+    public int? CrashState;
+    public int? XCrashState;
+    public bool HasTypedCrashStates;
+    public bool DontCorpse;
+    public bool NoExplodeFloor;
     public string? BaseInventoryName;
     public EntityDefinition? BaseInventoryDefinition;
     public string DehackedName = string.Empty;
     public bool DefinitionSet;
     public bool IgnoreVanillaSpriteLookup;
     public bool ValidForMonsterCloset;
+    public bool ExplicitAllowRadiusDmg;
 
     public EntityFrame? HealFrame;
 

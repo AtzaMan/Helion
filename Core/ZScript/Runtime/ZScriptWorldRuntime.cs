@@ -288,6 +288,8 @@ public sealed class ZScriptWorldRuntime
             case "bnoclip": return ZScriptValue.FromBool(def.Flags.NoClip());
             case "bnoblood": return ZScriptValue.FromBool(def.Flags.NoBlood());
             case "bcorpse": return ZScriptValue.FromBool(def.Flags.Corpse());
+            case "bdontcorpse": return ZScriptValue.FromBool(def.DontCorpse);
+            case "bnoexplodefloor": return ZScriptValue.FromBool(def.NoExplodeFloor);
             case "bdormant": return ZScriptValue.FromBool(def.Flags.Dormant());
             case "bbright": return ZScriptValue.FromBool(def.Flags.Bright());
             case "bpickup": return ZScriptValue.FromBool(def.Flags.Pickup());
@@ -551,9 +553,11 @@ public sealed class ZScriptWorldRuntime
         }
 
         // Weapons on Player
-        if (includeNativePlayerInventory && target is Player player && def != null && def.IsType(EntityDefinitionType.Weapon))
+        if (target is Player player && def != null && def.IsType(EntityDefinitionType.Weapon))
         {
-            bool gave = player.GiveWeapon(def, giveDefaultAmmo: false, autoSwitch: false);
+            bool gave = false;
+            if (includeNativePlayerInventory)
+                gave = player.GiveWeapon(def, giveDefaultAmmo: false, autoSwitch: false);
             var w = player.Inventory.Weapons.GetWeapon(def.Name);
             if (w != null)
             {
@@ -585,8 +589,11 @@ public sealed class ZScriptWorldRuntime
             }
         }
 
-        // Scripted Inventory subclass (IStagger, ObjectMover, Z_SwayMe, kill_doppelganger, etc.)
-        if (scriptCls != null && scriptCls.IsInventory)
+        // Scripted Inventory subclass (IStagger, ObjectMover, Z_SwayMe, kill_doppelganger, etc.).
+        // Built-in native inventory/ammo/pickup stubs (Clip, Shell, RocketAmmo, Cell, HealthBonus, etc.)
+        // are owned authoritatively by Player.Inventory / ActorInventory — never create stale shadow
+        // ZScriptAttachedInventory duplicates for them.
+        if (scriptCls != null && scriptCls.IsInventory && !scriptCls.IsNative && !scriptCls.IsDescendantOf("Weapon"))
         {
             int maxAmt = ResolveInventoryMaxAmount(scriptCls, def);
             bool keepDepleted = scriptCls.TryFindDefaultFieldValue("bKEEPDEPLETED", out var kdVal) && kdVal.AsBool();
@@ -691,9 +698,16 @@ public sealed class ZScriptWorldRuntime
                 {
                     attached.Amount--;
                     if (attached.Amount <= 0 && !attached.KeepDepleted)
+                    {
                         RemoveScriptInventory(user, item);
-                    else if (attached.Amount < 0)
-                        attached.Amount = 0;
+                    }
+                    else
+                    {
+                        if (attached.Amount < 0)
+                            attached.Amount = 0;
+                        if (user is Player usePlayer && usePlayer.Inventory.CheckInventory(item.Class.Name) > 0)
+                            usePlayer.Inventory.Remove(item.Class.Name, 1);
+                    }
                 }
                 else
                 {
@@ -735,7 +749,13 @@ public sealed class ZScriptWorldRuntime
         if (target is Player plr && plr.Inventory.HasItem(itemName) && m_inventoryClass != null)
         {
             int curAmt = Math.Max(1, plr.Inventory.CheckInventory(itemName));
-            return m_inventoryClass.CreateInstance(0, new ZScriptAttachedInventory(target, curAmt, Math.Max(curAmt, 1)));
+            var def = World.EntityManager.DefinitionComposer.GetAmmoDefinition(itemName) ??
+                      World.EntityManager.DefinitionComposer.GetByName(itemName);
+            int maxAmt = def != null && def.IsType(Helion.World.Entities.Inventories.Inventory.AmmoClassName)
+                ? Math.Max(curAmt, plr.GetAmmoCapacity(def))
+                : Math.Max(curAmt, def?.Properties.Inventory.MaxAmount ?? 1);
+            var itemCls = Program.FindClass(itemName) is { IsInventory: true } foundCls ? foundCls : m_inventoryClass;
+            return itemCls.CreateInstance(0, new ZScriptAttachedInventory(target, curAmt, maxAmt));
         }
 
         if (target is not Player && m_inventoryClass != null)
@@ -767,6 +787,7 @@ public sealed class ZScriptWorldRuntime
             return false;
 
         bool removed = false;
+        List<(string ClassName, int Taken)>? takenSubclasses = null;
         if (target.ScriptInventory != null)
         {
             int remaining = amount;
@@ -782,12 +803,28 @@ public sealed class ZScriptWorldRuntime
                     attached.Amount -= take;
                     remaining -= take;
                     removed = true;
+                    if (includeNativePlayerInventory && target is Player &&
+                        !item.Class.Name.Equals(itemName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        takenSubclasses ??= [];
+                        takenSubclasses.Add((item.Class.Name, take));
+                    }
+                    // Never wipe Player.Inventory to 0 (int.MaxValue) when a ScriptInventory
+                    // entry depletes during a finite take; native inventory is decremented
+                    // either by the caller (includeNativePlayerInventory == false) or below
+                    // by the exact requested amount.
                     if (attached.Amount <= 0 && !attached.KeepDepleted)
-                        RemoveScriptInventory(target, item);
+                        RemoveScriptInventory(target, item, removeNativePlayerInventory: false);
                 }
                 else
                 {
-                    RemoveScriptInventory(target, item);
+                    if (includeNativePlayerInventory && target is Player &&
+                        !item.Class.Name.Equals(itemName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        takenSubclasses ??= [];
+                        takenSubclasses.Add((item.Class.Name, 1));
+                    }
+                    RemoveScriptInventory(target, item, removeNativePlayerInventory: false);
                     remaining--;
                     removed = true;
                 }
@@ -796,12 +833,27 @@ public sealed class ZScriptWorldRuntime
 
         if (includeNativePlayerInventory)
         {
-            if (target is Player player && player.Inventory.CheckInventory(itemName) > 0)
+            if (target is Player player)
             {
-                player.Inventory.Remove(itemName, amount);
-                removed = true;
+                if (player.Inventory.CheckInventory(itemName) > 0)
+                {
+                    player.Inventory.Remove(itemName, amount);
+                    removed = true;
+                }
+                else if (takenSubclasses != null)
+                {
+                    for (int i = 0; i < takenSubclasses.Count; i++)
+                    {
+                        var (clsName, taken) = takenSubclasses[i];
+                        if (taken > 0 && player.Inventory.CheckInventory(clsName) > 0)
+                        {
+                            player.Inventory.Remove(clsName, taken);
+                            removed = true;
+                        }
+                    }
+                }
             }
-            else if (target is not Player && target.TakeActorInventory(itemName, amount))
+            else if (target.TakeActorInventory(itemName, amount))
             {
                 removed = true;
             }
@@ -809,7 +861,7 @@ public sealed class ZScriptWorldRuntime
         return removed;
     }
 
-    public void RemoveScriptInventory(Entity target, ZScriptObject item)
+    public void RemoveScriptInventory(Entity target, ZScriptObject item, bool removeNativePlayerInventory = true)
     {
         if (item.IsDestroyed)
             return;
@@ -818,7 +870,7 @@ public sealed class ZScriptWorldRuntime
         if (item.Class.FindMethod("DetachFromOwner") is { } dfo && dfo.NativeImpl == null)
             SafeInvoke(dfo, item);
 
-        if (target is Player player)
+        if (removeNativePlayerInventory && target is Player player)
         {
             if (item.NativeHost is Weapon w)
                 player.Inventory.Weapons.Remove(w.Definition.Name);
@@ -954,28 +1006,27 @@ public sealed class ZScriptWorldRuntime
 
     private void InitializeCVars()
     {
-        foreach (var menu in World.ArchiveCollection.Definitions.MenuDef.OptionMenus.Values)
-        {
-            foreach (var item in menu.Items)
-            {
-                if ((item.Kind is MenuDefItemKind.Option or MenuDefItemKind.Slider or MenuDefItemKind.ColorPicker) &&
-                    !string.IsNullOrWhiteSpace(item.CommandOrCVar))
-                {
-                    m_menuCVars.Add(item.CommandOrCVar);
-                }
-            }
-        }
+        World.ArchiveCollection.Definitions.MenuDef.PopulateMenuCVars(m_menuCVars);
 
         foreach (var kv in World.ArchiveCollection.Definitions.CVarInfo.Entries)
         {
             var entry = kv.Value;
+            bool isMenuCVar = m_menuCVars.Contains(entry.Name);
             string value = entry.DefaultValue;
-            if (World.Config.TryGetSavedCVarValue(entry.Name, out string savedValue))
+            if (entry.IsServerScope && !isMenuCVar &&
+                World.GlobalData.SessionServerCVars.TryGetValue(entry.Name, out string? sessionValue))
+            {
+                value = sessionValue;
+            }
+            else if ((entry.SaveToUserConfig || isMenuCVar) &&
+                     World.Config.TryGetSavedCVarValue(entry.Name, out string savedValue))
+            {
                 value = savedValue;
+            }
 
             var cvar = new ZScriptCVar(entry, value);
-            if (entry.SaveToUserConfig || m_menuCVars.Contains(entry.Name))
-                cvar.ValueChanged += OnMenuCVarChanged;
+            if (entry.SaveToUserConfig || entry.IsServerScope || isMenuCVar)
+                cvar.ValueChanged += OnCVarChanged;
             m_cvars[kv.Key] = cvar;
         }
 
@@ -985,7 +1036,7 @@ public sealed class ZScriptWorldRuntime
             {
                 var cvar = new ZScriptCVar(name, CVarInfoType.String, value);
                 if (m_menuCVars.Contains(name))
-                    cvar.ValueChanged += OnMenuCVarChanged;
+                    cvar.ValueChanged += OnCVarChanged;
                 m_cvars[name] = cvar;
             }
         }
@@ -996,10 +1047,18 @@ public sealed class ZScriptWorldRuntime
             m_cvars["sv_barrelrespawn"] = new ZScriptCVar("sv_barrelrespawn", CVarInfoType.Bool, "false");
     }
 
-    private void OnMenuCVarChanged(ZScriptCVar cvar)
+    private void OnCVarChanged(ZScriptCVar cvar)
     {
-        World.Config.SetSavedCVarValue(cvar.Name, cvar.StringValue);
-        if (m_menuCVars.Contains(cvar.Name))
+        bool isMenuCVar = m_menuCVars.Contains(cvar.Name);
+        bool hasEntry = World.ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(cvar.Name, out var entry);
+
+        if (hasEntry && entry!.IsServerScope && !isMenuCVar)
+            World.GlobalData.SessionServerCVars[entry.Name] = cvar.StringValue;
+
+        if ((hasEntry && entry!.SaveToUserConfig) || isMenuCVar)
+            World.Config.SetSavedCVarValue(cvar.Name, cvar.StringValue);
+
+        if (isMenuCVar)
             RefreshActiveScriptDynamicLights();
     }
 
@@ -1080,10 +1139,16 @@ public sealed class ZScriptWorldRuntime
         if (!m_cvars.TryGetValue(name, out var cvar))
         {
             cvar = new ZScriptCVar(name, type, value);
-            if (m_menuCVars.Contains(name))
-                cvar.ValueChanged += OnMenuCVarChanged;
+            bool isMenuCVar = m_menuCVars.Contains(name);
+            bool hasEntry = World.ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var entry);
+            if ((hasEntry && (entry!.SaveToUserConfig || entry.IsServerScope)) || isMenuCVar)
+                cvar.ValueChanged += OnCVarChanged;
             m_cvars[name] = cvar;
-            if (m_menuCVars.Contains(name))
+            if (hasEntry && entry!.IsServerScope && !isMenuCVar)
+                World.GlobalData.SessionServerCVars[entry.Name] = cvar.StringValue;
+            if ((hasEntry && entry!.SaveToUserConfig) || isMenuCVar)
+                World.Config.SetSavedCVarValue(name, cvar.StringValue);
+            if (isMenuCVar)
                 RefreshActiveScriptDynamicLights();
         }
         else

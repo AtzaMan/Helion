@@ -31,10 +31,12 @@ public class EntityManager : IDisposable
     }
 
     public const int NoTid = 0;
+    private const int CorpseQueueLimit = 64;
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
     public int EntityCount;
     public Entity? Head;
+    internal Entity? TickNextEntity;
     public LinkedList<Entity> TeleportSpots = new();
     public SpawnLocations SpawnLocations;
     public IWorld World;    
@@ -49,6 +51,7 @@ public class EntityManager : IDisposable
     private readonly LookupArray<Player?> RealPlayersByNumber = new();
     private readonly LookupArray<Entity?> EntityLookup = new(1024);
     private readonly Dictionary<int, LinkableList<Entity>> TidToEntity = [];
+    private readonly Queue<(Entity Entity, int Id)> m_corpseQueue = new(CorpseQueueLimit + 4);
 
     public EntityManager(IWorld world)
     {
@@ -191,8 +194,16 @@ public class EntityManager : IDisposable
         if (entity.IsDisposed)
             return;
 
-        if (entity.LevelStatsCounted && !World.IsDisposed && entity.Flags.CountItem() && World.LevelStats.TotalItems > 0)
-            World.LevelStats.TotalItems--;
+        if (ReferenceEquals(TickNextEntity, entity))
+            TickNextEntity = entity.Next;
+
+        if (entity.LevelStatsCounted && !World.IsDisposed)
+        {
+            if (entity.Flags.CountItem() && World.LevelStats.TotalItems > 0)
+                World.LevelStats.TotalItems--;
+            if (entity.Flags.CountKill() && !entity.Flags.Friendly() && !entity.IsDead() && World.LevelStats.TotalMonsters > 0)
+                World.LevelStats.TotalMonsters--;
+        }
 
         EntityCount--;
 
@@ -544,6 +555,9 @@ public class EntityManager : IDisposable
 
                 entity.Position = new Vec3D(pair.Model.Box.CenterX, pair.Model.Box.CenterY, pair.Model.Box.CenterZ);
                 setOnGround = pair.Model.OnGround;
+
+                EnsureIntersectSectorLinked(entity, entity.HighestFloorSector);
+                EnsureIntersectSectorLinked(entity, entity.LowestCeilingSector);
             }
 
             PostProcessEntity(entity);
@@ -558,6 +572,20 @@ public class EntityManager : IDisposable
 
         // The linked list is backwards so the starts have to be reversed
         SpawnLocations.ReversePlayerStarts();
+    }
+
+    private static void EnsureIntersectSectorLinked(Entity entity, Sector sector)
+    {
+        if (entity.Id < 0)
+            return;
+
+        for (int i = entity.IntersectSectors.Length - 1; i >= 0; i--)
+        {
+            if (entity.IntersectSectors[i].Sector == sector)
+                return;
+        }
+
+        entity.IntersectSectors.Add(new IntersectSectorNode(sector, sector.Link(entity)));
     }
 
     public Player? GetRealPlayer(int playerNumber)
@@ -706,7 +734,21 @@ public class EntityManager : IDisposable
 
         FinalizeEntity(entity, checkOnGround, zHeight, initSpawn);
                 
-       entity.SpawnPoint = entity.Position;
+        entity.SpawnPoint = entity.Position;
+
+        if (entity.Definition.Flags.CountKill() || entity.Definition.Flags.IsMonster())
+        {
+            entity.Health = Math.Max((int)(entity.Health * World.SkillDefinition.MonsterHealthFactor), 1);
+            entity.ScriptSpawnHealthOverride = entity.Health;
+        }
+
+        if (WorldStatic.MirrorCorpse && !entity.Flags.DontMirrorCorpse() &&
+            (entity.Definition.Type == EntityType.BulletPuff || entity.Definition.Type == EntityType.Blood || entity.Flags.Corpse())
+            && (World.SecondaryRandom.NextByte() & 1) != 0)
+        {
+            entity.Flags.FlipMirror();
+        }
+
         // Vanilla did not execute action functions on creation unless ZDoom's NoDelay state keyword is set.
         if (entity.Definition.SpawnState != null)
         {
@@ -717,21 +759,12 @@ public class EntityManager : IDisposable
                 entity.FrameState.SetFrameIndexNoAction(entity, spawnIdx);
         }
 
-        if (entity.Definition.Flags.CountKill() || entity.Definition.Flags.IsMonster())
-        {
-            entity.Health = Math.Max((int)(entity.Health * World.SkillDefinition.MonsterHealthFactor), 1);
-            entity.ScriptSpawnHealthOverride = entity.Health;
-        }
+        // A NoDelay spawn state may destroy the entity during creation (returning it to DataCache with Definition = null).
+        if (entity.IsDisposed)
+            return;
 
         if (entity.Definition.Type == EntityType.MusicChanger)
             MusicChangers.Add(entity);
-
-        if (WorldStatic.MirrorCorpse && !entity.Flags.DontMirrorCorpse() && 
-            (entity.Definition.Type == EntityType.BulletPuff || entity.Definition.Type == EntityType.Blood || entity.Flags.Corpse())
-            && (World.SecondaryRandom.NextByte() & 1) != 0)
-        {
-            entity.Flags.FlipMirror();
-        }
 
         if (!initSpawn)
         {
@@ -744,6 +777,56 @@ public class EntityManager : IDisposable
 
         PostProcessEntity(entity);
         World.ZScriptRuntime?.OnEntityCreated(entity);
+    }
+
+    public void QueueCorpse(Entity entity)
+    {
+        if (entity.IsPlayer || entity.IsDisposed)
+            return;
+
+        int id = entity.Id;
+        int count = m_corpseQueue.Count;
+        bool alreadyQueued = false;
+        for (int i = 0; i < count; i++)
+        {
+            var entry = m_corpseQueue.Dequeue();
+            if (entry.Entity.IsDisposed || entry.Entity.Id != entry.Id)
+                continue;
+            if (entry.Id == id)
+                alreadyQueued = true;
+            m_corpseQueue.Enqueue(entry);
+        }
+
+        if (!alreadyQueued)
+            m_corpseQueue.Enqueue((entity, id));
+
+        while (m_corpseQueue.Count > CorpseQueueLimit)
+        {
+            var oldest = m_corpseQueue.Dequeue();
+            if (!oldest.Entity.IsDisposed &&
+                oldest.Entity.Id == oldest.Id &&
+                !ReferenceEquals(oldest.Entity, entity) &&
+                oldest.Entity.Flags.Corpse() &&
+                !oldest.Entity.IsPlayer)
+            {
+                Destroy(oldest.Entity);
+            }
+        }
+    }
+
+    public void DeQueueCorpse(Entity entity)
+    {
+        if (m_corpseQueue.Count == 0)
+            return;
+
+        int id = entity.Id;
+        int count = m_corpseQueue.Count;
+        for (int i = 0; i < count; i++)
+        {
+            var entry = m_corpseQueue.Dequeue();
+            if (!entry.Entity.IsDisposed && entry.Entity.Id == entry.Id && entry.Id != id)
+                m_corpseQueue.Enqueue(entry);
+        }
     }
 
     private void PostProcessEntity(Entity entity)
@@ -832,6 +915,8 @@ public class EntityManager : IDisposable
 
     private void ClearEntities()
     {
+        m_corpseQueue.Clear();
+        TickNextEntity = null;
         var entity = Head;
         Entity? nextEntity;
         while (entity != null)

@@ -113,6 +113,18 @@ public class DefinitionStateApplier
         definition.SeeState = GetEntityFrame(entityFrameTable, definition, Constants.FrameStates.See);
         definition.PainState = GetEntityFrame(entityFrameTable, definition, Constants.FrameStates.Pain);
         definition.HealState = GetEntityFrame(entityFrameTable, definition, Constants.FrameStates.Heal);
+        definition.CrashState = GetEntityFrame(entityFrameTable, definition, Constants.FrameStates.Crash);
+        definition.XCrashState = GetEntityFrame(entityFrameTable, definition, Constants.FrameStates.XCrash);
+        definition.HasTypedCrashStates = false;
+        foreach (var label in definition.States.Labels.Keys)
+        {
+            if (label.StartsWith("Crash.", StringComparison.OrdinalIgnoreCase) ||
+                label.StartsWith("XCrash.", StringComparison.OrdinalIgnoreCase))
+            {
+                definition.HasTypedCrashStates = true;
+                break;
+            }
+        }
 
         if (definition.SpawnState.HasValue)
             ValidateSpawnStateForMonsterCloset(entityFrameTable.Frames[definition.SpawnState.Value], definition);

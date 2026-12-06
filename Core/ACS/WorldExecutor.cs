@@ -22,20 +22,126 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace Helion.ACS;
 
 public partial class WorldExecutor : Executor
 {
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
+    private static int s_nextThreadInvocationId;
+    private static int s_nextBatchInvocationId = -1;
     private byte[] SaveBuffer = new byte[1024 * 1024];
     private IWorld m_world;
     public readonly AcsHudState Hud = new();
+    private readonly Dictionary<string, string> m_canonicalScriptNames = new(StringComparer.OrdinalIgnoreCase);
+
+    private static int AllocateThreadInvocationId()
+    {
+        while (true)
+        {
+            int next = Interlocked.Increment(ref s_nextThreadInvocationId);
+            if (next > 0)
+                return next;
+            Interlocked.CompareExchange(ref s_nextThreadInvocationId, 0, next);
+        }
+    }
+
+    private static int AllocateBatchInvocationId()
+    {
+        while (true)
+        {
+            int next = Interlocked.Decrement(ref s_nextBatchInvocationId);
+            if (next < -1)
+                return next;
+            Interlocked.CompareExchange(ref s_nextBatchInvocationId, -1, next);
+        }
+    }
+
+    private static void AdvanceThreadInvocationId(int loadedId)
+    {
+        if (loadedId > 0)
+        {
+            while (true)
+            {
+                int current = Volatile.Read(ref s_nextThreadInvocationId);
+                if (current >= loadedId)
+                    break;
+                if (Interlocked.CompareExchange(ref s_nextThreadInvocationId, loadedId, current) == current)
+                    break;
+            }
+        }
+        else if (loadedId < -1)
+        {
+            while (true)
+            {
+                int current = Volatile.Read(ref s_nextBatchInvocationId);
+                if (current <= loadedId)
+                    break;
+                if (Interlocked.CompareExchange(ref s_nextBatchInvocationId, loadedId, current) == current)
+                    break;
+            }
+        }
+    }
+
+    private static ThreadInfoData WithFreshInvocationId(ThreadInfoData info) =>
+        new(info.Activator, info.Line, info.Side, AllocateThreadInvocationId());
+
+    private static ThreadInfoData WithFreshBatchInvocationId(ThreadInfoData info) =>
+        new(info.Activator, info.Line, info.Side, AllocateBatchInvocationId());
+
+    /// <summary>
+    /// Resolves a named ACS script case-insensitively to the exact casing stored in the module's SNAM chunk
+    /// (ZDoom/GZDoom named ACS scripts are case-insensitive, while native ACSVM lookup is case-sensitive).
+    /// </summary>
+    public string ResolveCanonicalScriptName(string scriptName) =>
+        !string.IsNullOrEmpty(scriptName) && m_canonicalScriptNames.TryGetValue(scriptName, out var canonical)
+            ? canonical
+            : scriptName;
+
+    public new bool ScriptStart(string scriptName, uint hubId, uint mapId, uint[] args, ThreadInfoData threadInfo) =>
+        base.ScriptStart(ResolveCanonicalScriptName(scriptName), hubId, mapId, args, WithFreshInvocationId(threadInfo));
+
+    public new bool ScriptStart(uint scriptNumber, uint hubId, uint mapId, uint[] args, ThreadInfoData threadInfo) =>
+        base.ScriptStart(scriptNumber, hubId, mapId, args, WithFreshInvocationId(threadInfo));
+
+    public new bool ScriptStartForced(string scriptName, uint hubId, uint mapId, uint[] args, ThreadInfoData threadInfo) =>
+        base.ScriptStartForced(ResolveCanonicalScriptName(scriptName), hubId, mapId, args, WithFreshInvocationId(threadInfo));
+
+    public new bool ScriptStartForced(uint scriptNumber, uint hubId, uint mapId, uint[] args, ThreadInfoData threadInfo) =>
+        base.ScriptStartForced(scriptNumber, hubId, mapId, args, WithFreshInvocationId(threadInfo));
+
+    public new uint ScriptStartResult(string scriptName, uint[] args, ThreadInfoData threadInfo) =>
+        base.ScriptStartResult(ResolveCanonicalScriptName(scriptName), args, WithFreshInvocationId(threadInfo));
+
+    public new uint ScriptStartResult(uint scriptNumber, uint[] args, ThreadInfoData threadInfo) =>
+        base.ScriptStartResult(scriptNumber, args, WithFreshInvocationId(threadInfo));
+
+    public new uint ScriptStartType(ScriptType type, uint[] args, ThreadInfoData threadInfo) =>
+        base.ScriptStartType(type, args, WithFreshBatchInvocationId(threadInfo));
+
+    public new uint ScriptStartTypeForced(ScriptType type, uint[] args, ThreadInfoData threadInfo) =>
+        base.ScriptStartTypeForced(type, args, WithFreshBatchInvocationId(threadInfo));
+
+    public new bool ScriptPause(string scriptName, uint hubId, uint mapId) =>
+        base.ScriptPause(ResolveCanonicalScriptName(scriptName), hubId, mapId);
+
+    public new bool ScriptStop(string scriptName, uint hubId, uint mapId) =>
+        base.ScriptStop(ResolveCanonicalScriptName(scriptName), hubId, mapId);
+
+    private byte[] RewriteAndIndexModule(byte[] raw)
+    {
+        var names = new List<string>();
+        byte[] rewritten = AcsHudBytecodeRewriter.Rewrite(raw, out _, out _, names);
+        for (int i = 0; i < names.Count; i++)
+            m_canonicalScriptNames[names[i]] = names[i];
+        return rewritten;
+    }
 
     public static ThreadInfoData CreateThreadInfoData(Entity? activator, Line? line, bool frontSide)
     {
         int side = line == null ? -1 : frontSide ? 0 : 1;
-        return new ThreadInfoData(activator?.Id ?? -1, line?.Id ?? -1, side, -1);
+        return new ThreadInfoData(activator?.Id ?? -1, line?.Id ?? -1, side, AllocateThreadInvocationId());
     }
 
     public WorldExecutor(IWorld world)
@@ -533,7 +639,7 @@ public partial class WorldExecutor : Executor
         {
             var mapName = moduleName.AsSpan(BehaviorPrefix.Length..);
             if (mapName.EqualsIgnoreCase(m_world.MapName))
-                return AcsHudBytecodeRewriter.Rewrite(m_world.Behavior ?? [], out _, out _);
+                return RewriteAndIndexModule(m_world.Behavior ?? []);
 
             Log.Error($"ACS LoadModule doesn't match loaded map: {moduleName} {m_world.MapName}");
             return [];
@@ -548,7 +654,7 @@ public partial class WorldExecutor : Executor
 
         var entry = FindAcsLibraryEntry(m_world.ArchiveCollection, libName);
         if (entry != null)
-            return AcsHudBytecodeRewriter.Rewrite(entry.ReadData(), out _, out _);
+            return RewriteAndIndexModule(entry.ReadData());
 
         Log.Warn($"ACS LoadModule could not locate library: {moduleName}");
         return [];

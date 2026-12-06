@@ -306,6 +306,8 @@ public partial class DecorateParser
                 break;
             case "BOSS":
                 m_currentDefinition.Flags.Boss = flagValue;
+                if (flagValue)
+                    m_currentDefinition.Flags.NoRadiusDmg = true;
                 break;
             case "BOSSDEATH":
                 m_currentDefinition.Flags.BossDeath = flagValue;
