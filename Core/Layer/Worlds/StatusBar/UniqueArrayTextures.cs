@@ -17,7 +17,7 @@ internal sealed class UniqueArrayTextures
         if (def != null && def.IsFont())
         {
             var font = def.GetFont();
-            if (!string.IsNullOrEmpty(font) && UniqueFontNames.Add(font))
+            if (!string.IsNullOrEmpty(font))
                 FontItems.Add(def);
         }
     }

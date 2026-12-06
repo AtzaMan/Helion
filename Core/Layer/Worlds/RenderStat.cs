@@ -16,6 +16,7 @@ public class RenderStat(StatType type, RenderableString renderLabel, RenderableS
 {
     public StatType StatType = type;
     public string Label = $"{type}: ";
+    public string ShortLabel = $"{type.ToString()[0]}: ";
     public SpanString String = new();
     public RenderableString RenderLabel = renderLabel;
     public RenderableString RenderValue = renderValue;

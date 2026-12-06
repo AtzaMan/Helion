@@ -165,7 +165,7 @@ public class FileConfig : Config
             }
 
             KeyMapping.ClearChanged();
-            HelionLog.Info($"Wrote config file to {filePath}");
+            Log.Info($"Wrote config file to {filePath}");
             return success;
         }
         catch (Exception e)

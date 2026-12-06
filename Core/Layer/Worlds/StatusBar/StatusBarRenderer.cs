@@ -115,11 +115,16 @@ public class StatusBarRenderer
     private readonly HashSet<StatusBarLayoutDef> m_resolvedLayouts = [];
     private Dimension m_lastWindowDimension;
     private float m_lastUserScale = -1f;
+    private bool m_lastAspectScale = true;
 
     private bool m_invalidateBounds;
     private float m_userScale;
+    private float m_aspectScaleY = 1.2f;
     private float m_vOffset;
     private float m_alpha;
+    private HudOccupiedRegions m_occupiedRegions;
+
+    public HudOccupiedRegions LastOccupiedRegions => m_occupiedRegions;
 
     public StatusBarRenderer(ArchiveCollection archiveCollection)
     {
@@ -201,6 +206,85 @@ public class StatusBarRenderer
         return layout.Coverage;
     }
 
+    /// <summary>
+    /// Returns the bottom bar height in 200-unit Doom virtual coordinates for layouts whose elements
+    /// occupy a bottom status-bar strip (both classic non-fullscreen bars and transparent fullscreen
+    /// bottom bars such as FullNoBackground), or 0 for corner-anchored/hidden fullscreen layouts.
+    /// </summary>
+    public static int GetBottomBarHeight(StatusBarLayoutDef? layout)
+    {
+        if (layout == null)
+            return 0;
+
+        if (!layout.FullscreenRender)
+            return layout.Height > 0 ? layout.Height : 32;
+
+        if (layout.Height > 0 && layout.Height < 200)
+            return layout.Height;
+
+        if (layout.Children.Length == 0)
+            return 0;
+
+        int minY = int.MaxValue;
+        for (int i = 0; i < layout.Children.Length; i++)
+        {
+            var child = layout.Children[i];
+            if (child.Native != null)
+                return 0;
+
+            StatusBarBaseDef? baseDef = GetBaseDef(child);
+            if (baseDef == null)
+                continue;
+
+            if (ContainsNative(baseDef.Children))
+                return 0;
+
+            if (baseDef.Y < 140 || baseDef.Y >= 200)
+                return 0;
+
+            if (baseDef.Y < minY)
+                minY = baseDef.Y;
+        }
+
+        return minY < 200 ? 200 - minY : 0;
+    }
+
+    private static StatusBarBaseDef? GetBaseDef(StatusBarElementWrapper wrapper)
+    {
+        if (wrapper.Canvas != null) return wrapper.Canvas;
+        if (wrapper.List != null) return wrapper.List;
+        if (wrapper.Native != null) return wrapper.Native;
+        if (wrapper.Graphic != null) return wrapper.Graphic;
+        if (wrapper.Animation != null) return wrapper.Animation;
+        if (wrapper.Face != null) return wrapper.Face;
+        if (wrapper.FaceBackground != null) return wrapper.FaceBackground;
+        if (wrapper.Number != null) return wrapper.Number;
+        if (wrapper.Percent != null) return wrapper.Percent;
+        if (wrapper.String != null) return wrapper.String;
+        if (wrapper.Component != null) return wrapper.Component;
+        if (wrapper.Carousel != null) return wrapper.Carousel;
+        return null;
+    }
+
+    private static bool ContainsNative(StatusBarElementWrapper[]? children)
+    {
+        if (children == null || children.Length == 0)
+            return false;
+
+        for (int i = 0; i < children.Length; i++)
+        {
+            var child = children[i];
+            if (child.Native != null)
+                return true;
+
+            StatusBarBaseDef? baseDef = GetBaseDef(child);
+            if (baseDef?.Children != null && ContainsNative(baseDef.Children))
+                return true;
+        }
+
+        return false;
+    }
+
     private static StatusBarCoverage ScanChildren(StatusBarElementWrapper[] children)
     {
         StatusBarCoverage mask = StatusBarCoverage.None;
@@ -271,18 +355,32 @@ public class StatusBarRenderer
 
     public void Draw(IHudRenderContext hud, StatusBarLayoutDef layout, StatusBarContext context, int hudNativePaddingX)
     {
+        if (hud.WindowDimension.Width <= 0 || hud.WindowDimension.Height <= 0)
+            return;
+
+        m_occupiedRegions = HudOccupiedRegions.Empty(hud.WindowDimension.Height);
+        int bottomBarHeight = GetBottomBarHeight(layout);
+        if (bottomBarHeight > 0)
+        {
+            m_occupiedRegions.BottomBarTop = Math.Clamp(
+                (int)Math.Floor((200 - bottomBarHeight) * (hud.WindowDimension.Height / 200.0)),
+                0, hud.WindowDimension.Height);
+        }
+
         m_ctx = context;
         m_resolver.ShouldEvaluate = context.HasTicks;
 
         float currentUserScale = (float)m_config.Scale.Value;
+        bool currentAspectScale = m_config.AspectScale.Value;
         
-        bool scaleChanged = Math.Abs(m_lastUserScale - currentUserScale) > 0.001f;
+        bool scaleChanged = Math.Abs(m_lastUserScale - currentUserScale) > 0.001f || m_lastAspectScale != currentAspectScale;
 
         if (m_lastWindowDimension != hud.WindowDimension || scaleChanged)
         {
             m_invalidateBounds = true;
             m_lastWindowDimension = hud.WindowDimension;
             m_lastUserScale = currentUserScale;
+            m_lastAspectScale = currentAspectScale;
         }
 
         if (!m_resolvedLayouts.Contains(layout))
@@ -301,75 +399,92 @@ public class StatusBarRenderer
         const int Height = 200;
 
         hud.PushVirtualDimension((Width, Height), ResolutionScale.Center, Constants.DoomVirtualAspectRatio);
-
-        int yOffset = layout.FullscreenRender ? 0 : 200 - layout.Height;
-        Vec2I rootPos = (0, yOffset);
-
-        float windowWidth = hud.WindowDimension.Width;
-        float windowHeight = hud.WindowDimension.Height;
-
-        float scaleX = windowWidth / 320f;
-        float scaleY = windowHeight / (200f * 1.2f);
-        m_currentScale = Math.Min(scaleX, scaleY);
-        m_userScale = (float)m_config.Scale.Value;
-        m_alpha = HudView.GetStatusBarHeight(layout) > 0 ? 1 : 1 - (float)m_config.Transparency.Value;
-        m_scale = Vec2F.One;
-
-        m_hOffset = (windowWidth / m_currentScale - 320f) / 2f;
-        m_vOffset = (windowHeight / m_currentScale - 200f * 1.2f) / 2f;
-        float widescreenOffset = m_hOffset - hudNativePaddingX / m_currentScale;
-        
-        if (!layout.FullscreenRender)
+        try
         {
-            string fillFlat = layout.FillFlat ?? m_ctx.World.GameInfo.BorderFlat;
+            int yOffset = layout.FullscreenRender ? 0 : 200 - layout.Height;
+            Vec2I rootPos = (0, yOffset);
 
-            if (!string.IsNullOrEmpty(fillFlat) && hud.Textures.TryGet(fillFlat, out IRenderableTextureHandle? bgHandle))
+            float windowWidth = hud.WindowDimension.Width;
+            float windowHeight = hud.WindowDimension.Height;
+
+            float scaleX = windowWidth / 320f;
+            float scaleY = windowHeight / (200f * 1.2f);
+            m_currentScale = Math.Min(scaleX, scaleY);
+            m_userScale = (float)m_config.Scale.Value;
+            m_aspectScaleY = m_config.AspectScale.Value ? 1.2f : 1.0f;
+            m_alpha = HudView.GetStatusBarHeight(layout) > 0 ? 1 : 1 - (float)m_config.Transparency.Value;
+            m_scale = Vec2F.One;
+
+            m_hOffset = (windowWidth / m_currentScale - 320f) / 2f;
+            m_vOffset = (windowHeight / m_currentScale - 200f * 1.2f) / 2f;
+            float widescreenOffset = m_hOffset - hudNativePaddingX / m_currentScale;
+            
+            if (!layout.FullscreenRender)
             {
-                int bgWidth = bgHandle.Dimension.Width;
-                int bgHeight = bgHandle.Dimension.Height;
-                if (bgHeight <= 0) bgHeight = 64;
+                string fillFlat = layout.FillFlat ?? m_ctx.World.GameInfo.BorderFlat;
 
-                int startX = (int)-Math.Ceiling(m_hOffset);
-                int endX = 320 + (int)Math.Ceiling(m_hOffset);
-                int endY = 200 + (int)Math.Ceiling(m_vOffset);
+                if (!string.IsNullOrEmpty(fillFlat) && hud.Textures.TryGet(fillFlat, out IRenderableTextureHandle? bgHandle))
+                {
+                    int bgWidth = bgHandle.Dimension.Width;
+                    int bgHeight = bgHandle.Dimension.Height;
+                    if (bgHeight <= 0) bgHeight = 64;
 
-                for (int x = (startX / bgWidth - 1) * bgWidth; x < endX; x += bgWidth)
-                for (int y = yOffset; y < endY; y += bgHeight)
-                    hud.Image(fillFlat, (x, y), anchor: Align.TopLeft);
+                    int startX = (int)-Math.Ceiling(m_hOffset);
+                    int endX = 320 + (int)Math.Ceiling(m_hOffset);
+                    int endY = 200 + (int)Math.Ceiling(m_vOffset);
+
+                    for (int x = (startX / bgWidth - 1) * bgWidth; x < endX; x += bgWidth)
+                    for (int y = yOffset; y < endY; y += bgHeight)
+                        hud.Image(fillFlat, (x, y), anchor: Align.TopLeft);
+                }
             }
+
+            foreach (StatusBarElementWrapper child in layout.Children)
+                DrawElementWrapper(hud, child, rootPos, layout.Height, widescreenOffset, rootPos);
         }
-
-        foreach (StatusBarElementWrapper child in layout.Children)
-            DrawElementWrapper(hud, child, rootPos, layout.Height, widescreenOffset, rootPos);
-
-        hud.PopVirtualDimension();
-        m_invalidateBounds = false;
-        m_ctx = default;
+        finally
+        {
+            hud.PopVirtualDimension();
+            m_invalidateBounds = false;
+            m_ctx = default;
+        }
     }
 
     private void ResolveFontSizes(IHudRenderContext hud, UniqueArrayTextures uniqueTextures)
     {
+        Dictionary<string, int>? resolvedFontHeights = null;
         foreach (var texture in uniqueTextures.FontItems)
         {
             var font = texture.GetFont();
             if (string.IsNullOrEmpty(font))
                 continue;
 
+            resolvedFontHeights ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (resolvedFontHeights.TryGetValue(font, out int cachedHeight))
+            {
+                texture.ResolvedHeight = cachedHeight;
+                continue;
+            }
+
             const int DefaultHeight = 8;
+            int resolvedHeight;
             if (m_hudFontLookup.TryGetValue(font, out var fontDef))
             {
                 var zeroPatch = GetHudFontPatch(hud, fontDef, '0');
-                texture.ResolvedHeight = hud.Textures.TryGet(zeroPatch, out var h) ? h.Dimension.Height : hud.GetFontMaxHeight(fontDef.Stem);
+                resolvedHeight = hud.Textures.TryGet(zeroPatch, out var h) ? h.Dimension.Height : hud.GetFontMaxHeight(fontDef.Stem);
             }
             else if (m_fontNumberLookup.TryGetValue(font, out var numberFontDef))
             {
                 var zeroPatch = GetFontPatch(hud, numberFontDef, '0');
-                texture.ResolvedHeight = hud.Textures.TryGet(zeroPatch, out var h) ? h.Dimension.Height : DefaultHeight;
+                resolvedHeight = hud.Textures.TryGet(zeroPatch, out var h) ? h.Dimension.Height : DefaultHeight;
             }
             else
             {
-                texture.ResolvedHeight = DefaultHeight;
+                resolvedHeight = DefaultHeight;
             }
+
+            resolvedFontHeights[font] = resolvedHeight;
+            texture.ResolvedHeight = resolvedHeight;
         }
     }
 
@@ -516,6 +631,9 @@ public class StatusBarRenderer
             {
                 foreach (StatusBarElementWrapper child in def.Children)
                 {
+                    if (!EvaluateWrapperConditions(child))
+                        continue;
+
                     ElementBounds.Union(ref bounds, MeasureElement(hud, child, m_scale.X, m_scale.Y));
                 }
             }
@@ -549,27 +667,39 @@ public class StatusBarRenderer
 
         int totalWidth = 0;
         int totalHeight = 0;
-        int spacing = (int)(def.Spacing * m_scale.X);
+        int visibleCount = 0;
+        int spacing = (int)(def.Spacing * (def.Horizontal ? m_scale.X : m_scale.Y));
 
         for (int i = 0; i < def.Children.Length; i++)
         {
             StatusBarElementWrapper child = def.Children[i];
+            if (!EvaluateWrapperConditions(child))
+            {
+                child.Size = Vec2I.Zero;
+                continue;
+            }
+
             var bounds = MeasureElement(hud, child, m_scale.X, m_scale.Y);
             child.Size = new Vec2I(bounds.Width, bounds.Height);
 
             if (def.Horizontal)
             {
                 totalWidth += child.Size.X;
-                if (i > 0) totalWidth += spacing;
+                if (visibleCount > 0) totalWidth += spacing;
                 totalHeight = Math.Max(totalHeight, child.Size.Y);
             }
             else
             {
                 totalHeight += child.Size.Y;
-                if (i > 0) totalHeight += spacing;
+                if (visibleCount > 0) totalHeight += spacing;
                 totalWidth = Math.Max(totalWidth, child.Size.X);
             }
+
+            visibleCount++;
         }
+
+        if (visibleCount == 0)
+            return;
 
         var listPos = ResolvePosition(def, parentPos, widescreenOffset);
 
@@ -626,7 +756,7 @@ public class StatusBarRenderer
         Vec2I vPos = ResolvePosition(def, parentPos, widescreenOffset);
 
         float nScaleX = m_userScale;
-        float nScaleY = m_userScale * 1.2f;
+        float nScaleY = m_userScale * m_aspectScaleY;
 
         ElementBounds bounds = ElementBounds.Empty;
         if (def.Children != null)
@@ -640,6 +770,7 @@ public class StatusBarRenderer
             }
         }
 
+        bool hasMeasuredBounds = bounds.X1 != int.MaxValue && bounds.Width > 0 && bounds.Height > 0;
         if (bounds.X1 == int.MaxValue) 
             bounds = new ElementBounds(0, 0, 0, 0);
 
@@ -664,17 +795,29 @@ public class StatusBarRenderer
             nativeY -= bounds.Y1;
 
         Vec2I nativeRoot = new(nativeX, nativeY);
+        if (hasMeasuredBounds)
+        {
+            m_occupiedRegions.RecordCorner(
+                hud.WindowDimension.Width,
+                hud.WindowDimension.Height,
+                nativeRoot.X + bounds.X1,
+                nativeRoot.Y + bounds.Y1,
+                nativeRoot.X + bounds.X2,
+                nativeRoot.Y + bounds.Y2);
+        }
 
         hud.PopVirtualDimension();
-
         Vec2F prevScale = m_scale;
-        m_scale = (nScaleX, nScaleY);
-
-        DrawChildren(hud, def, nativeRoot, containerHeight, 0, nativeRoot);
-
-        m_scale = prevScale;
-
-        hud.PushVirtualDimension((320, 200), ResolutionScale.Center, Constants.DoomVirtualAspectRatio);
+        try
+        {
+            m_scale = (nScaleX, nScaleY);
+            DrawChildren(hud, def, nativeRoot, containerHeight, 0, nativeRoot);
+        }
+        finally
+        {
+            m_scale = prevScale;
+            hud.PushVirtualDimension((320, 200), ResolutionScale.Center, Constants.DoomVirtualAspectRatio);
+        }
     }
 
     private void DrawGraphic(IHudRenderContext hud,
@@ -1453,7 +1596,7 @@ public class StatusBarRenderer
         float sY = 1.0f)
     {
         if (wrapper.Graphic != null)
-            return MeasureGraphic(wrapper.Graphic, sX, sY);
+            return MeasureGraphic(hud, wrapper.Graphic, sX, sY);
         if (wrapper.Number != null)
             return MeasureNumber(hud, wrapper.Number, false, sX, sY);
         if (wrapper.Percent != null)
@@ -1475,7 +1618,7 @@ public class StatusBarRenderer
             return ElementBounds.Empty;
 
         float nX = m_userScale;
-        float nY = m_userScale * 1.2f;
+        float nY = m_userScale * m_aspectScaleY;
 
         ElementBounds bounds = MeasureBase(hud, wrapper.Native, nX, nY);
 
@@ -1492,23 +1635,36 @@ public class StatusBarRenderer
         if (def.Children == null || def.Children.Length == 0)
             return ElementBounds.Empty;
 
-        if (!m_ctx.HasTicks)
+        bool scaleMismatch = !def.HasLastBounds ||
+            Math.Abs(def.LastBoundsScaleX - sX) > 0.001f ||
+            Math.Abs(def.LastBoundsScaleY - sY) > 0.001f;
+
+        if (!m_ctx.HasTicks && !m_invalidateBounds && !scaleMismatch)
             return def.LastBounds;
 
         var contentBounds = ElementBounds.Empty;
         foreach (StatusBarElementWrapper t in def.Children)
         {
-            if (!m_invalidateBounds)
+            if (!EvaluateWrapperConditions(t))
+                continue;
+
+            bool childScaleMismatch = !t.BoundsSet ||
+                Math.Abs(t.BoundsScaleX - sX) > 0.001f ||
+                Math.Abs(t.BoundsScaleY - sY) > 0.001f;
+
+            bool canReuseCachedBounds = !m_invalidateBounds && !childScaleMismatch &&
+                (t.Graphic != null || t.Face != null);
+
+            if (canReuseCachedBounds)
             {
-                if (t.BoundsSet)
-                {
-                    ElementBounds.Union(ref contentBounds, t.Bounds);
-                    continue;
-                }
+                ElementBounds.Union(ref contentBounds, t.Bounds);
+                continue;
             }
 
-            t.BoundsSet = true;
             t.Bounds = MeasureElement(hud, t, sX, sY);
+            t.BoundsScaleX = sX;
+            t.BoundsScaleY = sY;
+            t.BoundsSet = true;
             ElementBounds.Union(ref contentBounds, t.Bounds);
         }
 
@@ -1528,13 +1684,29 @@ public class StatusBarRenderer
                 containerPos.Y1 + contentBounds.Y2);
         }
 
+        def.LastBoundsScaleX = sX;
+        def.LastBoundsScaleY = sY;
+        def.HasLastBounds = true;
         return def.LastBounds;
     }
 
-    private static ElementBounds MeasureGraphic(StatusBarGraphicDef def, float scaleX, float scaleY)
+    private static ElementBounds MeasureGraphic(IHudRenderContext hud, StatusBarGraphicDef def, float scaleX, float scaleY)
     {
         IRenderableTextureHandle? handle = def.Handle;
-        if (handle == null) return ElementBounds.Empty;
+        if (handle == null)
+        {
+            string patch = def.ResolvedPatchName ?? ResolvePatchName(def.Patch);
+            if (!string.IsNullOrEmpty(patch) &&
+                (hud.Textures.TryGet(patch, out handle) || hud.Textures.TryGet(patch, out handle, ResourceNamespace.Sprites)))
+            {
+                def.ResolvedPatchName ??= patch;
+                def.Handle = handle;
+            }
+            else
+            {
+                return ElementBounds.Empty;
+            }
+        }
 
         ImageBox2I? cropArea = GetCropArea(handle, def.Crop);
         int baseWidth = cropArea?.Width ?? handle.Dimension.Width;
@@ -1637,10 +1809,13 @@ public class StatusBarRenderer
         int totalH = 0;
         int count = 0;
 
-        int spacing = (int)(def.Spacing * sX);
+        int spacing = (int)(def.Spacing * (def.Horizontal ? sX : sY));
 
         foreach (StatusBarElementWrapper child in def.Children)
         {
+            if (!EvaluateWrapperConditions(child))
+                continue;
+
             ElementBounds size = MeasureElement(hud, child, sX, sY);
             if (def.Horizontal)
             {
@@ -1657,6 +1832,9 @@ public class StatusBarRenderer
 
             count++;
         }
+
+        if (count == 0)
+            return ElementBounds.Empty;
 
         int posX = (int)(def.X * sX);
         int posY = (int)(def.Y * sY);
@@ -1811,10 +1989,12 @@ public class StatusBarRenderer
         return wrapper switch
         {
             { Canvas: not null } => m_resolver.Evaluate(m_ctx, wrapper.Canvas),
+            { Native: not null } => m_resolver.Evaluate(m_ctx, wrapper.Native),
             { Graphic: not null } => m_resolver.Evaluate(m_ctx, wrapper.Graphic),
             { Number: not null } => m_resolver.Evaluate(m_ctx, wrapper.Number),
             { Percent: not null } => m_resolver.Evaluate(m_ctx, wrapper.Percent),
             { Face: not null } => m_resolver.Evaluate(m_ctx, wrapper.Face),
+            { FaceBackground: not null } => m_resolver.Evaluate(m_ctx, wrapper.FaceBackground),
             { Animation: not null } => m_resolver.Evaluate(m_ctx, wrapper.Animation),
             { Component: not null } => m_resolver.Evaluate(m_ctx, wrapper.Component),
             { Carousel: not null } => m_resolver.Evaluate(m_ctx, wrapper.Carousel),
@@ -1914,7 +2094,7 @@ public class StatusBarRenderer
 
             case StatusBarNumberType.MaxAmmo:
                 return m_id24AmmoTypeLookup.TryGetValue(param, out var maxAmmoDef)
-                    ? GetMaxAmmoAmount(maxAmmoDef)
+                    ? GetMaxAmmoAmount(player, maxAmmoDef)
                     : 0;
 
             case StatusBarNumberType.AmmoWeapon:
@@ -1924,7 +2104,7 @@ public class StatusBarRenderer
 
             case StatusBarNumberType.MaxAmmoWeapon:
                 return m_id24PickupTypeLookup.TryGetValue(param, out var mwDef)
-                    ? GetMaxAmmoAmount(mwDef.Properties.Weapons.AmmoTypeDef)
+                    ? GetMaxAmmoAmount(player, mwDef.Properties.Weapons.AmmoTypeDef)
                     : 0;
 
             case StatusBarNumberType.Kills:
@@ -1986,10 +2166,13 @@ public class StatusBarRenderer
         return player.Inventory.Amount(def);
     }
 
-    private int GetMaxAmmoAmount(EntityDefinition? ammoDef)
+    private int GetMaxAmmoAmount(Player player, EntityDefinition? ammoDef)
     {
         if (ammoDef == null)
             return 0;
+
+        if (ammoDef.IsType(Inventory.AmmoClassName))
+            return player.GetAmmoCapacity(ammoDef);
 
         var baseDef = Inventory.GetBaseInventoryDefinition(ammoDef) ?? ammoDef;
         var max = baseDef.Properties.Inventory.MaxAmount;

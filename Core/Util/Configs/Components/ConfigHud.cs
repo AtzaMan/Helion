@@ -1,3 +1,4 @@
+using System;
 using Helion.Geometry;
 using Helion.Geometry.Vectors;
 using Helion.Resources.Definitions.StatusBar;
@@ -11,6 +12,29 @@ namespace Helion.Util.Configs.Components;
 
 public static class HudView
 {
+    public const double DefaultHudRefWidth = 640.0;
+    public const double DefaultHudRefHeight = 360.0;
+    public const double DefaultOverlayRefWidth = 800.0;
+    public const double DefaultOverlayRefHeight = 450.0;
+
+    /// <summary>
+    /// Computes an aspect-aware automatic HUD scale factor from the viewport dimensions and an optional
+    /// target virtual canvas size. Guarantees at least the reference virtual width and height on every
+    /// aspect ratio (4:3, 5:4, 16:10, 16:9, 21:9, windowed or fullscreen) while preserving exact integer
+    /// scales on standard 16:9 displays (720p=2, 1080p=3, 1440p=4, 4K=6).
+    /// </summary>
+    public static double CalculateAutoScale(int width, int height, double refWidth = 0, double refHeight = 0)
+    {
+        if (width <= 0 || height <= 0)
+            return 1.0;
+
+        double targetW = refWidth > 0 ? refWidth : DefaultHudRefWidth;
+        double targetH = refHeight > 0 ? refHeight : DefaultHudRefHeight;
+        double raw = Math.Min(width / targetW, height / targetH);
+        double stepped = Math.Floor(raw * 4.0 + 1e-6) / 4.0;
+        return Math.Clamp(stepped, 1.0, 6.0);
+    }
+
     public static int GetWeaponOffset(StatusBarLayoutDef? activeStatusBar)
     {
         return GetStatusBarHeight(activeStatusBar) / 2;
@@ -216,8 +240,19 @@ public class ConfigHud: ConfigElement<ConfigHud>
     public readonly ConfigValue<bool> AutoScale = new(true);
 
     [ConfigInfo("Amount to scale the HUD. Autoscale HUD must be disabled to change.")]
-    [OptionMenu(OptionSectionType.Hud, "HUD Scale", sliderMin: 0, sliderMax: 5.0, sliderStep: 1)]
+    [OptionMenu(OptionSectionType.Hud, "HUD Scale", sliderMin: 0.5, sliderMax: 6.0, sliderStep: 0.25)]
     public readonly ConfigValue<double> Scale = new(2.0, Greater(0.0));
+
+    [ConfigInfo("Preserve classic Doom 4:3 pixel aspect ratio (1.2x vertical stretch) on HUD elements.")]
+    [OptionMenu(OptionSectionType.Hud, "HUD Aspect Ratio Scaling")]
+    public readonly ConfigValue<bool> AspectScale = new(true);
+
+    // Runtime virtual UI reference dimensions driven by standard ZDoom scaling CVars
+    // (vid_scalemode 5 + vid_scale_customwidth/height + uiscale/hud_scale/con_scaletext).
+    // Not persisted to config.ini so user settings remain clean across sessions.
+    public double AutoScaleRefWidth { get; set; }
+    public double AutoScaleRefHeight { get; set; }
+    public double AcsOverlayScaleMultiplier { get; set; } = 1.0;
 
     [ConfigInfo("Amount of HUD transparency.")]
     [OptionMenu(OptionSectionType.Hud, "HUD Transparency", sliderMin: 0, sliderMax: 1.0, sliderStep: .05)]

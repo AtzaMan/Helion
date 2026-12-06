@@ -10,6 +10,7 @@ using Helion.Geometry.Vectors;
 using Helion.Graphics;
 using Helion.Graphics.Fonts;
 using Helion.Graphics.Geometry;
+using Helion.Layer.Worlds.StatusBar;
 using Helion.Render.Common;
 using Helion.Render.Common.Enums;
 using Helion.Render.Common.Renderers;
@@ -18,11 +19,14 @@ using Helion.Render.OpenGL.Texture;
 using Helion.Render.OpenGL.Texture.Fonts;
 using Helion.Resources;
 using Helion.Resources.Archives.Collection;
+using Helion.Resources.Definitions.StatusBar;
+using Helion.Resources.Definitions.StatusBar.Enums;
 using Helion.Resources.Definitions.Zdoom;
 using Helion.Resources.Definitions.ZDoom;
 using Helion.Resources.IWad;
 using Helion.Tests.Unit.GameAction;
 using Helion.World.Entities.Inventories;
+using Helion.World.StatusBar;
 using Helion.ZScript.Runtime;
 using Helion.ZScript.UI;
 using Xunit;
@@ -43,6 +47,8 @@ public class ZDoomHudSystemTests
 
     private sealed class ArchiveTextureManagerProxy(ArchiveCollection archives, bool synthesizeMissing = false) : IRendererTextureManager
     {
+        public Dictionary<string, (Dimension Dim, Vec2I Offset)> Overrides { get; } = new(StringComparer.OrdinalIgnoreCase);
+
         public bool TryGetImage(string name, [NotNullWhen(true)] out Image? image, ResourceNamespace? specificNamespace = null, int upscalingFactor = 1, BrightmapDefinition? brightmap = null)
         {
             if (specificNamespace is { } ns && ns != ResourceNamespace.Undefined)
@@ -52,16 +58,19 @@ public class ZDoomHudSystemTests
                     return true;
             }
 
-            image = archives.ImageRetriever.GetOnly(name, ResourceNamespace.Global)
-                 ?? archives.ImageRetriever.GetOnly(name, ResourceNamespace.Graphics)
-                 ?? archives.ImageRetriever.GetOnly(name, ResourceNamespace.Sprites)
-                 ?? archives.ImageRetriever.GetOnly(name, ResourceNamespace.Textures)
-                 ?? archives.ImageRetriever.GetOnly(name, ResourceNamespace.Flats);
+            // Match real GLTextureManager.TryGetImage(name, ResourceNamespace.Undefined) which resolves
+            // the most recently loaded archive entry across namespaces (e.g. PWAD Graphics/ over IWAD Global/).
+            image = archives.ImageRetriever.Get(name, ResourceNamespace.Undefined);
             return image != null;
         }
 
         public bool TryGet(string name, [NotNullWhen(true)] out IRenderableTextureHandle? handle, ResourceNamespace? specificNamespace = null, int upscalingFactor = 1, BrightmapDefinition? brightmap = null)
         {
+            if (!string.IsNullOrEmpty(name) && Overrides.TryGetValue(name, out var ov))
+            {
+                handle = new MockTextureHandle(ov.Dim, ov.Offset);
+                return true;
+            }
             if (TryGetImage(name, out var img, specificNamespace, upscalingFactor, brightmap))
             {
                 handle = new MockTextureHandle(img.Dimension, img.Offset);
@@ -97,6 +106,7 @@ public class ZDoomHudSystemTests
         public Dimension Dimension => (width, height);
         public Dimension WindowDimension => (width, height);
         public IRendererTextureManager Textures => m_textures;
+        public void SetTextureOverride(string name, Dimension dim, Vec2I offset) => m_textures.Overrides[name] = (dim, offset);
         public ArchiveCollection ArchiveCollection => archives;
 
         public void Clear(Color color, float alpha = 1.0f) { }
@@ -609,5 +619,736 @@ public class ZDoomHudSystemTests
                 ns: ResourceNamespace.Undefined, target: OpenTK.Graphics.OpenGL.TextureTarget.Texture2DArray,
                 transparentPixelCount: 0, ownsTexture: true);
         }
+    }
+
+    [Fact(DisplayName = "StatusBarRenderer Detailed layout keeps all 4 ammo rows inside viewport across scale changes on interpolated !HasTicks frames")]
+    public void StatusBarRendererRecomputesNativeBoundsAfterScaleChangeOnInterpolatedFrame()
+    {
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(StatusBarRendererRecomputesNativeBoundsAfterScaleChangeOnInterpolatedFrame),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false);
+
+        var sbarDef = world.ArchiveCollection.Definitions.StatusBarDefinition;
+        sbarDef.TryGetLayoutByProtectedName(StatusBarDefinition.DetailedLayoutName, out var detailed).Should().BeTrue(
+            "built-in assets.pk3 must provide Detailed SBARDEF layout");
+        var minimal = sbarDef.StatusBars.Find(s => s.Name.StartsWith(StatusBarDefinition.MinimalLayoutName, StringComparison.OrdinalIgnoreCase));
+        minimal.Should().NotBeNull("built-in assets.pk3 must provide Minimal SBARDEF layout");
+
+        var renderer = new StatusBarRenderer(world.ArchiveCollection);
+
+        // 1. First-frame interpolated (!HasTicks) render at 2560x1440 scale=4.0 must not use zero/empty bounds
+        //    or hide unconditional elements.
+        world.Config.Hud.Scale.Set(4.0);
+        var hud1440 = new CapturingHudContextProxy(world.ArchiveCollection, 2560, 1440);
+        var ctxNoTicks = new StatusBarContext(world, world.Player, world.MapInfo, detailed, false, true, false, 60, null, false, false);
+        renderer.Draw(hud1440, detailed!, ctxNoTicks, 0);
+
+        hud1440.VirtualDimensionsPushed.Count.Should().Be(hud1440.VirtualPopCount);
+        var firstFrameBars = hud1440.ImageDraws.FindAll(d =>
+            d.Image.Equals("AMMO_OV3", StringComparison.OrdinalIgnoreCase) ||
+            d.Image.Equals("PROGBAR7", StringComparison.OrdinalIgnoreCase));
+        firstFrameBars.Count.Should().Be(9, "Detailed layout draws AMMO_OV3 plus 8 PROGBAR7 bar segments across 4 ammo rows");
+        foreach (var bar in firstFrameBars)
+        {
+            bar.Box.Min.Y.Should().BeGreaterThanOrEqualTo(0, $"{bar.Image} must stay below top edge on first !HasTicks frame");
+            bar.Box.Max.Y.Should().BeLessThanOrEqualTo(1440, $"{bar.Image} must stay above bottom edge on first !HasTicks frame");
+        }
+
+        // 2. Simulate minimize/Alt-Tab resize clobbering scale to 1.0 on a tick frame, then restoring to scale=4.0
+        //    on an interpolated (!HasTicks) frame — previously, stale scale=1.0 bounds pushed the bottom 3 ammo rows
+        //    completely below Y=1440 and cleared m_invalidateBounds permanently!
+        world.Config.Hud.Scale.Set(1.0);
+        var hudScale1 = new CapturingHudContextProxy(world.ArchiveCollection, 2560, 1440);
+        var ctxWithTicks = new StatusBarContext(world, world.Player, world.MapInfo, detailed, false, true, false, 60, null, false, true);
+        renderer.Draw(hudScale1, detailed!, ctxWithTicks, 0);
+
+        // Minimized 0x0 frame must safely no-op without throwing or leaking virtual dimensions.
+        var hudZero = new CapturingHudContextProxy(world.ArchiveCollection, 0, 0);
+        renderer.Draw(hudZero, detailed!, ctxNoTicks, 0);
+        hudZero.VirtualDimensionsPushed.Count.Should().Be(hudZero.VirtualPopCount);
+        hudZero.ImageDraws.Should().BeEmpty();
+
+        // Restore to scale=4.0 on consecutive !HasTicks interpolated frames, then a HasTicks frame.
+        world.Config.Hud.Scale.Set(4.0);
+        for (int pass = 0; pass < 3; pass++)
+        {
+            bool hasTicks = pass == 2;
+            var hudRestored = new CapturingHudContextProxy(world.ArchiveCollection, 2560, 1440);
+            var ctx = new StatusBarContext(world, world.Player, world.MapInfo, detailed, false, true, false, 60, null, false, hasTicks);
+            renderer.Draw(hudRestored, detailed!, ctx, 0);
+
+            hudRestored.VirtualDimensionsPushed.Count.Should().Be(hudRestored.VirtualPopCount);
+            var restoredBars = hudRestored.ImageDraws.FindAll(d =>
+                d.Image.Equals("AMMO_OV3", StringComparison.OrdinalIgnoreCase) ||
+                d.Image.Equals("PROGBAR7", StringComparison.OrdinalIgnoreCase));
+            restoredBars.Count.Should().Be(9);
+            foreach (var bar in restoredBars)
+            {
+                bar.Box.Min.Y.Should().BeGreaterThanOrEqualTo(0, $"pass {pass}: {bar.Image} must remain on screen");
+                bar.Box.Max.Y.Should().BeLessThanOrEqualTo(1440,
+                    $"pass {pass}: {bar.Image} (maxY={bar.Box.Max.Y}) must not be pushed below bottom of 1440p screen");
+            }
+        }
+
+        // 3. Switch layout while scale changes from 1.0 -> 3.0 at 1920x1080, then switch back to Detailed on !HasTicks.
+        world.Config.Hud.Scale.Set(1.0);
+        var hud1080Scale1 = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080);
+        renderer.Draw(hud1080Scale1, detailed!, ctxWithTicks, 0);
+
+        world.Config.Hud.Scale.Set(3.0);
+        var hudMinimal = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080);
+        renderer.Draw(hudMinimal, minimal!, new StatusBarContext(world, world.Player, world.MapInfo, minimal, false, true, false, 60, null, false, true), 0);
+
+        var hudBackToDetailed = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080);
+        renderer.Draw(hudBackToDetailed, detailed!, ctxNoTicks, 0);
+        var switchedBars = hudBackToDetailed.ImageDraws.FindAll(d =>
+            d.Image.Equals("AMMO_OV3", StringComparison.OrdinalIgnoreCase) ||
+            d.Image.Equals("PROGBAR7", StringComparison.OrdinalIgnoreCase));
+        switchedBars.Count.Should().Be(9);
+        foreach (var bar in switchedBars)
+        {
+            bar.Box.Min.Y.Should().BeGreaterThanOrEqualTo(0);
+            bar.Box.Max.Y.Should().BeLessThanOrEqualTo(1080,
+                $"{bar.Image} (maxY={bar.Box.Max.Y}) must recompute bounds at scale=3.0 after layout switch");
+        }
+    }
+
+    [Fact(DisplayName = "StatusBarRenderer conditional lists and aligned canvases ignore hidden children when measuring bounds")]
+    public void StatusBarRendererConditionalListAndCanvasIgnoreHiddenChildren()
+    {
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(StatusBarRendererConditionalListAndCanvasIgnoreHiddenChildren),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false);
+
+        // Build a layout with a right-aligned horizontal list containing 3 items:
+        // two hidden conditional items (ItemOwned BlueCard / YellowCard) and one always-visible item.
+        var hiddenBlue = new StatusBarElementWrapper
+        {
+            Graphic = new StatusBarGraphicDef
+            {
+                Patch = "STKEYS0",
+                Conditions = [new StatusBarConditionDef { Condition = StatusBarConditionType.ItemOwned, Param = 1 }]
+            }
+        };
+        var hiddenYellow = new StatusBarElementWrapper
+        {
+            Graphic = new StatusBarGraphicDef
+            {
+                Patch = "STKEYS1",
+                Conditions = [new StatusBarConditionDef { Condition = StatusBarConditionType.ItemOwned, Param = 2 }]
+            }
+        };
+        var visibleKey = new StatusBarElementWrapper
+        {
+            Graphic = new StatusBarGraphicDef
+            {
+                Patch = "STKEYS2"
+            }
+        };
+
+        var layout = new StatusBarLayoutDef
+        {
+            Name = "ConditionalListTest",
+            Height = 200,
+            FullscreenRender = true,
+            Children =
+            [
+                new StatusBarElementWrapper
+                {
+                    Native = new StatusBarNativeDef
+                    {
+                        X = 320,
+                        Y = 100,
+                        Alignment = StatusBarAlignment.Right | StatusBarAlignment.Bottom,
+                        Children =
+                        [
+                            new StatusBarElementWrapper
+                            {
+                                List = new StatusBarListDef
+                                {
+                                    X = 0,
+                                    Y = 0,
+                                    Alignment = StatusBarAlignment.Right,
+                                    Horizontal = true,
+                                    Spacing = 10,
+                                    Children = [hiddenBlue, hiddenYellow, visibleKey]
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        };
+
+        world.Config.Hud.Scale.Set(2.0);
+        var renderer = new StatusBarRenderer(world.ArchiveCollection);
+        var hud = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080, synthesizeMissingTextures: true);
+        var ctx = new StatusBarContext(world, world.Player, world.MapInfo, layout, false, true, false, 60, null, false, true);
+        renderer.Draw(hud, layout, ctx, 0);
+
+        hud.VirtualDimensionsPushed.Count.Should().Be(hud.VirtualPopCount);
+        var drawn = hud.ImageDraws.FindAll(d => d.Image.Equals("STKEYS2", StringComparison.OrdinalIgnoreCase));
+        drawn.Should().ContainSingle("only the visible unconditional graphic should be drawn");
+
+        // Compare against an identical layout that only contains visibleKey (no hidden siblings):
+        // its exact drawn screen position MUST match (no phantom width/spacing from hidden siblings!).
+        var baselineLayout = new StatusBarLayoutDef
+        {
+            Name = "BaselineListTest",
+            Height = 200,
+            FullscreenRender = true,
+            Children =
+            [
+                new StatusBarElementWrapper
+                {
+                    Native = new StatusBarNativeDef
+                    {
+                        X = 320,
+                        Y = 100,
+                        Alignment = StatusBarAlignment.Right | StatusBarAlignment.Bottom,
+                        Children =
+                        [
+                            new StatusBarElementWrapper
+                            {
+                                List = new StatusBarListDef
+                                {
+                                    X = 0,
+                                    Y = 0,
+                                    Alignment = StatusBarAlignment.Right,
+                                    Horizontal = true,
+                                    Spacing = 10,
+                                    Children = [new StatusBarElementWrapper { Graphic = new StatusBarGraphicDef { Patch = "STKEYS2" } }]
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        };
+
+        var baselineHud = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080, synthesizeMissingTextures: true);
+        renderer.Draw(baselineHud, baselineLayout, ctx, 0);
+        var baselineDrawn = baselineHud.ImageDraws.FindAll(d => d.Image.Equals("STKEYS2", StringComparison.OrdinalIgnoreCase));
+        baselineDrawn.Should().ContainSingle();
+        drawn[0].Box.Should().Be(baselineDrawn[0].Box,
+            "hidden conditional children must not contribute width or spacing to list/native alignment");
+    }
+
+    [Fact(DisplayName = "HudView aspect-aware auto-scale, ACS overlay scaling, ZDoomHudScaleController, and StatusBarRenderer AspectScale work across all aspect ratios")]
+    public void HudViewAutoScaleAndZDoomHudScaleControllerHandleMultiAspectAndModAliases()
+    {
+        // 1. Aspect-aware auto HUD scale preserves exact 16:9 integer scales while preventing 4:3 / narrow windows from over-scaling
+        (int W, int H, double ExpectedHud, double MinOverlayVirtualW, double MinOverlayVirtualH)[] cases =
+        [
+            (640, 480, 1.00, 799, 449),
+            (800, 600, 1.25, 799, 449),
+            (1024, 768, 1.50, 799, 449),
+            (1280, 720, 2.00, 799, 449),
+            (1280, 800, 2.00, 799, 449),
+            (1280, 960, 2.00, 799, 449),
+            (1366, 768, 2.00, 799, 449),
+            (1600, 900, 2.50, 799, 449),
+            (1920, 1080, 3.00, 799, 449),
+            (2560, 1440, 4.00, 799, 449),
+            (3440, 1440, 4.00, 799, 449),
+            (3840, 2160, 6.00, 799, 449),
+        ];
+
+        foreach (var (w, h, expectedHud, minVirtW, minVirtH) in cases)
+        {
+            double hudScale = Helion.Util.Configs.Components.HudView.CalculateAutoScale(w, h);
+            hudScale.Should().BeApproximately(expectedHud, 0.001, $"{w}x{h} auto HUD scale");
+
+            double overlayScale = Helion.ACS.AcsHudState.ResolveUnscaledOverlayScale(w, h, hudScale);
+            (w / overlayScale).Should().BeGreaterThanOrEqualTo(minVirtW, $"{w}x{h} ACS virtual width must be >= 800");
+            (h / overlayScale).Should().BeGreaterThanOrEqualTo(minVirtH, $"{w}x{h} ACS virtual height must be >= 450");
+        }
+
+        // Manual scale down shrinks unscaled ACS overlays proportionally
+        double halfOverlay = Helion.ACS.AcsHudState.ResolveUnscaledOverlayScale(1920, 1080, 1.5);
+        double normalOverlay = Helion.ACS.AcsHudState.ResolveUnscaledOverlayScale(1920, 1080, 3.0);
+        halfOverlay.Should().BeApproximately(normalOverlay * 0.5, 0.01);
+
+        // 2. General-purpose ZDoomHudScaleController handles arbitrary mod CVar sequences regardless of command ordering
+        var config = WorldAllocator.CreateConfig();
+        var controller = new Helion.Util.Configs.Components.ZDoomHudScaleController();
+        config.Hud.AutoScale.OnChanged += (_, enabled) =>
+        {
+            if (!enabled)
+                controller.ResetReference(config.Hud);
+        };
+        config.Hud.Width.Set(1.0);
+        config.Hud.AspectScale.Set(true);
+        config.Hud.CrosshairScale.Set(1.0);
+
+        // Sequence with uiscale BEFORE vid_scalemode 5 (verifies re-entrancy guard in ResetReference)
+        controller.TryHandleCommand("uiscale", ["2"], config.Hud, 1024, 768).Should().BeTrue();
+        controller.TryHandleCommand("crosshairscale", ["0"], config.Hud, 1024, 768).Should().BeTrue();
+        controller.TryHandleCommand("hud_aspectscale", ["false"], config.Hud, 1024, 768).Should().BeTrue();
+        controller.TryHandleCommand("vid_scale_customwidth", ["1600"], config.Hud, 1024, 768).Should().BeTrue();
+        controller.TryHandleCommand("vid_scale_customheight", ["900"], config.Hud, 1024, 768).Should().BeTrue();
+        controller.TryHandleCommand("vid_scalemode", ["5"], config.Hud, 1024, 768).Should().BeTrue();
+
+        config.Hud.AutoScale.Value.Should().BeTrue("vid_scalemode 5 custom reference enables proportional auto-scaling");
+        config.Hud.AspectScale.Value.Should().BeFalse("hud_aspectscale false disables 1.2x vertical stretch");
+        config.Hud.Width.Value.Should().Be(0.0, "hud_aspectscale false switches HUD to full widescreen width");
+        config.Hud.CrosshairScale.Value.Should().Be(1.0, "crosshairscale 0 must not hide the crosshair");
+        // Custom reference 1600/2 x 900/2 = 800x450 -> at 1024x768, min(1024/800, 768/450)=1.28 -> quantized 1.25
+        config.Hud.Scale.Value.Should().BeApproximately(1.25, 0.001);
+
+        // Re-enabling hud_aspectscale restores AspectScale and previous Width
+        controller.TryHandleCommand("hud_aspectscale", ["true"], config.Hud, 1920, 1080).Should().BeTrue();
+        config.Hud.AspectScale.Value.Should().BeTrue();
+        config.Hud.Width.Value.Should().Be(1.0);
+
+        // Exiting vid_scalemode 5 and setting manual hud_scale 2 disables AutoScale cleanly
+        controller.TryHandleCommand("vid_scalemode", ["0"], config.Hud, 1920, 1080).Should().BeTrue();
+        controller.TryHandleCommand("hud_scale", ["2"], config.Hud, 1920, 1080).Should().BeTrue();
+        config.Hud.AutoScale.Value.Should().BeFalse();
+        config.Hud.Scale.Value.Should().Be(2.0);
+
+        // uiscale 0 restores default auto-scaling
+        controller.TryHandleCommand("uiscale", ["0"], config.Hud, 1920, 1080).Should().BeTrue();
+        config.Hud.AutoScale.Value.Should().BeTrue();
+        config.Hud.Scale.Value.Should().Be(3.0);
+
+        // 3. StatusBarRenderer honors ConfigHud.AspectScale (1.2x vs 1.0x square pixels) and immediately re-measures bounds
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(HudViewAutoScaleAndZDoomHudScaleControllerHandleMultiAspectAndModAliases),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false);
+        var sbarDef = world.ArchiveCollection.Definitions.StatusBarDefinition;
+        sbarDef.TryGetLayoutByProtectedName(StatusBarDefinition.DetailedLayoutName, out var detailed).Should().BeTrue();
+
+        var renderer = new StatusBarRenderer(world.ArchiveCollection);
+        world.Config.Hud.Scale.Set(3.0);
+        world.Config.Hud.AspectScale.Set(true);
+        var hudStretched = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080);
+        var ctx = new StatusBarContext(world, world.Player, world.MapInfo, detailed, false, true, false, 60, null, false, false);
+        renderer.Draw(hudStretched, detailed!, ctx, 0);
+        var stretchedAmmo = hudStretched.ImageDraws.Find(d => d.Image.Equals("AMMO_OV3", StringComparison.OrdinalIgnoreCase));
+
+        world.Config.Hud.AspectScale.Set(false);
+        var hudSquare = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080);
+        renderer.Draw(hudSquare, detailed!, ctx, 0);
+        var squareAmmo = hudSquare.ImageDraws.Find(d => d.Image.Equals("AMMO_OV3", StringComparison.OrdinalIgnoreCase));
+
+        int stretchedH = stretchedAmmo.Box.Max.Y - stretchedAmmo.Box.Min.Y;
+        int squareH = squareAmmo.Box.Max.Y - squareAmmo.Box.Min.Y;
+        squareH.Should().BeLessThan(stretchedH, "AspectScale=false must draw square 1:1 pixels instead of 1.2x vertically stretched pixels");
+        squareAmmo.Box.Max.Y.Should().BeLessThanOrEqualTo(1080);
+        squareAmmo.Box.Min.Y.Should().BeGreaterThan(stretchedAmmo.Box.Min.Y,
+            "re-measuring Detailed* at square pixel height must pull the bottom-aligned ammo block closer to the bottom edge");
+    }
+
+    [Fact(DisplayName = "AcsHudState keeps unscaled HudMessages and SetHudSize(statusbar=false) above classic statusBarTop while SetHudSize(statusbar=true) covers full height")]
+    public void AcsHudStateRespectsClassicStatusBarTopForUnscaledAndSetHudSizeMessages()
+    {
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(AcsHudStateRespectsClassicStatusBarTopForUnscaledAndSetHudSizeMessages),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false);
+
+        foreach (var (w, h) in new[] { (1024, 768), (1920, 1080), (2560, 1440) })
+        {
+            int statusBarTop = (int)Math.Floor((200 - 32) * (h / 200.0));
+            double hudScale = Helion.Util.Configs.Components.HudView.CalculateAutoScale(w, h);
+
+            var acsHud = new Helion.ACS.AcsHudState();
+            // 1. Unscaled icon at bottom-right (Y=0.90) and unscaled text at bottom (Y=1.0)
+            acsHud.AddOrUpdateMessage(10, Helion.ACS.AcsHudState.HudMsgPlain, 11, "A", "STKEYS0", 0.95, 0.90, 0, 0, 35, 0, 0, 1.0f);
+            acsHud.AddOrUpdateMessage(11, Helion.ACS.AcsHudState.HudMsgPlain, 11, "0/5", "SMALLFONT", 0.95, 1.0, 0, 0, 35, 0, 0, 1.0f);
+            // 2. SetHudSize(1280, 720, statusbar: false) bottom-aligned (Y=720.2) -> must stay above statusBarTop
+            acsHud.AddOrUpdateMessage(12, Helion.ACS.AcsHudState.HudMsgPlain, 11, "A", "STKEYS1", 640.0, 720.2, 1280, 720, 35, 0, 0, 1.0f, statusBar: false);
+            // 3. SetHudSize(1280, 720, statusbar: true) bottom-aligned (Y=720.2) -> covers entire screen height down to h
+            acsHud.AddOrUpdateMessage(13, Helion.ACS.AcsHudState.HudMsgPlain, 11, "A", "STKEYS2", 640.0, 720.2, 1280, 720, 35, 0, 0, 1.0f, statusBar: true);
+
+            var hud = new CapturingHudContextProxy(world.ArchiveCollection, w, h, synthesizeMissingTextures: true);
+            acsHud.Render(hud, hudScale, statusBarTop: statusBarTop);
+
+            var unscaledIcon = hud.ImageDraws.Find(d => d.Image == "STKEYS0");
+            var unscaledText = hud.TextDraws.Find(t => t.Text == "0/5" && !t.Color.Equals(Color.Black));
+            var aboveBarIcon = hud.ImageDraws.Find(d => d.Image == "STKEYS1");
+            var fullHeightIcon = hud.ImageDraws.Find(d => d.Image == "STKEYS2");
+
+            unscaledIcon.Image.Should().NotBeNull();
+            unscaledText.Text.Should().NotBeNull();
+            aboveBarIcon.Image.Should().NotBeNull();
+            fullHeightIcon.Image.Should().NotBeNull();
+
+            unscaledIcon.Box.Max.Y.Should().BeLessThanOrEqualTo(statusBarTop,
+                $"unscaled icon at Y=0.90 must stay strictly above classic status bar ({statusBarTop}) at {w}x{h}");
+            (unscaledText.Origin.Y + unscaledText.FontSize).Should().BeLessThanOrEqualTo(statusBarTop,
+                $"unscaled text at Y=1.0 must stay strictly above classic status bar ({statusBarTop}) at {w}x{h}");
+            aboveBarIcon.Box.Max.Y.Should().BeLessThanOrEqualTo(statusBarTop,
+                $"SetHudSize(..., statusbar: false) must fit above classic status bar ({statusBarTop}) at {w}x{h}");
+            fullHeightIcon.Box.Max.Y.Should().BeGreaterThan(statusBarTop,
+                $"SetHudSize(..., statusbar: true) must span full screen height including status bar area at {w}x{h}");
+            fullHeightIcon.Box.Max.Y.Should().BeLessThanOrEqualTo(h);
+        }
+    }
+
+    [Fact(DisplayName = "HudOccupiedRegions, StatusBarRenderer.GetBottomBarHeight, SBARINFO bounds, and group-coherent ACS corner lifts prevent overlaps across all layouts")]
+    public void HudOccupiedRegionsAndCornerCoordinationWorkAcrossStatusBarLayouts()
+    {
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(HudOccupiedRegionsAndCornerCoordinationWorkAcrossStatusBarLayouts),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false);
+
+        var sbarDef = world.ArchiveCollection.Definitions.StatusBarDefinition;
+        var fullLayout = sbarDef.StatusBars.Find(s => s.Name.Equals("Full", StringComparison.OrdinalIgnoreCase));
+        var fullNoBgLayout = sbarDef.StatusBars.Find(s => s.Name.Equals("FullNoBackground", StringComparison.OrdinalIgnoreCase));
+        var minimalLayout = sbarDef.StatusBars.Find(s => s.Name.StartsWith(StatusBarDefinition.MinimalLayoutName, StringComparison.OrdinalIgnoreCase));
+        sbarDef.TryGetLayoutByProtectedName(StatusBarDefinition.DetailedLayoutName, out var detailedLayout).Should().BeTrue();
+        var hiddenLayout = sbarDef.StatusBars.Find(s => s.Name.Equals(StatusBarDefinition.HiddenLayoutName, StringComparison.OrdinalIgnoreCase));
+
+        // 1. General-purpose bottom bar height detection handles classic bars, transparent fullscreen bottom bars, and custom SBARDEF
+        StatusBarRenderer.GetBottomBarHeight(fullLayout).Should().Be(32);
+        StatusBarRenderer.GetBottomBarHeight(fullNoBgLayout).Should().Be(32,
+            "transparent bottom-bar layouts anchored at y=168 must reserve their 32-unit bottom band");
+        StatusBarRenderer.GetBottomBarHeight(minimalLayout).Should().Be(0);
+        StatusBarRenderer.GetBottomBarHeight(detailedLayout).Should().Be(0);
+        StatusBarRenderer.GetBottomBarHeight(hiddenLayout).Should().Be(0);
+
+        var customTransparentBar = new StatusBarLayoutDef
+        {
+            Name = "CustomBar",
+            Height = 200,
+            FullscreenRender = true,
+            Children = [new StatusBarElementWrapper { Canvas = new StatusBarCanvasDef { X = 0, Y = 164 } }]
+        };
+        StatusBarRenderer.GetBottomBarHeight(customTransparentBar).Should().Be(36);
+
+        var customClassicBar = new StatusBarLayoutDef { Name = "TallClassic", Height = 40, FullscreenRender = false };
+        StatusBarRenderer.GetBottomBarHeight(customClassicBar).Should().Be(40);
+
+        // 2. StatusBarRenderer populates BottomBarTop for FullNoBackground and BottomLeft/BottomRight for Detailed*
+        var renderer = new StatusBarRenderer(world.ArchiveCollection);
+        world.Config.Hud.Scale.Set(3.0);
+        world.Config.Hud.AspectScale.Set(false);
+        var hud1080 = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080);
+
+        renderer.Draw(hud1080, fullNoBgLayout!, new StatusBarContext(world, world.Player, world.MapInfo, fullNoBgLayout, false, true, false, 60, null, false, true), 0);
+        renderer.LastOccupiedRegions.BottomBarTop.Should().Be((int)Math.Floor(168 * (1080 / 200.0)));
+
+        renderer.Draw(hud1080, detailedLayout!, new StatusBarContext(world, world.Player, world.MapInfo, detailedLayout, false, true, false, 60, null, false, true), 0);
+        var detailedRegions = renderer.LastOccupiedRegions;
+        detailedRegions.BottomBarTop.Should().Be(1080);
+        HudOccupiedRegions.HasBounds(detailedRegions.BottomLeft).Should().BeTrue("Detailed* must report BottomLeft bounds");
+        HudOccupiedRegions.HasBounds(detailedRegions.BottomRight).Should().BeTrue("Detailed* must report BottomRight bounds");
+        detailedRegions.BottomLeft.Top.Should().BeGreaterThan(540);
+        detailedRegions.BottomRight.Top.Should().BeGreaterThan(540);
+
+        // 3. SBARINFO RenderFullscreen populates TopRight (keybar), BottomLeft (health), BottomRight (ammo) and ignores fullscreen visor
+        const string sbarText = """
+            height 32;
+            statusbar fullscreen, fullscreenoffsets
+            {
+                drawimage "STBAR", 0, 0, none, 640, 360, forcescale;
+                drawnumber 3, BIGFONT, White, health, 80, -20;
+                drawnumber 3, BIGFONT, White, ammo1, -25, -20;
+                drawkeybar 6, vertical, reverserows, auto, -10, 2, 0, 3, auto;
+            }
+            """;
+        var sbarInfo = new SBarInfoDefinition();
+        sbarInfo.Parse(sbarText);
+        var blueKeyDef = world.EntityManager.DefinitionComposer.GetByName("BlueCard")!;
+        world.Player.GiveItem(blueKeyDef, null, pickupFlash: false);
+        var sbarHud = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080, synthesizeMissingTextures: true);
+        sbarInfo.RenderFullscreen(sbarHud, world, world.Player, 3.0);
+        var sbarRegions = sbarInfo.LastOccupiedRegions;
+        HudOccupiedRegions.HasBounds(sbarRegions.TopRight).Should().BeTrue("keybar at (-10, 2) must occupy TopRight");
+        HudOccupiedRegions.HasBounds(sbarRegions.BottomLeft).Should().BeTrue("health at (80, -20) must occupy BottomLeft");
+        HudOccupiedRegions.HasBounds(sbarRegions.BottomRight).Should().BeTrue("ammo1 at (-25, -20) must occupy BottomRight");
+        sbarRegions.TopRight.Left.Should().BeGreaterThan(960);
+        sbarRegions.TopRight.Bottom.Should().BeLessThan(540);
+
+        // 4. AcsHudState.HasUpperRightContent only triggers for visible upper-right mod overlays
+        var acsHud = new Helion.ACS.AcsHudState();
+        acsHud.HasUpperRightContent().Should().BeFalse();
+        acsHud.ShowCenterPrint("Centered Banner");
+        acsHud.HasUpperRightContent().Should().BeFalse("CenterPrint at (0.5, 0.375) must not trigger upper-right compact stats");
+        acsHud.AddOrUpdateMessage(1, Helion.ACS.AcsHudState.HudMsgPlain, 11, "R16", "SMALLFONT", 0.05, 0.08, 0, 0, 35, 0, 0, 1.0f);
+        acsHud.HasUpperRightContent().Should().BeFalse("top-left HUD must not trigger upper-right compact stats");
+        acsHud.AddOrUpdateMessage(2, Helion.ACS.AcsHudState.HudMsgPlain | unchecked((int)Helion.ACS.AcsHudState.HudMsgNotWithFullMapFlag),
+            11, "XP: 62500", "BIGFONT", 0.95, 0.12, 0, 0, 35, 0, 0, 1.0f);
+        acsHud.HasUpperRightContent(fullAutomap: false).Should().BeTrue();
+        acsHud.HasUpperRightContent(fullAutomap: true).Should().BeFalse("messages hidden on full automap must not trigger on full automap");
+
+        // 5. Group-coherent corner lift lifts a horizontal row of 4 icons + 4 labels uniformly above BottomRight.Top
+        var rowHud = new Helion.ACS.AcsHudState();
+        double[] iconXs = [0.85, 0.90, 0.95, 1.00];
+        double[] textXs = [0.84, 0.89, 0.94, 0.99];
+        for (int i = 0; i < 4; i++)
+        {
+            rowHud.AddOrUpdateMessage(100 + i, Helion.ACS.AcsHudState.HudMsgPlain, 11, "A", "STKEYS0", iconXs[i], 0.90, 0, 0, 35, 0, 0, 1.0f);
+            rowHud.AddOrUpdateMessage(200 + i, Helion.ACS.AcsHudState.HudMsgPlain, 11, $"{i}/5", "SMALLFONT", textXs[i], 0.91, 0, 0, 35, 0, 0, 1.0f);
+        }
+
+        var obstacleRegions = HudOccupiedRegions.Empty(1080);
+        obstacleRegions.BottomRight = new HudBox((1700, 950), (1910, 1070));
+        var liftedHud = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080, synthesizeMissingTextures: true);
+        rowHud.Render(liftedHud, 3.0, occupiedRegions: obstacleRegions);
+
+        var liftedIcons = liftedHud.ImageDraws.FindAll(d => d.Image == "STKEYS0");
+        var liftedTexts = liftedHud.TextDraws.FindAll(t => t.Text.EndsWith("/5", StringComparison.Ordinal) && !t.Color.Equals(Color.Black));
+        liftedIcons.Should().HaveCount(4);
+        liftedTexts.Should().HaveCount(4);
+
+        // Every icon in the row must share the exact same Y (uniform corner lift, no staircase!)
+        for (int i = 1; i < 4; i++)
+        {
+            liftedIcons[i].Box.Min.Y.Should().Be(liftedIcons[0].Box.Min.Y, "all 4 bottom-right icons must lift uniformly as one row");
+            liftedTexts[i].Origin.Y.Should().Be(liftedTexts[0].Origin.Y, "all 4 bottom-right labels must lift uniformly as one row");
+        }
+        liftedIcons[0].Box.Max.Y.Should().BeLessThanOrEqualTo(obstacleRegions.BottomRight.Top);
+        (liftedTexts[0].Origin.Y + liftedTexts[0].FontSize).Should().BeLessThanOrEqualTo(obstacleRegions.BottomRight.Top);
+
+        // When no overlap exists, elements remain at their exact unlifted baseline coordinates
+        var clearRegions = HudOccupiedRegions.Empty(1080);
+        clearRegions.BottomRight = new HudBox((1700, 1060), (1910, 1078));
+        var baselineHud = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080, synthesizeMissingTextures: true);
+        var clearHud = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080, synthesizeMissingTextures: true);
+        rowHud.Render(baselineHud, 3.0);
+        rowHud.Render(clearHud, 3.0, occupiedRegions: clearRegions);
+        clearHud.ImageDraws[0].Box.Should().Be(baselineHud.ImageDraws[0].Box,
+            "non-overlapping corner widgets must produce zero vertical lift");
+
+        // Verify steady-state HasUpperRightContent() allocates 0 bytes
+        rowHud.HasUpperRightContent();
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++)
+            rowHud.HasUpperRightContent();
+        (GC.GetAllocatedBytesForCurrentThread() - allocBefore).Should().Be(0,
+            "HasUpperRightContent must be allocation-free on the hot render path");
+
+        // 6. SBARINFO normal status bar INDEXFONT stays at 6px row height even on minimal test IWADs
+        //    (and resolves to 4x6 STYSNUM* HudYellowNumbers / STGNUM* HudGrayNumbers when Doom IWAD patches are present)
+        const string normalBarSbar = """
+            height 32;
+            statusbar normal
+            {
+                drawimage "STBAR", 0, 168;
+                drawnumber 3, INDEXFONT, gold, ammo Clip, 288, 173;
+                drawnumber 3, INDEXFONT, gold, ammocapacity Clip, 314, 173;
+                drawnumber 3, INDEXFONT, red, ammo Shell, 288, 179;
+            }
+            """;
+        var normalSbar = new SBarInfoDefinition();
+        normalSbar.Parse(normalBarSbar);
+        var normalHud = new CapturingHudContextProxy(world.ArchiveCollection, 1024, 768, synthesizeMissingTextures: true);
+        normalSbar.RenderNormal(normalHud, world, world.Player);
+
+        var clipDraw = normalHud.TextDraws.Find(t => t.Origin.Y == 173 && t.Origin.X < 290);
+        var maxClipDraw = normalHud.TextDraws.Find(t => t.Origin.Y == 173 && t.Origin.X > 290);
+        var shellDraw = normalHud.TextDraws.Find(t => t.Origin.Y == 179);
+
+        clipDraw.FontSize.Should().Be(6, "INDEXFONT must always fit STBAR's 6px ammo row grid");
+        clipDraw.Origin.X.Should().BeGreaterThanOrEqualTo(276, "3-digit ammo must stay cleanly right of STBAR's BULL label");
+        maxClipDraw.FontSize.Should().Be(6);
+        maxClipDraw.Origin.X.Should().BeGreaterThanOrEqualTo(302, "max ammo column must stay cleanly right of STBAR's '/' separator");
+        shellDraw.FontSize.Should().Be(6);
+        shellDraw.Color.Should().Be(Color.Red);
+
+        // 7. CompactTopEdge docks upper-left, upper-center, and upper-right unscaled ACS HUD clusters cleanly
+        //    to the top edge while preserving internal spacing and ignoring CenterPrint / TypeOn / mid-screen items.
+        var topHud = new Helion.ACS.AcsHudState();
+        topHud.AddOrUpdateMessage(1, Helion.ACS.AcsHudState.HudMsgFadeOut, 11, "A", "STKEYS0", 0.005, 0.105, 0, 0, 35, 0, 0, 1.0f);
+        topHud.AddOrUpdateMessage(2, Helion.ACS.AcsHudState.HudMsgFadeOut, 11, "R16", "BIGFONT", 0.05, 0.12, 0, 0, 35, 0, 0, 1.0f);
+        topHud.AddOrUpdateMessage(3, Helion.ACS.AcsHudState.HudMsgPlain, 11, "A", "STKEYS1", 0.50, 0.06, 0, 0, 35, 0, 0, 1.0f);
+        topHud.AddOrUpdateMessage(4, Helion.ACS.AcsHudState.HudMsgFadeOut, 11, "XP: 62500", "BIGFONT", 0.95, 0.119, 0, 0, 35, 0, 0, 1.0f);
+        topHud.AddOrUpdateMessage(5, Helion.ACS.AcsHudState.HudMsgPlain, 11, "074/100", "BIGFONT", 0.85, 0.235, 0, 0, 35, 0, 0, 1.0f);
+        topHud.AddOrUpdateMessage(6, Helion.ACS.AcsHudState.HudMsgTypeOn, 11, "Hint", "SMALLFONT", 0.50, 0.08, 0, 0, 35, 0, 0, 1.0f, typeTimePerCharSec: 0.05);
+        topHud.AddOrUpdateMessage(7, Helion.ACS.AcsHudState.HudMsgPlain, 11, "MID", "SMALLFONT", 0.05, 0.50, 0, 0, 35, 0, 0, 1.0f);
+        topHud.ShowCenterPrint("LEVEL UP");
+
+        var baselineTopHud = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080, synthesizeMissingTextures: true);
+        topHud.Render(baselineTopHud, 3.0);
+        topHud.LastDockedTopLeftBottomY.Should().Be(0);
+
+        var compactRegions = HudOccupiedRegions.Empty(1080);
+        compactRegions.CompactTopEdge = true;
+        var dockedTopHud = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080, synthesizeMissingTextures: true);
+        topHud.Render(dockedTopHud, 3.0, occupiedRegions: compactRegions);
+
+        topHud.LastDockedTopLeftBottomY.Should().BeGreaterThan(0, "docked top-left HUD must report its bottom edge for console message clearance");
+
+        var baseBadge = baselineTopHud.ImageDraws.Find(d => d.Image == "STKEYS0");
+        var dockBadge = dockedTopHud.ImageDraws.Find(d => d.Image == "STKEYS0");
+        var baseR16 = baselineTopHud.TextDraws.Find(t => t.Text == "R16" && !t.Color.Equals(Color.Black));
+        var dockR16 = dockedTopHud.TextDraws.Find(t => t.Text == "R16" && !t.Color.Equals(Color.Black));
+        var baseXp = baselineTopHud.TextDraws.Find(t => t.Text == "XP: 62500" && !t.Color.Equals(Color.Black));
+        var dockXp = dockedTopHud.TextDraws.Find(t => t.Text == "XP: 62500" && !t.Color.Equals(Color.Black));
+        var baseLives = baselineTopHud.TextDraws.Find(t => t.Text == "074/100" && !t.Color.Equals(Color.Black));
+        var dockLives = dockedTopHud.TextDraws.Find(t => t.Text == "074/100" && !t.Color.Equals(Color.Black));
+        var baseMid = baselineTopHud.TextDraws.Find(t => t.Text == "MID" && !t.Color.Equals(Color.Black));
+        var dockMid = dockedTopHud.TextDraws.Find(t => t.Text == "MID" && !t.Color.Equals(Color.Black));
+        var baseCenterPrint = baselineTopHud.TextDraws.Find(t => t.Text == "LEVEL UP" && !t.Color.Equals(Color.Black));
+        var dockCenterPrint = dockedTopHud.TextDraws.Find(t => t.Text == "LEVEL UP" && !t.Color.Equals(Color.Black));
+
+        dockBadge.Box.Min.Y.Should().BeLessThan(25, "top-left rank badge must dock near top edge");
+        dockXp.Origin.Y.Should().BeLessThan(25, "top-right XP must dock near top edge");
+        (dockR16.Origin.Y - dockBadge.Box.Min.Y).Should().Be(baseR16.Origin.Y - baseBadge.Box.Min.Y,
+            "top-left cluster must preserve exact internal vertical spacing");
+        (dockLives.Origin.Y - dockXp.Origin.Y).Should().Be(baseLives.Origin.Y - baseXp.Origin.Y,
+            "top-right XP and Extra Lives must preserve exact internal vertical spacing");
+        dockMid.Origin.Y.Should().Be(baseMid.Origin.Y, "mid-screen HUD items must not shift");
+        dockCenterPrint.Origin.Y.Should().Be(baseCenterPrint.Origin.Y, "CenterPrint must not shift");
+    }
+
+    [Fact(DisplayName = "StringBuffer stacked colored pickup messages stop at null terminator without bleeding prior text")]
+    public void StackedColoredPickupMessagesDoNotBleedStaleStringBufferText()
+    {
+        string buf = Helion.Strings.StringBuffer.GetString();
+        try
+        {
+            // Simulate a longer prior stacked message (e.g., config path) growing the pooled StringBuffer.
+            buf = Helion.Strings.StringBuffer.Append(buf, @"Wrote config file to C:\Users\Player\Saved Games\Helion\config.ini (x2)".AsSpan());
+            int longLen = Helion.Strings.StringBuffer.StringLength(buf);
+            longLen.Should().BeGreaterThan(64);
+
+            // Reuse the same StringBuffer for a shorter stacked ZDoom-colored XP pickup message.
+            Helion.Strings.StringBuffer.Clear(buf);
+            buf = Helion.Strings.StringBuffer.Append(buf, @"Picked up some \c[Yellow]Xp (x2)".AsSpan());
+            int xpLen = Helion.Strings.StringBuffer.StringLength(buf);
+
+            Helion.ACS.AcsHudState.HasZDoomFormatting(buf.AsSpan(0, xpLen)).Should().BeTrue();
+            Helion.ACS.AcsHudState.HasZDoomFormatting(buf).Should().BeTrue();
+
+            var parsedSpan = Helion.ACS.AcsHudState.ParseColoredLines(buf.AsSpan(0, xpLen), Color.Red);
+            var parsedRaw = Helion.ACS.AcsHudState.ParseColoredLines(buf, Color.Red);
+            foreach (var lines in new[] { parsedSpan, parsedRaw })
+            {
+                lines.Should().ContainSingle();
+                lines[0].Should().HaveCount(2);
+                lines[0][0].Text.Should().Be("Picked up some ");
+                lines[0][0].Color.Should().Be(Color.Red);
+                lines[0][1].Text.Should().Be("Xp (x2)");
+                lines[0][1].Color.Should().Be(Color.Yellow);
+            }
+
+            // Overwrite with a shorter plain stacked message and confirm stale \c[Yellow] behind \0 is never detected.
+            Helion.Strings.StringBuffer.Clear(buf);
+            buf = Helion.Strings.StringBuffer.Append(buf, "Picked up a medikit. (x2)".AsSpan());
+            int plainLen = Helion.Strings.StringBuffer.StringLength(buf);
+
+            Helion.ACS.AcsHudState.HasZDoomFormatting(buf.AsSpan(0, plainLen)).Should().BeFalse();
+            Helion.ACS.AcsHudState.HasZDoomFormatting(buf).Should().BeFalse();
+        }
+        finally
+        {
+            Helion.Strings.StringBuffer.FreeString(buf);
+        }
+    }
+
+    [Fact(DisplayName = "SBARINFO normal and fullscreen status bars apply Doom/grAb patch offsets for mugshots and uncentered images")]
+    public void SBarInfoAppliesDoomPatchOffsetsForMugshotAndUncenteredImages()
+    {
+        var world = WorldAllocator.LoadMap(
+            "Resources/box.zip", "box.WAD", "MAP01",
+            nameof(SBarInfoAppliesDoomPatchOffsetsForMugshotAndUncenteredImages),
+            _ => { }, IWadType.Doom2, cacheWorld: false);
+
+        const string sbarText = """
+            height 32;
+            statusbar normal
+            {
+                drawimage "STBAR", 0, 168;
+                drawimage "CENIMG", 50, 180, centerbottom;
+                drawswitchableimage keyslot 2 && 5, "nullimage", "STKEYS0", "STKEYS3", "STKEYS6", 239, 171;
+                drawselectedinventory alternateonempty, INDEXFONT, 143, 168
+                {
+                    drawmugshot 5, 143, 168;
+                }
+            }
+            statusbar fullscreen, fullscreenoffsets
+            {
+                drawimage "HEICA0", 17, -2, centerbottom, 18, 18, forcescale;
+                drawmugshot 5, 143, -34;
+            }
+            """;
+
+        var sbar = new SBarInfoDefinition();
+        sbar.Parse(sbarText);
+
+        var blueCard = world.EntityManager.DefinitionComposer.GetByName("BlueCard")!;
+        world.Player.Inventory.Add(blueCard, 1);
+
+        string activeFace = world.Player.StatusBar.GetFacePatch();
+        if (string.IsNullOrEmpty(activeFace))
+            activeFace = "STFST01";
+
+        // 1. Vanilla Doom 2 mugshot (24x29, offset (-5,-2)) and keycard (7x5, offset (0,-1))
+        var hudVanilla = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080, synthesizeMissingTextures: true);
+        hudVanilla.SetTextureOverride("STBAR", (320, 32), (0, 0));
+        hudVanilla.SetTextureOverride("STFST01", (24, 29), (-5, -2));
+        hudVanilla.SetTextureOverride(activeFace, (24, 29), (-5, -2));
+        hudVanilla.SetTextureOverride("STKEYS0", (7, 5), (0, -1));
+        hudVanilla.SetTextureOverride("CENIMG", (16, 16), (32, 120));
+        sbar.RenderNormal(hudVanilla, world, world.Player);
+
+        var vanillaFace = hudVanilla.ImageDraws.Find(d => d.Image.StartsWith("STF", StringComparison.OrdinalIgnoreCase));
+        vanillaFace.Box.Min.Should().Be(new Vec2I(148, 170), "vanilla 24x29 mugshot with offset (-5,-2) at (143,168) must center at X=148..172 (center 160)");
+        vanillaFace.Box.Max.Should().Be(new Vec2I(172, 199));
+
+        var keyDraw = hudVanilla.ImageDraws.Find(d => d.Image.Equals("STKEYS0", StringComparison.OrdinalIgnoreCase));
+        keyDraw.Box.Min.Should().Be(new Vec2I(239, 172), "7x5 keycard with offset (0,-1) at (239,171) must center vertically in its 7px slot");
+
+        var centeredImg = hudVanilla.ImageDraws.Find(d => d.Image.Equals("CENIMG", StringComparison.OrdinalIgnoreCase));
+        centeredImg.Box.Min.Should().Be(new Vec2I(42, 164), "centerbottom images must ignore sprite grAb offsets");
+
+        // 2. High-res/custom mugshot (28x32, PNG grAb (-3,-2)) centers identically at X=146..174 (center 160)
+        //    and widescreen STBAR (426x32) with explicit offset (53,0) must not be double-shifted
+        var hudCustom = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080, synthesizeMissingTextures: true);
+        hudCustom.SetTextureOverride("STBAR", (426, 32), (53, 0));
+        hudCustom.SetTextureOverride("STFST01", (28, 32), (-3, -2));
+        hudCustom.SetTextureOverride(activeFace, (28, 32), (-3, -2));
+        hudCustom.SetTextureOverride("STKEYS0", (7, 5), (0, -1));
+        sbar.RenderNormal(hudCustom, world, world.Player);
+
+        var wideBar = hudCustom.ImageDraws.Find(d => d.Image.Equals("STBAR", StringComparison.OrdinalIgnoreCase));
+        wideBar.Box.Min.Should().Be(new Vec2I(-53, 168), "widescreen STBAR with explicit LeftOffset=53 must not double-center");
+        wideBar.Box.Max.Should().Be(new Vec2I(373, 200));
+
+        var customFace = hudCustom.ImageDraws.Find(d => d.Image.StartsWith("STF", StringComparison.OrdinalIgnoreCase));
+        customFace.Box.Min.Should().Be(new Vec2I(146, 170), "28x32 mugshot with grAb (-3,-2) at (143,168) must center at X=146..174 (center 160)");
+        customFace.Box.Max.Should().Be(new Vec2I(174, 202));
+
+        // 3. Fullscreen SBARINFO applies scaled mugshot offset while centerbottom sprite ignores sprite grAb
+        var hudFull = new CapturingHudContextProxy(world.ArchiveCollection, 1920, 1080, synthesizeMissingTextures: true);
+        hudFull.SetTextureOverride("HEICA0", (64, 64), (32, 120));
+        hudFull.SetTextureOverride("STFST01", (24, 29), (-5, -2));
+        hudFull.SetTextureOverride(activeFace, (24, 29), (-5, -2));
+        sbar.RenderFullscreen(hudFull, world, world.Player, 3.0);
+
+        var fullHealthIcon = hudFull.ImageDraws.Find(d => d.Image.Equals("HEICA0", StringComparison.OrdinalIgnoreCase));
+        fullHealthIcon.Box.Min.Should().Be(new Vec2I(24, 1020), "fullscreen centerbottom image must ignore sprite grAb offset");
+
+        var fullFace = hudFull.ImageDraws.Find(d => d.Image.StartsWith("STF", StringComparison.OrdinalIgnoreCase));
+        fullFace.Box.Min.X.Should().Be((143 + 5) * 3, "fullscreen mugshot must apply scaled Doom X offset");
+        fullFace.Box.Min.Y.Should().Be(1080 - 34 * 3 + 2 * 3, "fullscreen mugshot must apply scaled Doom Y offset");
     }
 }

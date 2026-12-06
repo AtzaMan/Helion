@@ -231,6 +231,7 @@ public class LegacyHudRenderer : HudRenderer
             else
                 GL.BindTexture(data.Texture.Target, 0);
             m_pipeline.DrawArrays();
+            GL.ActiveTexture(BindTextures.BoundTexture);
             data.Texture.Unbind();
             m_renderProfiler.DrawCounts.HudElements++;
         }

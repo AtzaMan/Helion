@@ -99,4 +99,38 @@ public class FileConfigTest
         string contentAfter = File.ReadAllText(tempPath);
         contentAfter.Should().Be(contentBefore);
     }
+
+    [Fact(DisplayName = "Keybindings containing semicolons round-trip through config.ini")]
+    public void SemicolonKeybindingRoundTrips()
+    {
+        string tempPath = GetTempFilePath();
+        FileConfig fileConfig = new(tempPath, true);
+        fileConfig.Keys.Add(Key.Q, "netevent glory_kill; KickAbility");
+        fileConfig.Write(tempPath, true).Should().BeTrue();
+
+        FileConfig reloaded = new(tempPath, false);
+        reloaded.Keys.GetKeyMapping()
+            .Should().Contain(x => x.Key == Key.Q && x.Command == "netevent glory_kill; KickAbility",
+                "INI comment stripping must not truncate semicolon-separated ZDoom keybind commands");
+    }
+
+    [Fact(DisplayName = "FileConfig.Write does not emit config save text to the in-game HUD console feed")]
+    public void WriteDoesNotPolluteInGameConsoleMessages()
+    {
+        string tempPath = GetTempFilePath();
+        FileConfig fileConfig = new(tempPath, true);
+        using var console = new Helion.Util.Consoles.HelionConsole(new Helion.Util.DataCache(), fileConfig);
+
+        fileConfig.Write(tempPath, true).Should().BeTrue();
+        fileConfig.Write(tempPath, true).Should().BeTrue();
+
+        lock (console.Messages)
+        {
+            foreach (var msg in console.Messages)
+            {
+                msg.Message.Should().NotContain("Wrote config file",
+                    "writing config.ini must log to file/stdout rather than the in-game pickup/HUD message feed");
+            }
+        }
+    }
 }

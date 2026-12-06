@@ -141,8 +141,14 @@ public interface IHudRenderContext : IDisposable
     void VirtualDimension<T>(Dimension dimension, Action<T> action, T param)
     {
         PushVirtualDimension(dimension);
-        action(param);
-        PopVirtualDimension();
+        try
+        {
+            action(param);
+        }
+        finally
+        {
+            PopVirtualDimension();
+        }
     }
 
     /// <summary>
@@ -159,8 +165,14 @@ public interface IHudRenderContext : IDisposable
         Action<T> action, T param)
     {
         PushVirtualDimension(dimension, scale, aspectRatio);
-        action(param);
-        PopVirtualDimension();
+        try
+        {
+            action(param);
+        }
+        finally
+        {
+            PopVirtualDimension();
+        }
     }
 
     /// <summary>

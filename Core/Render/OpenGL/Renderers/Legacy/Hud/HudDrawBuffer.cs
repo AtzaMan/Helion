@@ -55,7 +55,7 @@ public class HudDrawBuffer
             return AllocateNewAndAdd(texture, brightmapTexture);
 
         var front = DrawBuffer.Data[DrawBuffer.Length - 1];
-        return front.Texture == texture ? front : AllocateNewAndAdd(texture, brightmapTexture);
+        return front.Texture == texture && front.BrightmapTexture == brightmapTexture ? front : AllocateNewAndAdd(texture, brightmapTexture);
     }
 
     private HudDrawBufferData AllocateNewAndAdd(GLLegacyTexture texture, GLLegacyTexture? brightmapTexture = null)

@@ -11,6 +11,7 @@ using Helion.Render.Common.Renderers;
 using Helion.Render.Common.Textures;
 using Helion.Resources.Archives.Entries;
 using Helion.Util;
+using Helion.Util.Configs.Components;
 using Helion.Util.Parser;
 using Helion.World;
 using Helion.World.Entities.Inventories;
@@ -207,6 +208,8 @@ public sealed class SBarInfoDefinition
     public bool FullscreenOffsets { get; private set; }
 
     public bool HasFullscreen => FullscreenCommands.Count > 0;
+    private HudOccupiedRegions m_lastOccupiedRegions;
+    public HudOccupiedRegions LastOccupiedRegions => m_lastOccupiedRegions;
     public bool HasNormal => NormalCommands.Count > 0;
     public bool HasInventoryBar => InventoryCommands.Count > 0 || InventoryFullscreenCommands.Count > 0;
 
@@ -1054,7 +1057,7 @@ public sealed class SBarInfoDefinition
     {
         int w = hud.Dimension.Width;
         int h = hud.Dimension.Height;
-        double scale = ResolveScale(hudScale, h);
+        double scale = ResolveScale(hudScale, w, h);
 
         int overlayW = ResolutionWidth;
         int overlayH = ResolutionHeight;
@@ -1069,11 +1072,11 @@ public sealed class SBarInfoDefinition
             {
                 overlayW = cmd.Width;
                 overlayH = cmd.Height;
-                RenderImageFullscreen(hud, world, player, cmd, w, h, scale);
+                RenderImageFullscreen(hud, world, player, cmd, w, h, scale, recordBounds: false);
             }
             else if (cmd.Kind == SBarDrawKind.MugShot)
             {
-                RenderMugShotFullscreen(hud, player, cmd, w, h, scale, overlayW, overlayH);
+                RenderMugShotFullscreen(hud, player, cmd, w, h, scale, overlayW, overlayH, recordBounds: false);
             }
         }
     }
@@ -1082,7 +1085,8 @@ public sealed class SBarInfoDefinition
     {
         int w = hud.Dimension.Width;
         int h = hud.Dimension.Height;
-        double scale = ResolveScale(hudScale, h);
+        m_lastOccupiedRegions = HudOccupiedRegions.Empty(h);
+        double scale = ResolveScale(hudScale, w, h);
 
         int overlayW = ResolutionWidth;
         int overlayH = ResolutionHeight;
@@ -1314,11 +1318,11 @@ public sealed class SBarInfoDefinition
         return false;
     }
 
-    private static double ResolveScale(double hudScale, int screenH)
+    private static double ResolveScale(double hudScale, int screenW, int screenH)
     {
         if (hudScale > 0.01)
             return Math.Clamp(hudScale, 0.5, 10.0);
-        return Math.Max(1.0, Math.Ceiling(screenH / 400.0));
+        return HudView.CalculateAutoScale(screenW, screenH);
     }
 
     private static int ReadCVarInt(IWorld world, string cvarName)
@@ -1328,7 +1332,7 @@ public sealed class SBarInfoDefinition
 
         if (world.ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(cvarName, out var entry))
         {
-            string val = world.Config.TryGetSavedCVarValue(cvarName, out string saved) ? saved : entry.DefaultValue;
+            string val = WorldBase.ResolveCVarInfoValue(world, entry);
             if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int iv))
                 return iv;
             if (val.Equals("true", StringComparison.OrdinalIgnoreCase))
@@ -1420,7 +1424,7 @@ public sealed class SBarInfoDefinition
         return rawName;
     }
 
-    private static void RenderImageFullscreen(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale)
+    private void RenderImageFullscreen(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale, bool recordBounds = true)
     {
         string imgName = ResolveImageName(world, player, cmd.ImageOrValue);
         if (string.IsNullOrEmpty(imgName) || !hud.Textures.TryGet(imgName, out var handle, ResourceNamespace.Undefined))
@@ -1433,8 +1437,8 @@ public sealed class SBarInfoDefinition
             return;
         }
 
-        int drawW = (int)Math.Round((cmd.Width > 0 ? cmd.Width : handle.Dimension.Width) * scale);
-        int drawH = (int)Math.Round((cmd.Height > 0 ? cmd.Height : handle.Dimension.Height) * scale);
+        int drawW = Math.Max(1, (int)Math.Round((cmd.Width > 0 ? cmd.Width : handle.Dimension.Width) * scale));
+        int drawH = Math.Max(1, (int)Math.Round((cmd.Height > 0 ? cmd.Height : handle.Dimension.Height) * scale));
         int px = cmd.X < 0 ? screenW + (int)Math.Round(cmd.X * scale) : (int)Math.Round(cmd.X * scale);
         int py = cmd.Y < 0 ? screenH + (int)Math.Round(cmd.Y * scale) : (int)Math.Round(cmd.Y * scale);
 
@@ -1448,9 +1452,19 @@ public sealed class SBarInfoDefinition
             px -= drawW / 2;
             py -= drawH;
         }
+        else if (handle.Offset.X != 0 || handle.Offset.Y != 0)
+        {
+            var offset = RenderDimensions.TranslateDoomOffset(handle.Offset);
+            double oxScale = handle.Dimension.Width > 0 ? drawW / (double)handle.Dimension.Width : scale;
+            double oyScale = handle.Dimension.Height > 0 ? drawH / (double)handle.Dimension.Height : scale;
+            px += (int)Math.Round(offset.X * oxScale);
+            py += (int)Math.Round(offset.Y * oyScale);
+        }
 
-        hud.Image(imgName, new HudBox((px, py), (px + Math.Max(1, drawW), py + Math.Max(1, drawH))),
+        hud.Image(imgName, new HudBox((px, py), (px + drawW, py + drawH)),
             resourceNamespace: ResourceNamespace.Undefined);
+        if (recordBounds)
+            m_lastOccupiedRegions.RecordCorner(screenW, screenH, px, py, px + drawW, py + drawH);
     }
 
     private static void RenderImageNormal(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd, int virtW)
@@ -1464,9 +1478,13 @@ public sealed class SBarInfoDefinition
         int vx = cmd.X;
         int vy = cmd.Y;
 
-        // Widescreen STBAR graphics (> virtW at x == 0) center cleanly around the 320px virtual viewport
-        if (cmd.X == 0 && !cmd.Center && !cmd.CenterBottom && srcW > virtW)
+        // Widescreen STBAR graphics (> virtW at x == 0 without explicit horizontal offset) center around the 320px virtual viewport
+        if (cmd.X == 0 && !cmd.Center && !cmd.CenterBottom && srcW > virtW && handle.Offset.X == 0)
+        {
             vx = (virtW - srcW) / 2;
+            if (handle.Offset.Y != 0)
+                vy += RenderDimensions.TranslateDoomOffset(handle.Offset).Y;
+        }
         else if (cmd.Center)
         {
             vx -= srcW / 2;
@@ -1477,14 +1495,24 @@ public sealed class SBarInfoDefinition
             vx -= srcW / 2;
             vy -= srcH;
         }
+        else if (handle.Offset.X != 0 || handle.Offset.Y != 0)
+        {
+            var offset = RenderDimensions.TranslateDoomOffset(handle.Offset);
+            double oxScale = handle.Dimension.Width > 0 ? srcW / (double)handle.Dimension.Width : 1.0;
+            double oyScale = handle.Dimension.Height > 0 ? srcH / (double)handle.Dimension.Height : 1.0;
+            vx += (int)Math.Round(offset.X * oxScale);
+            vy += (int)Math.Round(offset.Y * oyScale);
+        }
 
         hud.Image(imgName, new HudBox((vx, vy), (vx + srcW, vy + srcH)), resourceNamespace: ResourceNamespace.Undefined);
     }
 
-    private void RenderMugShotFullscreen(IHudRenderContext hud, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale, int overlayW, int overlayH)
+    private void RenderMugShotFullscreen(IHudRenderContext hud, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale, int overlayW, int overlayH, bool recordBounds = true)
     {
         if (!TryGetMugShotPatch(hud, player, out string patch, out var handle))
             return;
+
+        var offset = RenderDimensions.TranslateDoomOffset(handle.Offset);
 
         // Scale mugshot in the active SBARINFO resolution / fullscreen overlay coordinate space when declared
         int px, py, drawW, drawH;
@@ -1495,20 +1523,22 @@ public sealed class SBarInfoDefinition
             double vs = Math.Min(vx, vy);
             drawW = Math.Max(8, (int)Math.Round(handle.Dimension.Width * vs));
             drawH = Math.Max(8, (int)Math.Round(handle.Dimension.Height * vs));
-            px = (int)Math.Round(cmd.X * vx);
-            py = (int)Math.Round(cmd.Y * vy);
+            px = (int)Math.Round(cmd.X * vx + offset.X * vs);
+            py = (int)Math.Round(cmd.Y * vy + offset.Y * vs);
         }
         else
         {
             drawW = Math.Max(8, (int)Math.Round(handle.Dimension.Width * scale));
             drawH = Math.Max(8, (int)Math.Round(handle.Dimension.Height * scale));
-            px = cmd.X < 0 ? screenW + (int)Math.Round(cmd.X * scale) : (int)Math.Round(cmd.X * scale);
-            py = cmd.Y < 0 ? screenH + (int)Math.Round(cmd.Y * scale) : (int)Math.Round(cmd.Y * scale);
+            px = (cmd.X < 0 ? screenW + (int)Math.Round(cmd.X * scale) : (int)Math.Round(cmd.X * scale)) + (int)Math.Round(offset.X * scale);
+            py = (cmd.Y < 0 ? screenH + (int)Math.Round(cmd.Y * scale) : (int)Math.Round(cmd.Y * scale)) + (int)Math.Round(offset.Y * scale);
         }
 
         px = Math.Clamp(px, 0, Math.Max(0, screenW - drawW));
         py = Math.Clamp(py, 0, Math.Max(0, screenH - drawH));
         hud.Image(patch, new HudBox((px, py), (px + drawW, py + drawH)), resourceNamespace: ResourceNamespace.Undefined);
+        if (recordBounds)
+            m_lastOccupiedRegions.RecordCorner(screenW, screenH, px, py, px + drawW, py + drawH);
     }
 
     private static void RenderMugShotNormal(IHudRenderContext hud, Player player, SBarDrawCmd cmd)
@@ -1518,7 +1548,12 @@ public sealed class SBarInfoDefinition
 
         int drawW = Math.Max(1, handle.Dimension.Width);
         int drawH = Math.Max(1, handle.Dimension.Height);
-        hud.Image(patch, new HudBox((cmd.X, cmd.Y), (cmd.X + drawW, cmd.Y + drawH)), resourceNamespace: ResourceNamespace.Undefined);
+        // Apply Doom patch / PNG grAb offsets (matching GZDoom DSBarInfo::DrawGraphic and SBARDEF DrawFace)
+        // so mugshots (e.g. vanilla 24x29 offset (-5,-2) or 28x32 grAb (-3,-2)) center cleanly in the STBAR frame.
+        var offset = RenderDimensions.TranslateDoomOffset(handle.Offset);
+        int vx = cmd.X + offset.X;
+        int vy = cmd.Y + offset.Y;
+        hud.Image(patch, new HudBox((vx, vy), (vx + drawW, vy + drawH)), resourceNamespace: ResourceNamespace.Undefined);
     }
 
     private static bool TryGetMugShotPatch(IHudRenderContext hud, Player player, out string patch, out IRenderableTextureHandle handle)
@@ -1683,45 +1718,63 @@ public sealed class SBarInfoDefinition
         return player.GetAmmoCapacity(ammoDef);
     }
 
-    private static (string FontName, int BaseHeight) ResolveSBarFont(IHudRenderContext hud, string requestedFont)
+    private static (string FontName, int BaseHeight, bool SuppressTint) ResolveSBarFont(IHudRenderContext hud, string requestedFont, string colorName = "")
     {
         if (!string.IsNullOrEmpty(requestedFont))
         {
             var custom = hud.ArchiveCollection.GetFont(requestedFont);
             if (custom != null && custom.MaxHeight > 0)
-                return (custom.Name, custom.MaxHeight / Math.Max(1, custom.UpscalingFactor));
+                return (custom.Name, custom.MaxHeight / Math.Max(1, custom.UpscalingFactor), false);
 
             if (requestedFont.Equals("HUDFONT_DOOM", StringComparison.OrdinalIgnoreCase) ||
                 requestedFont.Equals("BIGFONT", StringComparison.OrdinalIgnoreCase))
             {
                 int h = hud.GetFontMaxHeight(Constants.Fonts.LargeHud);
-                return (Constants.Fonts.LargeHud, h > 0 ? h : 16);
+                return (Constants.Fonts.LargeHud, h > 0 ? h : 16, false);
             }
 
             if (requestedFont.Equals("INDEXFONT", StringComparison.OrdinalIgnoreCase) ||
                 requestedFont.Equals("INDEXFONT_DOOM", StringComparison.OrdinalIgnoreCase))
             {
-                int h = hud.GetFontMaxHeight(Constants.Fonts.SmallGrayFixedWidthNumbers);
-                return (Constants.Fonts.SmallGrayFixedWidthNumbers, h > 0 ? h : 6);
+                // Authentic Doom status-bar index font uses 4x6 STYSNUM* (HudYellowNumbers) / STGNUM* (HudGrayNumbers)
+                // rather than 7x8 STCFN* SmallFont so 3-digit ammo columns fit cleanly inside STBAR's 6px row grid.
+                bool useYellow = string.IsNullOrEmpty(colorName) ||
+                                 colorName.Equals("untranslated", StringComparison.OrdinalIgnoreCase) ||
+                                 colorName.Equals("gold", StringComparison.OrdinalIgnoreCase) ||
+                                 colorName.Equals("yellow", StringComparison.OrdinalIgnoreCase);
+
+                if (useYellow && hud.ArchiveCollection.GetFont("HudYellowNumbers") != null)
+                {
+                    int yh = hud.GetFontMaxHeight("HudYellowNumbers");
+                    return ("HudYellowNumbers", yh > 0 ? yh : 6, true);
+                }
+
+                if (hud.ArchiveCollection.GetFont("HudGrayNumbers") != null)
+                {
+                    int gh = hud.GetFontMaxHeight("HudGrayNumbers");
+                    return ("HudGrayNumbers", gh > 0 ? gh : 6, false);
+                }
+
+                return (Constants.Fonts.SmallGrayFixedWidthNumbers, 6, false);
             }
 
             if (requestedFont.Equals("CONFONT", StringComparison.OrdinalIgnoreCase))
-                return (Constants.Fonts.Console, 8);
+                return (Constants.Fonts.Console, 8, false);
 
             if (requestedFont.Equals("SMALLFONT", StringComparison.OrdinalIgnoreCase))
-                return (Constants.Fonts.SmallGray, 8);
+                return (Constants.Fonts.SmallGray, 8, false);
         }
 
-        return (Constants.Fonts.LargeHud, 15);
+        return (Constants.Fonts.LargeHud, 16, false);
     }
 
-    private static Color ResolveNumberColor(SBarDrawCmd cmd, int value)
+    private static string ResolveNumberColorName(SBarDrawCmd cmd, int value)
     {
         if (!string.IsNullOrEmpty(cmd.LowColorName) && value <= cmd.LowValue)
-            return MapColor(cmd.LowColorName);
+            return cmd.LowColorName;
         if (!string.IsNullOrEmpty(cmd.HighColorName) && value >= cmd.HighValue)
-            return MapColor(cmd.HighColorName);
-        return MapColor(cmd.ColorName);
+            return cmd.HighColorName;
+        return cmd.ColorName;
     }
 
     private static Color MapColor(string name) =>
@@ -1735,7 +1788,7 @@ public sealed class SBarInfoDefinition
         return raw;
     }
 
-    private static void RenderNumberFullscreen(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale)
+    private void RenderNumberFullscreen(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale)
     {
         if (!TryEvaluateNumberValue(world, player, cmd.ImageOrValue, cmd.SecondaryImageOrValue, out int value, out _))
             return;
@@ -1743,7 +1796,8 @@ public sealed class SBarInfoDefinition
             return;
 
         string text = FormatSBarNumber(value, cmd);
-        var (fontName, baseH) = ResolveSBarFont(hud, cmd.FontName);
+        string colorName = ResolveNumberColorName(cmd, value);
+        var (fontName, baseH, suppressTint) = ResolveSBarFont(hud, cmd.FontName, colorName);
         int fontSize = Math.Max(7, (int)Math.Round(baseH * scale));
         var dim = hud.MeasureText(text, fontName, fontSize);
 
@@ -1758,13 +1812,14 @@ public sealed class SBarInfoDefinition
         px = Math.Clamp(px, 4, Math.Max(4, screenW - dim.Width - 4));
         py = Math.Clamp(py, 4, Math.Max(4, screenH - dim.Height - 4));
 
-        Color color = ResolveNumberColor(cmd, value);
+        Color color = suppressTint ? Color.White : MapColor(colorName);
         if (cmd.DrawShadow)
         {
             int shadowOfs = Math.Max(1, (int)Math.Round(scale * 0.75));
             hud.Text(text, fontName, fontSize, (px + shadowOfs, py + shadowOfs), color: Color.Black, alpha: 0.7f);
         }
         hud.Text(text, fontName, fontSize, (px, py), color: color);
+        m_lastOccupiedRegions.RecordCorner(screenW, screenH, px, py, px + Math.Max(1, dim.Width), py + Math.Max(1, dim.Height));
     }
 
     private static void RenderNumberNormal(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd)
@@ -1775,7 +1830,8 @@ public sealed class SBarInfoDefinition
             return;
 
         string text = FormatSBarNumber(value, cmd);
-        var (fontName, baseH) = ResolveSBarFont(hud, cmd.FontName);
+        string colorName = ResolveNumberColorName(cmd, value);
+        var (fontName, baseH, suppressTint) = ResolveSBarFont(hud, cmd.FontName, colorName);
         int fontSize = Math.Max(4, baseH);
         var dim = hud.MeasureText(text, fontName, fontSize);
 
@@ -1787,7 +1843,7 @@ public sealed class SBarInfoDefinition
         };
         int py = cmd.Y;
 
-        Color color = ResolveNumberColor(cmd, value);
+        Color color = suppressTint ? Color.White : MapColor(colorName);
         if (cmd.DrawShadow)
             hud.Text(text, fontName, fontSize, (px + 1, py + 1), color: Color.Black, alpha: 0.7f);
         hud.Text(text, fontName, fontSize, (px, py), color: color);
@@ -1806,13 +1862,13 @@ public sealed class SBarInfoDefinition
         return expr;
     }
 
-    private static void RenderStringFullscreen(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale)
+    private void RenderStringFullscreen(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale)
     {
         string text = ResolveStringValue(world, player, cmd.ImageOrValue);
         if (string.IsNullOrEmpty(text))
             return;
 
-        var (fontName, baseH) = ResolveSBarFont(hud, cmd.FontName);
+        var (fontName, baseH, suppressTint) = ResolveSBarFont(hud, cmd.FontName, cmd.ColorName);
         int fontSize = Math.Max(7, (int)Math.Round(baseH * scale));
         var dim = hud.MeasureText(text, fontName, fontSize);
 
@@ -1824,13 +1880,14 @@ public sealed class SBarInfoDefinition
             _ => anchorX - dim.Width
         };
         int py = cmd.Y < 0 ? screenH + (int)Math.Round(cmd.Y * scale) : (int)Math.Round(cmd.Y * scale);
-        Color color = MapColor(cmd.ColorName);
+        Color color = suppressTint ? Color.White : MapColor(cmd.ColorName);
         if (cmd.DrawShadow)
         {
             int s = Math.Max(1, (int)Math.Round(scale * 0.75));
             hud.Text(text, fontName, fontSize, (px + s, py + s), color: Color.Black, alpha: 0.7f);
         }
         hud.Text(text, fontName, fontSize, (px, py), color: color);
+        m_lastOccupiedRegions.RecordCorner(screenW, screenH, px, py, px + Math.Max(1, dim.Width), py + Math.Max(1, dim.Height));
     }
 
     private static void RenderStringNormal(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd)
@@ -1839,7 +1896,7 @@ public sealed class SBarInfoDefinition
         if (string.IsNullOrEmpty(text))
             return;
 
-        var (fontName, baseH) = ResolveSBarFont(hud, cmd.FontName);
+        var (fontName, baseH, suppressTint) = ResolveSBarFont(hud, cmd.FontName, cmd.ColorName);
         int fontSize = Math.Max(4, baseH);
         var dim = hud.MeasureText(text, fontName, fontSize);
 
@@ -1850,7 +1907,7 @@ public sealed class SBarInfoDefinition
             _ => cmd.X - dim.Width
         };
         int py = cmd.Y;
-        Color color = MapColor(cmd.ColorName);
+        Color color = suppressTint ? Color.White : MapColor(cmd.ColorName);
         if (cmd.DrawShadow)
             hud.Text(text, fontName, fontSize, (px + 1, py + 1), color: Color.Black, alpha: 0.7f);
         hud.Text(text, fontName, fontSize, (px, py), color: color);
@@ -1870,7 +1927,7 @@ public sealed class SBarInfoDefinition
         return Math.Clamp(val / (double)Math.Max(1, maxVal), 0.0, 1.0);
     }
 
-    private static void RenderBarFullscreen(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale)
+    private void RenderBarFullscreen(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale)
     {
         if (!hud.Textures.TryGet(cmd.ImageOrValue, out var fullHandle, ResourceNamespace.Undefined))
             return;
@@ -1880,6 +1937,7 @@ public sealed class SBarInfoDefinition
         int px = cmd.X < 0 ? screenW + (int)Math.Round(cmd.X * scale) : (int)Math.Round(cmd.X * scale);
         int py = cmd.Y < 0 ? screenH + (int)Math.Round(cmd.Y * scale) : (int)Math.Round(cmd.Y * scale);
         RenderBarBox(hud, world, player, cmd, fullHandle, px, py, drawW, drawH);
+        m_lastOccupiedRegions.RecordCorner(screenW, screenH, px, py, px + drawW, py + drawH);
     }
 
     private static void RenderBarNormal(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd)
@@ -1980,7 +2038,7 @@ public sealed class SBarInfoDefinition
         _ => false
     };
 
-    private static void RenderSwitchableImageFullscreen(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale)
+    private void RenderSwitchableImageFullscreen(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale)
     {
         string chosen = EvaluateSwitchableImage(player, cmd);
         if (string.IsNullOrEmpty(chosen) || chosen.Equals("nullimage", StringComparison.OrdinalIgnoreCase))
@@ -1994,7 +2052,14 @@ public sealed class SBarInfoDefinition
         int py = cmd.Y < 0 ? screenH + (int)Math.Round(cmd.Y * scale) : (int)Math.Round(cmd.Y * scale);
         if (cmd.Center) { px -= drawW / 2; py -= drawH / 2; }
         else if (cmd.CenterBottom) { px -= drawW / 2; py -= drawH; }
+        else if (handle.Offset.X != 0 || handle.Offset.Y != 0)
+        {
+            var offset = RenderDimensions.TranslateDoomOffset(handle.Offset);
+            px += (int)Math.Round(offset.X * scale);
+            py += (int)Math.Round(offset.Y * scale);
+        }
         hud.Image(chosen, new HudBox((px, py), (px + drawW, py + drawH)), resourceNamespace: ResourceNamespace.Undefined);
+        m_lastOccupiedRegions.RecordCorner(screenW, screenH, px, py, px + drawW, py + drawH);
     }
 
     private static void RenderSwitchableImageNormal(IHudRenderContext hud, Player player, SBarDrawCmd cmd)
@@ -2011,10 +2076,16 @@ public sealed class SBarInfoDefinition
         int vy = cmd.Y;
         if (cmd.Center) { vx -= srcW / 2; vy -= srcH / 2; }
         else if (cmd.CenterBottom) { vx -= srcW / 2; vy -= srcH; }
+        else if (handle.Offset.X != 0 || handle.Offset.Y != 0)
+        {
+            var offset = RenderDimensions.TranslateDoomOffset(handle.Offset);
+            vx += offset.X;
+            vy += offset.Y;
+        }
         hud.Image(chosen, new HudBox((vx, vy), (vx + srcW, vy + srcH)), resourceNamespace: ResourceNamespace.Undefined);
     }
 
-    private static void RenderKeysFullscreen(IHudRenderContext hud, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale)
+    private void RenderKeysFullscreen(IHudRenderContext hud, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale)
     {
         int startX = cmd.X < 0 ? screenW + (int)Math.Round(cmd.X * scale) : (int)Math.Round(cmd.X * scale);
         int startY = cmd.Y < 0 ? screenH + (int)Math.Round(cmd.Y * scale) : (int)Math.Round(cmd.Y * scale);
@@ -2040,6 +2111,7 @@ public sealed class SBarInfoDefinition
             int drawX = cmd.X < 0 ? Math.Min(curX, screenW - w - (int)Math.Round(4 * scale)) : curX;
             int drawY = Math.Clamp(curY, 0, Math.Max(0, screenH - h));
             hud.Image(icon, new HudBox((drawX, drawY), (drawX + w, drawY + h)), resourceNamespace: ResourceNamespace.Undefined);
+            m_lastOccupiedRegions.RecordCorner(screenW, screenH, drawX, drawY, drawX + w, drawY + h);
 
             if (cmd.Vertical)
                 curY += h + stepGap;

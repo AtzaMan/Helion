@@ -8,6 +8,7 @@ using Helion.Render.Common;
 using Helion.Render.Common.Enums;
 using Helion.Render.Common.Renderers;
 using Helion.Util;
+using Helion.Util.Configs.Components;
 
 namespace Helion.ACS;
 
@@ -100,6 +101,7 @@ public sealed class AcsHudState
     public int HudHeight { get; set; }
     public int ScreenWidth { get; private set; } = 1280;
     public int ScreenHeight { get; private set; } = 720;
+    public int LastDockedTopLeftBottomY { get; private set; }
 
     public void SetScreenSize(int width, int height, double hudScale = 0)
     {
@@ -111,10 +113,38 @@ public sealed class AcsHudState
         // with Helion's HUD scale across 720p, 1080p, 1440p, 4K, and ultrawide displays.
         double effectiveScale = hudScale > 0.01
             ? Math.Clamp(hudScale, 0.5, 10.0)
-            : Math.Max(1.0, Math.Ceiling(height / 400.0));
+            : HudView.CalculateAutoScale(width, height);
         double uiDivisor = Math.Max(1.0, effectiveScale / 2.0);
         ScreenWidth = Math.Max(320, (int)Math.Round(width / uiDivisor));
         ScreenHeight = Math.Max(200, (int)Math.Round(height / uiDivisor));
+    }
+
+    /// <summary>
+    /// Computes an aspect-aware scale factor for unscaled ACS HudMessages (when SetHudSize is not active).
+    /// Preserves at least an 800x450 virtual layout canvas within the available play view height
+    /// (800x600 on 4:3 fullscreen, 800x504 above a classic 4:3 status bar, 800x450 on 16:9 fullscreen,
+    /// 952x450 above a classic 16:9 status bar) while tracking manual HUD scale adjustments.
+    /// </summary>
+    public static double ResolveUnscaledOverlayScale(double screenW, double screenH, double hudScale, double overlayScaleMultiplier = 1.0, double viewHeight = 0)
+    {
+        if (screenW <= 0 || screenH <= 0)
+            return 1.0;
+
+        double effectiveViewH = (viewHeight > 0 && viewHeight < screenH) ? viewHeight : screenH;
+        double mult = overlayScaleMultiplier > 0.01 ? Math.Clamp(overlayScaleMultiplier, 0.5, 2.0) : 1.0;
+        double baseOverlayScale = Math.Min(screenW / HudView.DefaultOverlayRefWidth, effectiveViewH / HudView.DefaultOverlayRefHeight);
+        double autoHudScale = HudView.CalculateAutoScale((int)Math.Round(screenW), (int)Math.Round(screenH));
+
+        double targetScale = baseOverlayScale * mult;
+        if (hudScale > 0.01 && autoHudScale > 0.01)
+        {
+            double userFactor = hudScale / autoHudScale;
+            targetScale *= userFactor;
+            double maxSafeScale = Math.Min(screenW / HudView.DefaultHudRefWidth, effectiveViewH / HudView.DefaultHudRefHeight);
+            targetScale = Math.Min(targetScale, Math.Max(baseOverlayScale * mult, maxSafeScale));
+        }
+
+        return Math.Clamp(targetScale, 0.5, 10.0);
     }
 
     public bool HasActiveContent => m_keyedMessages.Count > 0 || m_unkeyedMessages.Count > 0 || m_fade != null;
@@ -400,13 +430,16 @@ public sealed class AcsHudState
         });
     }
 
-    public static bool HasZDoomFormatting(string text)
+    public static bool HasZDoomFormatting(string text) =>
+        !string.IsNullOrEmpty(text) && HasZDoomFormatting(text.AsSpan());
+
+    public static bool HasZDoomFormatting(ReadOnlySpan<char> text)
     {
-        if (string.IsNullOrEmpty(text))
-            return false;
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
+            if (c == '\0')
+                break;
             if (c == '\x1c' || c == '\n')
                 return true;
             if (c == '\\' && i + 2 < text.Length && (text[i + 1] == 'c' || text[i + 1] == 'C'))
@@ -460,12 +493,26 @@ public sealed class AcsHudState
         return m.ElapsedTics > total;
     }
 
-    public void Render(IHudRenderContext hud, double hudScale = 0, bool fullAutomap = false, bool overlayAutomap = false)
+    public void Render(
+        IHudRenderContext hud,
+        double hudScale = 0,
+        bool fullAutomap = false,
+        bool overlayAutomap = false,
+        double overlayScaleMultiplier = 1.0,
+        int statusBarTop = -1,
+        HudOccupiedRegions? occupiedRegions = null)
     {
+        int screenW = hud.Dimension.Width;
+        int screenH = hud.Dimension.Height;
+        int viewBottom = (statusBarTop > 0 && statusBarTop < screenH) ? statusBarTop : screenH;
+        if (occupiedRegions is { } regions && regions.BottomBarTop > 0 && regions.BottomBarTop < viewBottom)
+            viewBottom = regions.BottomBarTop;
+
         double effectiveScale = hudScale > 0.01
             ? Math.Clamp(hudScale, 0.5, 10.0)
-            : Math.Max(1.0, Math.Ceiling(hud.Dimension.Height / 400.0));
-        SetScreenSize(hud.Dimension.Width, hud.Dimension.Height, effectiveScale);
+            : HudView.CalculateAutoScale(screenW, screenH);
+        SetScreenSize(screenW, screenH, effectiveScale);
+        double unscaledOverlayScale = ResolveUnscaledOverlayScale(screenW, screenH, effectiveScale, overlayScaleMultiplier, viewBottom);
 
         if (m_fade != null)
         {
@@ -480,8 +527,33 @@ public sealed class AcsHudState
             }
         }
 
+        LastDockedTopLeftBottomY = 0;
+
         if (m_keyedMessages.Count == 0 && m_unkeyedMessages.Count == 0)
             return;
+
+        int topLeftShiftY = 0;
+        int topCenterShiftY = 0;
+        int topRightShiftY = 0;
+        if (occupiedRegions is { CompactTopEdge: true })
+        {
+            ComputeTopEdgeDocking(
+                hud, unscaledOverlayScale, fullAutomap, overlayAutomap, screenW, viewBottom,
+                out topLeftShiftY, out topCenterShiftY, out topRightShiftY, out int dockedTopLeftBottomY);
+            LastDockedTopLeftBottomY = dockedTopLeftBottomY;
+        }
+
+        int bottomLeftLiftY = 0;
+        int bottomRightLiftY = 0;
+        double blThresholdY = 1.0;
+        double brThresholdY = 1.0;
+        if (occupiedRegions is { } occ && viewBottom == screenH &&
+            (HudOccupiedRegions.HasBounds(occ.BottomLeft) || HudOccupiedRegions.HasBounds(occ.BottomRight)))
+        {
+            ComputeCornerLifts(
+                hud, occ, unscaledOverlayScale, fullAutomap, overlayAutomap, screenW, screenH,
+                out bottomLeftLiftY, out bottomRightLiftY, out blThresholdY, out brThresholdY);
+        }
 
         // ZDoom draws higher HudMessage IDs behind lower IDs (e.g., HUDGL id=112 behind M_DOOM id=111)
         m_sortedKeyed.Clear();
@@ -490,20 +562,398 @@ public sealed class AcsHudState
         if (m_sortedKeyed.Count > 1)
             m_sortedKeyed.Sort(static (a, b) => b.Id.CompareTo(a.Id));
         for (int i = 0; i < m_sortedKeyed.Count; i++)
-            RenderMessage(hud, m_sortedKeyed[i], effectiveScale, fullAutomap, overlayAutomap);
+        {
+            var msg = m_sortedKeyed[i];
+            int liftY = GetMessageVerticalShift(
+                msg, topLeftShiftY, topCenterShiftY, topRightShiftY,
+                bottomLeftLiftY, bottomRightLiftY, blThresholdY, brThresholdY);
+            RenderMessage(hud, msg, unscaledOverlayScale, fullAutomap, overlayAutomap, viewBottom, liftY);
+        }
 
         for (int i = 0; i < m_unkeyedMessages.Count; i++)
-            RenderMessage(hud, m_unkeyedMessages[i], effectiveScale, fullAutomap, overlayAutomap);
+        {
+            var msg = m_unkeyedMessages[i];
+            int liftY = GetMessageVerticalShift(
+                msg, topLeftShiftY, topCenterShiftY, topRightShiftY,
+                bottomLeftLiftY, bottomRightLiftY, blThresholdY, brThresholdY);
+            RenderMessage(hud, msg, unscaledOverlayScale, fullAutomap, overlayAutomap, viewBottom, liftY);
+        }
     }
 
-    private void RenderMessage(IHudRenderContext hud, AcsHudMessage msg, double hudScale, bool fullAutomap, bool overlayAutomap)
+    /// <summary>
+    /// Returns true if any active, visible ACS HudMessage occupies the upper-right HUD region,
+    /// allowing engine top-right stats to switch to a compact layout that stays clear of mod HUDs.
+    /// </summary>
+    public bool HasUpperRightContent(bool fullAutomap = false, bool overlayAutomap = false)
+    {
+        foreach (var msg in m_keyedMessages.Values)
+        {
+            if (IsUpperRightMessage(msg, fullAutomap, overlayAutomap))
+                return true;
+        }
+
+        for (int i = 0; i < m_unkeyedMessages.Count; i++)
+        {
+            if (IsUpperRightMessage(m_unkeyedMessages[i], fullAutomap, overlayAutomap))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsVisibleInCurrentView(AcsHudMessage msg, bool fullAutomap, bool overlayAutomap)
     {
         uint uType = unchecked((uint)msg.Type);
         if (!fullAutomap && (uType & HudMsgNotWith3DViewFlag) != 0)
-            return;
+            return false;
         if (fullAutomap && (uType & HudMsgNotWithFullMapFlag) != 0)
-            return;
+            return false;
         if (overlayAutomap && (uType & HudMsgNotWithOverlayMapFlag) != 0)
+            return false;
+        return true;
+    }
+
+    private static bool IsUpperRightMessage(AcsHudMessage msg, bool fullAutomap, bool overlayAutomap)
+    {
+        if (string.IsNullOrEmpty(msg.Text) || !IsVisibleInCurrentView(msg, fullAutomap, overlayAutomap))
+            return false;
+        if (ComputeAlpha(msg) <= 0.05f)
+            return false;
+
+        double nx, ny;
+        if (msg.HudWidth > 0 && msg.HudHeight > 0)
+        {
+            DecodeHudCoord(msg.X, out double cx, out _);
+            DecodeHudCoord(msg.Y, out double cy, out _);
+            nx = cx / msg.HudWidth;
+            ny = cy / msg.HudHeight;
+        }
+        else
+        {
+            nx = Math.Abs(msg.X);
+            ny = Math.Abs(msg.Y);
+        }
+
+        return nx >= 0.55 && nx <= 1.05 && ny >= 0.02 && ny <= 0.28;
+    }
+
+    private static int GetMessageVerticalShift(
+        AcsHudMessage msg,
+        int topLeftShiftY,
+        int topCenterShiftY,
+        int topRightShiftY,
+        int bottomLeftLiftY,
+        int bottomRightLiftY,
+        double blThresholdY,
+        double brThresholdY)
+    {
+        if (msg.HudWidth > 0 && msg.HudHeight > 0)
+            return 0;
+
+        double nx = Math.Abs(msg.X);
+        double ny = Math.Abs(msg.Y);
+
+        if ((msg.Type & 0xFF) != HudMsgTypeOn)
+        {
+            if (topLeftShiftY > 0 && nx <= 0.35 && ny >= 0.02 && ny <= 0.28)
+                return topLeftShiftY;
+            if (topCenterShiftY > 0 && nx > 0.35 && nx < 0.65 && ny >= 0.02 && ny <= 0.15)
+                return topCenterShiftY;
+            if (topRightShiftY > 0 && nx >= 0.65 && ny >= 0.02 && ny <= 0.28)
+                return topRightShiftY;
+        }
+
+        if (bottomLeftLiftY > 0 && nx <= 0.35 && ny >= blThresholdY)
+            return bottomLeftLiftY;
+        if (bottomRightLiftY > 0 && nx >= 0.65 && ny >= brThresholdY)
+            return bottomRightLiftY;
+        return 0;
+    }
+
+    private void ComputeTopEdgeDocking(
+        IHudRenderContext hud,
+        double unscaledOverlayScale,
+        bool fullAutomap,
+        bool overlayAutomap,
+        int screenW,
+        int viewH,
+        out int topLeftShiftY,
+        out int topCenterShiftY,
+        out int topRightShiftY,
+        out int dockedTopLeftBottomY)
+    {
+        double minLeftY = double.MaxValue, minLeftNy = double.MaxValue, maxLeftY1 = 0;
+        double minCenterY = double.MaxValue, minCenterNy = double.MaxValue;
+        double minRightY = double.MaxValue, minRightNy = double.MaxValue;
+
+        foreach (var msg in m_keyedMessages.Values)
+            AccumulateTopCluster(hud, msg, unscaledOverlayScale, fullAutomap, overlayAutomap, screenW, viewH,
+                ref minLeftY, ref minLeftNy, ref maxLeftY1, ref minCenterY, ref minCenterNy, ref minRightY, ref minRightNy);
+
+        for (int i = 0; i < m_unkeyedMessages.Count; i++)
+            AccumulateTopCluster(hud, m_unkeyedMessages[i], unscaledOverlayScale, fullAutomap, overlayAutomap, screenW, viewH,
+                ref minLeftY, ref minLeftNy, ref maxLeftY1, ref minCenterY, ref minCenterNy, ref minRightY, ref minRightNy);
+
+        int topTargetY = Math.Max(6, (int)Math.Round(6.0 * unscaledOverlayScale));
+        int maxTopShift = (int)(viewH * 0.16);
+
+        topLeftShiftY = (minLeftNy <= 0.18 && minLeftY > topTargetY && minLeftY < double.MaxValue)
+            ? Math.Clamp((int)Math.Floor(minLeftY - topTargetY), 0, maxTopShift)
+            : 0;
+        topCenterShiftY = (minCenterNy <= 0.15 && minCenterY > topTargetY && minCenterY < double.MaxValue)
+            ? Math.Clamp((int)Math.Floor(minCenterY - topTargetY), 0, maxTopShift)
+            : 0;
+        topRightShiftY = (minRightNy <= 0.18 && minRightY > topTargetY && minRightY < double.MaxValue)
+            ? Math.Clamp((int)Math.Floor(minRightY - topTargetY), 0, maxTopShift)
+            : 0;
+
+        dockedTopLeftBottomY = topLeftShiftY > 0
+            ? Math.Max(0, (int)Math.Ceiling(maxLeftY1 - topLeftShiftY))
+            : 0;
+    }
+
+    private void AccumulateTopCluster(
+        IHudRenderContext hud,
+        AcsHudMessage msg,
+        double hudScale,
+        bool fullAutomap,
+        bool overlayAutomap,
+        int screenW,
+        int viewH,
+        ref double minLeftY,
+        ref double minLeftNy,
+        ref double maxLeftY1,
+        ref double minCenterY,
+        ref double minCenterNy,
+        ref double minRightY,
+        ref double minRightNy)
+    {
+        if ((msg.HudWidth > 0 && msg.HudHeight > 0) || string.IsNullOrEmpty(msg.Text))
+            return;
+        if ((msg.Type & 0xFF) == HudMsgTypeOn)
+            return;
+        if (!IsVisibleInCurrentView(msg, fullAutomap, overlayAutomap) || ComputeAlpha(msg) <= 0.05f)
+            return;
+
+        double nx = Math.Abs(msg.X);
+        double ny = Math.Abs(msg.Y);
+        if (ny < 0.02 || ny > 0.28)
+            return;
+
+        bool isLeft = nx <= 0.35;
+        bool isCenter = nx > 0.35 && nx < 0.65 && ny <= 0.15;
+        bool isRight = nx >= 0.65;
+        if (!isLeft && !isCenter && !isRight)
+            return;
+
+        if (!TryMeasureUnscaledMessageBox(hud, msg, hudScale, screenW, viewH, out double x0, out double y0, out double x1, out double y1))
+            return;
+
+        if (x1 - x0 > screenW * 0.45 || y1 - y0 > viewH * 0.35)
+            return;
+
+        if (isLeft)
+        {
+            if (y0 < minLeftY) minLeftY = y0;
+            if (ny < minLeftNy) minLeftNy = ny;
+            if (y1 > maxLeftY1) maxLeftY1 = y1;
+        }
+        else if (isCenter)
+        {
+            if (y0 < minCenterY) minCenterY = y0;
+            if (ny < minCenterNy) minCenterNy = ny;
+        }
+        else if (isRight)
+        {
+            if (y0 < minRightY) minRightY = y0;
+            if (ny < minRightNy) minRightNy = ny;
+        }
+    }
+
+    private void ComputeCornerLifts(
+        IHudRenderContext hud,
+        in HudOccupiedRegions occ,
+        double unscaledOverlayScale,
+        bool fullAutomap,
+        bool overlayAutomap,
+        int screenW,
+        int screenH,
+        out int bottomLeftLiftY,
+        out int bottomRightLiftY,
+        out double blThresholdY,
+        out double brThresholdY)
+    {
+        bottomLeftLiftY = 0;
+        bottomRightLiftY = 0;
+        bool hasBL = HudOccupiedRegions.HasBounds(occ.BottomLeft);
+        bool hasBR = HudOccupiedRegions.HasBounds(occ.BottomRight);
+        blThresholdY = hasBL ? Math.Min(0.75, occ.BottomLeft.Top / (double)screenH - 0.12) : 1.0;
+        brThresholdY = hasBR ? Math.Min(0.75, occ.BottomRight.Top / (double)screenH - 0.12) : 1.0;
+
+        int margin = Math.Max(4, (int)Math.Round(3.0 * unscaledOverlayScale));
+        int maxLift = (int)(screenH * 0.22);
+
+        foreach (var msg in m_keyedMessages.Values)
+            AccumulateCornerLift(hud, msg, occ, hasBL, hasBR, blThresholdY, brThresholdY, unscaledOverlayScale, fullAutomap, overlayAutomap, screenW, screenH, margin, ref bottomLeftLiftY, ref bottomRightLiftY);
+
+        for (int i = 0; i < m_unkeyedMessages.Count; i++)
+            AccumulateCornerLift(hud, m_unkeyedMessages[i], occ, hasBL, hasBR, blThresholdY, brThresholdY, unscaledOverlayScale, fullAutomap, overlayAutomap, screenW, screenH, margin, ref bottomLeftLiftY, ref bottomRightLiftY);
+
+        bottomLeftLiftY = Math.Clamp(bottomLeftLiftY, 0, maxLift);
+        bottomRightLiftY = Math.Clamp(bottomRightLiftY, 0, maxLift);
+    }
+
+    private void AccumulateCornerLift(
+        IHudRenderContext hud,
+        AcsHudMessage msg,
+        in HudOccupiedRegions occ,
+        bool hasBL,
+        bool hasBR,
+        double blThresholdY,
+        double brThresholdY,
+        double hudScale,
+        bool fullAutomap,
+        bool overlayAutomap,
+        int screenW,
+        int screenH,
+        int margin,
+        ref int bottomLeftLiftY,
+        ref int bottomRightLiftY)
+    {
+        if ((msg.HudWidth > 0 && msg.HudHeight > 0) || string.IsNullOrEmpty(msg.Text))
+            return;
+        if (!IsVisibleInCurrentView(msg, fullAutomap, overlayAutomap) || ComputeAlpha(msg) <= 0.005f)
+            return;
+
+        double nx = Math.Abs(msg.X);
+        double ny = Math.Abs(msg.Y);
+        bool checkBL = hasBL && nx <= 0.35 && ny >= blThresholdY;
+        bool checkBR = hasBR && nx >= 0.65 && ny >= brThresholdY;
+        if (!checkBL && !checkBR)
+            return;
+
+        if (!TryMeasureUnscaledMessageBox(hud, msg, hudScale, screenW, screenH, out double x0, out double y0, out double x1, out double y1))
+            return;
+
+        if (x1 - x0 > screenW * 0.45 || y1 - y0 > screenH * 0.35)
+            return;
+
+        if (checkBL && x1 > occ.BottomLeft.Left - margin && x0 < occ.BottomLeft.Right + margin && y1 > occ.BottomLeft.Top - margin)
+        {
+            int needed = (int)Math.Ceiling(y1 - (occ.BottomLeft.Top - margin));
+            if (needed > bottomLeftLiftY)
+                bottomLeftLiftY = needed;
+        }
+
+        if (checkBR && x1 > occ.BottomRight.Left - margin && x0 < occ.BottomRight.Right + margin && y1 > occ.BottomRight.Top - margin)
+        {
+            int needed = (int)Math.Ceiling(y1 - (occ.BottomRight.Top - margin));
+            if (needed > bottomRightLiftY)
+                bottomRightLiftY = needed;
+        }
+    }
+
+    private bool TryMeasureUnscaledMessageBox(
+        IHudRenderContext hud,
+        AcsHudMessage msg,
+        double hudScale,
+        int screenW,
+        int viewH,
+        out double x0,
+        out double y0,
+        out double x1,
+        out double y1)
+    {
+        x0 = y0 = x1 = y1 = 0;
+
+        if (TryResolveFontDefGlyph(hud, msg.FontName, msg.Text, out string glyphPatch, out _) &&
+            hud.Textures.TryGet(glyphPatch, out var glyphHandle, Helion.Resources.ResourceNamespace.Undefined))
+        {
+            if (glyphHandle.Dimension.Width >= 320 && glyphHandle.Dimension.Height >= 200)
+                return false;
+            double drawW = Math.Max(1, glyphHandle.Dimension.Width * hudScale);
+            double drawH = Math.Max(1, glyphHandle.Dimension.Height * hudScale);
+            x0 = msg.X < 0 ? (-msg.X) * screenW : Math.Clamp(msg.X, 0.0, 1.0) * Math.Max(0.0, screenW - drawW);
+            y0 = msg.Y < 0 ? (-msg.Y) * viewH : Math.Clamp(msg.Y, 0.0, 1.0) * Math.Max(0.0, viewH - drawH);
+            x1 = x0 + drawW;
+            y1 = y0 + drawH;
+            return true;
+        }
+
+        bool isSingleImageGlyph = (msg.Text == "A" || msg.Text == "a") &&
+                                  !string.IsNullOrEmpty(msg.FontName) &&
+                                  !IsStandardFontName(msg.FontName) &&
+                                  hud.ArchiveCollection.GetFont(msg.FontName) == null;
+        if (isSingleImageGlyph && hud.Textures.TryGet(msg.FontName, out var texHandle, Helion.Resources.ResourceNamespace.Undefined))
+        {
+            if (texHandle.Dimension.Width >= 320 && texHandle.Dimension.Height >= 200)
+                return false;
+            double drawW = Math.Max(1, texHandle.Dimension.Width * hudScale);
+            double drawH = Math.Max(1, texHandle.Dimension.Height * hudScale);
+            x0 = msg.X < 0 ? (-msg.X) * screenW : Math.Clamp(msg.X, 0.0, 1.0) * Math.Max(0.0, screenW - drawW);
+            y0 = msg.Y < 0 ? (-msg.Y) * viewH : Math.Clamp(msg.Y, 0.0, 1.0) * Math.Max(0.0, viewH - drawH);
+            x1 = x0 + drawW;
+            y1 = y0 + drawH;
+            return true;
+        }
+
+        ResolveFontMetrics(hud, msg.FontName, out string font, out double fontBaseHeight, out bool isMonoFont, out double monoBaseWidth);
+        var parsedLines = GetOrBuildCachedLines(msg, isMonoFont);
+        if (parsedLines.Count == 0 || !msg.CachedHasAnyText)
+            return false;
+
+        int fontSize;
+        int lineStep;
+        int monoCellW = 0;
+        if (isMonoFont)
+        {
+            double monoScale = parsedLines.Count > 12
+                ? Math.Min(hudScale, Math.Max(0.75, viewH / 380.0))
+                : Math.Max(0.75, hudScale);
+            fontSize = Math.Max(7, (int)Math.Round(fontBaseHeight * monoScale));
+            lineStep = Math.Max(fontSize + 1, (int)Math.Round((fontBaseHeight + 0.5) * monoScale));
+            monoCellW = Math.Max(5, (int)Math.Round(monoBaseWidth * monoScale));
+        }
+        else
+        {
+            fontSize = Math.Max(8, (int)Math.Round(fontBaseHeight * hudScale));
+            lineStep = Math.Max(fontSize + (int)Math.Round(2 * Math.Max(1.0, hudScale * 0.5)), 10);
+        }
+
+        int blockWidth = 0;
+        for (int i = 0; i < parsedLines.Count; i++)
+        {
+            int lw = 0;
+            var runs = parsedLines[i].Runs;
+            for (int r = 0; r < runs.Count; r++)
+            {
+                string t = runs[r].Text;
+                lw += isMonoFont ? t.Length * monoCellW : hud.MeasureText(t, font, fontSize).Width;
+            }
+            if (lw > blockWidth)
+                blockWidth = lw;
+        }
+
+        double totalH = parsedLines.Count * lineStep;
+        double blockX = msg.X < 0
+            ? (-msg.X) * screenW
+            : Math.Clamp(msg.X, 0.0, 1.0) * Math.Max(0.0, screenW - blockWidth);
+        if (!isMonoFont)
+            blockX = Math.Clamp(blockX, 2, Math.Max(2, screenW - blockWidth - 2));
+        double startY = msg.Y < 0
+            ? (-msg.Y) * viewH
+            : Math.Clamp(msg.Y, 0.0, 1.0) * Math.Max(0.0, viewH - totalH);
+
+        x0 = blockX;
+        y0 = startY;
+        x1 = blockX + blockWidth;
+        y1 = startY + totalH;
+        return true;
+    }
+
+    private void RenderMessage(IHudRenderContext hud, AcsHudMessage msg, double hudScale, bool fullAutomap, bool overlayAutomap, int viewBottom, int liftY = 0)
+    {
+        if (!IsVisibleInCurrentView(msg, fullAutomap, overlayAutomap))
             return;
 
         float alpha = ComputeAlpha(msg);
@@ -514,7 +964,7 @@ public sealed class AcsHudState
         if (TryResolveFontDefGlyph(hud, msg.FontName, msg.Text, out string glyphPatch, out int fontLineHeight) &&
             hud.Textures.TryGet(glyphPatch, out var glyphHandle, Helion.Resources.ResourceNamespace.Undefined))
         {
-            RenderImageMessage(hud, msg, glyphPatch, glyphHandle.Dimension.Width, glyphHandle.Dimension.Height, alpha, hudScale, fontLineHeight);
+            RenderImageMessage(hud, msg, glyphPatch, glyphHandle.Dimension.Width, glyphHandle.Dimension.Height, alpha, hudScale, fontLineHeight, viewBottom, liftY);
             return;
         }
 
@@ -526,11 +976,11 @@ public sealed class AcsHudState
 
         if (isSingleImageGlyph && hud.Textures.TryGet(msg.FontName, out var texHandle, Helion.Resources.ResourceNamespace.Undefined))
         {
-            RenderImageMessage(hud, msg, msg.FontName, texHandle.Dimension.Width, texHandle.Dimension.Height, alpha, hudScale);
+            RenderImageMessage(hud, msg, msg.FontName, texHandle.Dimension.Width, texHandle.Dimension.Height, alpha, hudScale, 0, viewBottom, liftY);
             return;
         }
 
-        RenderTextMessage(hud, msg, alpha, hudScale);
+        RenderTextMessage(hud, msg, alpha, hudScale, viewBottom, liftY);
     }
 
     private bool TryResolveFontDefGlyph(IHudRenderContext hud, string fontName, string text, out string patchName, out int fontLineHeight)
@@ -577,10 +1027,11 @@ public sealed class AcsHudState
         return maxHeight;
     }
 
-    private static void RenderImageMessage(IHudRenderContext hud, AcsHudMessage msg, string imageName, int imgW, int imgH, float alpha, double hudScale, int alignHeight = 0)
+    private static void RenderImageMessage(IHudRenderContext hud, AcsHudMessage msg, string imageName, int imgW, int imgH, float alpha, double hudScale, int alignHeight = 0, int viewBottom = -1, int liftY = 0)
     {
         double screenW = hud.Dimension.Width;
         double screenH = hud.Dimension.Height;
+        double viewH = (viewBottom > 0 && viewBottom < screenH) ? viewBottom : screenH;
 
         double px, py;
 
@@ -590,11 +1041,14 @@ public sealed class AcsHudState
 
         if (msg.HudWidth > 0 && msg.HudHeight > 0)
         {
+            // ZDoom SetHudSize(w, h, statusbar): statusbar=true covers full screen height; statusbar=false
+            // fits above the classic status bar when one is active.
+            double targetH = msg.StatusBar ? screenH : viewH;
             double scaleX = screenW / msg.HudWidth;
-            double scaleY = screenH / msg.HudHeight;
+            double scaleY = targetH / msg.HudHeight;
             double uniformScale = Math.Min(scaleX, scaleY);
             double ofsX = (screenW - msg.HudWidth * uniformScale) * 0.5;
-            double ofsY = (screenH - msg.HudHeight * uniformScale) * 0.5;
+            double ofsY = (targetH - msg.HudHeight * uniformScale) * 0.5;
 
             DecodeHudCoord(msg.X, out double coordX, out int alignX);
             DecodeHudCoord(msg.Y, out double coordY, out int alignY);
@@ -656,15 +1110,17 @@ public sealed class AcsHudState
             double drawW = Math.Max(1, imgW * hudScale);
             double drawH = Math.Max(1, imgH * hudScale);
 
-            // ZDoom DHUDMessage normalized screen positioning:
+            // ZDoom DHUDMessage normalized screen positioning (maps Y over [0 .. viewH] above classic status bar):
             //   x >= 0: interpolates [0..1] across [0 .. screenW - drawW] (0 = left, 0.5 = center, 1 = right)
             //   x <  0: left-aligned at (-x) * screenW
             px = msg.X < 0
                 ? (-msg.X) * screenW
                 : Math.Clamp(msg.X, 0.0, 1.0) * Math.Max(0.0, screenW - drawW);
             py = msg.Y < 0
-                ? (-msg.Y) * screenH
-                : Math.Clamp(msg.Y, 0.0, 1.0) * Math.Max(0.0, screenH - drawH);
+                ? (-msg.Y) * viewH
+                : Math.Clamp(msg.Y, 0.0, 1.0) * Math.Max(0.0, viewH - drawH);
+            if (liftY > 0)
+                py = Math.Max(0.0, py - liftY);
 
             hud.Image(imageName, new HudBox(
                 ((int)Math.Round(px), (int)Math.Round(py)),
@@ -800,7 +1256,7 @@ public sealed class AcsHudState
         return sb.ToString();
     }
 
-    private void RenderTextMessage(IHudRenderContext hud, AcsHudMessage msg, float alpha, double hudScale)
+    private void RenderTextMessage(IHudRenderContext hud, AcsHudMessage msg, float alpha, double hudScale, int viewBottom = -1, int liftY = 0)
     {
         if (string.IsNullOrEmpty(msg.Text))
             return;
@@ -817,18 +1273,20 @@ public sealed class AcsHudState
 
         double screenW = hud.Dimension.Width;
         double screenH = hud.Dimension.Height;
+        double viewH = (viewBottom > 0 && viewBottom < screenH) ? viewBottom : screenH;
         int fontSize;
         int lineStep;
         int monoCellW = 0;
         double baseX, baseY;
         int alignX = 0, alignY = 0;
         bool useHudSize = msg.HudWidth > 0 && msg.HudHeight > 0;
+        double targetH = (useHudSize && msg.StatusBar) ? screenH : viewH;
 
         if (useHudSize)
         {
-            double uniformScale = Math.Min(screenW / msg.HudWidth, screenH / msg.HudHeight);
+            double uniformScale = Math.Min(screenW / msg.HudWidth, targetH / msg.HudHeight);
             double ofsX = (screenW - msg.HudWidth * uniformScale) * 0.5;
-            double ofsY = (screenH - msg.HudHeight * uniformScale) * 0.5;
+            double ofsY = (targetH - msg.HudHeight * uniformScale) * 0.5;
 
             DecodeHudCoord(msg.X, out double cx, out alignX);
             DecodeHudCoord(msg.Y, out double cy, out alignY);
@@ -844,8 +1302,8 @@ public sealed class AcsHudState
         {
             // Monospaced bitmap fonts (e.g. grid-aligned HUD panels) scale proportionally while staying within viewport bounds
             double monoScale = parsedLines.Count > 12
-                ? Math.Min(hudScale, Math.Max(1.0, screenH / 380.0))
-                : Math.Max(1.0, hudScale * 0.85);
+                ? Math.Min(hudScale, Math.Max(0.75, viewH / 380.0))
+                : Math.Max(0.75, hudScale);
             fontSize = Math.Max(7, (int)Math.Round(fontBaseHeight * monoScale));
             lineStep = Math.Max(fontSize + 1, (int)Math.Round((fontBaseHeight + 0.5) * monoScale));
             monoCellW = Math.Max(5, (int)Math.Round(monoBaseWidth * monoScale));
@@ -905,19 +1363,21 @@ public sealed class AcsHudState
             }
 
             startY = baseY < 0
-                ? (-baseY) * screenH
-                : Math.Clamp(baseY, 0.0, 1.0) * Math.Max(0.0, screenH - totalH);
+                ? (-baseY) * viewH
+                : Math.Clamp(baseY, 0.0, 1.0) * Math.Max(0.0, viewH - totalH);
+            if (liftY > 0)
+                startY = Math.Max(2.0, startY - liftY);
         }
 
         bool hasClip = msg.ClipW > 0 && msg.ClipH > 0;
-        double clipX0 = 0, clipY0 = 0, clipX1 = screenW, clipY1 = screenH;
+        double clipX0 = 0, clipY0 = 0, clipX1 = screenW, clipY1 = targetH;
         if (hasClip)
         {
             if (useHudSize)
             {
-                double uScale = Math.Min(screenW / msg.HudWidth, screenH / msg.HudHeight);
+                double uScale = Math.Min(screenW / msg.HudWidth, targetH / msg.HudHeight);
                 double ox = (screenW - msg.HudWidth * uScale) * 0.5;
-                double oy = (screenH - msg.HudHeight * uScale) * 0.5;
+                double oy = (targetH - msg.HudHeight * uScale) * 0.5;
                 clipX0 = ox + msg.ClipX * uScale;
                 clipY0 = oy + msg.ClipY * uScale;
                 clipX1 = ox + (msg.ClipX + msg.ClipW) * uScale;
@@ -949,8 +1409,8 @@ public sealed class AcsHudState
             if (!isMonoFont)
                 lx = Math.Clamp(lx, 2, Math.Max(2, screenW - lw - 2));
             double ly = startY + i * lineStep;
-            if (ly < 2 || ly > screenH - lineStep)
-                ly = Math.Clamp(ly, 2, Math.Max(2, screenH - lineStep - 2));
+            if (ly < 2 || ly > targetH - lineStep)
+                ly = Math.Clamp(ly, 2, Math.Max(2, targetH - lineStep - 2));
 
             if (hasClip && (ly + lineStep <= clipY0 || ly >= clipY1))
                 continue;
@@ -1092,7 +1552,10 @@ public sealed class AcsHudState
         baseHeight = 8.0;
     }
 
-    public static List<List<ColoredRun>> ParseColoredLines(string input, Color defaultColor)
+    public static List<List<ColoredRun>> ParseColoredLines(string input, Color defaultColor) =>
+        ParseColoredLines(input.AsSpan(), defaultColor);
+
+    public static List<List<ColoredRun>> ParseColoredLines(ReadOnlySpan<char> input, Color defaultColor)
     {
         var lines = new List<List<ColoredRun>>();
         var currentLine = new List<ColoredRun>();
@@ -1111,6 +1574,9 @@ public sealed class AcsHudState
         for (int i = 0; i < input.Length; i++)
         {
             char ch = input[i];
+            if (ch == '\0')
+                break;
+
             if (ch == '\r')
                 continue;
 
@@ -1293,14 +1759,15 @@ public sealed class AcsHudState
         return m;
     }
 
-    private static int ConsumeColorCode(string s, int idx, ref Color? firstColor)
+    private static int ConsumeColorCode(ReadOnlySpan<char> s, int idx, ref Color? firstColor)
     {
         if (s[idx] == '[')
         {
-            int end = s.IndexOf(']', idx + 1);
-            if (end > idx)
+            int relEnd = s.Slice(idx + 1).IndexOf(']');
+            if (relEnd >= 0)
             {
-                firstColor ??= MapNamedColor(s.AsSpan(idx + 1, end - idx - 1));
+                int end = idx + 1 + relEnd;
+                firstColor ??= MapNamedColor(s.Slice(idx + 1, relEnd));
                 return end;
             }
             return idx;

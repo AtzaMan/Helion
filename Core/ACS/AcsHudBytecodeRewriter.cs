@@ -19,7 +19,7 @@ public static class AcsHudBytecodeRewriter
     public const byte OpHudEndOpt4 = 109;  // stackArgC = 4
     public const byte OpHudEndOpt0 = 110;  // stackArgC = 0
 
-    public static byte[] Rewrite(byte[] data, out int rewrittenCount, out int unrewrittenCount)
+    public static byte[] Rewrite(byte[] data, out int rewrittenCount, out int unrewrittenCount, List<string>? scriptNames = null)
     {
         rewrittenCount = 0;
         unrewrittenCount = 0;
@@ -30,7 +30,7 @@ public static class AcsHudBytecodeRewriter
         var entryPoints = new List<int>();
         var funcArgCounts = new List<int>();
         byte[]? copy = null;
-        ParseChunks(data, little, chunkStart, chunkEnd, entryPoints, funcArgCounts, ref copy);
+        ParseChunks(data, little, chunkStart, chunkEnd, entryPoints, funcArgCounts, scriptNames, ref copy);
 
         if (entryPoints.Count == 0)
             entryPoints.Add(codeStart);
@@ -186,7 +186,7 @@ public static class AcsHudBytecodeRewriter
         return false;
     }
 
-    private static void ParseChunks(byte[] data, bool little, int chunkStart, int chunkEnd, List<int> entryPoints, List<int> funcArgCounts, ref byte[]? copy)
+    private static void ParseChunks(byte[] data, bool little, int chunkStart, int chunkEnd, List<int> entryPoints, List<int> funcArgCounts, List<string>? scriptNames, ref byte[]? copy)
     {
         int p = chunkStart;
         while (p + 8 <= chunkEnd)
@@ -204,6 +204,11 @@ public static class AcsHudBytecodeRewriter
                 int stride = (!little && size % 12 == 0) ? 12 : 8;
                 for (int ofs = 0; ofs + stride <= size; ofs += stride)
                     entryPoints.Add(BitConverter.ToInt32(data, body + ofs + 4));
+            }
+            // 'SNAM': Named script table (int32 count, int32 offsets[count], NUL-terminated strings).
+            else if (id == MakeId('S', 'N', 'A', 'M') && scriptNames != null && size >= 4)
+            {
+                ExtractSnamChunk(data, body, size, scriptNames);
             }
             // 'FUNC' (8 bytes per function: byte argCount, byte localCount, byte hasReturn, byte pad, int32 addr)
             else if (id == MakeId('F', 'U', 'N', 'C'))
@@ -223,6 +228,29 @@ public static class AcsHudBytecodeRewriter
             }
 
             p += 8 + size;
+        }
+    }
+
+    private static void ExtractSnamChunk(byte[] data, int body, int size, List<string> scriptNames)
+    {
+        int count = BitConverter.ToInt32(data, body);
+        if (count <= 0 || 4 + (long)count * 4 > size)
+            return;
+
+        int chunkEnd = body + size;
+        for (int i = 0; i < count; i++)
+        {
+            int rel = BitConverter.ToInt32(data, body + 4 + i * 4);
+            int start = body + rel;
+            if (rel < 4 + count * 4 || start >= chunkEnd)
+                continue;
+
+            int end = start;
+            while (end < chunkEnd && data[end] != 0)
+                end++;
+
+            if (end > start)
+                scriptNames.Add(System.Text.Encoding.UTF8.GetString(data, start, end - start));
         }
     }
 

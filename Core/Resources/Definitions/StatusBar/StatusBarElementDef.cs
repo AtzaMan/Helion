@@ -67,6 +67,12 @@ public class StatusBarElementWrapper
     public bool BoundsSet { get; set; }
 
     [JsonIgnore]
+    public float BoundsScaleX { get; set; }
+
+    [JsonIgnore]
+    public float BoundsScaleY { get; set; }
+
+    [JsonIgnore]
     public ElementBounds Bounds { get; set; }
 
     [JsonIgnore]
@@ -134,7 +140,19 @@ public abstract class StatusBarBaseDef
     public int ResolvedHeight { get; set; }
 
     [JsonIgnore]
+    public bool HasEvaluatedCondition { get; set; }
+
+    [JsonIgnore]
     public bool LastEvaluatedConditionValue { get; set; }
+
+    [JsonIgnore]
+    public bool HasLastBounds { get; set; }
+
+    [JsonIgnore]
+    public float LastBoundsScaleX { get; set; }
+
+    [JsonIgnore]
+    public float LastBoundsScaleY { get; set; }
 
     [JsonIgnore]
     public ElementBounds LastBounds { get; set; }

@@ -23,14 +23,15 @@ public class StatusBarConditionResolver(LookupArray<EntityDefinition> id24Pickup
 
     public bool Evaluate(StatusBarContext context, StatusBarBaseDef statusBarDef)
     {
-        if (!ShouldEvaluate)
-            return statusBarDef.LastEvaluatedConditionValue;
-
         if (statusBarDef.Conditions == null || statusBarDef.Conditions.Length == 0)
         {
             statusBarDef.LastEvaluatedConditionValue = true;
+            statusBarDef.HasEvaluatedCondition = true;
             return true;
         }
+
+        if (!ShouldEvaluate && statusBarDef.HasEvaluatedCondition)
+            return statusBarDef.LastEvaluatedConditionValue;
 
         for (int i = 0; i < statusBarDef.Conditions.Length; i++)
         {
@@ -38,11 +39,13 @@ public class StatusBarConditionResolver(LookupArray<EntityDefinition> id24Pickup
             if (!CheckSingle(context, ref condition))
             {
                 statusBarDef.LastEvaluatedConditionValue = false;
+                statusBarDef.HasEvaluatedCondition = true;
                 return false;
             }
         }
 
         statusBarDef.LastEvaluatedConditionValue = true;
+        statusBarDef.HasEvaluatedCondition = true;
         return true;
     }
 
@@ -315,7 +318,7 @@ public class StatusBarConditionResolver(LookupArray<EntityDefinition> id24Pickup
             return false;
         
         int amount = player.Inventory.Amount(weapons.AmmoTypeDef);
-        int max = GetMaxAmount(weapons.AmmoTypeDef, hasBackPack);
+        int max = GetMaxAmount(player, weapons.AmmoTypeDef, hasBackPack);
         if (max == 0)
             return false;
 
@@ -338,7 +341,7 @@ public class StatusBarConditionResolver(LookupArray<EntityDefinition> id24Pickup
             return false;
 
         int amount = player.Inventory.Amount(def);
-        int max = GetMaxAmount(def, hasBackPack);
+        int max = GetMaxAmount(player, def, hasBackPack);
         if (max == 0)
             return false;
 
@@ -457,8 +460,11 @@ public class StatusBarConditionResolver(LookupArray<EntityDefinition> id24Pickup
         return ge ? durationPct >= targetPct : durationPct < targetPct;
     }
 
-    private static int GetMaxAmount(EntityDefinition def, bool hasBackPack)
-    {        
+    private static int GetMaxAmount(Player player, EntityDefinition def, bool hasBackPack)
+    {
+        if (def.IsType(Inventory.AmmoClassName))
+            return player.GetAmmoCapacity(def);
+
         var baseDef = Inventory.GetBaseInventoryDefinition(def);
         if (baseDef != null)
             def = baseDef;

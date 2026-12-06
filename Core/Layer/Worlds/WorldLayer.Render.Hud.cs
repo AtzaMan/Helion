@@ -95,12 +95,16 @@ public partial class WorldLayer
     private readonly List<StringSlice> m_lineWrapStrings = [];
     private ZScriptHudScreenDrawer? m_zscriptScreenDrawer;
     private readonly ZScriptVec3 m_zscriptViewPos = new();
+    private bool m_lastCompactStatsMode;
+    private int m_lastCompactStatsFontSize;
 
     private void DrawHud(HudRenderContext hudContext, IHudRenderContext hud, bool automapVisible)
     {
-        if (m_config.Hud.AutoScale.Value)
+        int autoWidth = hud.WindowDimension.Width;
+        int autoHeight = hud.WindowDimension.Height;
+        if (m_config.Hud.AutoScale.Value && autoWidth > 0 && autoHeight > 0)
         {
-            int autoRatio = Math.Max((int)Math.Ceiling(hud.Dimension.Height / 400.0), 1);
+            double autoRatio = HudView.CalculateAutoScale(autoWidth, autoHeight, m_config.Hud.AutoScaleRefWidth, m_config.Hud.AutoScaleRefHeight);
             if (Math.Abs(m_config.Hud.Scale.Value - autoRatio) > 0.01)
                 m_config.Hud.Scale.Set(autoRatio);
         }
@@ -131,18 +135,8 @@ public partial class WorldLayer
         {
             SetHudPadding(hud);
 
-            int topRightY = m_padding / 2;
-            
-            if ((sbarCoverage & StatusBarCoverage.FPS) == 0)
-                DrawFPS(hud, ref topRightY);
-                
-            DrawPosition(hud, ref topRightY);
-
-            DrawStatInfo(hud, automapVisible, (0, topRightY), ref topRightY, 
-                suppressStats: (sbarCoverage & StatusBarCoverage.Stats) != 0,
-                suppressTime: (sbarCoverage & StatusBarCoverage.Time) != 0);
-
-            DrawBspStats(hud);
+            bool fullAutomap = automapVisible && !m_config.Hud.AutoMap.Overlay;
+            bool overlayAutomap = automapVisible && m_config.Hud.AutoMap.Overlay;
 
             var sbarInfo = World.ArchiveCollection.Definitions.SBarInfo;
             bool isHiddenLayout = activeSbarLayout != null &&
@@ -150,10 +144,21 @@ public partial class WorldLayer
             bool isMinimalLayout = activeSbarLayout == null ||
                                    activeSbarLayout.Name.Equals(StatusBarDefinition.MinimalLayoutName, StringComparison.OrdinalIgnoreCase);
             bool isClassicStatusBar = !isHiddenLayout && activeSbarLayout != null && !activeSbarLayout.FullscreenRender;
-            int statusBarHeight = sbarInfo.HasNormal ? sbarInfo.Height : 32;
+            bool useNormalSbar = sbarInfo.HasNormal && isClassicStatusBar;
+            int statusBarVirtH = useNormalSbar && sbarInfo.ResolutionHeight > 0 ? sbarInfo.ResolutionHeight : 200;
+            int statusBarHeight = useNormalSbar
+                ? (sbarInfo.Height > 0 ? sbarInfo.Height : 32)
+                : (activeSbarLayout != null && activeSbarLayout.Height > 0 ? activeSbarLayout.Height : 32);
             int statusBarTop = isClassicStatusBar
-                ? hud.Dimension.Height - (int)(statusBarHeight * (hud.Dimension.Height / 200.0))
+                ? Math.Clamp((int)Math.Floor((statusBarVirtH - statusBarHeight) * (hud.Dimension.Height / (double)statusBarVirtH)), 0, hud.Dimension.Height)
                 : hud.Dimension.Height;
+
+            int sbarBottomBarHeight = isHiddenLayout ? 0 : StatusBarRenderer.GetBottomBarHeight(activeSbarLayout);
+            int acsStatusBarTop = useNormalSbar
+                ? statusBarTop
+                : (sbarBottomBarHeight > 0
+                    ? Math.Clamp((int)Math.Floor((200 - sbarBottomBarHeight) * (hud.Dimension.Height / 200.0)), 0, hud.Dimension.Height)
+                    : hud.Dimension.Height);
 
             if (World.ZScriptRuntime != null && World.ZScriptRuntime.TryGetCVar("screenblocks", out var sbCVar))
             {
@@ -184,30 +189,72 @@ public partial class WorldLayer
             }
 
             bool useFullscreenSbar = sbarInfo.HasFullscreen && !automapVisible && !isHiddenLayout && isMinimalLayout;
-            bool useNormalSbar = sbarInfo.HasNormal && isClassicStatusBar;
+            HudOccupiedRegions activeRegions;
             if (useFullscreenSbar)
             {
                 sbarInfo.RenderFullscreen(hud, World, World.GetCameraPlayer(), m_scale);
+                activeRegions = sbarInfo.LastOccupiedRegions;
             }
             else if (useNormalSbar)
             {
                 if (sbarInfo.HasFullscreen && !automapVisible)
                     sbarInfo.RenderVisorOnly(hud, World, World.GetCameraPlayer(), m_scale);
                 sbarInfo.RenderNormal(hud, World, World.GetCameraPlayer());
+                activeRegions = HudOccupiedRegions.Empty(hud.Dimension.Height);
+                activeRegions.BottomBarTop = statusBarTop;
             }
             else
             {
                 if (sbarInfo.HasFullscreen && !automapVisible && !isHiddenLayout)
                     sbarInfo.RenderVisorOnly(hud, World, World.GetCameraPlayer(), m_scale);
                 DrawBottomHud(hud, automapVisible, activeSbarLayout);
+                if (!isHiddenLayout && activeSbarLayout != null)
+                {
+                    activeRegions = m_statusBarRenderer.LastOccupiedRegions;
+                    if (acsStatusBarTop < activeRegions.BottomBarTop)
+                        activeRegions.BottomBarTop = acsStatusBarTop;
+                }
+                else
+                {
+                    activeRegions = HudOccupiedRegions.Empty(hud.Dimension.Height);
+                }
             }
-            
+
+            bool hasTopRightObstacle = HudOccupiedRegions.HasBounds(activeRegions.TopRight);
+            int topRightOffsetX = m_padding + m_hudPaddingX;
+            if (hasTopRightObstacle)
+            {
+                int reserve = (hud.Dimension.Width - activeRegions.TopRight.Left) + m_padding;
+                topRightOffsetX = Math.Max(topRightOffsetX, Math.Min(reserve, hud.Dimension.Width / 3));
+            }
+            bool compactStatsMode = hasTopRightObstacle || World.AcsExecutor.Hud.HasUpperRightContent(fullAutomap, overlayAutomap);
+
+            int topRightStartY = m_padding / 2;
+            int topRightY = topRightStartY;
+
+            if ((sbarCoverage & StatusBarCoverage.FPS) == 0)
+                DrawFPS(hud, ref topRightY, topRightOffsetX);
+
+            DrawPosition(hud, ref topRightY, topRightOffsetX);
+
+            DrawStatInfo(hud, automapVisible, (-topRightOffsetX, topRightY), ref topRightY,
+                suppressStats: (sbarCoverage & StatusBarCoverage.Stats) != 0,
+                suppressTime: (sbarCoverage & StatusBarCoverage.Time) != 0,
+                compactMode: compactStatsMode);
+
+            DrawBspStats(hud);
+
+            bool statusBarHandlesStats = (sbarCoverage & StatusBarCoverage.Stats) != 0;
+            bool topRightFree = topRightY <= topRightStartY && !hasTopRightObstacle;
+            bool topLeftFree = !HudOccupiedRegions.HasBounds(activeRegions.TopLeft);
+            activeRegions.CompactTopEdge = statusBarHandlesStats && !automapVisible && topRightFree && topLeftFree;
+
             DrawHudEffects(hud);
             if (World.AcsExecutor.Hud.HasActiveContent)
             {
-                bool fullAutomap = automapVisible && !m_config.Hud.AutoMap.Overlay;
-                bool overlayAutomap = automapVisible && m_config.Hud.AutoMap.Overlay;
-                World.AcsExecutor.Hud.Render(hud, m_scale, fullAutomap, overlayAutomap);
+                World.AcsExecutor.Hud.Render(
+                    hud, m_scale, fullAutomap, overlayAutomap,
+                    m_config.Hud.AcsOverlayScaleMultiplier, acsStatusBarTop, activeRegions);
             }
             if (World.ZScriptRuntime != null && (World.ZScriptRuntime.Events.HasRenderOverlayHandlers || World.ZScriptRuntime.StatusBarObject != null))
             {
@@ -321,17 +368,13 @@ public partial class WorldLayer
 
     private void DrawMapHeader(IHudRenderContext hud)
     {
-        const int StatusBarSize = 32;
         float doomScale = hud.Dimension.Height / 200f;
         int padding = (int)(2 * m_scale);
         Vec2I pos = new(padding + m_hudPaddingX, -padding);
         
         var activeLayout = GetActiveStatusBarLayout();
-        int offsetY = 0;
-        if (activeLayout != null)
-        {
-            offsetY = activeLayout.FullscreenRender ? 0 : (int)(StatusBarSize * doomScale);
-        }
+        int barHeight = StatusBarRenderer.GetBottomBarHeight(activeLayout);
+        int offsetY = barHeight > 0 ? (int)(barHeight * doomScale) : 0;
         pos.Y -= offsetY;
 
         string text = World.MapInfo.GetDisplayNameWithPrefix(World.ArchiveCollection.Language);
@@ -351,67 +394,94 @@ public partial class WorldLayer
         hud.Image("M_PAUSE", (0, 8), both: Align.TopMiddle);
     }
 
-    private void DrawStatInfo(IHudRenderContext hud, bool automapVisible, Vec2I start, ref int topRightY, 
-        bool suppressStats = false, bool suppressTime = false)
+    private void DrawStatInfo(IHudRenderContext hud, bool automapVisible, Vec2I start, ref int topRightY,
+        bool suppressStats = false, bool suppressTime = false, bool compactMode = false)
     {
         if (!m_config.Hud.ShowStats && (!automapVisible || !m_config.Hud.AutoMap.ShowStats))
             return;
 
-        start.X = -m_padding - m_hudPaddingX;
+        int rightOffsetX = start.X < 0 ? -start.X : m_padding + m_hudPaddingX;
+        start.X = -rightOffsetX;
+        int fontSize = compactMode ? Math.Max(10, (int)Math.Round(m_infoFontSize * 0.72)) : m_infoFontSize;
+        bool forceUpdate = m_lastCompactStatsMode != compactMode || m_lastCompactStatsFontSize != fontSize;
+        m_lastCompactStatsMode = compactMode;
+        m_lastCompactStatsFontSize = fontSize;
+
         Vec2I labelPos = start;
-        
+
         if (!suppressStats)
         {
-            int maxLabelWidth = 0;
-            int maxValueWidth = 0;
             var align = Align.TopRight;
 
-            if (HasTicks)
+            if (HasTicks || forceUpdate)
             {
                 for (int i = 0; i < m_renderStats.Length; i++)
                 {
                     var renderStat = m_renderStats[i];
                     renderStat.String.Clear();
                     (int current, int max) = renderStat.GetValues(World);
-                    renderStat.String = AppendStatString(renderStat.String, current, max);
-                    renderStat.RenderLabel = SetRenderableString(renderStat.Label, renderStat.RenderLabel, FixedNumberFont, m_infoFontSize, useDoomScale: false);
-                    renderStat.RenderValue = SetRenderableString(renderStat.String.AsSpan(), renderStat.RenderValue, FixedNumberFont, m_infoFontSize,
-                        GetStatColor(current, max), useDoomScale: false);
+                    renderStat.String = AppendStatString(renderStat.String, current, max, compact: compactMode);
+                    string label = compactMode ? renderStat.ShortLabel : renderStat.Label;
+                    renderStat.RenderLabel = SetRenderableString(label, renderStat.RenderLabel, FixedNumberFont, fontSize, useDoomScale: false, forceUpdate: forceUpdate);
+                    renderStat.RenderValue = SetRenderableString(renderStat.String.AsSpan(), renderStat.RenderValue, FixedNumberFont, fontSize,
+                        GetStatColor(current, max), useDoomScale: false, forceUpdate: forceUpdate);
                 }
             }
 
-            for (int i = 0; i < m_renderStats.Length; i++)
+            if (compactMode)
             {
-                var renderStat = m_renderStats[i];
-                maxLabelWidth = Math.Max(renderStat.RenderLabel.DrawArea.Width, maxLabelWidth);
-                maxValueWidth = Math.Max(renderStat.RenderValue.DrawArea.Width, maxValueWidth);
-            }
-            labelPos.X = -(maxValueWidth + m_padding + m_hudPaddingX);
-            for (int i = 0; i < m_renderStats.Length; i++)
-            {
-                var renderStat = m_renderStats[i];
-                if (!renderStat.ShouldRender(World))
-                    continue;
-                hud.Text(renderStat.RenderLabel, labelPos, both: align, alpha: m_hudAlpha);
-                labelPos.Y += renderStat.RenderLabel.DrawArea.Height;
-            }
+                int curX = start.X;
+                int lineHeight = 0;
+                int itemGap = Math.Max(8, (fontSize * 3) / 4);
+                for (int i = m_renderStats.Length - 1; i >= 0; i--)
+                {
+                    var renderStat = m_renderStats[i];
+                    if (!renderStat.ShouldRender(World))
+                        continue;
 
-            labelPos = start;
+                    hud.Text(renderStat.RenderValue, (curX, labelPos.Y), both: align, alpha: m_hudAlpha);
+                    curX -= renderStat.RenderValue.DrawArea.Width;
+                    hud.Text(renderStat.RenderLabel, (curX, labelPos.Y), both: align, alpha: m_hudAlpha);
+                    curX -= renderStat.RenderLabel.DrawArea.Width + itemGap;
+                    lineHeight = Math.Max(lineHeight, Math.Max(renderStat.RenderLabel.DrawArea.Height, renderStat.RenderValue.DrawArea.Height));
+                }
 
-            for (int i = 0; i < m_renderStats.Length; i++)
-            {
-                var renderStat = m_renderStats[i];
-                if (!renderStat.ShouldRender(World))
-                    continue;
-                hud.Text(renderStat.RenderValue, labelPos, both: align, alpha: m_hudAlpha);
-                labelPos.Y += renderStat.RenderValue.DrawArea.Height;
+                if (lineHeight > 0)
+                    labelPos.Y += lineHeight + Math.Max(2, m_padding / 3);
             }
-            labelPos.Y += m_padding;
+            else
+            {
+                int maxValueWidth = 0;
+                for (int i = 0; i < m_renderStats.Length; i++)
+                    maxValueWidth = Math.Max(m_renderStats[i].RenderValue.DrawArea.Width, maxValueWidth);
+
+                labelPos.X = -(maxValueWidth + rightOffsetX);
+                for (int i = 0; i < m_renderStats.Length; i++)
+                {
+                    var renderStat = m_renderStats[i];
+                    if (!renderStat.ShouldRender(World))
+                        continue;
+                    hud.Text(renderStat.RenderLabel, labelPos, both: align, alpha: m_hudAlpha);
+                    labelPos.Y += renderStat.RenderLabel.DrawArea.Height;
+                }
+
+                labelPos = start;
+
+                for (int i = 0; i < m_renderStats.Length; i++)
+                {
+                    var renderStat = m_renderStats[i];
+                    if (!renderStat.ShouldRender(World))
+                        continue;
+                    hud.Text(renderStat.RenderValue, labelPos, both: align, alpha: m_hudAlpha);
+                    labelPos.Y += renderStat.RenderValue.DrawArea.Height;
+                }
+                labelPos.Y += m_padding;
+            }
         }
 
         if (!suppressTime)
         {
-            if (HasTicks)
+            if (HasTicks || forceUpdate)
             {
                 TimeSpan ts = TimeSpan.FromSeconds(World.LevelTime / 35);
                 m_timeString.Clear();
@@ -421,10 +491,10 @@ public partial class WorldLayer
                 m_timeString.Append(':');
                 m_timeString.Append(ts.Seconds, 2);
 
-                SetRenderableString(m_timeString.AsSpan(), m_renderTimeString, FixedNumberFont, m_infoFontSize, useDoomScale: false);
+                SetRenderableString(m_timeString.AsSpan(), m_renderTimeString, FixedNumberFont, fontSize, useDoomScale: false, forceUpdate: forceUpdate);
             }
 
-            hud.Text(m_renderTimeString, labelPos, both: Align.TopRight, alpha: m_hudAlpha);
+            hud.Text(m_renderTimeString, (start.X, labelPos.Y), both: Align.TopRight, alpha: m_hudAlpha);
             labelPos.Y += m_renderTimeString.DrawArea.Height;
         }
 
@@ -456,12 +526,12 @@ public partial class WorldLayer
         hud.Text(m_renderBspString, (-x, m_padding / 2), Align.TopMiddle, alpha: m_hudAlpha);
     }
 
-    private static SpanString AppendStatString(SpanString str, int current, int max)
+    private static SpanString AppendStatString(SpanString str, int current, int max, bool compact = false)
     {
         str.Append(current);
         if (max == int.MinValue)
             return str;
-        str.Append(" / ");
+        str.Append(compact ? "/" : " / ");
         str.Append(max);
         return str;
     }
@@ -516,24 +586,24 @@ public partial class WorldLayer
         }
     }
 
-    private void DrawFPS(IHudRenderContext hud, ref int topRightY)
+    private void DrawFPS(IHudRenderContext hud, ref int topRightY, int rightOffsetX)
     {
         if (!m_config.Hud.ShowFPS && !m_config.Hud.ShowMinMaxFPS)
             return;
 
         if (m_config.Hud.ShowFPS)
-            DrawFpsValue(hud, "", m_fpsTracker.AverageFramesPerSecond, ref topRightY, m_fpsString, m_renderFpsString);
+            DrawFpsValue(hud, "", m_fpsTracker.AverageFramesPerSecond, ref topRightY, rightOffsetX, m_fpsString, m_renderFpsString);
 
         if (m_config.Hud.ShowMinMaxFPS)
         {
-            DrawFpsValue(hud, "Max ", m_fpsTracker.MaxFramesPerSecond, ref topRightY, m_fpsMaxString, m_renderFpsMaxString);
-            DrawFpsValue(hud, "Min ", m_fpsTracker.MinFramesPerSecond, ref topRightY, m_fpsMinString, m_renderFpsMinString);
+            DrawFpsValue(hud, "Max ", m_fpsTracker.MaxFramesPerSecond, ref topRightY, rightOffsetX, m_fpsMaxString, m_renderFpsMaxString);
+            DrawFpsValue(hud, "Min ", m_fpsTracker.MinFramesPerSecond, ref topRightY, rightOffsetX, m_fpsMinString, m_renderFpsMinString);
         }
 
         topRightY += m_padding;
     }
 
-    void DrawFpsValue(IHudRenderContext hud, string prefix, double fps, ref int y, SpanString str, RenderableString renderableString)
+    void DrawFpsValue(IHudRenderContext hud, string prefix, double fps, ref int y, int rightOffsetX, SpanString str, RenderableString renderableString)
     {
         str.Clear();
         str.Append(prefix);
@@ -541,33 +611,33 @@ public partial class WorldLayer
         str.Append($"{Math.Min((int)Math.Round(fps), 9999),4:####}");
 
         SetRenderableString(str.AsSpan(), renderableString, FixedNumberFont, m_infoFontSize, useDoomScale: false);
-        hud.Text(renderableString, (-m_padding - m_hudPaddingX, y), both: Align.TopRight, alpha: m_hudAlpha);
+        hud.Text(renderableString, (-rightOffsetX, y), both: Align.TopRight, alpha: m_hudAlpha);
 
         y += renderableString.DrawArea.Height + FpsMessageSpacing;
     }
 
-    private void DrawPosition(IHudRenderContext hud, ref int topRightY)
+    private void DrawPosition(IHudRenderContext hud, ref int topRightY, int rightOffsetX)
     {
         if (!Player.Cheats.IsCheatActive(Helion.World.Cheats.CheatType.ShowPosition))
             return;
 
         var player = Player.World.GetCameraPlayer();
         var velocity = player.CalcLastVelocity();
-        DrawCoordinate(hud, "X", player.Position.X, ref topRightY);
-        DrawCoordinate(hud, "Y", player.Position.Y, ref topRightY);
-        DrawCoordinate(hud, "Z", player.Position.Z, ref topRightY);
-        DrawCoordinate(hud, "A", player.AngleRadians % Math.PI * 180 / MathHelper.Pi, ref topRightY);
-        DrawCoordinate(hud, "P", player.PitchRadians % Math.PI * 180 / MathHelper.Pi, ref topRightY);
-        DrawCoordinate(hud, "VX", velocity.X, ref topRightY);
-        DrawCoordinate(hud, "VY", velocity.Y, ref topRightY);
-        DrawCoordinate(hud, "VZ", velocity.Z, ref topRightY);
+        DrawCoordinate(hud, "X", player.Position.X, ref topRightY, rightOffsetX);
+        DrawCoordinate(hud, "Y", player.Position.Y, ref topRightY, rightOffsetX);
+        DrawCoordinate(hud, "Z", player.Position.Z, ref topRightY, rightOffsetX);
+        DrawCoordinate(hud, "A", player.AngleRadians % Math.PI * 180 / MathHelper.Pi, ref topRightY, rightOffsetX);
+        DrawCoordinate(hud, "P", player.PitchRadians % Math.PI * 180 / MathHelper.Pi, ref topRightY, rightOffsetX);
+        DrawCoordinate(hud, "VX", velocity.X, ref topRightY, rightOffsetX);
+        DrawCoordinate(hud, "VY", velocity.Y, ref topRightY, rightOffsetX);
+        DrawCoordinate(hud, "VZ", velocity.Z, ref topRightY, rightOffsetX);
         topRightY += m_padding;
     }
 
-    void DrawCoordinate(IHudRenderContext hud, string axis, double position, ref int y)
+    void DrawCoordinate(IHudRenderContext hud, string axis, double position, ref int y, int rightOffsetX)
     {
         hud.Text($"{axis}: {Math.Floor(position * 10000) / 10000,9:#####.000}", FixedNumberFont, m_infoFontSize,
-            (-m_padding - m_hudPaddingX, y), out Dimension area, TextAlign.Right, both: Align.TopRight,
+            (-rightOffsetX, y), out Dimension area, TextAlign.Right, both: Align.TopRight,
             color: Color.White, alpha: m_hudAlpha);
         y += area.Height + FpsMessageSpacing;
     }
@@ -965,9 +1035,9 @@ public partial class WorldLayer
     }
 
     private RenderableString SetRenderableString(ReadOnlySpan<char> charSpan, RenderableString renderableString, string font, int fontSize, Color? drawColor = null,
-        bool useDoomScale = true)
+        bool useDoomScale = true, bool forceUpdate = false)
     {
-        if (!HasTicks)
+        if (!HasTicks && !forceUpdate)
             return renderableString;
 
         renderableString.Set(charSpan, GetFontOrDefault(font),
@@ -985,7 +1055,8 @@ public partial class WorldLayer
 
         long currentNanos = Ticker.NanoTime();
         int messagesDrawn = 0;
-        int offsetY = TopOffset;
+        int dockedTopLeftBottom = World.AcsExecutor.Hud.LastDockedTopLeftBottomY;
+        int offsetY = dockedTopLeftBottom > 0 ? Math.Max(TopOffset, dockedTopLeftBottom + m_padding / 2) : TopOffset;
 
         // We want to draw the ones that are less recent at the top first,
         // so when we iterate and see most recent to least recent, pushing
@@ -1040,9 +1111,10 @@ public partial class WorldLayer
                     renderMessageLength = StringBuffer.StringLength(m_renderMessageBufferString);
                 }
 
-                if (Helion.ACS.AcsHudState.HasZDoomFormatting(renderMessageString))
+                ReadOnlySpan<char> renderSpan = renderMessageString.AsSpan(0, renderMessageLength);
+                if (Helion.ACS.AcsHudState.HasZDoomFormatting(renderSpan))
                 {
-                    var coloredLines = Helion.ACS.AcsHudState.ParseColoredLines(renderMessageString, Color.Red);
+                    var coloredLines = Helion.ACS.AcsHudState.ParseColoredLines(renderSpan, Color.Red);
                     int scaledFontSize = (int)(fontSize * m_scale);
                     for (int li = 0; li < coloredLines.Count; li++)
                     {
