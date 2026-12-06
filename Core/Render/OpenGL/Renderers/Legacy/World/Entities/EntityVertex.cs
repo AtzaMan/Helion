@@ -28,4 +28,7 @@ public struct EntityVertex
 
     [VertexAttribute(divisor: 1)]
     public Vec2F Scale;
+
+    [VertexAttribute(divisor: 1)]
+    public float ShadeColor;
 }

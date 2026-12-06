@@ -60,6 +60,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
     private bool m_spritesCached;
     private bool m_chaseCam;
     private int m_lastTicker = -1;
+    private int m_invisibleSpriteIndex = -1;
     private Entity? m_viewerEntity;
     private IWorld? m_previousWorld;
     private RenderBlockMapData m_renderData;
@@ -128,6 +129,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
 
         m_geometryRenderer.UpdateTo(world);
         m_entityRenderer.UpdateTo(world);
+        m_invisibleSpriteIndex = m_archiveCollection.EntityFrameTable.InvisibleSpriteIndex;
         world.OnResetInterpolation += World_OnResetInterpolation;
         m_previousWorld = world;
         m_lastTicker = -1;
@@ -277,9 +279,14 @@ public partial class LegacyWorldRenderer : WorldRenderer
         m_geometryRenderer.SetBufferCoverWall(true);
     }
 
+    public static bool IsEntitySpriteInvisible(Entity entity, int invisibleSpriteIndex) =>
+        entity.ScriptSpriteIndex >= 0
+            ? entity.ScriptSpriteIndex == invisibleSpriteIndex
+            : entity.FrameState.Frame.IsInvisible;
+
     void RenderEntity(IWorld world, Entity entity, int renderIndex)
     {
-        if (entity.FrameState.Frame.IsInvisible || entity.Flags.Invisible() || entity.Flags.NoSector() || (!m_chaseCam && entity == m_viewerEntity) || entity.RenderStyle == RenderStyle.None)
+        if (IsEntitySpriteInvisible(entity, m_invisibleSpriteIndex) || entity.Flags.Invisible() || entity.Flags.NoSector() || (!m_chaseCam && entity == m_viewerEntity) || entity.RenderStyle == RenderStyle.None)
             return;
 
         if (m_renderData.OccludePos.HasValue)

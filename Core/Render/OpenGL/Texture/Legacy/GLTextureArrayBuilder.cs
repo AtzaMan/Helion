@@ -122,6 +122,9 @@ public static class GLTextureArrayBuilder
 
     public static void BuildHud(IRendererTextureManager renderTextureManager, DynamicArray<IArrayTexture> arrayTextures)
     {
+        if (renderTextureManager is not LegacyGLTextureManager)
+            return;
+
         var textures = new DynamicArray<Resources.Texture>(arrayTextures.Length);
 
         var textureLookup = new Dictionary<int, IArrayTexture>();

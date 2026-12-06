@@ -148,7 +148,8 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         if (entity.Sector.Flood || entity.Sector.Floor.NoRender)
             return offsetAmount;
 
-        if (!m_spriteClip || texture.Height < m_spriteClipMin || entity.Definition.IsInventory)
+        bool isInventoryPickup = entity.Definition.IsInventory && entity.ScriptSpriteIndex < 0;
+        if (!m_spriteClip || texture.Height < m_spriteClipMin || isInventoryPickup)
             return MathHelper.Max(offsetAmount, -texture.BlankRowsFromBottom);
 
         if (entity.Position.Z - entity.HighestFloorSector.Floor.Z < texture.Offset.Y * entity.Scale.Y)
@@ -261,7 +262,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
             renderStyle = RenderStyle.Fuzzy;
             fuzz = 1;
         }
-        else if (entity.ScriptShadeColor != 0)
+        else if (entity.ScriptShadeColor != 0 && entity.RenderStyle == RenderStyle.Add)
         {
             renderStyle = RenderStyle.Add;
             fuzz = 0;
@@ -327,6 +328,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         }
 
         vertex.OffsetXYZ = VertexOptions.EntityPackXYZ(offsetX, offsetZ);
+        vertex.ShadeColor = VertexOptions.EntityPackShadeColor(entity.ScriptShadeColor);
         arrayData.Length = length + 1;
 
         if (m_healthBars && entity.Flags.Shootable() && (m_healthBarLimit <= 0 || m_healthBarLimit <= entity.Properties.Health))
@@ -360,6 +362,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         vertex.OffsetXYZ = VertexOptions.EntityPackXYZ(0, offset);
         vertex.TextureInfo = 0;
         vertex.Scale = Vec2F.One;
+        vertex.ShadeColor = 0f;
 
         array.SetLength(array.Length + 1);
     }

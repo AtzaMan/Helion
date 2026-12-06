@@ -3,6 +3,7 @@
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
+using System;
 using System.Buffers;
 using System.IO;
 
@@ -18,14 +19,20 @@ public static class ImageExtensions
 
     public static bool SavePng(this Image image, Stream stream, Dimension? resize)
     {
+        byte[]? data = null;
         try
         {
-            var pixels = image.Pixels;
-            var data = ArrayPool<byte>.Shared.Rent(pixels.Length * 4); // rgba -> [r, g, b]
+            int pixelCount = Math.Min(image.Dimension.Area, image.Pixels.Length);
+            if (pixelCount <= 0 || image.Width <= 0 || image.Height <= 0)
+                return false;
+
+            var pixels = image.Pixels[..pixelCount];
+            int byteCount = pixelCount * 4;
+            data = ArrayPool<byte>.Shared.Rent(byteCount); // rgba -> [r, g, b, a]
 
             if (image.ImageType == ImageType.Rgba)
             {
-                for (int i = 0; i < pixels.Length; i++)
+                for (int i = 0; i < pixelCount; i++)
                 {
                     uint pixel = pixels[i];
                     int offset = i * 4;
@@ -37,7 +44,7 @@ public static class ImageExtensions
             }
             else
             {
-                for (int i = 0; i < pixels.Length; i++)
+                for (int i = 0; i < pixelCount; i++)
                 {
                     uint pixel = pixels[i];
                     int offset = i * 4;
@@ -48,7 +55,10 @@ public static class ImageExtensions
                 }
             }
 
-            using var pixelImage = SixLabors.ImageSharp.Image.LoadPixelData<Rgba32>(data, image.Width, image.Height);
+            using var pixelImage = SixLabors.ImageSharp.Image.LoadPixelData<Rgba32>(data.AsSpan(0, byteCount), image.Width, image.Height);
+            ArrayPool<byte>.Shared.Return(data);
+            data = null;
+
             if (resize.HasValue)
             {
                 var resizeOptions = new ResizeOptions
@@ -61,14 +71,17 @@ public static class ImageExtensions
                 pixelImage.Mutate(x => x.Resize(resizeOptions));
             }
 
-            ArrayPool<byte>.Shared.Return(data);
-
             pixelImage.SaveAsPng(stream, null);
             return true;
         }
         catch
         {
             return false;
+        }
+        finally
+        {
+            if (data != null)
+                ArrayPool<byte>.Shared.Return(data);
         }
     }
 

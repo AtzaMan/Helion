@@ -61,6 +61,8 @@ public class EntityFrameTable
 
     public int SpriteIndexCount => m_spriteNameToIndex.Count;
 
+    public int InvisibleSpriteIndex => m_spriteNameToIndex.TryGetValue(Constants.InvisibleSprite, out int index) ? index : -1;
+
     public void AddFrame(EntityFrame entityFrame, bool mapVanillaFrame = true)
     {
         entityFrame.MasterFrameIndex = Frames.Count;

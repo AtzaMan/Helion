@@ -84,7 +84,13 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
     public Image? GetByFullPath(string path, ResourceNamespace targetNamespace)
     {
         var entry = m_archiveCollection.FindEntryByPath(path);
-        if (entry == null || (targetNamespace != ResourceNamespace.Undefined && entry.Namespace != targetNamespace))
+        if (entry == null)
+            return null;
+
+        if (targetNamespace == ResourceNamespace.Brightmaps && entry.Namespace != ResourceNamespace.Brightmaps)
+            return ImageFromEntry(entry, cacheEntry: false, forceTrueColor: true, applySpriteOffset: false);
+
+        if (targetNamespace != ResourceNamespace.Undefined && entry.Namespace != targetNamespace)
             return null;
 
         return ImageFromEntry(entry);
@@ -249,7 +255,7 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         }
     }
 
-    private Image? ImageFromEntry(Entry entry, bool cacheEntry = true, GetImageOptions options = GetImageOptions.Default, byte[]? colorTranslation = null)
+    private Image? ImageFromEntry(Entry entry, bool cacheEntry = true, GetImageOptions options = GetImageOptions.Default, byte[]? colorTranslation = null, bool forceTrueColor = false, bool applySpriteOffset = true)
     {
         Image? image = null;
         byte[] data = entry.ReadData();
@@ -266,7 +272,7 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
 
                 Palette? paletteTransltion = null;
                 PaletteColorLookup? paletteTranslationColorLookup = null;
-                var alwaysTrueColor = AlwaysTrueColor(entry);
+                var alwaysTrueColor = forceTrueColor || AlwaysTrueColor(entry);
                 if (m_findNearestPaletteIndex && !alwaysTrueColor)
                 {
                     paletteTransltion = m_archiveCollection.Palette;
@@ -322,7 +328,7 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         if (IsZDoomCrosshairLump(entry.Path.Name))
             NormalizeCrosshairTintMask(image);
 
-        if (entry.Namespace == ResourceNamespace.Sprites)
+        if (applySpriteOffset && entry.Namespace == ResourceNamespace.Sprites)
             SetSpriteOffset(image);
 
         if (cacheEntry)

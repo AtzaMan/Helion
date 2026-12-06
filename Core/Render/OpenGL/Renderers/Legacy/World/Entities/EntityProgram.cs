@@ -76,6 +76,7 @@ public class EntityProgram : RenderProgramBase
         layout(location = 4) in float renderOptions;
         layout(location = 5) in float textureInfo;
         layout(location = 6) in vec2 scale;
+        layout(location = 7) in float shadeColor;
 
         flat out float lightLevelFrag;
         flat out float alphaFrag;
@@ -89,6 +90,7 @@ public class EntityProgram : RenderProgramBase
         flat out vec3 maxPosFrag;
         flat out vec3 sectorColorMapIndexFrag;
         flat out vec4 sectorFogColorFrag;
+        flat out vec4 shadeColorFrag;
         flat out float fuzzDist;
         flat out float renderDistSquared;
 
@@ -137,6 +139,14 @@ public class EntityProgram : RenderProgramBase
             boundTextureIndex = (intOptions >> 20) & 0xFFF;
             ivec2 textureDim = ivec2((intOptions >> 10) & 0x3FF, intOptions & 0x3FF);
             textureWidthFrag = textureDim.x * scale.x;
+
+            int shadeInt = floatBitsToInt(shadeColor);
+            shadeColorFrag = vec4(
+                float((shadeInt >> 16) & 0xFF) / 255.0,
+                float((shadeInt >> 8) & 0xFF) / 255.0,
+                float(shadeInt & 0xFF) / 255.0,
+                float((shadeInt >> 24) & 1)
+            );
             
             ${SectorColorMapVertexFunction}
 
@@ -244,6 +254,7 @@ public class EntityProgram : RenderProgramBase
         flat in vec3 centerPosFrag;
         flat in vec3 minPosFrag;
         flat in vec3 maxPosFrag;
+        flat in vec4 shadeColorFrag;
 
         ${SectorColorMapFragVariables}
 
@@ -417,7 +428,15 @@ public class EntityProgram : RenderProgramBase
         if (GetOitOptions() != OitOptions.None)
             clearAlpha = string.Empty;
 
-        return clearAlpha + @"   
+        string shadeTint = (this is not EntityHealthBarProgram && GetOitOptions() is OitOptions.None or OitOptions.OitTransparentPass)
+            ? @"
+        if (shadeColorFrag.a > 0.5) {
+            float shadeLuma = dot(fragColor.rgb, vec3(0.299, 0.587, 0.114));
+            fragColor.rgb = shadeColorFrag.rgb * clamp(shadeLuma * 1.15 + 0.30, 0.0, 1.0);
+        }"
+            : string.Empty;
+
+        return clearAlpha + shadeTint + @"   
         ${HealthBar}
 
         float fade = (maxDistanceSquared - renderDistSquared) / fadeDistance;

@@ -42,11 +42,39 @@ public abstract class Archive : IDisposable
         if (!path.GetFirstFolder(out var folder))
             return ResourceNamespace.Global;
 
+        // ZDoom/GZDoom PK3 mods frequently place brightmaps in subfolders such as
+        // sprites/brightmaps/, textures/brightmaps/, flats/brightmaps/, or filter/*/brightmaps/.
+        // Classify any entry inside a BRIGHTMAPS directory segment as Brightmaps so brightmap masks
+        // never overwrite real sprites/textures sharing the same lump name.
+        if (ContainsBrightmapsFolder(path))
+            return ResourceNamespace.Brightmaps;
+
         var lookup = FolderToNamspace.GetAlternateLookup<ReadOnlySpan<char>>();
         if (lookup.TryGetValue(folder, out var ns))
             return ns;
 
         return ResourceNamespace.Global;
+    }
+
+    private static bool ContainsBrightmapsFolder(ReadOnlySpan<char> path)
+    {
+        int lastSep = path.LastIndexOfAny('/', '\\');
+        if (lastSep <= 0)
+            return false;
+
+        var dir = path[..lastSep];
+        while (!dir.IsEmpty)
+        {
+            int sep = dir.IndexOfAny('/', '\\');
+            var segment = sep < 0 ? dir : dir[..sep];
+            if (segment.Equals("BRIGHTMAPS", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (sep < 0)
+                break;
+            dir = dir[(sep + 1)..];
+        }
+
+        return false;
     }
 
     /// <summary>

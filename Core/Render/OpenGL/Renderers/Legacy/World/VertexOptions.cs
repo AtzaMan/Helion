@@ -71,4 +71,15 @@ public static class VertexOptions
         int packed = ((arrayIndex & 0xFFF) << 20) | ((paddedWidth & 0x3FF) << 10) | ((paddedHeight & 0x3FF));
         return *(float*)&packed;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe float EntityPackShadeColor(uint shadeColor)
+    {
+        if (shadeColor == 0)
+            return 0f;
+
+        // Bit 24 marks shaded sprites and guarantees IEEE-754 exponent 2..3 (normal finite float, never denormal/NaN/Inf).
+        int packed = (1 << 24) | (int)(shadeColor & 0x00FFFFFFu);
+        return *(float*)&packed;
+    }
 }
