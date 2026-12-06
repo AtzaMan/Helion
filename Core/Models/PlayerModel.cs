@@ -48,4 +48,7 @@ public class PlayerModel : EntityModel
     public bool AttackDown;
     public PlayerStats PlayerStats;
     public int? AirTicks;
+    public Dictionary<string, int>? ScriptAmmoCapacities;
+    public double? ScriptSpeedMultiplier;
+    public double? ScriptJumpZ;
 }

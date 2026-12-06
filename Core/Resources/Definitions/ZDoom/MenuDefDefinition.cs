@@ -57,6 +57,41 @@ public sealed class MenuDefDefinition
     public Dictionary<string, List<(string Value, string Label)>> OptionValues { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, List<MenuDefListMenuItem>> ListMenus { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    public void PopulateMenuCVars(HashSet<string> target)
+    {
+        foreach (var menu in OptionMenus.Values)
+        {
+            foreach (var item in menu.Items)
+            {
+                if ((item.Kind is MenuDefItemKind.Option or MenuDefItemKind.Slider or MenuDefItemKind.ColorPicker) &&
+                    !string.IsNullOrWhiteSpace(item.CommandOrCVar))
+                {
+                    target.Add(item.CommandOrCVar);
+                }
+            }
+        }
+    }
+
+    public bool IsMenuCVar(string cvarName)
+    {
+        if (string.IsNullOrEmpty(cvarName) || OptionMenus.Count == 0)
+            return false;
+
+        foreach (var menu in OptionMenus.Values)
+        {
+            foreach (var item in menu.Items)
+            {
+                if ((item.Kind is MenuDefItemKind.Option or MenuDefItemKind.Slider or MenuDefItemKind.ColorPicker) &&
+                    item.CommandOrCVar.Equals(cvarName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     public void Parse(Entry entry) => Parse(entry.ReadDataAsString());
 
     public void Parse(string text)

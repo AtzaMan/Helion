@@ -53,4 +53,5 @@ public class WorldModel
     public ReadOnlyMemory<byte> AcsState { get; set; } = ReadOnlyMemory<byte>.Empty;
     public ReadOnlyMemory<byte> AcsHudState { get; set; } = ReadOnlyMemory<byte>.Empty;
     public ReadOnlyMemory<byte> ZScriptState { get; set; } = ReadOnlyMemory<byte>.Empty;
+    public Dictionary<string, string>? ServerCVars { get; set; }
 }

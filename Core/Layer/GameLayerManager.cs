@@ -33,6 +33,7 @@ using Helion.Window.Input;
 using Helion.World;
 using Helion.World.Impl.SinglePlayer;
 using Helion.World.Save;
+using NLog;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -47,6 +48,7 @@ namespace Helion.Layer;
 /// </summary>
 public class GameLayerManager : IGameLayerManager
 {
+    private static readonly Logger Log = LogManager.GetCurrentClassLogger();
     private static readonly string[] MenuIgnoreCommands = { Constants.Input.Screenshot, Constants.Input.Console, Constants.Input.OptionsMenu, Constants.Input.Load };
 
     public event EventHandler<IGameLayer>? GameLayerAdded;
@@ -752,13 +754,18 @@ public class GameLayerManager : IGameLayerManager
     {
         if (saveEvent.Success)
         {
-            world.DisplayMessage(world.Player, null, successMessage ?? $"Saved {saveEvent.FileName}");
+            if (!world.IsDisposed)
+                world.DisplayMessage(world.Player, null, successMessage ?? $"Saved {saveEvent.FileName}");
         }
         else
         {
-            world.DisplayMessage(world.Player, null, $"Failed to save {saveEvent.FileName} {saveEvent.ErrorMessage}");
+            string message = string.IsNullOrWhiteSpace(saveEvent.ErrorMessage)
+                ? $"Failed to save {saveEvent.FileName}"
+                : $"Failed to save {saveEvent.FileName} {saveEvent.ErrorMessage}";
+            if (!world.IsDisposed)
+                world.DisplayMessage(world.Player, null, message);
             if (saveEvent.Exception != null)
-                throw saveEvent.Exception;
+                Log.Error(saveEvent.Exception, "Failed to save {FileName}", saveEvent.FileName);
         }
     }
 

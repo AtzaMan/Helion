@@ -451,9 +451,12 @@ public class SaveMenu : Menu
             return;
         }
 
-        DisplayMessage(world, $"Failed to save {saveGameEvent.FileName}");
+        string message = string.IsNullOrWhiteSpace(saveGameEvent.ErrorMessage)
+            ? $"Failed to save {saveGameEvent.FileName}"
+            : $"Failed to save {saveGameEvent.FileName} {saveGameEvent.ErrorMessage}";
+        DisplayMessage(world, message);
         if (saveGameEvent.Exception != null)
-            throw saveGameEvent.Exception;
+            Log.Error(saveGameEvent.Exception, "Failed to save {FileName}", saveGameEvent.FileName);
     }
 
     private bool GetWorld(out IWorld? world)
@@ -464,7 +467,8 @@ public class SaveMenu : Menu
 
     private static void DisplayMessage(IWorld world, string message)
     {
-        world.DisplayMessage(world.EntityManager.Players[0], null, message);
+        if (!world.IsDisposed && world.EntityManager.Players.Count > 0)
+            world.DisplayMessage(world.EntityManager.Players[0], null, message);
     }
 
     private Func<Menu?> CreateConsoleCommand(string command)

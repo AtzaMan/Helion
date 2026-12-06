@@ -83,7 +83,7 @@ public static class ZScriptSerializer
                 for (int i = 0; i < e.ScriptInventory.Count; i++)
                 {
                     var item = e.ScriptInventory[i];
-                    if (item.IsDestroyed || item.NativeHost is Weapon)
+                    if (item.IsDestroyed || item.NativeHost is Weapon || (e is Player && item.Class.IsNative))
                         continue;
                     TrackKnown(item);
                     scriptInvItems.Add((e.Id, item));
@@ -425,6 +425,10 @@ public static class ZScriptSerializer
                 var ent = runtime.World.EntityManager.FindById(eid);
                 var cls = runtime.Program.FindClass(clsName);
                 if (ent == null || cls == null) continue;
+                // Legacy saves may contain stale shadow entries for built-in native inventory
+                // classes (Clip, Shell, RocketAmmo, Cell, etc.) on Players; Player.Inventory
+                // is authoritative for those, so skip re-attaching after consuming rawFields.
+                if (ent is Player && cls.IsNative) continue;
 
                 if (version == 2)
                 {

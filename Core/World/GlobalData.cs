@@ -9,6 +9,7 @@ public class GlobalData : IDisposable
 {
     public IList<MapInfoDef> VisitedMaps { get; set; } = new List<MapInfoDef>();
     public int TotalTime { get; set; }
+    public Dictionary<string, string> SessionServerCVars { get; } = new(StringComparer.OrdinalIgnoreCase);
     private ACS.WorldExecutor? AcsExecutor;
 
     public ACS.WorldExecutor? GetCurrentAcsExecutor() => AcsExecutor;
@@ -57,6 +58,7 @@ public class GlobalData : IDisposable
     {
         AcsExecutor?.Dispose();
         AcsExecutor = null;
+        SessionServerCVars.Clear();
         GC.SuppressFinalize(this);
     }
 }

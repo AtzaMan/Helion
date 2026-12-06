@@ -13,6 +13,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using System.Threading;
 
 namespace Helion.World.Save;
 
@@ -173,20 +174,28 @@ public class SaveGame
         JsonSerializer.Serialize(new WorldModel(), WorldModelSerializationContext.Default.WorldModel);
     }
 
-    public static SaveGameEvent WriteSaveGame(IWorld world, WorldModel worldModel,
-        string title, string saveDir, string filename, IScreenshotGenerator screenshotGenerator, Image? image)
+    public static byte[] SerializeWorldModel(WorldModel worldModel) =>
+        JsonSerializer.SerializeToUtf8Bytes(worldModel, WorldModelSerializationContext.Default.WorldModel);
+
+    public static SaveGameModel CreateSaveGameModel(WorldModel worldModel, string mapName, string title, bool hasImage, DateTime date)
     {
-        SaveGameModel saveGameModel = new()
+        var files = new GameFilesModel
+        {
+            IWad = worldModel.Files.IWad,
+            Files = worldModel.Files.Files is { Count: > 0 } modelFiles ? [.. modelFiles] : Array.Empty<FileModel>()
+        };
+
+        return new SaveGameModel
         {
             Text = title,
-            MapName = world.MapInfo.GetMapNameWithPrefix(world.ArchiveCollection.Language),
-            Date = DateTime.Now,
+            MapName = mapName,
+            Date = date,
             WorldFile = WorldDataFile,
-            ImageFile = image == null ? "" : ImageFile,
-            Files = worldModel.Files,
+            ImageFile = hasImage ? ImageFile : "",
+            Files = files,
             AppVersion = AppVersion.Current.VersionString,
 
-            SaveGameStats = new SaveGameStats()
+            SaveGameStats = new SaveGameStats
             {
                 KillCount = worldModel.KillCount,
                 TotalMonsters = worldModel.TotalMonsters,
@@ -195,16 +204,46 @@ public class SaveGame
                 LevelTime = worldModel.LevelTime,
             }
         };
+    }
 
-        string saveTempFile = TempFileManager.GetFile();
+    public static SaveGameEvent WriteSaveGame(IWorld world, WorldModel worldModel,
+        string title, string saveDir, string filename, IScreenshotGenerator screenshotGenerator, Image? image)
+    {
+        string mapName = world.MapInfo.GetMapNameWithPrefix(world.ArchiveCollection.Language);
+        SaveGameModel saveGameModel = CreateSaveGameModel(worldModel, mapName, title, image != null, DateTime.Now);
+        byte[] worldJsonBytes;
+        try
+        {
+            worldJsonBytes = SerializeWorldModel(worldModel);
+        }
+        catch (Exception ex)
+        {
+            return new SaveGameEvent(new SaveGame(saveDir, filename, saveGameModel), worldModel, filename, false, ex, ex.Message);
+        }
+
+        return WriteSaveGame(worldModel, worldJsonBytes, saveGameModel, saveDir, filename, screenshotGenerator, image);
+    }
+
+    public static SaveGameEvent WriteSaveGame(WorldModel worldModel, byte[] worldJsonBytes, SaveGameModel saveGameModel,
+        string saveDir, string filename, IScreenshotGenerator screenshotGenerator, Image? image)
+    {
+        string? saveTempFile = null;
 
         try
         {
-            File.Delete(saveTempFile);
+            Directory.CreateDirectory(saveDir);
+
+            // Stage in the destination directory so the final move is an atomic same-volume replace.
+            string safeBaseName = Path.GetFileName(filename);
+            if (string.IsNullOrWhiteSpace(safeBaseName))
+                safeBaseName = "save";
+
+            saveTempFile = Path.Combine(saveDir, $".{safeBaseName}.{Guid.NewGuid():N}.tmp");
+
             using (var zipArchive = ZipFile.Open(saveTempFile, ZipArchiveMode.Create))
             {
                 WriteZipEntry(zipArchive, SaveDataFile, saveGameModel, SaveGameModelSerializationContext.Default.SaveGameModel);
-                WriteZipEntry(zipArchive, WorldDataFile, worldModel, WorldModelSerializationContext.Default.WorldModel);
+                WriteZipEntryBytes(zipArchive, WorldDataFile, worldJsonBytes);
 
                 if (image != null)
                 {
@@ -215,17 +254,48 @@ public class SaveGame
             }
 
             SaveGame saveGame = new(saveDir, filename, saveGameModel);
-
-            if (File.Exists(saveGame.FilePath))
-                File.Delete(saveGame.FilePath);
-
-            File.Copy(saveTempFile, saveGame.FilePath);
+            ReplaceFileWithRetry(saveTempFile, saveGame.FilePath);
+            saveTempFile = null;
 
             return new SaveGameEvent(saveGame, worldModel, filename, true);
         }
         catch (Exception ex)
         {
-            return new SaveGameEvent(new SaveGame(saveDir, filename, saveGameModel), worldModel, filename, false, ex);
+            return new SaveGameEvent(new SaveGame(saveDir, filename, saveGameModel), worldModel, filename, false, ex, ex.Message);
+        }
+        finally
+        {
+            if (saveTempFile != null)
+            {
+                try
+                {
+                    if (File.Exists(saveTempFile))
+                        File.Delete(saveTempFile);
+                }
+                catch
+                {
+                    // Best-effort cleanup of abandoned staging file
+                }
+            }
+        }
+    }
+
+    private static void ReplaceFileWithRetry(string sourceTempPath, string destinationPath)
+    {
+        const int MaxAttempts = 5;
+        const int RetryDelayMs = 25;
+
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(sourceTempPath, destinationPath, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (attempt < MaxAttempts && (ex is IOException || ex is UnauthorizedAccessException))
+            {
+                Thread.Sleep(RetryDelayMs * attempt);
+            }
         }
     }
 
@@ -235,5 +305,12 @@ public class SaveGame
         using var zipStream = entry.Open();
         using var bufferStream = new PoolBufferedStream(zipStream);
         JsonSerializer.Serialize(bufferStream, value, typeInfo);
+    }
+
+    private static void WriteZipEntryBytes(ZipArchive zipArchive, string entryName, byte[] data)
+    {
+        var entry = zipArchive.CreateEntry(entryName);
+        using var zipStream = entry.Open();
+        zipStream.Write(data, 0, data.Length);
     }
 }

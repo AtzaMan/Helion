@@ -23,8 +23,18 @@ public sealed class CVarInfoEntry
     public bool NoArchive { get; set; }
     public string DefaultValue { get; set; } = string.Empty;
 
-    public bool SaveToUserConfig =>
-        Scope.Equals("user", StringComparison.OrdinalIgnoreCase) && !NoArchive;
+    /// <summary>
+    /// Per ZDoom CVARINFO semantics, all scopes (user, server, nosave) archive to user config
+    /// unless explicitly marked <c>noarchive</c>.
+    /// </summary>
+    public bool SaveToUserConfig => !NoArchive;
+
+    /// <summary>
+    /// Per ZDoom CVARINFO semantics, <c>server</c> CVars (CVAR_SERVERINFO) belong to the playsim
+    /// and persist across map transitions and savegames even when marked <c>noarchive</c>.
+    /// </summary>
+    public bool IsServerScope =>
+        Scope.Equals("server", StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>

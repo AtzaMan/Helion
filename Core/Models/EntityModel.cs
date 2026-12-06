@@ -64,5 +64,6 @@ public class EntityModel
     public SpecialArgs Args;
     public double? SpotInnerAngle;
     public double? SpotOuterAngle;
+    public bool? HasCrashed;
     public List<InventoryItemModel>? ActorInventory;
 }

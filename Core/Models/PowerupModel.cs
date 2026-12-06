@@ -18,4 +18,5 @@ public struct PowerupModel
     public int EffectTics { get; set; }
     public float SubAlpha { get; set; }
     public float PowerupAlpha { get; set; }
+    public bool GrantedReflective { get; set; }
 }

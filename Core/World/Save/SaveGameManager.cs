@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Helion.Graphics;
 using Helion.Models;
 using Helion.Resources.Archives.Collection;
+using Helion.Resources.Definitions.MapInfo;
 using Helion.Util;
 using Helion.Util.Configs;
 using Helion.World.Util;
@@ -25,30 +27,24 @@ public readonly struct SaveGameEvent(SaveGame saveGame, WorldModel worldModel, s
 
 public class SaveGameManager
 {
-    struct WriteSaveGameArgs(IWorld world, WorldModel worldModel, string title, string saveDir, string fileName, IScreenshotGenerator screenshotGenerator, Image? image)
-    {
-        public IWorld World = world;
-        public WorldModel WorldModel = worldModel;
-        public string Title = title;
-        public string SaveDir = saveDir;
-        public string FileName = fileName;
-        public IScreenshotGenerator ScreenshotGenerator = screenshotGenerator;
-        public Image? Image = image;
-    }
-
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
-    private static readonly SaveGameEvent ActiveSaveError = new(null!, null!, "file", false, null, "(Save in progress)");
+
+    // WorldBase.ToWorldModel() populates static reusable WorldModel/DynamicArray buffers (and ACS SaveBuffer).
+    // Hold this gate from ToWorldModel() through JSON byte serialization so overlapping saves never race on them.
+    private static readonly SemaphoreSlim s_worldModelSerializeLock = new(1, 1);
+
     private readonly IConfig m_config;
     private readonly PathsManager m_pathsManager;
     private readonly ArchiveCollection m_archiveCollection;
     private readonly string? m_saveDirCommandLineArg;
+    private readonly object m_savesLock = new();
+    private readonly object m_saveQueueLock = new();
     private readonly List<SaveGame> m_currentSaves = [];
     private readonly List<SaveGame> m_matchingSaves = [];
     private readonly Comparison<SaveGame> m_saveComparison = new(CompareSaveCompatibilityAndDates);
-    private readonly Func<SaveGameEvent> m_saveFunc;
+    private Task m_previousDiskSave = Task.CompletedTask;
+    private DateTime m_lastSaveDate;
     private bool m_currentSavesLoaded;
-    private bool m_saving;
-    private WriteSaveGameArgs m_saveArgs;
 
     public event EventHandler<SaveGameEvent>? GameSaved;
 
@@ -58,7 +54,6 @@ public class SaveGameManager
         m_pathsManager = pathsManager;
         m_archiveCollection = archiveCollection;
         m_saveDirCommandLineArg = saveDirCommandLineArg;
-        m_saveFunc = new Func<SaveGameEvent>(WriteSaveGameForTask);
         SaveGame.AllocateJsonMapping();
     }
 
@@ -89,6 +84,12 @@ public class SaveGameManager
 
     public void LoadCurrentSaveFiles()
     {
+        lock (m_savesLock)
+            LoadCurrentSaveFilesLocked();
+    }
+
+    private void LoadCurrentSaveFilesLocked()
+    {
         if (m_currentSavesLoaded)
             return;
 
@@ -116,29 +117,161 @@ public class SaveGameManager
 
     public async Task<SaveGameEvent> WriteSaveGameAsync(IWorld world, string title, IScreenshotGenerator screenshotGenerator, SaveGame? existingSave, SaveGameType type = SaveGameType.Default)
     {
-        // Unlikely to happen but check if actively saving. Only one can be processed at a time.
-        if (m_saving)
-            return ActiveSaveError;
+        bool ownsModelLock = false;
+        TaskCompletionSource? nextDiskGate = null;
 
-        m_saving = true;
-        existingSave = GetExistingSave(existingSave, type);
-        var filename = existingSave?.FileName ?? GetNewSaveName(type);
-        var worldModel = world.ToWorldModel();
-        var image = screenshotGenerator.GetImage();
-        m_saveArgs = new(world, worldModel, title, GetSaveDir(), filename, screenshotGenerator, image);
-        var saveEvent = await Task.Run(m_saveFunc);
+        try
+        {
+            // Synchronously wait only for any prior save's fast in-memory JSON serialization to release
+            // WorldBase's static WorldModel buffers, while staying on the caller (main/GL) thread.
+            s_worldModelSerializeLock.Wait();
+            ownsModelLock = true;
 
-        saveEvent.SaveGame.VerificationResult = SaveVerificationResult.Success;
-        AddOrUpdateSaveGame(saveEvent.SaveGame);
-        GameSaved?.Invoke(this, saveEvent);
-        m_saving = false;
-        return saveEvent;
+            var worldModel = world.ToWorldModel();
+            var mapName = world.MapInfo.GetMapNameWithPrefix(world.ArchiveCollection.Language);
+            var image = CloneScreenshotImage(screenshotGenerator.GetImage());
+            var saveDir = GetSaveDir();
+            var saveGameModel = SaveGame.CreateSaveGameModel(worldModel, mapName, title, image != null, DateTime.Now);
+
+            // Enqueue disk persistence in strict FIFO capture order so overlapping saves never fail
+            // with "(Save in progress)", never collide on rotating slots, and never reorder writes.
+            Task previousDiskSave;
+            nextDiskGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (m_saveQueueLock)
+            {
+                previousDiskSave = m_previousDiskSave;
+                m_previousDiskSave = nextDiskGate.Task;
+            }
+
+            var diskGate = nextDiskGate;
+            Task<SaveGameEvent> saveTask = Task.Run(() => WriteSaveGameBackgroundAsync(
+                worldModel, saveGameModel, saveDir, existingSave, type, screenshotGenerator, image, previousDiskSave, diskGate));
+
+            // Ownership of s_worldModelSerializeLock and diskGate has transferred to the background task.
+            ownsModelLock = false;
+            nextDiskGate = null;
+
+            return await saveTask.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            if (ownsModelLock)
+                s_worldModelSerializeLock.Release();
+            nextDiskGate?.TrySetResult();
+
+            string filename = existingSave?.FileName ?? "file";
+            Log.Error(ex, "Failed to prepare save game {FileName}", filename);
+            return new SaveGameEvent(null!, null!, filename, false, ex, ex.Message);
+        }
     }
 
-    private SaveGameEvent WriteSaveGameForTask() =>
-        SaveGame.WriteSaveGame(m_saveArgs.World, m_saveArgs.WorldModel, m_saveArgs.Title, m_saveArgs.SaveDir, m_saveArgs.FileName, m_saveArgs.ScreenshotGenerator, m_saveArgs.Image);
+    private async Task<SaveGameEvent> WriteSaveGameBackgroundAsync(
+        WorldModel worldModel, SaveGameModel saveGameModel, string saveDir,
+        SaveGame? existingSave, SaveGameType type, IScreenshotGenerator screenshotGenerator,
+        Image? image, Task previousDiskSave, TaskCompletionSource diskGate)
+    {
+        byte[]? worldJsonBytes = null;
+        Exception? serializeException = null;
 
-    private void AddOrUpdateSaveGame(SaveGame newSaveGame)
+        try
+        {
+            worldJsonBytes = SaveGame.SerializeWorldModel(worldModel);
+        }
+        catch (Exception ex)
+        {
+            serializeException = ex;
+            Log.Error(ex, "Failed to serialize world model for save game");
+        }
+        finally
+        {
+            s_worldModelSerializeLock.Release();
+        }
+
+        try
+        {
+            await previousDiskSave.ConfigureAwait(false);
+
+            if (serializeException != null || worldJsonBytes == null)
+            {
+                string failedName = existingSave?.FileName ?? "file";
+                return new SaveGameEvent(new SaveGame(saveDir, failedName, saveGameModel), worldModel, failedName, false,
+                    serializeException, serializeException?.Message ?? "Failed to serialize world model");
+            }
+
+            string filename;
+            lock (m_savesLock)
+            {
+                existingSave = GetExistingSaveLocked(existingSave, type);
+                filename = existingSave?.FileName ?? GetNewSaveNameLocked(type);
+
+                DateTime now = DateTime.Now;
+                if (now <= m_lastSaveDate)
+                    now = m_lastSaveDate.AddTicks(1);
+                m_lastSaveDate = now;
+                saveGameModel.Date = now;
+            }
+
+            var saveEvent = SaveGame.WriteSaveGame(worldModel, worldJsonBytes, saveGameModel, saveDir, filename, screenshotGenerator, image);
+
+            if (saveEvent.Success)
+            {
+                saveEvent.SaveGame.VerificationResult = SaveVerificationResult.Success;
+                lock (m_savesLock)
+                    AddOrUpdateSaveGameLocked(saveEvent.SaveGame);
+            }
+            else if (saveEvent.Exception != null)
+            {
+                Log.Error(saveEvent.Exception, "Failed to write save game {FileName}", filename);
+            }
+
+            InvokeGameSavedSafely(saveEvent);
+            return saveEvent;
+        }
+        catch (Exception ex)
+        {
+            string failedName = existingSave?.FileName ?? "file";
+            Log.Error(ex, "Failed to write save game {FileName}", failedName);
+            return new SaveGameEvent(new SaveGame(saveDir, failedName, saveGameModel), worldModel, failedName, false, ex, ex.Message);
+        }
+        finally
+        {
+            diskGate.TrySetResult();
+        }
+    }
+
+    private void InvokeGameSavedSafely(SaveGameEvent saveEvent)
+    {
+        var handler = GameSaved;
+        if (handler == null)
+            return;
+
+        try
+        {
+            handler.Invoke(this, saveEvent);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Exception in GameSaved event handler");
+        }
+    }
+
+    private static Image? CloneScreenshotImage(Image? image)
+    {
+        if (image == null)
+            return null;
+
+        int pixelCount = image.Dimension.Area;
+        if (pixelCount <= 0 || image.m_pixels.Length < pixelCount)
+            return null;
+
+        // Copy only the active thumbnail pixels so Renderer's reused framebuffer buffer can never
+        // be mutated concurrently while PNG encoding runs in the background.
+        uint[] pixels = new uint[pixelCount];
+        Array.Copy(image.m_pixels, 0, pixels, 0, pixelCount);
+        return new Image(pixels, image.Dimension, image.ImageType, image.Offset, image.Namespace);
+    }
+
+    private void AddOrUpdateSaveGameLocked(SaveGame newSaveGame)
     {
         AddOrUpdateSaveGame(newSaveGame, m_currentSaves);
         if (newSaveGame.VerificationResult == SaveVerificationResult.Success)
@@ -160,9 +293,9 @@ public class SaveGameManager
         saveList.Add(newSaveGame);
     }
 
-    private SaveGame? GetExistingSave(SaveGame? existingSave, SaveGameType type)
+    private SaveGame? GetExistingSaveLocked(SaveGame? existingSave, SaveGameType type)
     {
-        var saveGames = GetSaveGames(compatibleOnly: true);
+        var saveGames = GetSaveGamesLocked(compatibleOnly: true);
 
         if (existingSave == null && type == SaveGameType.Auto && m_config.Game.RotatingAutoSaves > 0)
         {
@@ -194,7 +327,13 @@ public class SaveGameManager
     /// </summary>
     public List<SaveGame> GetSaveGames(bool compatibleOnly = false)
     {
-        LoadCurrentSaveFiles();
+        lock (m_savesLock)
+            return [.. GetSaveGamesLocked(compatibleOnly)];
+    }
+
+    private List<SaveGame> GetSaveGamesLocked(bool compatibleOnly)
+    {
+        LoadCurrentSaveFilesLocked();
         var saves = compatibleOnly ? m_matchingSaves : m_currentSaves;
         saves.Sort(m_saveComparison);
         return saves;
@@ -202,8 +341,12 @@ public class SaveGameManager
 
     private List<SaveGame> ReadSaveGameFiles()
     {
-        return [.. Directory.GetFiles(GetSaveDir(), "*.hsg")
-            .Select(f => new SaveGame(GetSaveDir(), Path.GetFileName(f)))
+        string saveDir = GetSaveDir();
+        if (!Directory.Exists(saveDir))
+            return [];
+
+        return [.. Directory.GetFiles(saveDir, "*.hsg")
+            .Select(f => new SaveGame(saveDir, Path.GetFileName(f)))
             .OrderByDescending(f => f.Model?.Date)];
     }
 
@@ -214,7 +357,11 @@ public class SaveGameManager
             if (File.Exists(saveGame.FilePath))
                 File.Delete(saveGame.FilePath);
 
-            m_currentSaves.Remove(saveGame);
+            lock (m_savesLock)
+            {
+                m_currentSaves.Remove(saveGame);
+                m_matchingSaves.Remove(saveGame);
+            }
         }
         catch
         {
@@ -224,7 +371,7 @@ public class SaveGameManager
         return true;
     }
 
-    private string GetNewSaveName(SaveGameType type)
+    private string GetNewSaveNameLocked(SaveGameType type)
     {
         int number = 0;
         var searchSaves = m_currentSaves.Where(x => x.Type == type);
