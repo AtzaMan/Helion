@@ -303,6 +303,64 @@ public class SoundManager
         World.Player.SoundChannels[(int)SoundChannel.Item].Should().Be(secondPickupSound);
     }
 
+    [Fact(DisplayName = "CHAN_AUTO and Overlap sounds do not cut off existing sounds on the same source")]
+    public void AutoAndOverlapChannelsDoNotCutOffExistingSounds()
+    {
+        World.SoundManager.ClearSounds();
+
+        var auto1 = World.SoundManager.CreateSoundOn(World.Player, "weapons/pistol",
+            new SoundParams(World.Player, channel: SoundChannel.Auto))!;
+        var auto2 = World.SoundManager.CreateSoundOn(World.Player, "weapons/shotgf",
+            new SoundParams(World.Player, channel: SoundChannel.Auto))!;
+        auto1.Should().NotBeNull();
+        auto2.Should().NotBeNull();
+        World.Tick();
+
+        var playing = World.SoundManager.GetPlayingSounds();
+        playing.Contains(auto1).Should().BeTrue("CHAN_AUTO must not cut off earlier CHAN_AUTO sounds on the same actor");
+        playing.Contains(auto2).Should().BeTrue();
+
+        // Explicit overlap flag on Default channel also preserves existing Default sounds
+        var def1 = World.SoundManager.CreateSoundOn(World.Player, "imp/sight1",
+            new SoundParams(World.Player, channel: SoundChannel.Default))!;
+        var defOverlap = World.SoundManager.CreateSoundOn(World.Player, "imp/active",
+            new SoundParams(World.Player, channel: SoundChannel.Default, overlap: true))!;
+        World.Tick();
+
+        playing = World.SoundManager.GetPlayingSounds();
+        playing.Contains(def1).Should().BeTrue("CHAN_OVERLAP must not cut off existing sounds on the same channel");
+        playing.Contains(defOverlap).Should().BeTrue();
+        playing.Contains(auto1).Should().BeTrue("CHAN_BODY sounds must not cut off CHAN_AUTO sounds");
+        playing.Contains(auto2).Should().BeTrue();
+    }
+
+    [Fact(DisplayName = "Missile DeathSound plays on Voice channel and does not cut off missile SeeSound")]
+    public void MissileDeathSoundDoesNotCutOffMissileSeeSound()
+    {
+        World.SoundManager.ClearSounds();
+        var plasmaDef = World.EntityManager.DefinitionComposer.GetByName("PlasmaBall")!;
+        var projectile = World.FireProjectile(World.Player, World.Player.AngleRadians, 0,
+            Constants.EntityShootDistance, false, plasmaDef, out _)!;
+        projectile.Should().NotBeNull();
+
+        // Advance one tick so SeeSound moves to PlayingSounds, then explode missile immediately
+        World.Tick();
+        projectile.Kill(null);
+        World.Tick();
+
+        var playing = World.SoundManager.GetPlayingSounds();
+        playing.Any(s =>
+            ReferenceEquals(s.AudioDataRef().SoundSource, projectile) &&
+            s.AudioDataRef().SoundChannelType == SoundChannel.Default &&
+            s.AudioDataRef().SoundInfo.Name.Equals("weapons/plasmaf", StringComparison.OrdinalIgnoreCase))
+            .Should().BeTrue("missile launch SeeSound must remain playing after missile impact");
+        playing.Any(s =>
+            ReferenceEquals(s.AudioDataRef().SoundSource, projectile) &&
+            s.AudioDataRef().SoundChannelType == SoundChannel.Voice &&
+            s.AudioDataRef().SoundInfo.Name.Equals("weapons/plasmax", StringComparison.OrdinalIgnoreCase))
+            .Should().BeTrue("missile impact DeathSound must play on SoundChannel.Voice so it does not cut off SeeSound");
+    }
+
     [Fact(DisplayName = "One sound per channel for entity")]
     public void EntitySoundChannels()
     {

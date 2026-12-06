@@ -108,7 +108,7 @@ public class OpenALAudioSourceManager : IAudioSourceManager
         var source = m_archiveCollection.DataCache.GetAudioSource(this, buffer, audioData);
         if (m_currentResampler != null)
             source.SetResampler(m_currentResampler);
-        source.SetGain((float)AudioSystem.Gain);
+        source.SetGain(AudioSystem.Gain == 0 ? 0f : 1f);
         m_sources.Add(source);
         return source;
     }
@@ -241,7 +241,9 @@ public class OpenALAudioSourceManager : IAudioSourceManager
         // We create a copy list because disposing will mutate the list
         // that it belongs to, since it has no idea if we're disposing it
         // manually or by disposal of its manager.
-        m_sources.ForEach(src => src.Dispose());
+        var sources = new List<OpenALAudioSource>(m_sources);
+        for (int i = 0; i < sources.Count; i++)
+            sources[i].Dispose();
         Invariant(m_sources.Empty(), "Disposal of AL audio source children should empty out of the context container");
 
         foreach (var item in m_nameToBuffer)

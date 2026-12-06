@@ -21,9 +21,11 @@ public struct SoundParams
     public SoundType SoundType { get; set; }
     public SoundChannel Channel { get; set; }
     public SoundContext Context { get; set; }
+    public bool Overlap { get; set; }
 
     public SoundParams(ISoundSource soundSource, bool loop = false, Attenuation attenuation = Attenuation.Default, float volume = MaxVolume,
-        SoundType type = SoundType.Default, SoundChannel channel = SoundChannel.Default, SoundContext context = default, float attenuationFactor = 1f)
+        SoundType type = SoundType.Default, SoundChannel channel = SoundChannel.Default, SoundContext context = default, float attenuationFactor = 1f,
+        bool overlap = false)
     {
         SoundSource = soundSource;
         Attenuation = attenuation;
@@ -33,5 +35,6 @@ public struct SoundParams
         Channel = channel;
         Context = context;
         AttenuationFactor = attenuationFactor;
+        Overlap = overlap;
     }
 }

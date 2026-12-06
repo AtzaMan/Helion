@@ -124,7 +124,7 @@ public class SoundManager : IDisposable
 
     public void CacheSound(string name)
     {
-        SoundInfo? soundInfo = GetSoundInfo(null, name);
+        SoundInfo? soundInfo = ArchiveCollection.Definitions.SoundInfo.Lookup(name, m_random);
         if (soundInfo != null)
             AudioManager.CacheSound(soundInfo.EntryName);
     }
@@ -322,7 +322,7 @@ public class SoundManager : IDisposable
             if (ReferenceEquals(data.SoundSource, source) && (allChannels || data.SoundChannelType == channel))
             {
                 data.Volume = volume;
-                node.SetGain(volume);
+                node.SetGain(1f);
             }
             node = node.Next;
         }
@@ -628,8 +628,9 @@ public class SoundManager : IDisposable
         if (!CheckDistanceAndPriority(source, pos, velocity, soundInfo, soundParams, priority, 0, gametick, distanceSquared))
             return null;
 
-        var hitSoundLimit =  IsMaxSoundCount || HitSoundLimit(soundInfo, gametick);
-        if (hitSoundLimit && !StopSounds(source, soundInfo, soundParams, distanceSquared, StopSoundOption.BySource))
+        bool allowOverlap = soundParams.Channel == SoundChannel.Auto || soundParams.Overlap;
+        var hitSoundLimit = IsMaxSoundCount || HitSoundLimit(soundInfo, gametick);
+        if (hitSoundLimit && (allowOverlap || !StopSounds(source, soundInfo, soundParams, distanceSquared, StopSoundOption.BySource)))
         {
             if (!StopSounds(source, soundInfo, soundParams, distanceSquared, StopSoundOption.ByFurthestSound))
             {
@@ -652,7 +653,8 @@ public class SoundManager : IDisposable
                 audioSource.SetVelocity((float)velocity.Value.X, (float)velocity.Value.Y, (float)velocity.Value.Z);
         }
 
-        StopSounds(source, soundInfo, soundParams, distanceSquared, StopSoundOption.BySource);
+        if (!allowOverlap)
+            StopSounds(source, soundInfo, soundParams, distanceSquared, StopSoundOption.BySource);
         m_soundsToPlay.Add(audioSource);
 
         source?.SoundCreated(soundInfo, audioSource, soundParams.Channel);
@@ -696,8 +698,9 @@ public class SoundManager : IDisposable
         if (!IsMaxSoundCount)
             return false;
 
-        // Check if this sound will remove a sound by it's source first, then check bumping by priority
-        return HitSoundLimit(soundInfo, gametick) || (!StopSounds(source, soundInfo, soundParams, distanceSquared, StopSoundOption.BySource) && 
+        // Check if this sound will remove a sound by its source first, then check bumping by priority
+        bool allowOverlap = soundParams.Channel == SoundChannel.Auto || soundParams.Overlap;
+        return HitSoundLimit(soundInfo, gametick) || ((allowOverlap || !StopSounds(source, soundInfo, soundParams, distanceSquared, StopSoundOption.BySource)) && 
             !BumpSoundByPriority(priority, distanceSquared, soundParams.Attenuation));
     }
 

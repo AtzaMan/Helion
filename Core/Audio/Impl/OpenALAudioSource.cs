@@ -125,10 +125,14 @@ public class OpenALAudioSource : IAudioSource
         if (Owner.AudioSystem.Gain == 0)
             m_gain = NoGain;
         else
-            m_gain = gain * m_audioData.Volume;
+            m_gain = gain;
+
+        float effectiveGain = Owner.AudioSystem.Gain == 0
+            ? NoGain
+            : Math.Max(m_gain * m_audioData.Volume, NoGain);
 
         OpenALDebug.Start("Setting sound gain");
-        AL.Source(m_sourceId, ALSourcef.Gain, gain);
+        AL.Source(m_sourceId, ALSourcef.Gain, effectiveGain);
         OpenALDebug.End("Setting sound gain");
     }
 
