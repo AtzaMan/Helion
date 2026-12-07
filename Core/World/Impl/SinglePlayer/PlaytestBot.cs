@@ -197,6 +197,7 @@ public sealed class PlaytestBot
     private bool[] m_reachedViaHazard = [];
     private double[] m_bfsDist = [];
     private int[] m_visitStamp = [];
+    private int[] m_parentViaStamp = [];
     private int[] m_exploredStamp = [];
     private int[] m_everExploredStamp = [];
     private int m_currentStamp;
@@ -2493,10 +2494,26 @@ public sealed class PlaytestBot
                 if (hasDodge && !inJumpManeuver && !intentionalDrop && !playerOnTightropeNav && !atImmediateSwitch && !(m_rushingTimedKey && player.Health > 45))
                     moveGoalDir = dodgeVec;
 
-                // Allow stepping off a cliff ONLY for an explicit BFS drop-down waypoint (when not dodging/evading,
-                // or unconditionally when actively rushing a timed lowering key pedestal!)
-                if (intentionalDrop && (m_rushingTimedKey || (!hasDodge && m_evadeTicks == 0)))
-                    protectLedgeDrop = false;
+                // Allow stepping off a cliff ONLY for an explicit BFS drop-down waypoint (when not dodging,
+                // or while evading around a solid decoration like a torch on a raised alcove when the evade
+                // direction steps safely onto dry ground at or above the intended landing floor!).
+                if (intentionalDrop && !hasDodge)
+                {
+                    if (m_rushingTimedKey || m_evadeTicks == 0)
+                    {
+                        protectLedgeDrop = false;
+                    }
+                    else if (hasActiveWp && (moveGoalDir.X != 0 || moveGoalDir.Y != 0))
+                    {
+                        Vec2D evProbe = new(player.Position.X + moveGoalDir.X * 28.0, player.Position.Y + moveGoalDir.Y * 28.0);
+                        var evSec = world.ToSubsector(evProbe.X, evProbe.Y).Sector;
+                        if ((evSec.SectorDamageSpecial == null || HasRadSuit(player)) &&
+                            evSec.Floor.Z >= activeWp.TargetFloorZ - MaxStepUpHeight)
+                        {
+                            protectLedgeDrop = false;
+                        }
+                    }
+                }
 
                 double yawDiff = NormalizeAngle(targetAngle - player.AngleRadians);
                 double pitchDiff = desiredNavPitch - player.PitchRadians;
@@ -2527,14 +2544,19 @@ public sealed class PlaytestBot
             }
             else if (m_currentGoalType == "waiting_floor" && (uint)m_waitingFloorSectorId < (uint)world.Sectors.Count)
             {
-                // Waiting calmly beside a lowering alcove wall (e.g. MAP08 s94 revealing L572) or a rising bridge
-                // (e.g. MAP08 s80 rising from lava, MAP19 s218 rising toward s249) instead of dropping into a pit!
+                // Waiting calmly beside a lowering alcove wall (e.g. MAP08 s94 revealing L572), a rising bridge
+                // (e.g. MAP08 s80, MAP19 s218, MAP29 s116), or while riding directly on a lowering/rising elevator
+                // platform (e.g. MAP29 start s57 descending 600 -> 104) instead of emitting no_path or dropping off!
                 var waitSec = world.Sectors[m_waitingFloorSectorId];
                 double reqWaitH = Math.Max(MinPassClearance, player.Height);
+                bool ridingSelfMovingFloor = waitSec.Id == player.Sector.Id &&
+                                             waitSec.ActiveFloorMove is { } selfFm &&
+                                             Math.Abs(waitSec.Floor.Z - selfFm.DestZ) > 8.0;
                 bool risingToPlayerElev = waitSec.ActiveFloorMove is { MoveDirection: MoveDirection.Up } wfm &&
                                           wfm.DestZ >= player.Position.Z - MaxStepUpHeight &&
                                           Math.Abs(waitSec.Floor.Z - wfm.DestZ) > 8.0;
-                bool waitOpen = !risingToPlayerElev &&
+                bool waitOpen = !ridingSelfMovingFloor &&
+                                !risingToPlayerElev &&
                                 Math.Abs(waitSec.Floor.Z - player.Position.Z) <= MaxStepUpHeight &&
                                 waitSec.Ceiling.Z - Math.Max(waitSec.Floor.Z, player.Position.Z) >= reqWaitH;
                 if (waitOpen || (waitSec.ActiveFloorMove == null && waitSec.ActiveCeilingMove == null))
@@ -4180,6 +4202,7 @@ public sealed class PlaytestBot
             m_reachedViaHazard = new bool[subsectorCount];
             m_bfsDist = new double[subsectorCount];
             m_visitStamp = new int[subsectorCount];
+            m_parentViaStamp = new int[subsectorCount];
             m_exploredStamp = new int[subsectorCount];
             m_everExploredStamp = new int[subsectorCount];
         }
@@ -4642,6 +4665,7 @@ public sealed class PlaytestBot
         if (m_currentStamp == int.MaxValue)
         {
             Array.Clear(m_visitStamp);
+            Array.Clear(m_parentViaStamp);
             m_currentStamp = 1;
         }
 
@@ -4690,6 +4714,7 @@ public sealed class PlaytestBot
         m_parentSeg[startId] = -1;
         m_entryPos[startId] = player.Position.XY;
         m_parentJumpKind[startId] = (byte)WaypointKind.Walk;
+        m_parentViaStamp[startId] = 0;
         m_parentLiftPlanIdx[startId] = -1;
         m_enteredDoorLine[startId] = null;
         m_reachedViaDrop[startId] = false;
@@ -5401,8 +5426,8 @@ public sealed class PlaytestBot
                 for (int si = 0; si < taggedSecs.Count; si++)
                 {
                     var sec = taggedSecs[si];
-                    bool openingFloorDown = sec.ActiveFloorMove is { MoveDirection: MoveDirection.Down };
-                    bool openingFloorUp = sec.ActiveFloorMove is { MoveDirection: MoveDirection.Up };
+                    bool openingFloorDown = sec.ActiveFloorMove is { MoveDirection: MoveDirection.Down, MoveData.MoveRepetition: MoveRepetition.None };
+                    bool openingFloorUp = sec.ActiveFloorMove is { MoveDirection: MoveDirection.Up, MoveData.MoveRepetition: MoveRepetition.None };
                     bool openingCeilUp = sec.ActiveCeilingMove is { MoveDirection: MoveDirection.Up };
                     if (!openingFloorDown && !openingFloorUp && !openingCeilUp)
                         continue;
@@ -5977,7 +6002,9 @@ public sealed class PlaytestBot
                     {
                         // Only press repeatable remote timed door switches (e.g. MAP09 L455 -> s101, L358..L360 -> s130/s100/s129)
                         // while keys/exit remain unreachable and their target wall is currently shut and idle!
-                        if (!needMoreProgress)
+                        // Skip repeatable remote triggers whose closed tagged doors are already directly openable DR/D1 doors
+                        // (e.g. MAP29 L1151 WR DoorOpenStay -> s204 which already has manual DR door L770!).
+                        if (!needMoreProgress || AllClosedTagTargetsHaveDirectOpenableDoor(world, line, player, ssCount, requiredHeight, lockDefs))
                             continue;
                     }
                     else if (line.Activated)
@@ -6180,6 +6207,77 @@ public sealed class PlaytestBot
                 goalLineId = dryDropExitLineId;
             }
 
+            // 4.8. Before speculative cliff-jump exploration (goalPass == 0 when Phase 2 already expanded jumps, or goalPass == 1)
+            //      and irreversible drops (goalPass == 2), check if an adjacent wall/alcove is actively lowering into walkable
+            //      elevation (e.g. MAP08 s94) or an adjacent bridge is actively rising out of a pit (e.g. MAP08 s80, MAP19 s218,
+            //      MAP29 s116): approach and wait calmly instead of leaping off cliffs into speculative explore alcoves or pits!
+            if (goalNode < 0 && (goalPass == 1 || (goalPass == 0 && expandedJumps)))
+            {
+                double bestWaitDist = double.MaxValue;
+                Vec2D pPos = player.Position.XY;
+                for (int i = 0; i < ssCount; i++)
+                {
+                    if (m_visitStamp[i] != m_currentStamp || m_reachedViaDrop[i])
+                        continue;
+                    var ss = subsectors[i];
+                    var curSec = ss.Sector;
+                    double curZ = curSec.Floor.Z;
+                    int segEnd = ss.SegIndex + ss.SegCount;
+                    for (int s = ss.SegIndex; s < segEnd; s++)
+                    {
+                        int pid = partners[s];
+                        if ((uint)pid >= (uint)ssCount)
+                            continue;
+                        var adjSec = subsectors[pid].Sector;
+                        if (adjSec.Id == curSec.Id || adjSec.ActiveFloorMove is not { } fm ||
+                            fm.MoveData.MoveRepetition != MoveRepetition.None)
+                            continue;
+                        if (adjSec.Ceiling.Z - fm.DestZ < requiredPassHeight ||
+                            Math.Min(curSec.Ceiling.Z, adjSec.Ceiling.Z) - Math.Max(curZ, fm.DestZ) < requiredPassHeight)
+                            continue;
+
+                        bool loweringWall = adjSec.Floor.Z > curZ + MaxStepUpHeight &&
+                                            fm.MoveDirection == MoveDirection.Down &&
+                                            fm.DestZ <= curZ + MaxStepUpHeight;
+                        bool risingBridge = adjSec.Floor.Z < curZ - MaxStepUpHeight &&
+                                            fm.MoveDirection == MoveDirection.Up &&
+                                            fm.DestZ >= curZ - MaxStepUpHeight;
+                        if (!loweringWall && !risingBridge)
+                            continue;
+
+                        ref var seg = ref segments[s];
+                        if (seg.LineId >= 0 && (uint)seg.LineId < (uint)allLines.Count)
+                        {
+                            var bl = allLines[seg.LineId];
+                            if (bl.Back == null || bl.Flags.Blocking.Players || bl.Flags.Blocking.Everything ||
+                                bl.Flags.Blocking.PlayersMbf21 || bl.Flags.Blocking.LegacyImpassible)
+                                continue;
+                        }
+
+                        Vec2D mid = new((seg.Start.X + seg.End.X) * 0.5, (seg.Start.Y + seg.End.Y) * 0.5);
+                        Vec2D outDir = ComputeOutwardSegNormal(world, in seg, curSec.Id, mid);
+                        Vec2D waitPt = (outDir.X != 0 || outDir.Y != 0)
+                            ? new Vec2D(mid.X - outDir.X * 32.0, mid.Y - outDir.Y * 32.0)
+                            : mid;
+                        if (world.ToSubsector(waitPt.X, waitPt.Y).Sector.Id != curSec.Id)
+                        {
+                            var box = ss.BoundingBox;
+                            waitPt = new Vec2D((box.Min.X + box.Max.X) * 0.5, (box.Min.Y + box.Max.Y) * 0.5);
+                        }
+                        double d = pPos.DistanceSquared(waitPt);
+                        if (d < bestWaitDist)
+                        {
+                            bestWaitDist = d;
+                            goalNode = i;
+                            goalPoint = waitPt;
+                            goalType = "waiting_floor";
+                            m_waitingFloorSectorId = adjSec.Id;
+                            m_waitingFloorPos = mid;
+                        }
+                    }
+                }
+            }
+
             // 5. Continuous exploration: nearest reachable unvisited subsector (strongly preferring OTHER rooms/sectors;
             //    NEVER wade onto or explore damaging lava/nukage floors without a Radiation Suit!)
             if (goalNode < 0 && (goalPass < 3 || hasRadSuit))
@@ -6234,82 +6332,11 @@ public sealed class PlaytestBot
                 }
             }
 
-            // 5.5. Before falling back to irreversible cliff drops (goalPass == 2), check if an adjacent wall/alcove
-            //      is actively lowering into walkable elevation (e.g. MAP08 s94 revealing bridge switch L572) or an
-            //      adjacent bridge is actively rising out of a pit (e.g. MAP08 s80 rising back from -72 lava):
-            //      approach and wait calmly instead of jumping into a hazard pit!
-            if (goalNode < 0 && goalPass == 1)
-            {
-                double bestWaitDist = double.MaxValue;
-                Vec2D pPos = player.Position.XY;
-                for (int i = 0; i < ssCount; i++)
-                {
-                    if (m_visitStamp[i] != m_currentStamp || m_reachedViaDrop[i])
-                        continue;
-                    var ss = subsectors[i];
-                    var curSec = ss.Sector;
-                    double curZ = curSec.Floor.Z;
-                    int segEnd = ss.SegIndex + ss.SegCount;
-                    for (int s = ss.SegIndex; s < segEnd; s++)
-                    {
-                        int pid = partners[s];
-                        if ((uint)pid >= (uint)ssCount)
-                            continue;
-                        var adjSec = subsectors[pid].Sector;
-                        if (adjSec.Id == curSec.Id || adjSec.ActiveFloorMove is not { } fm)
-                            continue;
-                        if (adjSec.Ceiling.Z - fm.DestZ < requiredPassHeight ||
-                            Math.Min(curSec.Ceiling.Z, adjSec.Ceiling.Z) - Math.Max(curZ, fm.DestZ) < requiredPassHeight)
-                            continue;
-
-                        bool loweringWall = adjSec.Floor.Z > curZ + MaxStepUpHeight &&
-                                            fm.MoveDirection == MoveDirection.Down &&
-                                            fm.DestZ <= curZ + MaxStepUpHeight;
-                        bool risingBridge = adjSec.Floor.Z < curZ - MaxStepUpHeight &&
-                                            fm.MoveDirection == MoveDirection.Up &&
-                                            fm.DestZ >= curZ - MaxStepUpHeight;
-                        if (!loweringWall && !risingBridge)
-                            continue;
-
-                        ref var seg = ref segments[s];
-                        if (seg.LineId >= 0 && (uint)seg.LineId < (uint)allLines.Count)
-                        {
-                            var bl = allLines[seg.LineId];
-                            if (bl.Back == null || bl.Flags.Blocking.Players || bl.Flags.Blocking.Everything ||
-                                bl.Flags.Blocking.PlayersMbf21 || bl.Flags.Blocking.LegacyImpassible)
-                                continue;
-                        }
-
-                        Vec2D mid = new((seg.Start.X + seg.End.X) * 0.5, (seg.Start.Y + seg.End.Y) * 0.5);
-                        Vec2D outDir = ComputeOutwardSegNormal(world, in seg, curSec.Id, mid);
-                        Vec2D waitPt = (outDir.X != 0 || outDir.Y != 0)
-                            ? new Vec2D(mid.X - outDir.X * 32.0, mid.Y - outDir.Y * 32.0)
-                            : mid;
-                        if (world.ToSubsector(waitPt.X, waitPt.Y).Sector.Id != curSec.Id)
-                        {
-                            var box = ss.BoundingBox;
-                            waitPt = new Vec2D((box.Min.X + box.Max.X) * 0.5, (box.Min.Y + box.Max.Y) * 0.5);
-                        }
-                        double d = pPos.DistanceSquared(waitPt);
-                        if (d < bestWaitDist)
-                        {
-                            bestWaitDist = d;
-                            goalNode = i;
-                            goalPoint = waitPt;
-                            goalType = "waiting_floor";
-                            m_waitingFloorSectorId = adjSec.Id;
-                            m_waitingFloorPos = mid;
-                        }
-                    }
-                }
-            }
-
             // 5.8. Trapped dry alcove / isolated balcony escape (goalPass == 3 only, after every dry goal, safe RadSuit,
             //      Exit, Switch, and Door failed): if standing in an isolated dry pocket or walled balcony surrounded by
             //      damaging floor (e.g. MAP20 s118 at -64 inside -72 blood moat, MAP25 s77 walled balcony over -88 blood
-            //      under NoJump, or MAP25 s43 spawn balcony overlooking -72 blood river), cross the hazard to reach the
-            //      nearest genuine dry ground (preferring short zero-drop climbs <= 600u first, then elevated or genuine
-            //      dry territory across the basin) instead of stalling forever in no_path!
+            //      under NoJump, MAP25 s43 spawn balcony, or MAP29 lowered dry bar s41 inside s33 lava), cross the hazard
+            //      to reach the nearest genuine dry ground instead of stalling forever in no_path!
             if (goalNode < 0 && goalPass == 3 && !onDamageFloor && !hasRadSuit)
             {
                 int bestEscTier = int.MaxValue;
@@ -6318,7 +6345,7 @@ public sealed class PlaytestBot
                 double pFloorZ = player.Sector.Floor.Z;
                 int pSecId = player.Sector.Id;
                 bool isolatedDryPocket = !HasOtherReachableNonHazardSector(subsectors, ssCount, pSecId);
-                double maxAllowedHaz = isolatedDryPocket ? 1800.0 : 600.0;
+                double maxAllowedHaz = isolatedDryPocket ? double.MaxValue : 600.0;
                 for (int i = 0; i < ssCount; i++)
                 {
                     if (m_visitStamp[i] != m_currentStamp || m_parentNode[i] < 0 || !m_reachedViaHazard[i])
@@ -6480,6 +6507,18 @@ public sealed class PlaytestBot
             }
         }
 
+        if (goalNode < 0 && player.Sector.ActiveFloorMove is { } selfMovingFloor &&
+            Math.Abs(player.Sector.Floor.Z - selfMovingFloor.DestZ) > MaxStepUpHeight)
+        {
+            // Standing directly on an actively lowering or rising elevator/bridge (e.g. MAP29 start s57
+            // descending 600 -> 104) while no exit is currently steppable: ride it calmly instead of no_path!
+            goalNode = startId;
+            goalPoint = player.Position.XY;
+            goalType = "waiting_floor";
+            m_waitingFloorSectorId = player.Sector.Id;
+            m_waitingFloorPos = player.Position.XY;
+        }
+
         m_currentGoalType = goalType;
         m_currentGoalPos = goalPoint;
         m_currentGoalLineId = goalLineId;
@@ -6584,6 +6623,14 @@ public sealed class PlaytestBot
 
             if ((uint)segIdx >= (uint)segments.Length)
                 continue;
+
+            if (m_parentViaStamp[nextSsId] == m_currentStamp)
+            {
+                Vec2D viaPos = m_parentRunwayPos[nextSsId];
+                double viaZ = world.ToSubsector(viaPos.X, viaPos.Y).Sector.Floor.Z;
+                if (m_path.Count == 0 || m_path[^1].Position.DistanceSquared(viaPos) > 16.0 * 16.0)
+                    m_path.Add(new Waypoint(viaPos, null, WaypointKind.Walk, targetFloorZ: viaZ));
+            }
 
             ref var seg = ref segments[segIdx];
             Line? portalLine = (seg.LineId >= 0 && (uint)seg.LineId < (uint)allLines.Count) ? allLines[seg.LineId] : null;
@@ -7041,7 +7088,7 @@ public sealed class PlaytestBot
             // alcoves (like MAP20 s56) — and NEVER starve out the only dry escape into no_path due to avoid zones!
             bool viaLiftOrTp = m_parentJumpKind[i] is (byte)WaypointKind.TeleportCross or (byte)WaypointKind.LiftRide;
             bool isRealEscape = viaLiftOrTp || IsGenuineDryEscapeSector(sec, pFloorZ);
-            int tier = (avoided ? 10 : 0) + (dropsToDeeperPit ? 2 : 0) + (isRealEscape ? 0 : 1);
+            int tier = (isRealEscape ? 0 : 20) + (avoided ? 10 : 0) + (dropsToDeeperPit ? 2 : 0);
 
             double score = hazLen + hops * 12.0 - (m_exploredStamp[i] != m_currentExploreEpoch ? 60.0 : 0.0);
             if (tier < bestTier || (tier == bestTier && score < bestScore))
@@ -7776,6 +7823,7 @@ public sealed class PlaytestBot
                         m_parentSeg[edge.PartnerId] = edge.SegIdx;
                         m_entryPos[edge.PartnerId] = edge.EntryPos;
                         m_parentJumpKind[edge.PartnerId] = (byte)WaypointKind.Walk;
+                        m_parentViaStamp[edge.PartnerId] = 0;
                         m_parentLiftPlanIdx[edge.PartnerId] = -1;
                         m_enteredDoorLine[edge.PartnerId] = edge.DoorLine;
                         m_reachedViaDrop[edge.PartnerId] = true;
@@ -7799,6 +7847,7 @@ public sealed class PlaytestBot
                         m_parentSeg[edge.PartnerId] = edge.SegIdx;
                         m_entryPos[edge.PartnerId] = edge.EntryPos;
                         m_parentJumpKind[edge.PartnerId] = (byte)WaypointKind.Walk;
+                        m_parentViaStamp[edge.PartnerId] = 0;
                         m_parentLiftPlanIdx[edge.PartnerId] = -1;
                         m_enteredDoorLine[edge.PartnerId] = edge.DoorLine;
                         m_reachedViaDrop[edge.PartnerId] = m_reachedViaDrop[edge.FromId];
@@ -7823,6 +7872,7 @@ public sealed class PlaytestBot
                         m_parentSeg[edge.PartnerId] = edge.SegIdx;
                         m_entryPos[edge.PartnerId] = edge.EntryPos;
                         m_parentJumpKind[edge.PartnerId] = (byte)WaypointKind.Walk;
+                        m_parentViaStamp[edge.PartnerId] = 0;
                         m_parentLiftPlanIdx[edge.PartnerId] = -1;
                         m_enteredDoorLine[edge.PartnerId] = edge.DoorLine;
                         m_reachedViaDrop[edge.PartnerId] = true;
@@ -7894,6 +7944,7 @@ public sealed class PlaytestBot
                 bool nextViaHazard = curViaHazard || edgeEntersHazard;
                 bool partnerVisited = m_visitStamp[partnerId] == m_currentStamp;
                 bool strictlyBetterVisit = false;
+                bool checkPinchedBridgeOnly = false;
                 if (partnerVisited)
                 {
                     bool oldViaDrop = m_reachedViaDrop[partnerId];
@@ -7906,8 +7957,31 @@ public sealed class PlaytestBot
                                         curViaDrop == oldViaDrop &&
                                         nextViaHazard == oldViaHazard &&
                                         m_bfsDist[curId] + 1.0 < m_bfsDist[partnerId];
-                    if ((!strictlyBetterVisit && !canRelaxDist) || IsNodeAncestorOf(partnerId, curId, ssCount))
+                    if (IsNodeAncestorOf(partnerId, curId, ssCount))
                         continue;
+                    if (!strictlyBetterVisit && !canRelaxDist)
+                    {
+                        // A single convex BSP subsector can straddle a narrow wall/barrier pinch (e.g. MAP29 s33 ss410
+                        // pinched between s43 and s44 while 92u wide open on the east side between ss417 and ss414):
+                        // if partnerSs still has an unvisited neighbor, allow testing whether entering from curId
+                        // reaches exits on the unpinched side without mutating partnerId's existing parent chain!
+                        if (curDoorLine != null || (curViaDrop && !oldViaDrop) || (nextViaHazard && !oldViaHazard))
+                            continue;
+                        bool hasUnvisitedExit = false;
+                        int pSegEnd = partnerSs.SegIndex + partnerSs.SegCount;
+                        for (int ps = partnerSs.SegIndex; ps < pSegEnd; ps++)
+                        {
+                            int exId = partners[ps];
+                            if ((uint)exId < (uint)ssCount && exId != curId && m_visitStamp[exId] != m_currentStamp)
+                            {
+                                hasUnvisitedExit = true;
+                                break;
+                            }
+                        }
+                        if (!hasUnvisitedExit)
+                            continue;
+                        checkPinchedBridgeOnly = true;
+                    }
                 }
 
                 ref var seg = ref segments[s];
@@ -7982,6 +8056,8 @@ public sealed class PlaytestBot
                 // verify full player-box clearance at the upper drop elevation through the strip AND at the
                 // lower partner floor immediately past the portal!
                 Vec2D portalClearPt = new((seg.Start.X + seg.End.X) * 0.5, (seg.Start.Y + seg.End.Y) * 0.5);
+                bool usedTransitVia = false;
+                Vec2D transitViaPt = default;
                 if (nextDoorLine == null && curDoorLine == null)
                 {
                     double edgeFloorZ = Math.Max(curSec.Floor.Z, partnerSec.Floor.Z);
@@ -8022,12 +8098,27 @@ public sealed class PlaytestBot
                             continue;
                     }
 
-                    if (!HasSubsectorTransitClearance(world, player, m_entryPos[curId], portalClearPt, curInterior, transitFloorZ, player.Radius + 0.15, lockDefs, bfsBranchSsId: curId))
+                    if (!HasSubsectorTransitClearance(world, player, m_entryPos[curId], portalClearPt, curInterior, transitFloorZ, player.Radius + 0.15, lockDefs, out usedTransitVia, out transitViaPt, bfsBranchSsId: curId))
                         continue;
                 }
 
                 if (blockAvoidZonesInBfs && IsSubsectorInAvoidZone(partnerId, portalClearPt, world.Gametick))
                     continue;
+
+                if (checkPinchedBridgeOnly)
+                {
+                    if (nextDoorLine == null && curDoorLine == null &&
+                        !(curSec.Id != partnerSec.Id && curSec.Floor.Z - partnerSec.Floor.Z > MaxStepUpHeight) &&
+                        !(!curViaHazard && edgeEntersHazard) &&
+                        m_entryPos[partnerId].DistanceSquared(portalClearPt) > 24.0 * 24.0)
+                    {
+                        TryBridgeThroughPinchedSubsector(
+                            world, player, subsectors, segments, partners, allLines, lockDefs,
+                            blockAvoidZonesInBfs, useHazardDijkstra, hasRadSuit,
+                            curId, partnerId, portalClearPt, curViaDrop, nextViaHazard);
+                    }
+                    continue;
+                }
 
                 // Defer >24u cliff drops (including sectors actively lowering >24u below curSec!) into m_bfsDropEdges
                 // so zero-drop routes always take precedence and the bot never strolls onto a sinking lava trap floor!
@@ -8064,6 +8155,15 @@ public sealed class PlaytestBot
                 m_parentSeg[partnerId] = s;
                 m_entryPos[partnerId] = portalClearPt;
                 m_parentJumpKind[partnerId] = (byte)WaypointKind.Walk;
+                if (usedTransitVia)
+                {
+                    m_parentRunwayPos[partnerId] = transitViaPt;
+                    m_parentViaStamp[partnerId] = m_currentStamp;
+                }
+                else
+                {
+                    m_parentViaStamp[partnerId] = 0;
+                }
                 m_parentLiftPlanIdx[partnerId] = -1;
                 m_enteredDoorLine[partnerId] = nextDoorLine;
                 m_reachedViaDrop[partnerId] = curViaDrop;
@@ -8074,6 +8174,122 @@ public sealed class PlaytestBot
                 else
                     m_bfsQueue.Enqueue(partnerId);
             }
+        }
+    }
+
+    private void TryBridgeThroughPinchedSubsector(
+        WorldBase world,
+        Player player,
+        Subsector[] subsectors,
+        SubsectorSegment[] segments,
+        int[] partners,
+        List<Line> allLines,
+        Resources.Definitions.Locks.LockDefinitions lockDefs,
+        bool blockAvoidZonesInBfs,
+        bool useHazardDijkstra,
+        bool hasRadSuit,
+        int curId,
+        int partnerId,
+        Vec2D portalClearPt,
+        bool curViaDrop,
+        bool nextViaHazard)
+    {
+        int ssCount = subsectors.Length;
+        var partnerSs = subsectors[partnerId];
+        var partnerSec = partnerSs.Sector;
+        int pSegStart = partnerSs.SegIndex;
+        int pSegEnd = pSegStart + partnerSs.SegCount;
+        double pCx = 0.0, pCy = 0.0;
+        for (int ps = pSegStart; ps < pSegEnd; ps++)
+        {
+            pCx += segments[ps].Start.X;
+            pCy += segments[ps].Start.Y;
+        }
+        Vec2D partnerInterior = partnerSs.SegCount > 0
+            ? new Vec2D(pCx / partnerSs.SegCount, pCy / partnerSs.SegCount)
+            : portalClearPt;
+
+        // Only bridge if the stored entry pos and our new entry pos are disconnected across partnerSs
+        // (proving an interior pinch separates two distinct walkable halves of the same convex subsector!).
+        if (HasSubsectorTransitClearance(world, player, m_entryPos[partnerId], portalClearPt, partnerInterior, partnerSec.Floor.Z, player.Radius + 0.15, lockDefs, bfsBranchSsId: curId))
+            return;
+
+        double reqH = Math.Max(MinPassClearance, player.Height);
+        for (int es = pSegStart; es < pSegEnd; es++)
+        {
+            int exitId = partners[es];
+            if ((uint)exitId >= (uint)ssCount || exitId == curId || m_visitStamp[exitId] == m_currentStamp)
+                continue;
+
+            var exitSs = subsectors[exitId];
+            var exitSec = exitSs.Sector;
+            if (!nextViaHazard && !hasRadSuit && exitSec.SectorDamageSpecial != null)
+                continue;
+            if (partnerSec.Id != exitSec.Id && partnerSec.Floor.Z - exitSec.Floor.Z > MaxStepUpHeight)
+                continue;
+
+            if (blockAvoidZonesInBfs)
+            {
+                var eBox = exitSs.BoundingBox;
+                Vec2D eCenter = new((eBox.Min.X + eBox.Max.X) * 0.5, (eBox.Min.Y + eBox.Max.Y) * 0.5);
+                if (IsSubsectorInAvoidZone(exitId, eCenter, world.Gametick))
+                    continue;
+            }
+
+            ref var exitSeg = ref segments[es];
+            if (exitSeg.LineId >= 0 && (uint)exitSeg.LineId < (uint)allLines.Count)
+            {
+                var line = allLines[exitSeg.LineId];
+                if (line.Back == null)
+                    continue;
+                if (line.Flags.Blocking.Players || line.Flags.Blocking.Everything ||
+                    line.Flags.Blocking.PlayersMbf21 || line.Flags.Blocking.LegacyImpassible)
+                    continue;
+                if (partnerSec.Id != exitSec.Id)
+                {
+                    if (IsLineClosedDoor(line, player))
+                        continue;
+                    if (!CanTraverseSectorEdge(player, partnerSec, exitSec, line, null, lockDefs))
+                        continue;
+                    if (IsSinkingLiftTrapEntry(line, partnerSec, exitSec))
+                        continue;
+                }
+            }
+            else if (partnerSec.Id != exitSec.Id)
+            {
+                if (exitSec.Floor.Z - partnerSec.Floor.Z > MaxStepUpHeight)
+                    continue;
+                double openCeil = Math.Min(partnerSec.Ceiling.Z, exitSec.Ceiling.Z);
+                double openFloor = Math.Max(partnerSec.Floor.Z, exitSec.Floor.Z);
+                if (openCeil - openFloor < reqH && partnerSec.ActiveCeilingMove == null && exitSec.ActiveCeilingMove == null)
+                    continue;
+            }
+
+            double exitEdgeFloorZ = Math.Max(partnerSec.Floor.Z, exitSec.Floor.Z);
+            if (!HasSegmentPlayerClearance(world, player, in exitSeg, exitEdgeFloorZ, lockDefs, out Vec2D exitClearPt, partnerSec.Id, exitSec.Floor.Z, bfsBranchSsId: curId))
+                continue;
+            if (!HasSubsectorTransitClearance(world, player, portalClearPt, exitClearPt, partnerInterior, exitEdgeFloorZ, player.Radius + 0.15, lockDefs, bfsBranchSsId: curId))
+                continue;
+            if (blockAvoidZonesInBfs && IsSubsectorInAvoidZone(exitId, exitClearPt, world.Gametick))
+                continue;
+
+            double exitDist = m_bfsDist[curId] + m_entryPos[curId].Distance(portalClearPt) + portalClearPt.Distance(exitClearPt);
+            m_visitStamp[exitId] = m_currentStamp;
+            m_parentNode[exitId] = curId;
+            m_parentSeg[exitId] = es;
+            m_entryPos[exitId] = exitClearPt;
+            m_parentJumpKind[exitId] = (byte)WaypointKind.Walk;
+            m_parentRunwayPos[exitId] = portalClearPt;
+            m_parentViaStamp[exitId] = m_currentStamp;
+            m_parentLiftPlanIdx[exitId] = -1;
+            m_enteredDoorLine[exitId] = null;
+            m_reachedViaDrop[exitId] = curViaDrop;
+            m_reachedViaHazard[exitId] = nextViaHazard;
+            m_bfsDist[exitId] = exitDist;
+            if (useHazardDijkstra)
+                m_hazardDijkstra.Enqueue(exitId, exitDist);
+            else
+                m_bfsQueue.Enqueue(exitId);
         }
     }
 
@@ -8609,11 +8825,11 @@ public sealed class PlaytestBot
                 m_hopSeedBuffer.Add(m_jumpSeedNodes[si]);
             m_jumpSeedNodes.Clear();
 
-            // 2A. On multi-hop chains (hop >= 1), expand safe player teleporters FIRST (up to 3 hops so
-            //     Lift -> Teleport -> KeyDoor -> Teleport chains like MAP13 Red Key resolve cleanly) BEFORE
-            //     multi-hop descending tower leaps (e.g. MAP13 NE-teleport -> s240 -> 288u leap -> s116).
+            // 2A. On multi-hop chains (hop >= 1), expand safe player teleporters FIRST (up to 4 hops so
+            //     Lift -> Jump -> Jump -> Teleport chains like MAP29 s35 -> s172 -> s170 -> s43 -> s38 -> L1032 -> Exit
+            //     resolve cleanly!) BEFORE multi-hop descending tower leaps.
             //     At hop == 0, direct walkable-region jumps (e.g. MAP06 s122 -> s120) still run before teleporters!
-            if (hop >= 1 && hop < 3 && HasNoReachedExit(world, ssCount))
+            if (hop >= 1 && hop < 4 && HasNoReachedExit(world, ssCount))
             {
                 TryDiscoverTeleportBridges(world, player, subsectors, allLines, lockDefs, requiredHeight, blockAvoidZonesInBfs);
                 if (m_bfsQueue.Count > 0)
@@ -11673,7 +11889,11 @@ public sealed class PlaytestBot
                     }
                 }
 
-                if (m_liftStateTicks > 420)
+                bool activelyMovingTowardTarget = liftSec.ActiveFloorMove is { } rideFm &&
+                    ((m_liftIsDownward && rideFm.MoveDirection == MoveDirection.Down) ||
+                     (!m_liftIsDownward && rideFm.MoveDirection == MoveDirection.Up));
+                int maxRideTicks = activelyMovingTowardTarget ? 1400 : 420;
+                if (m_liftStateTicks > maxRideTicks)
                 {
                     ClearLiftRideState(world, completed: false);
                     return;
@@ -12131,6 +12351,17 @@ public sealed class PlaytestBot
                         }
                         if (runwayClear)
                         {
+                            // Reject straight runway points on wide platforms that hug a perpendicular side cliff
+                            // BEFORE storing runwayPt / tightSafeRunwayPt, so a longer cliff-hugging candidate
+                            // (e.g. MAP29 s43 rLen=88 hugging L1036) never overwrites a safe shorter runway (rLen=72/56)!
+                            if (!projectedLiftTop && !isDiagonalProbe && isWidePlatform)
+                            {
+                                Vec2D rPerp = new(-dir.Y, dir.X);
+                                bool cPosDrop = world.ToSubsector(cand.X + rPerp.X * 20.0, cand.Y + rPerp.Y * 20.0).Sector.Floor.Z < zA - MaxStepUpHeight;
+                                bool cNegDrop = world.ToSubsector(cand.X - rPerp.X * 20.0, cand.Y - rPerp.Y * 20.0).Sector.Floor.Z < zA - MaxStepUpHeight;
+                                if (cPosDrop ^ cNegDrop)
+                                    continue;
+                            }
                             bool hasBackCliff = false;
                             double backCheckMax = isWidePlatform ? (rLen >= 56.0 ? 52.0 : 0.0) : (shortFlatGap && rLen >= 40.0 ? 24.0 : 0.0);
                             if (backCheckMax > 0.0)
@@ -12247,12 +12478,16 @@ public sealed class PlaytestBot
                     }
                     else
                     {
-                        // Ballistic descending drop-run / drop-jump onto a raised shelf across a deeper chasm
+                        // Ballistic descending drop-run / drop-jump onto a raised shelf across a deeper chasm.
+                        // No-jump sprints benefit from Doom's 24u landing step-up (use 20u safety margin) and reach
+                        // ~13.5..15.0 u/tic over a 72..104u runway (e.g. MAP29 s43 -> s38 172u gap with -48u drop).
                         double dropH = zA - zB;
                         double totalRunway = chosenRunwayLen + effLaunchDist;
                         double vTakeoff = Math.Clamp(5.0 + totalRunway * 0.06, 7.0, 12.2);
+                        double vNoJump = Math.Clamp(6.5 + totalRunway * 0.09, 8.0, 14.2);
                         double netAirDist = Math.Max(0.0, airDist - player.Radius * 1.8);
-                        double reachNoJump = vTakeoff * Math.Sqrt(2.0 * dropH) * 1.02;
+                        double noJumpReachScale = isDiagonalProbe ? 0.76 : 1.0;
+                        double reachNoJump = vNoJump * Math.Sqrt(2.0 * (dropH + 20.0)) * noJumpReachScale;
                         double tJump = jumpZ + Math.Sqrt(jumpZ * jumpZ + 2.0 * dropH);
                         double jumpReachScale = isDiagonalProbe ? 0.76 : 0.92;
                         double reachJump = vTakeoff * tJump * jumpReachScale;
@@ -12270,19 +12505,6 @@ public sealed class PlaytestBot
                         jumpMargin = (useJump ? reachJump : reachNoJump) - netAirDist + effLaunchDist;
                     }
 
-                    // Also ensure runwayPt itself doesn't hug one perpendicular side cliff on a wide platform
-                    if (!projectedLiftTop && !isDiagonalProbe && isWidePlatform)
-                    {
-                        Vec2D perp = new(-dir.Y, dir.X);
-                        bool runPosDrop = world.ToSubsector(runwayPt.X + perp.X * 20.0, runwayPt.Y + perp.Y * 20.0).Sector.Floor.Z < zA - MaxStepUpHeight;
-                        bool runNegDrop = world.ToSubsector(runwayPt.X - perp.X * 20.0, runwayPt.Y - perp.Y * 20.0).Sector.Floor.Z < zA - MaxStepUpHeight;
-                        if (runPosDrop ^ runNegDrop)
-                        {
-                            if (isDescendingShelfLanding) { prevPt = pt; continue; }
-                            break;
-                        }
-                    }
-
                     var landBox = ss.BoundingBox;
                     var secBox = sec.GetBoundingBox();
                     double secW = secBox.Max.X - secBox.Min.X;
@@ -12296,10 +12518,10 @@ public sealed class PlaytestBot
                         double latOffCenter = Math.Abs((secCenter.X - edgePt.X) * dir.Y - (secCenter.Y - edgePt.Y) * dir.X);
                         jumpMargin -= latOffCenter * 0.5;
                     }
-                    else if (!isDiagonalProbe && secW >= 96.0 && secH >= 96.0)
+                    else if (secW >= 96.0 && secH >= 96.0)
                     {
-                        // Penalize straight landing rays that graze the lateral cliff edge of a wide elevated stepping stone
-                        // (e.g. MAP24 S117->S118 at x=1024 vs centered x=1000, S118->S119 at x=960 vs x=936).
+                        // Penalize landing rays that graze a lateral cliff or carry post-landing jump momentum straight
+                        // off the far side of an angled island (e.g. MAP24 S117->S118, MAP29 s170 L887 -> s180 L901!).
                         Vec2D landPerp = new(-dir.Y, dir.X);
                         Vec2D landCheck = new(edgePt.X + dir.X * (dist + 16.0), edgePt.Y + dir.Y * (dist + 16.0));
                         bool landPosSafe = world.ToSubsector(landCheck.X + landPerp.X * 20.0, landCheck.Y + landPerp.Y * 20.0).Sector.Floor.Z >= zB - MaxStepUpHeight;
@@ -12310,6 +12532,19 @@ public sealed class PlaytestBot
                             jumpMargin -= 32.0;
                         else
                             jumpMargin -= 20.0;
+
+                        Vec2D runOut48 = new(edgePt.X + dir.X * (dist + 48.0), edgePt.Y + dir.Y * (dist + 48.0));
+                        Vec2D runOut80 = new(edgePt.X + dir.X * (dist + 80.0), edgePt.Y + dir.Y * (dist + 80.0));
+                        bool ro48Safe = world.ToSubsector(runOut48.X, runOut48.Y).Sector.Floor.Z >= zB - MaxStepUpHeight ||
+                                        IsRayBlockedBySolidLine(world, player, landCheck, runOut48, zB, lockDefs);
+                        bool ro80Safe = world.ToSubsector(runOut80.X, runOut80.Y).Sector.Floor.Z >= zB - MaxStepUpHeight ||
+                                        IsRayBlockedBySolidLine(world, player, landCheck, runOut80, zB, lockDefs);
+                        if (ro48Safe && ro80Safe)
+                            jumpMargin += 24.0;
+                        else if (!ro48Safe)
+                            jumpMargin -= 48.0;
+                        else
+                            jumpMargin -= 24.0;
                     }
 
                     if (canImproveJump && jumpMargin <= m_parentJumpMargin[landId] + 4.0)
@@ -13891,6 +14126,53 @@ public sealed class PlaytestBot
                (st == ZDoomLineSpecialType.DoorGeneric && line.Args.Arg4 != 0);
     }
 
+    private bool AllClosedTagTargetsHaveDirectOpenableDoor(
+        WorldBase world,
+        Line line,
+        Player player,
+        int ssCount,
+        double requiredHeight,
+        Resources.Definitions.Locks.LockDefinitions lockDefs)
+    {
+        if (line.SectorTag == 0 || !line.Special.IsCeilingMove())
+            return false;
+        var tagged = world.FindBySectorTag(line.SectorTag);
+        if (tagged.Count == 0)
+            return false;
+        bool sawClosed = false;
+        for (int i = 0; i < tagged.Count; i++)
+        {
+            var sec = tagged[i];
+            if (sec.Ceiling.Z - sec.Floor.Z >= requiredHeight || sec.ActiveCeilingMove != null)
+                continue;
+            sawClosed = true;
+            bool hasReachableDirectDoor = false;
+            var secLines = sec.Lines;
+            for (int li = 0; li < secLines.Length; li++)
+            {
+                var sl = secLines[li];
+                if (sl.Id != line.Id && sl.Back != null &&
+                    sl.SectorTag == 0 && IsLocalDoorCeilingLine(sl) &&
+                    (sl.Flags.Activations & LineActivations.UseLine) != 0 &&
+                    IsOpenableDoorLine(player, sl, lockDefs))
+                {
+                    Vec2D frontStand = ComputeLineStandPoint(sl, sl.Front.Sector.Id, offset: 28.0);
+                    int frontSs = world.ToSubsector(frontStand.X, frontStand.Y).Id;
+                    if ((uint)frontSs < (uint)ssCount &&
+                        m_visitStamp[frontSs] == m_currentStamp &&
+                        !m_reachedViaDrop[frontSs])
+                    {
+                        hasReachableDirectDoor = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasReachableDirectDoor)
+                return false;
+        }
+        return sawClosed;
+    }
+
     private static bool HasUnopenedLockTarget(WorldBase world, Line line, double requiredHeight)
     {
         if (line.Special.IsCeilingMove())
@@ -14243,6 +14525,64 @@ public sealed class PlaytestBot
         double clearRadius,
         Resources.Definitions.Locks.LockDefinitions lockDefs,
         int bfsBranchSsId = -1)
+        => HasSubsectorTransitClearance(world, player, a, b, interiorHint, refFloorZ, clearRadius, lockDefs, out _, out _, bfsBranchSsId);
+
+    private bool HasSubsectorTransitClearance(
+        WorldBase world,
+        Player player,
+        Vec2D a,
+        Vec2D b,
+        Vec2D interiorHint,
+        double refFloorZ,
+        double clearRadius,
+        Resources.Definitions.Locks.LockDefinitions lockDefs,
+        out bool usedInteriorVia,
+        out Vec2D viaPt,
+        int bfsBranchSsId = -1)
+    {
+        usedInteriorVia = false;
+        viaPt = default;
+        double len = a.Distance(b);
+        if (len <= 0.5)
+            return true;
+
+        if (HasDirectSubsectorChordClearance(world, player, a, b, interiorHint, refFloorZ, clearRadius, lockDefs, bfsBranchSsId))
+        {
+            if (len <= 12.0 || !IsBlockedByStaticSolidFence(world, player, a, b, refFloorZ, clearRadius, lockDefs))
+                return true;
+        }
+
+        // If two collinear portals on a wide convex subsector flank a protruding boundary wall (e.g. MAP29 s33 ss2
+        // where seg 3825 and seg 3831 lie on the same line as L920 while ss2 opens 108u wide to the SW), the straight
+        // chord a->b grazes the wall corner at d=0; verify a continuous 2-segment transit through the relaxed interior!
+        if (len > 24.0 &&
+            interiorHint.DistanceSquared(a) > 16.0 * 16.0 &&
+            interiorHint.DistanceSquared(b) > 16.0 * 16.0 &&
+            CanRelaxPointClearOfSolidWalls(world, player, interiorHint, interiorHint, refFloorZ, clearRadius, lockDefs, out Vec2D midPt, bfsBranchSsId) &&
+            !IsPointBlockedBySolidWallAabb(world, player, midPt, refFloorZ, clearRadius, lockDefs, bfsBranchSsId: bfsBranchSsId) &&
+            HasDirectSubsectorChordClearance(world, player, a, midPt, midPt, refFloorZ, clearRadius, lockDefs, bfsBranchSsId) &&
+            HasDirectSubsectorChordClearance(world, player, midPt, b, midPt, refFloorZ, clearRadius, lockDefs, bfsBranchSsId) &&
+            !IsBlockedByStaticSolidFence(world, player, a, midPt, refFloorZ, clearRadius, lockDefs) &&
+            !IsBlockedByStaticSolidFence(world, player, midPt, b, refFloorZ, clearRadius, lockDefs))
+        {
+            usedInteriorVia = true;
+            viaPt = midPt;
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool HasDirectSubsectorChordClearance(
+        WorldBase world,
+        Player player,
+        Vec2D a,
+        Vec2D b,
+        Vec2D interiorHint,
+        double refFloorZ,
+        double clearRadius,
+        Resources.Definitions.Locks.LockDefinitions lockDefs,
+        int bfsBranchSsId = -1)
     {
         double len = a.Distance(b);
         if (len <= 0.5)
@@ -14273,24 +14613,35 @@ public sealed class PlaytestBot
             prevPt = relaxedPt;
         }
 
-        if (!HasAabbStepContinuity(world, player, prevPt, endPt, refFloorZ, clearRadius, lockDefs, bfsBranchSsId))
+        return HasAabbStepContinuity(world, player, prevPt, endPt, refFloorZ, clearRadius, lockDefs, bfsBranchSsId);
+    }
+
+    private bool IsBlockedByStaticSolidFence(
+        WorldBase world,
+        Player player,
+        Vec2D a,
+        Vec2D b,
+        double refFloorZ,
+        double clearRadius,
+        Resources.Definitions.Locks.LockDefinitions lockDefs)
+    {
+        double len = a.Distance(b);
+        if (len <= 12.0)
             return false;
 
-        if (len <= 12.0)
-            return true;
-
-        // Also detect solid wall-to-wall static decoration fences (e.g. Vanilla Doom 2 MAP19 moat
+        // Detect solid wall-to-wall static decoration fences (e.g. Vanilla Doom 2 MAP19 moat
         // ShortBlueTorch barriers T369..T373 and T374..T377 where r=16 leaves 0u gaps) — only when
         // multiple static solid obstacles form a barrier (a single isolated lamp/torch never seals a room!)
         // and no lateral 2-segment bypass exists around them.
         if (TryFindStaticSolidBlockerOnSegment(world, player, a, b, refFloorZ, player.Radius + 0.25, out Vec2D blkPos, out double blkSumR, out bool isFenceMember) &&
             isFenceMember)
         {
+            double dx = b.X - a.X;
+            double dy = b.Y - a.Y;
             double invLen = 1.0 / len;
             double perpX = -dy * invLen;
             double perpY = dx * invLen;
-            bool bypassed = false;
-            for (int side = -1; side <= 1 && !bypassed; side += 2)
+            for (int side = -1; side <= 1; side += 2)
             {
                 for (int step = 0; step < 5; step++)
                 {
@@ -14308,15 +14659,13 @@ public sealed class PlaytestBot
                     if (!TryFindStaticSolidBlockerOnSegment(world, player, a, detour, refFloorZ, player.Radius + 0.25, out _, out _, out _) &&
                         !TryFindStaticSolidBlockerOnSegment(world, player, detour, b, refFloorZ, player.Radius + 0.25, out _, out _, out _))
                     {
-                        bypassed = true;
-                        break;
+                        return false;
                     }
                 }
             }
-            if (!bypassed)
-                return false;
+            return true;
         }
-        return true;
+        return false;
     }
 
     private bool HasAabbStepContinuity(
@@ -15043,25 +15392,30 @@ public sealed class PlaytestBot
         int keys = CountOwnedKeys(player);
         int kills = world.LevelStats.KillCount;
 
-        bool makingExitCommuteProgress = false;
-        if (hasPath && m_currentGoalType == "exit" && m_currentGoalLineId != -1)
+        bool makingCommuteProgress = false;
+        bool isTrackedCommuteGoal = hasPath &&
+                                    m_currentGoalLineId != -1 &&
+                                    m_currentGoalType is "exit" or "key" or "key_switch" or "key_cross"
+                                        or "key_shoot" or "key_bar" or "switch" or "shoot_switch"
+                                        or "cross_trigger" or "door";
+        if (isTrackedCommuteGoal)
         {
-            double exitDistSq = player.Position.XY.DistanceSquared(m_currentGoalPos);
+            double goalDistSq = player.Position.XY.DistanceSquared(m_currentGoalPos);
             int remWps = Math.Max(0, m_path.Count - m_pathIndex);
             if (m_currentGoalLineId != m_lastExitGoalLineId)
             {
                 m_lastExitGoalLineId = m_currentGoalLineId;
-                m_bestExitGoalDistSq = exitDistSq;
+                m_bestExitGoalDistSq = goalDistSq;
                 m_bestExitRemainingWps = remWps;
-                makingExitCommuteProgress = true;
+                makingCommuteProgress = true;
             }
-            else if (exitDistSq < m_bestExitGoalDistSq - 48.0 * 48.0 || remWps < m_bestExitRemainingWps)
+            else if (goalDistSq < m_bestExitGoalDistSq - 48.0 * 48.0 || remWps < m_bestExitRemainingWps)
             {
-                if (exitDistSq < m_bestExitGoalDistSq)
-                    m_bestExitGoalDistSq = exitDistSq;
+                if (goalDistSq < m_bestExitGoalDistSq)
+                    m_bestExitGoalDistSq = goalDistSq;
                 if (remWps < m_bestExitRemainingWps)
                     m_bestExitRemainingWps = remWps;
-                makingExitCommuteProgress = true;
+                makingCommuteProgress = true;
             }
         }
         else
@@ -15072,7 +15426,7 @@ public sealed class PlaytestBot
         }
 
         bool activeDamagingCombat = inCombat && world.Gametick - m_lastCombatDamageTick < 90;
-        if (m_lastMeaningfulProgressTick < 0 || activeDamagingCombat || makingExitCommuteProgress ||
+        if (m_lastMeaningfulProgressTick < 0 || activeDamagingCombat || makingCommuteProgress || waitingForDoor ||
             kills != m_lastObservedKills || keys != m_lastObservedKeys)
             m_lastMeaningfulProgressTick = world.Gametick;
 

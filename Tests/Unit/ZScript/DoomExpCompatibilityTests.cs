@@ -15868,5 +15868,236 @@ actor Wave2Child : Wave2Base {
                 System.IO.Directory.Delete(assistDir, recursive: true);
         }
     }
+
+    [Fact(DisplayName = "PlaytestBot MAP29: navigates ledges, bridges, 3-barrier lava cavern, and spiral tower to exit cleanly")]
+    public void PlaytestBot_Map29_NavigatesAndExits()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        string assistDir = Path.Combine(Path.GetTempPath(), $"helion_bot_map29_{Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(assistDir);
+        try
+        {
+            using var scope = new FluentAssertions.Execution.AssertionScope();
+            foreach (bool useDoomExp in new[] { true, false })
+            {
+                string modeLabel = useDoomExp ? "Doom EXP" : "Vanilla Doom 2";
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                string[] loadFiles = useDoomExp ? [pk3Path] : [];
+                arch.Load(loadFiles, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP29");
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = arch.FindMap("MAP29")!;
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP29", out var om).Should().BeTrue();
+                om!.Behavior = map.Behavior;
+
+                using var gd = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+
+                for (int pre = 0; pre < 5; pre++)
+                    world.Tick();
+
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+
+                var monstersToClear = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                        monstersToClear.Add(e);
+                foreach (var m in monstersToClear)
+                    world.EntityManager.Destroy(m);
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                int stuckTicks = 0;
+                int noPathTicks = 0;
+                int damageTicks = 0;
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 300 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    if (p.Health < 200) p.Health = 200;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (bot.CurrentMode == "stuck")
+                        stuckTicks++;
+                    if (bot.CurrentMode == "no_path")
+                        noPathTicks++;
+                    if (p.Sector.SectorDamageSpecial != null)
+                        damageTicks++;
+
+                    if (t % 175 == 0)
+                    {
+                        double s116f = world.Sectors[116].Floor.Z;
+                        double s41f = world.Sectors[41].Floor.Z;
+                        double s42f = world.Sectors[42].Floor.Z;
+                        double s44f = world.Sectors[44].Floor.Z;
+                        double s45f = world.Sectors[45].Floor.Z;
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) b116={s116f:F0} bars={s41f:F0}/{s42f:F0}/{s44f:F0} b45={s45f:F0} dmg={damageTicks} st={stuckTicks} np={noPathTicks} {bot.CurrentMode} {bot.CurrentGoalType}#L{bot.CurrentGoalLineId}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) nav={bot.CurrentNavDebug}] ");
+                    }
+                }
+
+                noPathTicks.Should().Be(0, $"{modeLabel} MAP29 full run must have zero no_path ticks (trace={trace})");
+                stuckTicks.Should().BeLessThan(35 * 10, $"{modeLabel} MAP29 full run should stay smooth without long stuck periods (trace={trace})");
+                world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"{modeLabel} MAP29 must exit cleanly (trace={trace})");
+            }
+
+            // Scenario 2: Pure Vanilla NoJump — s43 -> 172u gap over lowered bars s44/s42/s41 -> s38 -> L1032 -> s93 -> Exit
+            {
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                arch.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP29");
+                mapDef.SetOption(Helion.Resources.Definitions.MapInfo.MapOptions.NoJump, true);
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = arch.FindMap("MAP29")!;
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP29", out var om).Should().BeTrue();
+                om!.Behavior = map.Behavior;
+
+                using var gd = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+                for (int pre = 0; pre < 5; pre++) world.Tick();
+
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                var clearMobs = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                        clearMobs.Add(e);
+                foreach (var m in clearMobs) world.EntityManager.Destroy(m);
+
+                world.Sectors[41].Floor.Z = 400;
+                world.Sectors[42].Floor.Z = 400;
+                world.Sectors[44].Floor.Z = 400;
+                world.Lines[975].SetActivated(true);
+                world.Lines[837].SetActivated(true);
+                world.Lines[825].SetActivated(true);
+
+                p.UnlinkFromWorld();
+                p.Position = new Helion.Geometry.Vectors.Vec3D(3050, 2900, 528);
+                world.Link(p);
+                p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                int noPathTicks = 0;
+                var trace = new System.Text.StringBuilder();
+                for (int t = 0; t < 35 * 60 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    if (p.Health < 200) p.Health = 200;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    if (bot.CurrentMode == "no_path") noPathTicks++;
+                    if (t % 70 == 0)
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) np={noPathTicks} {bot.CurrentMode} {bot.CurrentGoalType}#L{bot.CurrentGoalLineId} nav={bot.CurrentNavDebug}] ");
+                }
+
+                noPathTicks.Should().Be(0, $"Vanilla NoJump MAP29 s43->s38->Exit must have zero no_path ticks (trace={trace})");
+                world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"Vanilla NoJump MAP29 must sprint across s43->s38 and exit cleanly (trace={trace})");
+            }
+
+            // Scenario 3: Trapped on lowered dry barrier s41 (fl=400) inside s33 lava -> must escape cleanly up lift s172 to s171 with 0 no_path!
+            {
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                arch.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP29");
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = arch.FindMap("MAP29")!;
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP29", out var om).Should().BeTrue();
+                om!.Behavior = map.Behavior;
+
+                using var gd = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+                for (int pre = 0; pre < 5; pre++) world.Tick();
+
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                var clearMobs = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                        clearMobs.Add(e);
+                foreach (var m in clearMobs) world.EntityManager.Destroy(m);
+
+                world.Sectors[41].Floor.Z = 400;
+                world.Lines[975].SetActivated(true);
+
+                p.UnlinkFromWorld();
+                p.Position = new Helion.Geometry.Vectors.Vec3D(3292, 2548, 400);
+                world.Link(p);
+                p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                bool escapedToUpper = false;
+                int noPathTicks = 0;
+                var trace = new System.Text.StringBuilder();
+                for (int t = 0; t < 35 * 35 && !escapedToUpper; t++)
+                {
+                    if (p.Health < 200) p.Health = 200;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    if (bot.CurrentMode == "no_path") noPathTicks++;
+                    if (p.Sector.Id is 171 or 173 or 174 or 175 or 170)
+                        escapedToUpper = true;
+                    if (t % 70 == 0)
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) np={noPathTicks} {bot.CurrentMode} {bot.CurrentGoalType} nav={bot.CurrentNavDebug}] ");
+                }
+
+                escapedToUpper.Should().BeTrue($"MAP29 trapped on lowered dry bar s41 inside s33 lava must escape up lift s172 to upper platform (trace={trace})");
+                noPathTicks.Should().Be(0, $"MAP29 s41 lava-island escape must have zero no_path ticks (trace={trace})");
+            }
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(assistDir))
+                System.IO.Directory.Delete(assistDir, recursive: true);
+        }
+    }
 }
 
