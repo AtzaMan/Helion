@@ -16,7 +16,8 @@ public class GlobalData : IDisposable
 
     public ACS.WorldExecutor GetOrCreateAcsExecutor(IWorld world, bool reallocate)
     {
-        if (AcsExecutor == null || reallocate)
+        bool wantDisableDeathOverlays = ACS.WorldExecutor.ShouldDisableDeathOverlays(world);
+        if (AcsExecutor == null || reallocate || AcsExecutor.DeathOverlaysDisabled != wantDisableDeathOverlays)
         {
             AcsExecutor?.Dispose();
             AcsExecutor = new ACS.WorldExecutor(world);

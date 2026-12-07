@@ -74,8 +74,28 @@ public partial class WorldExecutor
     private readonly Dictionary<ulong, ThreadActivatorOverride> m_threadActivators = [];
     private readonly Dictionary<int, ThreadHudContext> m_restoredInvocationHud = [];
     private readonly Dictionary<int, ThreadActivatorOverride> m_restoredInvocationActivators = [];
+    private readonly Dictionary<int, int> m_respawnedPlayerMap = [];
     private readonly Dictionary<string, int> m_acsStringIndexCache = new(StringComparer.OrdinalIgnoreCase);
     private uint m_indexedTableLength;
+
+    /// <summary>
+    /// Records that a dead player entity was replaced by a respawned player so long-running
+    /// ENTER/global ACS threads bound to the old entity ID seamlessly follow the live player.
+    /// </summary>
+    public void NotifyPlayerRespawned(int oldPlayerEntityId, int playerNumber)
+    {
+        if (oldPlayerEntityId >= 0)
+            m_respawnedPlayerMap[oldPlayerEntityId] = playerNumber;
+    }
+
+    private Entity? ResolveEntityOrRespawnedPlayer(int entityId)
+    {
+        if (entityId < 0)
+            return null;
+        if (m_respawnedPlayerMap.TryGetValue(entityId, out int playerNumber))
+            return m_world.EntityManager.GetRealPlayer(playerNumber) ?? m_world.Player;
+        return m_world.EntityManager.FindById(entityId);
+    }
 
     private static ulong GetThreadKey(ThreadHandle thread)
     {
@@ -131,20 +151,18 @@ public partial class WorldExecutor
                 if (m_threadActivators.Count > 512)
                     m_threadActivators.Clear();
                 m_threadActivators[key] = restoredOv;
-                return restoredOv.OverrideActivatorId < 0 ? null : m_world.EntityManager.FindById(restoredOv.OverrideActivatorId);
+                return ResolveEntityOrRespawnedPlayer(restoredOv.OverrideActivatorId);
             }
         }
 
         if (m_threadActivators.TryGetValue(key, out var ov))
         {
             if (ov.InvocationId == invocationId && ov.NativeActivatorId == nativeId)
-                return ov.OverrideActivatorId < 0 ? null : m_world.EntityManager.FindById(ov.OverrideActivatorId);
+                return ResolveEntityOrRespawnedPlayer(ov.OverrideActivatorId);
             m_threadActivators.Remove(key);
         }
 
-        if (nativeId < 0)
-            return null;
-        return m_world.EntityManager.FindById(nativeId);
+        return ResolveEntityOrRespawnedPlayer(nativeId);
     }
 
     private void SetThreadActivator(ThreadHandle thread, Entity? newActivator)
@@ -165,6 +183,7 @@ public partial class WorldExecutor
         m_threadActivators.Clear();
         m_restoredInvocationHud.Clear();
         m_restoredInvocationActivators.Clear();
+        m_respawnedPlayerMap.Clear();
         m_acsStringIndexCache.Clear();
         m_indexedTableLength = 0;
         Hud.Clear();
@@ -179,6 +198,8 @@ public partial class WorldExecutor
         AddCodeDataACS0V(AcsHudBytecodeRewriter.OpHudEndOpt3, "", 3, CF_PrintHudEndWithOpt);
         AddCodeDataACS0V(AcsHudBytecodeRewriter.OpHudEndOpt4, "", 4, CF_PrintHudEndWithOpt);
         AddCodeDataACS0V(AcsHudBytecodeRewriter.OpHudEndOpt0, "", 0, CF_PrintHudEndWithOpt);
+        AddCodeDataACS0I(AcsHudBytecodeRewriter.OpGameTypeSoloNet, "", 0, CF_GameTypeSoloNet);
+        AddCodeDataACS0I(AcsHudBytecodeRewriter.OpSinglePlayerSoloNet, "", 0, CF_SinglePlayerSoloNet);
 
         // Player & game queries
         AddCodeDataACS0I(120, "", 0, CF_PlayerHealth);
@@ -554,6 +575,20 @@ public partial class WorldExecutor
 
     private int CF_SinglePlayer(ThreadHandle thread, ReadOnlySpan<uint> args) =>
         m_world.WorldType == Helion.World.WorldType.SinglePlayer ? 1 : 0;
+
+    private int CF_GameTypeSoloNet(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        if (m_world.Config.Game.SoloNet && m_world.EntityManager.GetRealPlayerCount() <= 1)
+            return (int)ZGameType.SinglePlayer;
+        return CF_GameType(thread, args);
+    }
+
+    private int CF_SinglePlayerSoloNet(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        if (m_world.Config.Game.SoloNet && m_world.EntityManager.GetRealPlayerCount() <= 1)
+            return 1;
+        return CF_SinglePlayer(thread, args);
+    }
 
     private void CF_SetAirControl(ThreadHandle thread, ReadOnlySpan<uint> args)
     {

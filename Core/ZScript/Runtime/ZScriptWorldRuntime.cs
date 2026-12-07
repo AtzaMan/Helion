@@ -897,6 +897,52 @@ public sealed class ZScriptWorldRuntime
         target.ScriptInventory.Clear();
     }
 
+    public void TransferScriptInventory(Entity from, Entity to)
+    {
+        if (from.ScriptInventory == null || from.ScriptInventory.Count == 0)
+            return;
+
+        Player? toPlayer = to as Player;
+        for (int i = 0; i < from.ScriptInventory.Count; i++)
+        {
+            var item = from.ScriptInventory[i];
+            if (item.IsDestroyed)
+                continue;
+
+            bool skip = item.Class.IsDescendantOf("Key") ||
+                        item.Class.IsDescendantOf("Powerup") ||
+                        item.Class.IsDescendantOf("PowerupGiver");
+            if (!skip && item.Class.IsDescendantOf("Weapon"))
+            {
+                if (toPlayer == null)
+                {
+                    skip = true;
+                }
+                else
+                {
+                    var def = World.EntityManager.DefinitionComposer.GetByName(item.Class.Name);
+                    if (def == null || toPlayer.Inventory.Weapons.GetWeaponSlot(def).Slot < 0)
+                        skip = true;
+                }
+            }
+
+            if (skip || FindScriptInventoryObject(to, item.Class.Name) != null)
+            {
+                if (item.Class.FindMethod("DetachFromOwner") is { } dfo && dfo.NativeImpl == null)
+                    SafeInvoke(dfo, item);
+                item.IsDestroyed = true;
+                continue;
+            }
+
+            if (item.NativeHost is ZScriptAttachedInventory attached)
+                attached.Owner = to;
+            to.ScriptInventory ??= [];
+            to.ScriptInventory.Add(item);
+        }
+
+        from.ScriptInventory.Clear();
+    }
+
     public static int CountScriptInventory(Entity target, string itemName) =>
         string.IsNullOrEmpty(itemName) ? 0 : CountScriptInventory(target, itemName.AsSpan());
 

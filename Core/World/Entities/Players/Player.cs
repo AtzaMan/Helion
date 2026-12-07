@@ -508,6 +508,69 @@ public class Player : Entity
         m_hasNewWeapon = false;
     }
 
+    private static bool IsVanillaCoopResetItem(EntityDefinition def) =>
+        def.Name.Equals("Clip", StringComparison.OrdinalIgnoreCase) ||
+        def.Name.Equals("Shell", StringComparison.OrdinalIgnoreCase) ||
+        def.Name.Equals("RocketAmmo", StringComparison.OrdinalIgnoreCase) ||
+        def.Name.Equals("Cell", StringComparison.OrdinalIgnoreCase) ||
+        def.Name.Equals("Backpack", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Preserves persistent mod/script progression across cooperative (Solo-Net) player respawn
+    /// while dropping keys and temporary powerups (and preserving vanilla pistol-start semantics
+    /// when no gameplay mod is active).
+    /// </summary>
+    public void CopyRespawnState(Player previousPlayer, bool preserveWeaponsAndAmmo)
+    {
+        if (previousPlayer.ScriptAmmoCapacities != null && previousPlayer.ScriptAmmoCapacities.Count > 0)
+            ScriptAmmoCapacities = new Dictionary<string, int>(previousPlayer.ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase);
+        ScriptSpeedMultiplier = previousPlayer.ScriptSpeedMultiplier;
+        ScriptJumpZ = previousPlayer.ScriptJumpZ;
+        if (previousPlayer.ScriptSpawnHealthOverride > 0)
+        {
+            ScriptSpawnHealthOverride = previousPlayer.ScriptSpawnHealthOverride;
+            Health = Math.Max(Health, ScriptSpawnHealthOverride);
+        }
+
+        foreach (InventoryItem item in previousPlayer.Inventory.GetInventoryItems())
+        {
+            if (item.Amount <= 0)
+                continue;
+            if (item.Definition.IsType(Inventory.KeyClassName) || Inventory.IsPowerup(item.Definition))
+                continue;
+            if (!preserveWeaponsAndAmmo && IsVanillaCoopResetItem(item.Definition))
+                continue;
+
+            int existingAmount = Inventory.Amount(item.Definition);
+            Inventory.SetOrAddExact(item.Definition, Math.Max(existingAmount, item.Amount));
+        }
+
+        if (preserveWeaponsAndAmmo)
+        {
+            foreach (Weapon weapon in previousPlayer.Inventory.Weapons.GetWeaponsInSelectionOrder())
+            {
+                if (Inventory.Weapons.GetWeaponSlot(weapon.Definition).Slot < 0)
+                    continue;
+                GiveWeapon(weapon.Definition, giveDefaultAmmo: false, autoSwitch: false);
+            }
+
+            if (previousPlayer.Weapon != null && Inventory.Weapons.GetWeaponSlot(previousPlayer.Weapon.Definition).Slot >= 0)
+            {
+                Weapon? restoredWeapon = Inventory.Weapons.GetWeapon(previousPlayer.Weapon.Definition.Name);
+                if (restoredWeapon != null && restoredWeapon != Weapon && Inventory.Weapons.CanSelectWeapon(restoredWeapon))
+                {
+                    Weapon = null;
+                    AnimationWeapon = null;
+                    SetWeaponBottom();
+                    PendingWeapon = restoredWeapon;
+                    BringupWeapon();
+                }
+            }
+        }
+
+        m_hasNewWeapon = false;
+    }
+
     public void SetDefaultInventory()
     {
         // First give all non-weapon start items (ammo, tokens, etc.) so weapons see starting ammo immediately

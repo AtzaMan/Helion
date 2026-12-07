@@ -18,8 +18,10 @@ public static class AcsHudBytecodeRewriter
     public const byte OpHudEndOpt3 = 108;  // stackArgC = 3
     public const byte OpHudEndOpt4 = 109;  // stackArgC = 4
     public const byte OpHudEndOpt0 = 110;  // stackArgC = 0
+    public const byte OpGameTypeSoloNet = 111;     // LOADACS GameType() in Solo-Net cooperative single player
+    public const byte OpSinglePlayerSoloNet = 112; // LOADACS SinglePlayer() in Solo-Net cooperative single player
 
-    public static byte[] Rewrite(byte[] data, out int rewrittenCount, out int unrewrittenCount, List<string>? scriptNames = null)
+    public static byte[] Rewrite(byte[] data, out int rewrittenCount, out int unrewrittenCount, List<string>? scriptNames = null, bool disableDeathOverlayScripts = false, bool soloNetGameTypeCompat = false)
     {
         rewrittenCount = 0;
         unrewrittenCount = 0;
@@ -28,9 +30,10 @@ public static class AcsHudBytecodeRewriter
             return data;
 
         var entryPoints = new List<int>();
+        var deathEntryPoints = disableDeathOverlayScripts ? new List<int>() : null;
         var funcArgCounts = new List<int>();
         byte[]? copy = null;
-        ParseChunks(data, little, chunkStart, chunkEnd, entryPoints, funcArgCounts, scriptNames, ref copy);
+        ParseChunks(data, little, chunkStart, chunkEnd, entryPoints, deathEntryPoints, funcArgCounts, scriptNames, ref copy);
 
         if (entryPoints.Count == 0)
             entryPoints.Add(codeStart);
@@ -56,6 +59,23 @@ public static class AcsHudBytecodeRewriter
 
                 if (!ReadOpcode(data, codeEnd, little, ref pc, out int pcd))
                     break;
+
+                if (soloNetGameTypeCompat && (pcd == 91 || pcd == 135))
+                {
+                    byte replacement = pcd == 91 ? OpGameTypeSoloNet : OpSinglePlayerSoloNet;
+                    copy ??= (byte[])data.Clone();
+                    if (little)
+                    {
+                        copy[instrPc] = replacement;
+                    }
+                    else if (instrPc + 4 <= codeEnd)
+                    {
+                        copy[instrPc] = replacement;
+                        copy[instrPc + 1] = 0;
+                        copy[instrPc + 2] = 0;
+                        copy[instrPc + 3] = 0;
+                    }
+                }
 
                 if (pcd == 159) // PCD_MOREHUDMESSAGE
                 {
@@ -124,7 +144,72 @@ public static class AcsHudBytecodeRewriter
             }
         }
 
+        if (disableDeathOverlayScripts && deathEntryPoints != null)
+        {
+            for (int i = 0; i < deathEntryPoints.Count; i++)
+            {
+                int deathEp = deathEntryPoints[i];
+                if (deathEp < codeStart || deathEp >= codeEnd)
+                    continue;
+                if (!IsDeathOverlayScript(data, little, codeStart, codeEnd, deathEp))
+                    continue;
+
+                copy ??= (byte[])data.Clone();
+                if (little)
+                {
+                    copy[deathEp] = 1; // PCD_TERMINATE
+                }
+                else if (deathEp + 4 <= codeEnd)
+                {
+                    copy[deathEp] = 1; // PCD_TERMINATE
+                    copy[deathEp + 1] = 0;
+                    copy[deathEp + 2] = 0;
+                    copy[deathEp + 3] = 0;
+                }
+            }
+        }
+
         return copy ?? data;
+    }
+
+    private static bool IsDeathOverlayScript(byte[] data, bool little, int codeStart, int codeEnd, int entryPc)
+    {
+        var visited = new bool[codeEnd];
+        var worklist = new Stack<(int Pc, bool InHud, bool SawOpt, int OptDepth)>();
+        worklist.Push((entryPc, false, false, 0));
+
+        bool sawScreenFade = false;
+        bool sawHudMessage = false;
+
+        while (worklist.Count > 0)
+        {
+            int pc = worklist.Pop().Pc;
+            while (pc >= codeStart && pc < codeEnd && !visited[pc])
+            {
+                visited[pc] = true;
+                if (!ReadOpcode(data, codeEnd, little, ref pc, out int pcd))
+                    break;
+
+                if (pcd is 190 or 191) // PCD_FADETO / PCD_FADERANGE
+                    sawScreenFade = true;
+                else if (pcd is 159 or 161 or 162) // PCD_MOREHUDMESSAGE / PCD_ENDHUDMESSAGE / PCD_ENDHUDMESSAGEBOLD
+                    sawHudMessage = true;
+
+                if (sawScreenFade && sawHudMessage)
+                    return true;
+
+                if (!AdvanceOperands(data, codeEnd, little, pcd, ref pc, out _, out int branchTarget, out bool isTerminator, worklist))
+                    break;
+
+                if (branchTarget >= codeStart && branchTarget < codeEnd && !visited[branchTarget])
+                    worklist.Push((branchTarget, false, false, 0));
+
+                if (isTerminator)
+                    break;
+            }
+        }
+
+        return false;
     }
 
     private static bool TryGetLayout(byte[] data, out bool little, out int codeStart, out int codeEnd, out int chunkStart, out int chunkEnd)
@@ -186,7 +271,7 @@ public static class AcsHudBytecodeRewriter
         return false;
     }
 
-    private static void ParseChunks(byte[] data, bool little, int chunkStart, int chunkEnd, List<int> entryPoints, List<int> funcArgCounts, List<string>? scriptNames, ref byte[]? copy)
+    private static void ParseChunks(byte[] data, bool little, int chunkStart, int chunkEnd, List<int> entryPoints, List<int>? deathEntryPoints, List<int> funcArgCounts, List<string>? scriptNames, ref byte[]? copy)
     {
         int p = chunkStart;
         while (p + 8 <= chunkEnd)
@@ -203,7 +288,12 @@ public static class AcsHudBytecodeRewriter
             {
                 int stride = (!little && size % 12 == 0) ? 12 : 8;
                 for (int ofs = 0; ofs + stride <= size; ofs += stride)
-                    entryPoints.Add(BitConverter.ToInt32(data, body + ofs + 4));
+                {
+                    int addr = BitConverter.ToInt32(data, body + ofs + 4);
+                    entryPoints.Add(addr);
+                    if (deathEntryPoints != null && data[body + ofs + 2] == 3) // SCRIPT_TYPE_DEATH
+                        deathEntryPoints.Add(addr);
+                }
             }
             // 'SNAM': Named script table (int32 count, int32 offsets[count], NUL-terminated strings).
             else if (id == MakeId('S', 'N', 'A', 'M') && scriptNames != null && size >= 4)

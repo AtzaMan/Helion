@@ -16099,5 +16099,350 @@ actor Wave2Child : Wave2Base {
                 System.IO.Directory.Delete(assistDir, recursive: true);
         }
     }
+
+    [Fact(DisplayName = "Doom EXP 'You are dead' screen is disabled in Solo-Net cooperative mode and preserved in normal Single Player")]
+    public void DoomExpDeathScreenDisabledInSoloNetCoopAndPreservedInSinglePlayer()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        static (bool hasFade, bool hasDeathOverlay, double rollAbs, bool respawnedClean) RunDeathScenario(
+            string iwadPath, string modPath, bool soloNet, GlobalData globalData)
+        {
+            var config = WorldAllocator.CreateConfig();
+            config.Game.SoloNet.Set(soloNet);
+            var audio = new MockAudioSystem();
+            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            archives.Load([modPath], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var map = archives.FindMap("MAP01")!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
+            outputMap!.Behavior = map.Behavior;
+
+            using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
+                new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+
+            // Let ENTER scripts initialize, then clear intro freeze/invulnerability/fade before killing player
+            for (int i = 0; i < 10; i++)
+                world.Tick();
+            world.Player.ScriptCheatsMask = 0;
+            world.Player.Flags.ClearInvulnerable();
+            var invuln = world.Player.Inventory.GetPowerup(Helion.World.Entities.Inventories.Powerups.PowerupType.Invulnerable);
+            if (invuln != null)
+                world.Player.Inventory.RemovePowerup(invuln);
+            world.AcsExecutor.Hud.CancelFade();
+            world.SetMusicVolume(1.0f);
+
+            // Kill the player (bypassing any Extra Life / Buddha protection)
+            world.Player.Inventory.Remove("ExtraLife", 99);
+            world.Player.ForceGib();
+            world.Player.IsDead().Should().BeTrue();
+
+            // Advance 180 tics (~5.1 s) past script 9999 DEATH's fade, roll, sound, and "ddz" overlay loop
+            for (int i = 0; i < 180; i++)
+                world.Tick();
+
+            bool hasFade = world.AcsExecutor.Hud.HasActiveFade && world.AcsExecutor.Hud.CurrentFadeAlpha > 0.1f;
+            bool hasDeathOverlay = System.Linq.Enumerable.Any(world.AcsExecutor.Hud.KeyedMessages, m =>
+                m.Id == 9999 || m.FontName.Equals("ddz", StringComparison.OrdinalIgnoreCase));
+            double rollAbs = Math.Abs(world.Player.RollRadians);
+
+            bool respawnedClean = false;
+            if (soloNet)
+            {
+                world.EntityUse(world.Player);
+                for (int i = 0; i < 35; i++)
+                    world.Tick();
+                respawnedClean = !world.Player.IsDead() &&
+                                 !world.AcsExecutor.Hud.HasActiveFade &&
+                                 !System.Linq.Enumerable.Any(world.AcsExecutor.Hud.KeyedMessages, m =>
+                                     m.Id == 9999 || m.FontName.Equals("ddz", StringComparison.OrdinalIgnoreCase));
+            }
+
+            return (hasFade, hasDeathOverlay, rollAbs, respawnedClean);
+        }
+
+        // Share a single GlobalData across SinglePlayer -> Solo-Net transition to verify ACS executor reallocation too
+        using var sharedGlobal = new GlobalData();
+
+        // 1. Normal Single Player: Doom EXP's 'You are dead' screen remains intact
+        var sp = RunDeathScenario(doom2Path, pk3Path, soloNet: false, sharedGlobal);
+        sp.hasFade.Should().BeTrue("Normal Single Player should preserve Doom EXP's fade-to-black death screen");
+        sp.hasDeathOverlay.Should().BeTrue("Normal Single Player should preserve Doom EXP's 'You are dead' (ddz/9999) overlay");
+        sp.rollAbs.Should().BeGreaterThan(0.0, "Normal Single Player should preserve Doom EXP's death camera roll tilt");
+
+        // 2. Solo-Net (cooperative single player): death screen overlay must be completely suppressed
+        var coop = RunDeathScenario(doom2Path, pk3Path, soloNet: true, sharedGlobal);
+        coop.hasFade.Should().BeFalse("Solo-Net cooperative mode must not trigger Doom EXP's fade-to-black death screen");
+        coop.hasDeathOverlay.Should().BeFalse("Solo-Net cooperative mode must not display Doom EXP's 'You are dead' (ddz/9999) overlay");
+        coop.rollAbs.Should().Be(0.0, "Solo-Net cooperative mode must not run Doom EXP's death camera roll tilt");
+        coop.respawnedClean.Should().BeTrue("Respawning in Solo-Net must yield a living player with clear vision and no death overlay");
+    }
+
+    [Fact(DisplayName = "Doom EXP stats, upgrades, XP earning, and HUD persist across Solo-Net death, respawn, and save/load")]
+    public void DoomExpStatsAndHudPersistAcrossSoloNetDeathAndRespawn()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        static string StripColorCodes(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return string.Empty;
+            var sb = new System.Text.StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] == '\x1c' && i + 1 < text.Length)
+                {
+                    if (text[i + 1] == '[')
+                    {
+                        int end = text.IndexOf(']', i + 2);
+                        if (end > i) { i = end; continue; }
+                    }
+                    i++;
+                    continue;
+                }
+                sb.Append(text[i]);
+            }
+            return sb.ToString();
+        }
+
+        static string? GetHudText(SinglePlayerWorld w, int id)
+        {
+            foreach (var m in w.AcsExecutor.Hud.KeyedMessages)
+            {
+                if (m.Id == id)
+                    return StripColorCodes(m.Text);
+            }
+            return null;
+        }
+
+        static bool HasHudId(SinglePlayerWorld w, int id) =>
+            System.Linq.Enumerable.Any(w.AcsExecutor.Hud.KeyedMessages, m => m.Id == id);
+
+        var config = WorldAllocator.CreateConfig();
+        config.Game.SoloNet.Set(true);
+        var audio = new MockAudioSystem();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var map = archives.FindMap("MAP01")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        // Let ENTER scripts initialize, then clear intro freeze/invulnerability
+        for (int i = 0; i < 10; i++)
+            world.Tick();
+        world.Player.ScriptCheatsMask = 0;
+        world.Player.Flags.ClearInvulnerable();
+        var invuln = world.Player.Inventory.GetPowerup(Helion.World.Entities.Inventories.Powerups.PowerupType.Invulnerable);
+        if (invuln != null)
+            world.Player.Inventory.RemovePowerup(invuln);
+        world.AcsExecutor.Hud.CancelFade();
+
+        // Grant Doom EXP stats, upgrades, purchased weapon, ammo cap, and a vanilla key
+        void SetItem(string name, int amount)
+        {
+            var def = world.EntityManager.DefinitionComposer.GetByName(name)!;
+            def.Should().NotBeNull($"Expected definition {name}");
+            world.Player.Inventory.SetOrAddExact(def, amount);
+        }
+
+        SetItem("PointDummy", 4500);
+        SetItem("Rank", 3);
+        SetItem("Upgrade", 4);
+        SetItem("WeaponToken", 17);
+        SetItem("ExtraLife", 2);
+        SetItem("ExtraLifeCounter", 42);
+        SetItem("XPGEN", 1);
+        SetItem("SHCAXP", 1);
+        SetItem("DASHPUSH", 1);
+        SetItem("Shell", 36);
+        SetItem("RedCard", 1);
+        world.Player.SetAmmoCapacity(world.EntityManager.DefinitionComposer.GetByName("Shell")!, 120);
+
+        var ssgDef = world.EntityManager.DefinitionComposer.GetByName("PerkSuperShotgun")!;
+        world.Player.GiveWeapon(ssgDef, giveDefaultAmmo: false, autoSwitch: false).Should().BeTrue();
+        var ssg = world.Player.Inventory.Weapons.GetWeapon("PerkSuperShotgun")!;
+        world.Player.ChangeWeapon(ssg);
+
+        // Advance 45 tics so looping HUD ENTER scripts (1-tic, 3-tic, 35-tic) all draw in Solo-Net
+        for (int i = 0; i < 45; i++)
+            world.Tick();
+
+        GetHudText(world, 4).Should().Contain("XP:").And.Contain("4500", "Doom EXP XP counter must display in Solo-Net before death");
+        GetHudText(world, 48).Should().Be("17", "Doom EXP Power Nodes must display in Solo-Net before death");
+        GetHudText(world, 32).Should().Be("R4", "Doom EXP Rank badge must display in Solo-Net before death");
+        GetHudText(world, 8).Should().Contain("7000xp", "Doom EXP Next Rank XP must display in Solo-Net before death");
+        HasHudId(world, 36).Should().BeTrue("Doom EXP Display_Upgrades icon for XPGEN must display before death");
+
+        var originalPlayer = world.Player;
+        int tidBeforeDeath = originalPlayer.ThingId;
+        bool hadSwayBefore = originalPlayer.ScriptInventory != null &&
+            System.Linq.Enumerable.Any(originalPlayer.ScriptInventory, o => !o.IsDestroyed && o.Class.Name.Equals("Z_SwayMe", StringComparison.OrdinalIgnoreCase));
+
+        // Kill player in Solo-Net, advance ticks, then respawn
+        originalPlayer.ForceGib();
+        originalPlayer.IsDead().Should().BeTrue();
+        for (int i = 0; i < 40; i++)
+            world.Tick();
+
+        world.EntityUse(world.Player);
+        ReferenceEquals(world.Player, originalPlayer).Should().BeFalse("Respawn must create a new live player entity");
+        world.Player.IsDead().Should().BeFalse();
+        world.Player.Health.Should().Be(100);
+        world.Player.PlayerStats.DeathCount.Should().Be(1);
+
+        // Vanilla keys must still drop on Coop respawn; Doom EXP progression & upgrades must be retained
+        world.Player.Inventory.HasItem("RedCard").Should().BeFalse("Keys must still be dropped on Solo-Net respawn");
+        world.Player.Inventory.Amount("PointDummy").Should().Be(4500);
+        world.Player.Inventory.Amount("Rank").Should().Be(3);
+        world.Player.Inventory.Amount("Upgrade").Should().Be(4);
+        world.Player.Inventory.Amount("WeaponToken").Should().Be(17);
+        world.Player.Inventory.Amount("ExtraLife").Should().Be(2);
+        world.Player.Inventory.Amount("ExtraLifeCounter").Should().Be(42);
+        world.Player.Inventory.Amount("XPGEN").Should().Be(1);
+        world.Player.Inventory.Amount("SHCAXP").Should().Be(1);
+        world.Player.Inventory.Amount("DASHPUSH").Should().Be(1);
+        world.Player.Inventory.Amount("Shell").Should().Be(36);
+        world.Player.Inventory.Weapons.OwnsWeapon(ssgDef).Should().BeTrue("Purchased/collected mod weapons must persist on Solo-Net respawn");
+        world.Player.ScriptAmmoCapacities.Should().ContainKey("Shell").WhoseValue.Should().Be(120);
+        if (tidBeforeDeath != 0)
+        {
+            world.Player.ThingId.Should().Be(tidBeforeDeath, "Player TID assigned by ACS ENTER script must transfer to respawned player");
+            originalPlayer.ThingId.Should().Be(0, "Old dead corpse must release its TID on respawn");
+        }
+        if (hadSwayBefore)
+        {
+            world.Player.ScriptInventory.Should().NotBeNull();
+            System.Linq.Enumerable.Any(world.Player.ScriptInventory!, o => !o.IsDestroyed && o.Class.Name.Equals("Z_SwayMe", StringComparison.OrdinalIgnoreCase))
+                .Should().BeTrue("ZScript ScriptInventory (Z_SwayMe) must transfer to respawned player");
+            (originalPlayer.ScriptInventory == null || originalPlayer.ScriptInventory.Count == 0).Should().BeTrue();
+        }
+
+        // Clear all HUD messages to prove ENTER HUD scripts actively re-render from the respawned player
+        world.AcsExecutor.Hud.Clear();
+        for (int i = 0; i < 45; i++)
+            world.Tick();
+
+        GetHudText(world, 4).Should().Contain("XP:").And.Contain("4500", "Doom EXP XP counter must keep rendering after Solo-Net respawn");
+        GetHudText(world, 48).Should().Be("17", "Doom EXP Power Nodes must keep rendering after Solo-Net respawn");
+        GetHudText(world, 32).Should().Be("R4", "Doom EXP Rank badge must keep rendering after Solo-Net respawn");
+        GetHudText(world, 8).Should().Contain("7000xp", "Doom EXP Next Rank XP must keep rendering after Solo-Net respawn");
+        HasHudId(world, 36).Should().BeTrue("Doom EXP Display_Upgrades icon must keep rendering after Solo-Net respawn");
+
+        // Kill a monster after respawn and verify XP awards to the NEW player and updates the HUD
+        Helion.World.Entities.Entity? monster = null;
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (e.Flags.CountKill() && !e.IsDead())
+            {
+                monster = e;
+                break;
+            }
+        }
+        monster.Should().NotBeNull("MAP01 must have a live monster to test post-respawn XP gain");
+        monster!.Kill(world.Player);
+        for (int i = 0; i < 15; i++)
+            world.Tick();
+
+        int xpAfterKill = world.Player.Inventory.Amount("PointDummy");
+        xpAfterKill.Should().BeGreaterThan(4500, "Killing a monster after Solo-Net respawn must award XP to the respawned player");
+        GetHudText(world, 4).Should().Contain(xpAfterKill.ToString(System.Globalization.CultureInfo.InvariantCulture), "XP HUD must reflect post-respawn monster kill XP");
+
+        // Verify a second consecutive death/respawn and post-respawn level-up (UpgradeSetter restart + Power Node reward)
+        var secondBody = world.Player;
+        secondBody.ForceGib();
+        for (int i = 0; i < 15; i++)
+            world.Tick();
+        world.EntityUse(world.Player);
+        ReferenceEquals(world.Player, secondBody).Should().BeFalse();
+        world.Player.PlayerStats.DeathCount.Should().Be(2);
+        world.Player.Inventory.Amount("PointDummy").Should().Be(xpAfterKill);
+
+        // Cross the 7000 XP threshold and kill another monster so Script 557 + UpgradeSetter award Rank 4 & Power Nodes
+        world.Player.Inventory.SetOrAddExact(world.EntityManager.DefinitionComposer.GetByName("PointDummy")!, 7000);
+        Helion.World.Entities.Entity? secondMonster = null;
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (e.Flags.CountKill() && !e.IsDead())
+            {
+                secondMonster = e;
+                break;
+            }
+        }
+        secondMonster.Should().NotBeNull();
+        secondMonster!.Kill(world.Player);
+        for (int i = 0; i < 45; i++)
+            world.Tick();
+
+        int xpAfterRankUp = world.Player.Inventory.Amount("PointDummy");
+        int nodesAfterRankUp = world.Player.Inventory.Amount("WeaponToken");
+        xpAfterRankUp.Should().BeGreaterThan(7000);
+        world.Player.Inventory.Amount("Rank").Should().Be(4, "Rank must advance to 4 after crossing 7000 XP post-respawn");
+        nodesAfterRankUp.Should().BeGreaterThan(17, "UpgradeSetter must restart after respawn and grant Level Up Power Nodes");
+        GetHudText(world, 32).Should().Be("R5", "Rank badge HUD must advance to R5 after post-respawn level-up");
+        GetHudText(world, 48).Should().Be(nodesAfterRankUp.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        // Verify save/load round-trip after Solo-Net respawn preserves rebound ACS threads & HUD updates
+        var worldModel = world.ToWorldModel();
+        worldModel.Players.Count.Should().BeGreaterThan(0);
+        world.Dispose();
+        archives.Dispose();
+
+        using var reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
+        var reloadMap = reloadArchives.FindMap("MAP01")!;
+        var reloadMapDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        zdbsp.RunZdbsp(reloadMap.ArchivePath, "MAP01", out var reloadOutputMap).Should().BeTrue();
+        reloadOutputMap!.Behavior = reloadMap.Behavior;
+
+        using var reloadedGlobal = new GlobalData();
+        using var reloaded = WorldLayer.CreateWorldGeometry(reloadedGlobal, config, audio, reloadArchives,
+            new Profiler(), reloadMapDef, reloadSkillDef, reloadOutputMap, null, worldModel, new DoomRandom(worldModel.RandomIndex), unitTest: true);
+        reloaded.Should().NotBeNull("Reloading a post-respawn Solo-Net savegame must succeed");
+        reloaded!.Start(worldModel);
+        reloaded.Finalize(false);
+        reloaded.AcsExecutor.Hud.Clear();
+        for (int i = 0; i < 45; i++)
+            reloaded.Tick();
+
+        reloaded.Player.Inventory.Amount("PointDummy").Should().Be(xpAfterRankUp);
+        GetHudText(reloaded, 4).Should().Contain(xpAfterRankUp.ToString(System.Globalization.CultureInfo.InvariantCulture), "XP HUD must continue refreshing after saving and reloading a post-respawn Solo-Net game");
+        GetHudText(reloaded, 48).Should().Be(nodesAfterRankUp.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        GetHudText(reloaded, 32).Should().Be("R5");
+    }
 }
 

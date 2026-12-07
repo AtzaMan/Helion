@@ -453,10 +453,11 @@ public class SinglePlayerWorld : WorldBase
         {
             if (IsMultiPlayer)
             {
-                var respawnPlayer = RespawnPlayer(Player);
-                if (respawnPlayer != null)
+                var oldPlayer = Player;
+                var respawnPlayer = RespawnPlayer(oldPlayer);
+                if (respawnPlayer != null && !ReferenceEquals(Player, respawnPlayer))
                 {
-                    SoundManager.MakeSoundsNotRelativeTo(Player);
+                    SoundManager.MakeSoundsNotRelativeTo(oldPlayer);
                     Player = respawnPlayer;
                 }
             }

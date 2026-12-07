@@ -34,7 +34,7 @@ public partial class WorldExecutor
         using var ms = new MemoryStream(512);
         using var bw = new BinaryWriter(ms);
         bw.Write(ExtraStateMagic);
-        bw.Write(2); // version
+        bw.Write(3); // version
 
         Hud.Serialize(bw);
 
@@ -49,6 +49,13 @@ public partial class WorldExecutor
             WriteThreadActivatorOverride(bw, kv.Key, kv.Value);
         foreach (var kv in m_restoredInvocationActivators)
             WriteThreadActivatorOverride(bw, 0UL, kv.Value);
+
+        bw.Write(m_respawnedPlayerMap.Count);
+        foreach (var kv in m_respawnedPlayerMap)
+        {
+            bw.Write(kv.Key);
+            bw.Write(kv.Value);
+        }
 
         return ms.ToArray();
     }
@@ -87,7 +94,7 @@ public partial class WorldExecutor
             if (br.ReadUInt32() != ExtraStateMagic)
                 return;
             int ver = br.ReadInt32();
-            if (ver != 1 && ver != 2)
+            if (ver < 1 || ver > 3)
                 return;
 
             Hud.Deserialize(br);
@@ -134,6 +141,18 @@ public partial class WorldExecutor
                 else
                     m_threadActivators[key] = ov;
                 AdvanceThreadInvocationId(invocationId);
+            }
+
+            m_respawnedPlayerMap.Clear();
+            if (ver >= 3)
+            {
+                int respawnCount = br.ReadInt32();
+                for (int i = 0; i < respawnCount; i++)
+                {
+                    int oldEntityId = br.ReadInt32();
+                    int playerNum = br.ReadInt32();
+                    m_respawnedPlayerMap[oldEntityId] = playerNum;
+                }
             }
         }
         catch (Exception ex)
@@ -772,7 +791,7 @@ public partial class WorldExecutor
     private bool CF_SetActivatorByNetID(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
         int id = args.Get(0);
-        var ent = id > 0 ? m_world.EntityManager.FindById(id) : null;
+        var ent = id > 0 ? ResolveEntityOrRespawnedPlayer(id) : null;
         SetThreadActivator(thread, ent);
         return ent != null;
     }

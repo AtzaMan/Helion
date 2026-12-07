@@ -129,14 +129,22 @@ public partial class WorldExecutor : Executor
     public new bool ScriptStop(string scriptName, uint hubId, uint mapId) =>
         base.ScriptStop(ResolveCanonicalScriptName(scriptName), hubId, mapId);
 
-    private byte[] RewriteAndIndexModule(byte[] raw)
+    public bool DeathOverlaysDisabled { get; }
+
+    private byte[] RewriteAndIndexModule(byte[] raw, bool isLoadAcsLibrary = false)
     {
         var names = new List<string>();
-        byte[] rewritten = AcsHudBytecodeRewriter.Rewrite(raw, out _, out _, names);
+        bool soloNetLibraryCompat = isLoadAcsLibrary && DeathOverlaysDisabled;
+        byte[] rewritten = AcsHudBytecodeRewriter.Rewrite(raw, out _, out _, names,
+            disableDeathOverlayScripts: soloNetLibraryCompat,
+            soloNetGameTypeCompat: soloNetLibraryCompat);
         for (int i = 0; i < names.Count; i++)
             m_canonicalScriptNames[names[i]] = names[i];
         return rewritten;
     }
+
+    public static bool ShouldDisableDeathOverlays(IWorld world) =>
+        world.WorldType == WorldType.Cooperative || world.Config.Game.SoloNet;
 
     public static ThreadInfoData CreateThreadInfoData(Entity? activator, Line? line, bool frontSide)
     {
@@ -147,6 +155,7 @@ public partial class WorldExecutor : Executor
     public WorldExecutor(IWorld world)
     {
         m_world = world;
+        DeathOverlaysDisabled = ShouldDisableDeathOverlays(world);
 
         // NOTE: the following mappings come from Eternity Engine's acs_intr.cpp,
         // which was the most clear source I could find on what ACSVM considers something
@@ -601,6 +610,7 @@ public partial class WorldExecutor : Executor
     /// </summary>
     public new unsafe void LoadHubMap(uint hubId, uint mapId, string[] moduleNames)
     {
+        m_respawnedPlayerMap.Clear();
         m_acsStringIndexCache.Clear();
         m_indexedTableLength = 0;
 
@@ -654,7 +664,7 @@ public partial class WorldExecutor : Executor
 
         var entry = FindAcsLibraryEntry(m_world.ArchiveCollection, libName);
         if (entry != null)
-            return RewriteAndIndexModule(entry.ReadData());
+            return RewriteAndIndexModule(entry.ReadData(), isLoadAcsLibrary: true);
 
         Log.Warn($"ACS LoadModule could not locate library: {moduleName}");
         return [];

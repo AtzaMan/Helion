@@ -5698,16 +5698,41 @@ public abstract partial class WorldBase : IWorld
         if (spawn == null)
             return null;
 
-        var stats = player.PlayerStats;
-        player.PlayerState = PlayerState.Ignore;
-        player = EntityManager.RespawnPlayer(0, spawn);
-        player.PlayerStats = stats;
-        player.SetDefaultInventory();
+        var oldPlayer = player;
+        int oldId = oldPlayer.Id;
+        int oldTid = oldPlayer.ThingId;
+        int playerNumber = oldPlayer.PlayerNumber;
+        var stats = oldPlayer.PlayerStats;
 
-        CreateTeleportFog(player);
-        StartScript(HelionACS.ScriptType.Respawn, [], player, null, false);
-        ZScriptRuntime?.Events.OnPlayerRespawned(player.PlayerNumber);
-        return player;
+        if (oldTid != EntityManager.NoTid)
+            EntityManager.SetThingId(oldPlayer, EntityManager.NoTid);
+
+        oldPlayer.PlayerState = PlayerState.Ignore;
+        var newPlayer = EntityManager.RespawnPlayer(playerNumber, spawn);
+        newPlayer.PlayerStats = stats;
+        if (oldTid != EntityManager.NoTid)
+            EntityManager.SetThingId(newPlayer, oldTid);
+
+        newPlayer.SetDefaultInventory();
+        bool preserveWeaponsAndAmmo = ArchiveCollection.Definitions.LoadAcs.Modules.Count > 0 ||
+                                      ZScriptRuntime != null ||
+                                      !newPlayer.Definition.Name.EqualsIgnoreCase(Constants.PlayerClass);
+        newPlayer.CopyRespawnState(oldPlayer, preserveWeaponsAndAmmo);
+        ZScriptRuntime?.TransferScriptInventory(oldPlayer, newPlayer);
+
+        if (ReferenceEquals(oldPlayer, Player))
+        {
+            SoundManager.MakeSoundsNotRelativeTo(oldPlayer);
+            Player = newPlayer;
+        }
+
+        AcsExecutor.NotifyPlayerRespawned(oldId, newPlayer.PlayerNumber);
+        CreateTeleportFog(newPlayer);
+        AcsExecutor.Hud.CancelFade();
+        SetMusicVolume(1.0f);
+        StartScript(HelionACS.ScriptType.Respawn, [], newPlayer, null, false);
+        ZScriptRuntime?.Events.OnPlayerRespawned(newPlayer.PlayerNumber);
+        return newPlayer;
     }
 
     public Entity? Summon(Entity source, EntityDefinition definition, SummonOptions options)
