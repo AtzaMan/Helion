@@ -156,7 +156,7 @@ public partial class Client
             {
                 if (world.PlaytestBot == null)
                 {
-                    var newBot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AssistDirectory = m_botAssistDir };
+                    var newBot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AssistDirectory = m_botAssistDir, AsyncTelemetryWrites = true };
                     newBot.CopySessionUpgradesFrom(m_pausedPlaytestBot);
                     m_pausedPlaytestBot = null;
                     world.PlaytestBot = newBot;
@@ -1596,7 +1596,7 @@ public partial class Client
                     player.ForceWeaponTop();
                 if (m_playtestBotEnabled)
                 {
-                    var newBot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AssistDirectory = m_botAssistDir };
+                    var newBot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AssistDirectory = m_botAssistDir, AsyncTelemetryWrites = true };
                     if (!sameMap && players.Count > 0)
                         newBot.CopySessionUpgradesFrom(m_layerManager.WorldLayer?.World.PlaytestBot);
                     worldLayer.World.PlaytestBot = newBot;

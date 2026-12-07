@@ -118,6 +118,7 @@ public abstract partial class WorldBase : IWorld
 
     public readonly long CreationTimeNanos;
     public string MapName { get; protected set; }
+    public int SectorMoveVersion { get; private set; }
     public BlockMap Blockmap { get; private set; }
     public WorldState WorldState { get; protected set; } = WorldState.Normal;
     public int Gametick { get; private set; }
@@ -3801,6 +3802,7 @@ public abstract partial class WorldBase : IWorld
             SectorMoveStart?.Invoke(this, moveSpecial.SectorPlane);
 
         var status = PhysicsManager.MoveSectorZ(speed, destZ, moveSpecial, moveSpecial.Sector);
+        SectorMoveVersion++;
         SectorMove?.Invoke(this, moveSpecial.SectorPlane);
         return status;
     }
@@ -3812,6 +3814,8 @@ public abstract partial class WorldBase : IWorld
     
     public void InvokeSectorMove(SectorPlane sectorPlane)
     {
+        sectorPlane.Sector.MoveEventGameTick = Gametick;
+        SectorMoveVersion++;
         SectorMove?.Invoke(this, sectorPlane);
     }
 
