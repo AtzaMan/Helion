@@ -16,6 +16,9 @@ on:
     tags:
     - '*'
 
+permissions:
+  contents: read
+
 jobs:
   buildRelease:
     strategy:
@@ -81,6 +84,8 @@ jobs:
   PublishRelease:
     runs-on: ubuntu-22.04
     needs: buildRelease
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
       - name: Get Build Artifacts
@@ -93,3 +98,4 @@ jobs:
         with:
             artifacts: "output/*"
             bodyFile: "RELEASENOTES.md"
+            allowUpdates: true

@@ -1,36 +1,28 @@
-# 1.2.0.0 (Pre-release)
+# 1.2.0.0-zscript.1
 
-## Features:
-- Pack textures into 2D arrays for faster rendering speeds, especially on older iGPUs.
-- Add chase camera and death camera.
-- Add tabs to options menu and update styling.
-- Update save/load menu styling to match updated options menu and include mouse scroll when changing pages.
-- Add profiler view. Can be toggled in Options -> Misc -> Profiler. Individual sections can be toggled through profiler.* in the console.
-- Add hud font options to switch between the loaded doom font and Helion's true type font for stats info and messages.
+Built on Helion `1.2.0.0` (upstream through `#1900`), adding ZScript, 3D KVX voxel rendering, extended ZDoom DECORATE/ACS/HUD/audio/savegame compatibility, and a built-in 35 Hz `PlaytestBot`.
 
-## Bug Fixes:
-- Fix various float checks would prevent floating enemies from floating up and/or getting stuck in ceilings when bunched together.
-- Clear ambush flag in A_FaceTarget to match original behavior.
-- Fix sprite rendering to use the most up to date view angle for each frame. Fixes slight stutter in sprites when rotating the view quickly.
-- Add crusher compatibility for Doom maps that prevent things from being clamped to lowest floor when obstructed in x/y space. Fixes Resurgence MAP29 icon death exit.
-- Fix UMAPINFO interbackdrop. Fixes A Machine That Bleeds MAP02 secret exit.
-- Fix A_RadiusDamage causing monsters to target the source. Fixes New Dawn BFG.
-- Fix rare case where a line segment wouldn't be considered crossed when crossing exactly on vertex.
-- Fix musinfo not truncating music names to 8 characters. Fixes Abyssal Apocrypha MAP04 music changer.
-- Fix boom teleport lines to use Boom's original method for non-players.
-- Fix HUD drawing in letterbox areas.
-- Fix HUD autoscale calculation not accounting for window resizes and tweak auto-sizing calculation.
-- Fix allow item dropoff compatibility not functioning by default.
-- Fix brightmap images being used in hud and endcast in place of original image.
-- Update skies to render on lines that have no opening height and facing floor is greater or equal to better match original sky rendering behavior.
-- Fix A_LineEffect not resetting with single activation specials. Fixes Eye Juice final boss not exiting level.
-- Fix UMAPINFO intertext clear not clearing enter text of next cluster.
+## ZScript, DECORATE & ACS
+- Add ZScript compiler, register-based bytecode VM, native engine bindings, ZScript HUD drawer, and v3 savegame serializer.
+- Expand DECORATE parser, expression evaluator, ZDoom flags, and `A_*` action functions (including `A_Chase` custom melee/missile/flag arguments, safe re-entrant state action invokers, and state recursion protection).
+- Add extended ZDoom ACS runtime, HUD state renderer, and GDCC rewriter.
+- Add thread-safe PK3 loading, `FON2`/`FON1` bitmap font support, and ZDoom definition parsers (`CVARINFO`, `MENUDEF`, `SBARINFO`, `SBARDEF`, `SNDINFO`, `VOXELDEF`).
 
-## Misc:
-- General blockmap traversal improvements.
-- Significant performance improvement for line of sight.
-- Chasecam command moved to freecam.
-- Minor improvement to entity ticking performance.
-- Changing video color mode, software sprite clipping emulation, and true color emulate invulnerability colormap no longer requires application restart.
-- Optimized shader generation for sector color and sector fog. Maps that do not use these features can see up to a 14% performance improvement on integrated GPUs.
-- Write application info for GPU preference instead of relying on registry for Windows. Prevents restarts on desktops/system that don't have permissions to write the registry key.
+## Voxels, Rendering & HUD
+- Add KVX 3D voxel loader, greedy mesher, and OpenGL world & HUD weapon voxel renderer.
+- Upgrade OpenGL renderer with dynamic lights, `Shape2D` triangles, particles, entity shade-color/script-sprite visibility, brightmap archive lookup fixes, and thread-safe texture disposal.
+- Add ZDoom `MENUDEF`/`SBARINFO`/`SBARDEF` HUD layers, isolated ACS HUD layouts, aspect-aware HUD scaling, custom crosshairs, console aliases, and high-refresh frame pacing.
+
+## Gameplay, Audio & Savegames
+- Integrate ZDoom gameplay physics, missiles, inventory, non-player inventory, powerups, particles, and monster count semantics (verified with Doom EXP v2.5.1a).
+- Harden OpenAL/ZMusic audio decoding, fix looping/channel playback (`CHAN_AUTO`/`CHAN_OVERLAP`), gain scaling, and silent sound suppression.
+- Serialize saves through a thread-safe FIFO queue and persist server CVars, crash state, and script player properties.
+
+## Built-in PlaytestBot
+- Add built-in 35 Hz autonomous `PlaytestBot` with CLI (`-bot`) and console (`playtestbot`) integration, preserving session upgrades across toggle/restart.
+- Includes real-time combat, hazard avoidance, lift/switch/door/chasm/balcony navigation, key hunting, and exit routing (verified across Doom II + Doom EXP MAP01–MAP27).
+
+## Base Helion 1.2.0.0 Highlights
+- Pack textures into 2D arrays for faster rendering, especially on older iGPUs, plus shader optimizations for sector color and fog.
+- Add chase/death camera (`freecam`), tabbed options menu, updated save/load menu styling, profiler view (`profiler.*`), and HUD font options.
+- Significant line-of-sight and blockmap traversal improvements, live video/colormap toggles without restart, and upstream Doom/Boom/UMAPINFO bug fixes.
