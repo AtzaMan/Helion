@@ -18,6 +18,7 @@ public class GLFramebuffer : IDisposable
 {
     public readonly string Label;
     public readonly Dimension Dimension;
+    public readonly PixelInternalFormat ColorFormat;
     private readonly List<GLTexture2D> m_textures = [];
     private readonly int m_name;
     private bool m_disposed;
@@ -28,7 +29,7 @@ public class GLFramebuffer : IDisposable
     public GLTexture2D? DepthTexture;
     public bool IsMainBackBuffer;
 
-    public GLFramebuffer(string label, Dimension dimension, int numColorAttachments, GLFrameBufferOptions options = GLFrameBufferOptions.None, bool mainBackBuffer = false)
+    public GLFramebuffer(string label, Dimension dimension, int numColorAttachments, GLFrameBufferOptions options = GLFrameBufferOptions.None, bool mainBackBuffer = false, PixelInternalFormat colorFormat = PixelInternalFormat.Rgb)
     {
         Debug.Assert(numColorAttachments >= 0, $"Cannot have a negative amount of color attachments for framebuffer {label}");
         Debug.Assert(dimension.HasPositiveArea, $"Must have a positive dimension for framebuffer {label}");
@@ -36,6 +37,7 @@ public class GLFramebuffer : IDisposable
 
         Label = label;
         Dimension = dimension;
+        ColorFormat = colorFormat;
         IsMainBackBuffer = mainBackBuffer;
 
         if (mainBackBuffer)
@@ -68,6 +70,8 @@ public class GLFramebuffer : IDisposable
     private void CreateColorAttachments(int numColorAttachments, Dimension dimension, string label)
     {
         (int w, int h) = dimension;
+        PixelFormat pixelFormat = ColorFormat == PixelInternalFormat.Rgb ? PixelFormat.Rgb : PixelFormat.Rgba;
+        PixelType pixelType = ColorFormat == PixelInternalFormat.Rgba16f ? PixelType.HalfFloat : PixelType.UnsignedByte;
 
         for (int attachmentIndex = 0; attachmentIndex < numColorAttachments; attachmentIndex++)
         {
@@ -75,7 +79,7 @@ public class GLFramebuffer : IDisposable
 
             GLTexture2D colorAttachmentTexture = new($"(Framebuffer {label}) Color Attachment {attachmentIndex}", dimension);
             colorAttachmentTexture.Bind();
-            GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgb, w, h, 0, PixelFormat.Rgb, PixelType.UnsignedByte, IntPtr.Zero);
+            GL.TexImage2D(TextureTarget.Texture2D, 0, ColorFormat, w, h, 0, pixelFormat, pixelType, IntPtr.Zero);
             GLTexture2D.SetParameters(TextureWrapMode.ClampToEdge);
             GL.FramebufferTexture2D(FramebufferTarget.Framebuffer, attachment, TextureTarget.Texture2D, colorAttachmentTexture.Name, 0);
             colorAttachmentTexture.Unbind();

@@ -40,11 +40,15 @@ public class TransitionRenderer : IDisposable
         Dispose(false);
     }
 
-    private GLFramebuffer GetNewFramebuffer() => new("Transition", m_window.ClientDimension, 1);
+    private PixelInternalFormat DesiredFormat =>
+        m_window.PresentationSurface?.IsHdrActive == true ? PixelInternalFormat.Rgba16f : PixelInternalFormat.Rgb;
+
+    private GLFramebuffer GetNewFramebuffer() => new("Transition", m_window.ClientDimension, 1, colorFormat: DesiredFormat);
 
     public void UpdateFramebufferDimensionsIfNeeded()
     {
-        if (m_startBuffer.Dimension != m_window.ClientDimension && m_window.ClientDimension.HasPositiveArea)
+        if (m_window.ClientDimension.HasPositiveArea &&
+            (m_startBuffer.Dimension != m_window.ClientDimension || m_startBuffer.ColorFormat != DesiredFormat))
         {
             m_startBuffer.Dispose();
             m_startBuffer = GetNewFramebuffer();

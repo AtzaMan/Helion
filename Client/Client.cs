@@ -465,13 +465,15 @@ public partial class Client : IDisposable, IInputManagement
 
         m_profiler.Render.Total.Start();
 
+        m_window.PreparePresentFrame();
+
         long tDraw0 = Stopwatch.GetTimestamp();
         PerformRender();
         HandleScreenshot();
         long tDraw1 = Stopwatch.GetTimestamp();
 
         m_profiler.Render.SwapBuffers.Start();
-        m_window.SwapBuffers();
+        m_window.PresentFrame(m_lastFrameDrawMs + m_lastFrameSwapMs);
         m_profiler.Render.SwapBuffers.Stop();
         long tSwap1 = Stopwatch.GetTimestamp();
 

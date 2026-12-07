@@ -25,6 +25,11 @@ public interface IWindow : IDisposable
     /// </summary>
     Dimension ClientDimension { get; }
 
+    /// <summary>
+    /// Optional platform presentation surface (e.g. Windows DXGI Flip-Model / HDR presenter).
+    /// </summary>
+    IPresentationSurface? PresentationSurface => null;
+
     void SetMousePosition(Vec2I pos);
     void SetGrabCursor(bool set);
     bool GrabCursor { get; }

@@ -26,6 +26,16 @@ public enum VirtualDrawFilter
     Linear
 }
 
+public enum RenderHdrMode
+{
+    [Description("Auto (Match Windows HDR)")]
+    Auto,
+    [Description("On")]
+    On,
+    [Description("Off (SDR)")]
+    Off
+}
+
 [Flags]
 public enum ConfigRenderModeFlags
 {
@@ -125,4 +135,24 @@ public class ConfigWindow: ConfigElement<ConfigWindow>
     [ConfigInfo("Changes which laptop GPU is used. Application restart required.", restartRequired: true)]
     [OptionMenu(OptionSectionType.Video, "Laptop GPU", spacer: true, allowReset: false, windowsPlatform: true)]
     public readonly ConfigValue<LaptopGpuMode> LaptopGpu = new(LaptopGpuMode.HighPerformance);
+
+    [ConfigInfo("Present OpenGL through a Windows DXGI Flip-Model swapchain for zero-flash fullscreen, Independent Flip, and native HDR. Restart required.", restartRequired: true)]
+    [OptionMenu(OptionSectionType.Video, "DXGI Flip-Model Presentation", spacer: true, allowReset: false, windowsPlatform: true)]
+    public readonly ConfigValue<bool> DxgiPresentation = new(true);
+
+    [ConfigInfo("High Dynamic Range (HDR) output mode on Windows HDR displays (Auto matches Windows HDR on the active monitor).")]
+    [OptionMenu(OptionSectionType.Video, "HDR Output", allowReset: false, windowsPlatform: true)]
+    public readonly ConfigValue<RenderHdrMode> Hdr = new(RenderHdrMode.Auto, OnlyValidEnums<RenderHdrMode>());
+
+    [ConfigInfo("HDR SDR paper-white luminance in nits (0 = Auto from Windows SDR Content Brightness slider, 80-500 manual).")]
+    [OptionMenu(OptionSectionType.Video, "HDR Paper White (Nits, 0=Auto)", allowReset: true, sliderMin: 0, sliderMax: 500, sliderStep: 10, windowsPlatform: true)]
+    public readonly ConfigValue<int> HdrPaperWhite = new(0, nits => nits <= 0 ? 0 : Math.Clamp(nits, 80, 500));
+
+    [ConfigInfo("HDR peak display brightness in nits (0 = Auto from monitor EDID/DXGI MaxLuminance, 250-2000 manual).")]
+    [OptionMenu(OptionSectionType.Video, "HDR Peak Brightness (Nits, 0=Auto)", allowReset: true, sliderMin: 0, sliderMax: 2000, sliderStep: 50, windowsPlatform: true)]
+    public readonly ConfigValue<int> HdrPeakBrightness = new(0, nits => nits <= 0 ? 0 : Math.Clamp(nits, 250, 2000));
+
+    [ConfigInfo("HDR highlight expansion for bright lights, explosions, plasma, and skies (0 = reference SDR brightness in HDR container).")]
+    [OptionMenu(OptionSectionType.Video, "HDR Highlight Boost", allowReset: true, sliderMin: 0.0, sliderMax: 1.0, sliderStep: 0.1, windowsPlatform: true)]
+    public readonly ConfigValue<double> HdrHighlightBoost = new(0.5, Clamp(0.0, 1.0));
 }

@@ -22,6 +22,7 @@ public partial class Client
         m_config.Window.Dimension.OnChanged += WindowDimension_OnChanged;
         m_config.Window.Border.OnChanged += WindowBorder_OnChanged;
         m_config.Window.Display.OnChanged += WindowDisplay_OnChanged;
+        m_config.Window.Hdr.OnChanged += WindowHdr_OnChanged;
         m_config.Window.Virtual.Enable.OnChanged += WindowVirtualEnable_OnChanged;
         m_config.Window.Virtual.Dimension.OnChanged += WindowVirtualDimension_OnChanged;
 
@@ -117,6 +118,11 @@ public partial class Client
         CalculateHudScale();
     }
 
+    private void WindowHdr_OnChanged(object? sender, RenderHdrMode mode)
+    {
+        m_window.RefreshHdrState();
+    }
+
     private void WindowVirtualEnable_OnChanged(object? sender, bool set) =>
         CalculateHudScale();
 
@@ -160,6 +166,7 @@ public partial class Client
         m_config.Window.Dimension.OnChanged -= WindowDimension_OnChanged;
         m_config.Window.Border.OnChanged -= WindowBorder_OnChanged;
         m_config.Window.Display.OnChanged -= WindowDisplay_OnChanged;
+        m_config.Window.Hdr.OnChanged -= WindowHdr_OnChanged;
         m_config.Window.Virtual.Enable.OnChanged -= WindowVirtualEnable_OnChanged;
         m_config.Window.Virtual.Dimension.OnChanged -= WindowVirtualDimension_OnChanged;
 

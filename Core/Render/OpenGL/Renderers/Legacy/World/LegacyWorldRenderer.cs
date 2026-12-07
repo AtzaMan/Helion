@@ -338,6 +338,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
 
         var dimension = new Dimension(renderInfo.Viewport.Width, renderInfo.Viewport.Height);
         m_oitFrameBuffer.CreateOrUpdate(dimension, framebuffer.DepthTexture);
+        framebuffer.Bind();
 
         var prevDownscale = m_downscaleVanillaBuffer;
         m_downscaleVanillaBuffer = m_config.Render.DownScaleVanillaRenderSampleBuffer.Value > 1;

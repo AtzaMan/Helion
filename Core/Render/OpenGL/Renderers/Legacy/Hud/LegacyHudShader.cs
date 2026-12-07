@@ -171,6 +171,7 @@ public class LegacyHudShader : RenderProgram
                 ${FuzzRefraction}
             }
             ${GammaCorrection}
+            fragColor.rgb = clamp(fragColor.rgb, 0.0, 1.0);
         }
     ";
 

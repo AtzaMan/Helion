@@ -54,6 +54,7 @@ namespace Helion.Util.Configs
             { typeof(Id24TrackInfoType), Enum.GetValues<Id24TrackInfoType>() },
             { typeof(AdaptiveRenderMode), Enum.GetValues<AdaptiveRenderMode>() },
             { typeof(HudFont), Enum.GetValues<HudFont>() },
+            { typeof(RenderHdrMode), Enum.GetValues<RenderHdrMode>() },
         };
 
         public static Dictionary<Type, Dictionary<Enum, string>> KnownEnumLabels { get; } = new Dictionary<Type, Dictionary<Enum, string>>()
@@ -85,6 +86,7 @@ namespace Helion.Util.Configs
             { typeof(Id24TrackInfoType), GetDescriptions<Id24TrackInfoType>() },
             { typeof(AdaptiveRenderMode), GetDescriptions<AdaptiveRenderMode>() },
             { typeof(HudFont), GetDescriptions<HudFont>() },
+            { typeof(RenderHdrMode), GetDescriptions<RenderHdrMode>() },
         };
 
         private static Dictionary<Enum, string> GetDescriptions<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields)] T>() where T : struct, Enum

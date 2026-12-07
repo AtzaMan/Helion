@@ -287,7 +287,7 @@ public class FragFunction
             + AlphaFlag(true) +
             GetBrightMapBlend(options) +
             ((options & FragColorFunctionOptions.AddAlpha) != 0 ?
-                @"fragColor.w = fragColor.w * alphaFrag + addAlphaFrag;"
+                @"fragColor.w = clamp(fragColor.w * alphaFrag + addAlphaFrag, 0.0, 1.0);"
                 +
                 GetClearAlpha(oitOptions)
                 :
@@ -486,7 +486,7 @@ public class FragFunction
 	        // prevent floating point precision bug
 	        vec3 average_color = accumulation.rgb / max(accumulation.a, 0.00001f);
             
-	        fragColor = vec4(average_color, alphaComponent / countComponent);";
+	        fragColor = vec4(average_color, clamp(alphaComponent / countComponent, 0.0, 1.0));";
     }
 
     public static string GammaCorrection() => "fragColor.rgb += vec3(gammaCorrection);";

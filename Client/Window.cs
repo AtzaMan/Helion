@@ -38,9 +38,12 @@ public class Window : GameWindow, IWindow
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
     public Renderer Renderer { get; private set; }
+    public IPresentationSurface? PresentationSurface => m_presentationSurface;
     public int MaxFps { get; private set; }
     public int EffectiveSwapInterval { get; private set; }
     private readonly IConfig m_config;
+    private WinDxgiHdrPresenter? m_presentationSurface;
+    private int m_currentRefreshRate;
 
     public IInputManager InputManager => m_inputManager;
     private readonly IInputManagement m_inputManagement;
@@ -53,8 +56,8 @@ public class Window : GameWindow, IWindow
         get
         {
             var size = m_isMacOS ? FramebufferSize : ClientSize;
-            // See UpdateWindow BorderlessFullscreen case
-            if (IsWindowsBorderlessFullscreen)
+            // See UpdateWindow BorderlessFullscreen case (only needed on legacy WGL without DXGI Flip-Model)
+            if (IsWindowsLegacyBorderlessFullscreen)
                 size.Y--;
             return new((int)(size.X * m_clientScaling.X), (int)(size.Y * m_clientScaling.Y));
         }
@@ -72,7 +75,8 @@ public class Window : GameWindow, IWindow
     private bool m_disposed;
     private RenderWindowState m_renderWindowState;
     private Vector2i? m_knownGoodWindowPos;
-    private bool IsWindowsBorderlessFullscreen => m_isWindows && m_renderWindowState == RenderWindowState.BorderlessFullscreenWindow;
+    private bool IsWindowsDxgiPresentationActive => m_isWindows && m_presentationSurface?.IsActive == true;
+    private bool IsWindowsLegacyBorderlessFullscreen => m_isWindows && !IsWindowsDxgiPresentationActive && m_renderWindowState == RenderWindowState.BorderlessFullscreenWindow;
 
     private readonly ArchiveCollection m_archiveCollection;
     private readonly FpsTracker m_fpsTracker;
@@ -94,6 +98,10 @@ public class Window : GameWindow, IWindow
 
         m_cachedCursorState = config.Mouse.Focus ? CursorState.Grabbed : CursorState.Hidden;
         CursorState = m_cachedCursorState;
+
+        if (OperatingSystem.IsWindows() && config.Window.DxgiPresentation.Value)
+            m_presentationSurface = WinDxgiHdrPresenter.TryCreate(ClientDimension, config.Window.Hdr.Value);
+
         Renderer = new(this, config, archiveCollection, tracker, profiler);
 
         KeyDown += Window_KeyDown;
@@ -138,8 +146,49 @@ public class Window : GameWindow, IWindow
         if (e.IsFocused)
             m_inputManager.RefreshKeyboardRepeatSettings();
 
-        if (IsWindowsBorderlessFullscreen)
+        if (IsWindowsLegacyBorderlessFullscreen)
             AlwaysOnTop = e.IsFocused;
+
+        m_presentationSurface?.InvalidateDisplayInfo();
+    }
+
+    public void PreparePresentFrame()
+    {
+        if (m_presentationSurface is { IsActive: true } surface && ClientDimension.HasPositiveArea)
+            surface.PrepareFrame(ClientDimension, m_config.Window.Hdr.Value);
+    }
+
+    public void PresentFrame(double lastFrameMs)
+    {
+        if (m_presentationSurface is { IsActive: true } surface)
+        {
+            if (ClientDimension.HasPositiveArea && surface.BeginPresent(out int targetFbo, out Dimension targetDim))
+            {
+                var info = surface.DisplayInfo;
+                var (paperWhite, peak, _) = HdrColorMath.ResolveEffectiveLuminance(
+                    info.IsHdrEnabled,
+                    m_config.Window.HdrPaperWhite.Value,
+                    m_config.Window.HdrPeakBrightness.Value,
+                    info.SdrWhiteNits,
+                    info.MaxLuminanceNits);
+                Renderer.PresentToExternalSurface(targetFbo, targetDim, surface.IsHdrActive, paperWhite, peak);
+                surface.EndPresent(m_config.Render.VSync.Value, lastFrameMs, m_currentRefreshRate);
+                return;
+            }
+
+            if (!surface.IsActive)
+                base.SwapBuffers();
+
+            return;
+        }
+
+        base.SwapBuffers();
+    }
+
+    public void RefreshHdrState()
+    {
+        if (m_presentationSurface is { IsActive: true } surface && ClientDimension.HasPositiveArea)
+            surface.PrepareFrame(ClientDimension, m_config.Window.Hdr.Value, forceDisplayRefresh: true);
     }
 
     public override void Run()
@@ -160,6 +209,15 @@ public class Window : GameWindow, IWindow
 
     public void SetDisplay(int display)
     {
+        if (IsWindowsDxgiPresentationActive)
+        {
+            if (m_renderWindowState == RenderWindowState.Normal)
+                return;
+
+            UpdateWindow();
+            return;
+        }
+
         // Setting the monitor will force to fullscreen
         if (WindowState != WindowState.Fullscreen)
             return;
@@ -213,19 +271,28 @@ public class Window : GameWindow, IWindow
         if (config.Developer.Render.Debug)
             settingsFlags |= ContextFlags.Debug;
 
+        bool useWindowsDxgiBorderlessStart = OperatingSystem.IsWindows() &&
+            config.Window.DxgiPresentation.Value &&
+            config.Window.State.Value is RenderWindowState.Fullscreen or RenderWindowState.BorderlessFullscreenWindow;
+
+        var monitorHandle = GetMonitorHandle(config.Window.Display.Value);
+        Vector2i initialSize = new(windowWidth, windowHeight);
+        if (useWindowsDxgiBorderlessStart && TryGetMonitorResolution(config.Window.Display.Value, out int monW, out int monH))
+            initialSize = new Vector2i(monW, monH);
+
         var settings = new NativeWindowSettings
         {
             Profile = ContextProfile.Core,
             APIVersion = new Version(glMajor, glMinor),
             Flags = settingsFlags,
-            ClientSize = new Vector2i(windowWidth, windowHeight),
+            ClientSize = initialSize,
             Title = title,
-            WindowBorder = config.Window.Border,
-            WindowState = GetWindowState(config.Window.State.Value),
+            WindowBorder = useWindowsDxgiBorderlessStart ? WindowBorder.Hidden : config.Window.Border,
+            WindowState = useWindowsDxgiBorderlessStart ? WindowState.Normal : GetWindowState(config.Window.State.Value),
             AutoLoadBindings = false
         };
 
-        SetDisplay(config.Window.Display.Value, settings);
+        settings.CurrentMonitor = monitorHandle;
         return settings;
     }
 
@@ -276,6 +343,7 @@ public class Window : GameWindow, IWindow
             m_config.Window.Dimension.Set(resolutionString, fireChangeEvents: false);
         }
 
+        m_presentationSurface?.InvalidateDisplayInfo();
         base.OnResize(e);
     }
 
@@ -295,7 +363,10 @@ public class Window : GameWindow, IWindow
         // position, and fullscreen/windowed in a single call, rather than one at a time.
         unsafe
         {
-            Monitor* monitor = CurrentMonitor.Handle.ToUnsafePtr<Monitor>();
+            MonitorHandle targetMonitorHandle = (IsWindowsDxgiPresentationActive && m_config.Window.Display.Value > 0)
+                ? GetMonitorHandle(m_config.Window.Display.Value)
+                : CurrentMonitor.Handle;
+            Monitor* monitor = targetMonitorHandle.ToUnsafePtr<Monitor>();
             VideoMode* modePtr = GLFW.GetVideoMode(monitor);
             int windowX = 0, windowY = 0;
 
@@ -315,6 +386,21 @@ public class Window : GameWindow, IWindow
             switch (m_renderWindowState)
             {
                 case RenderWindowState.Fullscreen:
+                    if (IsWindowsDxgiPresentationActive)
+                    {
+                        // Present via Windows DXGI DirectComposition Flip-Model at exact monitor dimensions
+                        // (Hardware Composed: Independent Flip) instead of legacy Win32 exclusive fullscreen
+                        // (ChangeDisplaySettingsEx), eliminating black-screen mode-switch flashes and broken
+                        // Windows HDR/SDR desktop contrast. Avoid WS_EX_TOPMOST (AlwaysOnTop) so Windows Shell
+                        // hides the taskbar while focused and yields cleanly on Alt+Tab without Z-order fights.
+                        WindowBorder = WindowBorder.Hidden;
+                        WindowState = WindowState.Normal;
+                        AlwaysOnTop = false;
+                        GLFW.GetMonitorPos(monitor, out int fsMonX, out int fsMonY);
+                        GLFW.SetWindowMonitor(WindowPtr, null, fsMonX, fsMonY, modePtr->Width, modePtr->Height, GLFW.DontCare);
+                        break;
+                    }
+
                     GLFW.SetWindowMonitor(WindowPtr, monitor, 0, 0, modePtr->Width, modePtr->Height, modePtr->RefreshRate);
                     break;
                 case RenderWindowState.BorderlessFullscreenWindow:
@@ -329,13 +415,13 @@ public class Window : GameWindow, IWindow
                     WindowBorder = WindowBorder.Hidden;
                     WindowState = WindowState.Normal;
 
-                    // The position and size can't match the monitor dimensions exactly in Windows so add one to prevent
-                    // Otherwise it gets promoted to exclusive fullscreen anyway
+                    // When DXGI DirectComposition Flip-Model is active, exact monitor dimensions qualify for
+                    // Hardware Independent Flip without WS_EX_TOPMOST or legacy +1px height workarounds.
                     var addHeight = 0;
                     if (m_isWindows)
                     {
-                        addHeight = 1;
-                        AlwaysOnTop = true;
+                        addHeight = IsWindowsDxgiPresentationActive ? 0 : 1;
+                        AlwaysOnTop = !IsWindowsDxgiPresentationActive && IsFocused;
                     }
 
                     GLFW.GetMonitorPos(monitor, out int monitorX, out int monitorY);
@@ -344,12 +430,14 @@ public class Window : GameWindow, IWindow
                 case RenderWindowState.Normal:
                 default:
                     Dimension windowDimension = m_config.Window.Dimension.Value;
+                    AlwaysOnTop = false;
                     if (oldWindowState != RenderWindowState.Normal)
                     {
                         windowX = m_knownGoodWindowPos.Value.X;
                         windowY = m_knownGoodWindowPos.Value.Y;
 
-                        GLFW.RestoreWindow(WindowPtr);
+                        if (!IsWindowsDxgiPresentationActive || WindowState != WindowState.Normal)
+                            GLFW.RestoreWindow(WindowPtr);
                     }
 
                     // Note: Wayland (at least on Gnome, Ubuntu 24.04) seems to ignore window decor settings.
@@ -365,12 +453,28 @@ public class Window : GameWindow, IWindow
             }
         }
 
+        m_presentationSurface?.InvalidateDisplayInfo();
         SetSyncMode(m_config.Render.MaxFPS.Value, m_config.Render.VSync.Value);
     }
 
-    private static void SetDisplay(int display, NativeWindowSettings settings)
+    private static bool TryGetMonitorResolution(int display, out int width, out int height)
     {
-        settings.CurrentMonitor = GetMonitorHandle(display);
+        var windowMonitors = Monitors.GetMonitors();
+        if (windowMonitors.Count == 0)
+        {
+            width = 0;
+            height = 0;
+            return false;
+        }
+
+        int index = display <= 0 ? 0 : display - 1;
+        if (index < 0 || index >= windowMonitors.Count)
+            index = 0;
+
+        var info = windowMonitors[index];
+        width = info.HorizontalResolution;
+        height = info.VerticalResolution;
+        return width > 0 && height > 0;
     }
 
     private static MonitorHandle GetMonitorHandle(int display)
@@ -499,56 +603,74 @@ public class Window : GameWindow, IWindow
 
     private void SetSyncMode(int maxFps, RenderVsyncMode vsync)
     {
-        switch (vsync)
+        if (IsWindowsDxgiPresentationActive)
         {
-            case RenderVsyncMode.Off:
-                VSync = VSyncMode.Off;
-                GLFW.SwapInterval(0);
-                EffectiveSwapInterval = 0;
-                break;
-            case RenderVsyncMode.On:
-                if (ShouldUseAdaptiveVsyncForNvidiaWindows())
-                {
+            // Presentation and VSync are driven directly by DXGI Flip-Model (IDXGISwapChain3::Present),
+            // so keep WGL swap interval at 0 on the unused WGL backbuffer.
+            VSync = VSyncMode.Off;
+            GLFW.SwapInterval(0);
+            EffectiveSwapInterval = vsync switch
+            {
+                RenderVsyncMode.Off => 0,
+                RenderVsyncMode.Adaptive => -1,
+                _ => 1
+            };
+        }
+        else
+        {
+            switch (vsync)
+            {
+                case RenderVsyncMode.Off:
                     VSync = VSyncMode.Off;
-                    GLFW.SwapInterval(-1);
-                    EffectiveSwapInterval = -1;
-                    if (!m_loggedAdaptiveVsyncFallback)
+                    GLFW.SwapInterval(0);
+                    EffectiveSwapInterval = 0;
+                    break;
+                case RenderVsyncMode.On:
+                    if (ShouldUseAdaptiveVsyncForNvidiaWindows())
                     {
-                        m_loggedAdaptiveVsyncFallback = true;
-                        Log.Info("Using hardware adaptive swap control (GLFW.SwapInterval(-1) via WGL_EXT_swap_control_tear) for VSync on Windows NVIDIA.");
+                        VSync = VSyncMode.Off;
+                        GLFW.SwapInterval(-1);
+                        EffectiveSwapInterval = -1;
+                        if (!m_loggedAdaptiveVsyncFallback)
+                        {
+                            m_loggedAdaptiveVsyncFallback = true;
+                            Log.Info("Using hardware adaptive swap control (GLFW.SwapInterval(-1) via WGL_EXT_swap_control_tear) for VSync on Windows NVIDIA.");
+                        }
                     }
-                }
-                else
-                {
-                    VSync = VSyncMode.On;
-                    EffectiveSwapInterval = 1;
-                }
-                break;
-            case RenderVsyncMode.Adaptive:
-                if (SupportsHardwareAdaptiveVsync())
-                {
-                    VSync = VSyncMode.Off;
-                    GLFW.SwapInterval(-1);
-                    EffectiveSwapInterval = -1;
-                }
-                else
-                {
-                    VSync = VSyncMode.Adaptive;
-                    EffectiveSwapInterval = 1;
-                }
-                break;
-            default:
-                break;
+                    else
+                    {
+                        VSync = VSyncMode.On;
+                        EffectiveSwapInterval = 1;
+                    }
+                    break;
+                case RenderVsyncMode.Adaptive:
+                    if (SupportsHardwareAdaptiveVsync())
+                    {
+                        VSync = VSyncMode.Off;
+                        GLFW.SwapInterval(-1);
+                        EffectiveSwapInterval = -1;
+                    }
+                    else
+                    {
+                        VSync = VSyncMode.Adaptive;
+                        EffectiveSwapInterval = 1;
+                    }
+                    break;
+                default:
+                    break;
+            }
         }
 
 
         UpdateFrequency = 0;
 
+        _ = GetMonitors(out MonitorData? current);
+        m_currentRefreshRate = current?.RefreshRate ?? 0;
+
         if (maxFps == 0)
         {
-            _ = GetMonitors(out MonitorData? current);
-            MaxFps = current?.RefreshRate > 0 && vsync != RenderVsyncMode.Off
-                ? GetDefaultVsyncMaxFps(current.RefreshRate, EffectiveSwapInterval)
+            MaxFps = m_currentRefreshRate > 0 && vsync != RenderVsyncMode.Off
+                ? GetDefaultVsyncMaxFps(m_currentRefreshRate, EffectiveSwapInterval)
                 : 0;
             return;
         }
@@ -576,6 +698,8 @@ public class Window : GameWindow, IWindow
         m_config.Controller.GyroSmoothingThreshold.OnChanged -= OnGyroSmoothFactorChanged;
 
         Renderer.Dispose();
+        m_presentationSurface?.Dispose();
+        m_presentationSurface = null;
         JoystickAdapter.Dispose();
 
         m_disposed = true;
@@ -584,7 +708,8 @@ public class Window : GameWindow, IWindow
     public new void Dispose()
     {
         GC.SuppressFinalize(this);
-        base.Dispose();
+        // Release OpenGL + WGL_NV_DX_interop2 + DXGI resources while the WGL context is still current.
         PerformDispose();
+        base.Dispose();
     }
 }

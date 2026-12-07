@@ -14,10 +14,14 @@ public class OitFrameBuffer
     private uint m_accumCountTexture;
     private uint m_fuzzTexture;
     private Dimension m_oitDimension;
+    private int m_attachedDepthTextureName;
 
     public void CreateOrUpdate(Dimension dimension, GLTexture2D opaqueDepthTexture)
     {
-        if (m_oitFramebuffer != 0 && dimension.Width == m_oitDimension.Width && dimension.Height == m_oitDimension.Height)
+        if (m_oitFramebuffer != 0 &&
+            dimension.Width == m_oitDimension.Width &&
+            dimension.Height == m_oitDimension.Height &&
+            m_attachedDepthTextureName == opaqueDepthTexture.Name)
             return;
 
         if (m_oitFramebuffer != 0)
@@ -63,6 +67,7 @@ public class OitFrameBuffer
         GL.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment1, TextureTarget.Texture2D, m_accumCountTexture, 0);
         GL.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment2, TextureTarget.Texture2D, m_fuzzTexture, 0);
         GL.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.DepthStencilAttachment, TextureTarget.Texture2D, opaqueDepthTexture.Name, 0);
+        m_attachedDepthTextureName = opaqueDepthTexture.Name;
 
         GL.DrawBuffers(DrawBuffers.Length, DrawBuffers);
 

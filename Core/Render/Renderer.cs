@@ -84,6 +84,9 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
     private uint[] m_frameBufferPixelData = [];
     private bool m_disposed;
     private bool m_useVirtualBuffer;
+    private bool m_mainOffscreen;
+    private bool m_hdrPipelineActive;
+    private bool m_renderedWorldThisFrame;
     private DrawWorldCommand m_lastDrawWorldCmd;
     private TextureMinFilter m_virtualMinFilter;
     private TextureMagFilter m_virtualMagFilter;
@@ -91,6 +94,8 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
     public Dimension RenderDimension => UseVirtualResolution ? m_config.Window.Virtual.Dimension : Window.ClientDimension;
     public IImageDrawInfoProvider DrawInfo => Textures.ImageDrawInfoProvider;
     private bool UseVirtualResolution => (m_config.Window.Virtual.Enable && m_config.Window.Virtual.Dimension.Value.HasPositiveArea);
+    private bool UseOffscreenMainFramebuffer => Window.PresentationSurface?.IsActive == true;
+    private bool IsHdrPipelineActive => Window.PresentationSurface?.IsHdrActive == true;
 
     public Renderer(IWindow window, IConfig config, ArchiveCollection archiveCollection, FpsTracker fpsTracker, Profiler profiler)
     {
@@ -114,9 +119,11 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
         m_transitionRenderer = new TransitionRenderer(window);
         Default = new(window, this, profiler);
         m_useVirtualBuffer = ShouldUseVirtualBuffer();
+        m_mainOffscreen = UseOffscreenMainFramebuffer;
+        m_hdrPipelineActive = IsHdrPipelineActive;
         m_mainFramebuffer = GenerateMainFramebuffer();
         m_virtualFramebuffer = GenerateVirtualFramebuffer();
-        m_worldFramebuffer = m_mainFramebuffer;
+        m_worldFramebuffer = (m_useVirtualBuffer && m_virtualFramebuffer != null) ? m_virtualFramebuffer : m_mainFramebuffer;
         // Temporary frame buffer for smaller save game screenshots. Significantly faster than pulling the full sized pixel buffer and downsizing using image sharp.
         m_screenshotFramebuffer = new("Screenshot", (Constants.ScreenshotSaveWidth, Constants.ScreenshotSaveHeight), 1);
 
@@ -209,10 +216,15 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
 
     private GLFramebuffer GenerateMainFramebuffer()
     {
+        bool offscreenMain = UseOffscreenMainFramebuffer;
+        PixelInternalFormat colorFormat = IsHdrPipelineActive
+            ? PixelInternalFormat.Rgba16f
+            : (offscreenMain ? PixelInternalFormat.Rgba8 : PixelInternalFormat.Rgb);
         // Depth attachment only required if not using the virtual buffer. This only happens with render.postprocessingeffects = 0.
-        return new("Main", Window.ClientDimension, 1, 
-            ShouldUseVirtualBuffer() ? GLFrameBufferOptions.None : GLFrameBufferOptions.DepthStencilAttachment, 
-            mainBackBuffer: true);
+        return new("Main", Window.ClientDimension, 1,
+            ShouldUseVirtualBuffer() ? GLFrameBufferOptions.None : GLFrameBufferOptions.DepthStencilAttachment,
+            mainBackBuffer: !offscreenMain,
+            colorFormat: colorFormat);
     }
 
     private GLFramebuffer? GenerateVirtualFramebuffer()
@@ -220,11 +232,16 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
         if (!ShouldUseVirtualBuffer())
             return null;
 
-        return new("Virtual", RenderDimension, 1, GLFrameBufferOptions.DepthStencilAttachment);
+        PixelInternalFormat colorFormat = IsHdrPipelineActive ? PixelInternalFormat.Rgba16f : PixelInternalFormat.Rgb;
+        return new("Virtual", RenderDimension, 1, GLFrameBufferOptions.DepthStencilAttachment, colorFormat: colorFormat);
     }
 
     private bool ShouldUseVirtualBuffer()
     {
+        // Keep the 3D world separated from HUD/Menus in HDR so world highlight expansion never over-brightens UI.
+        if (IsHdrPipelineActive)
+            return true;
+
         var useVirtual = m_config.Window.Virtual.Enable && m_config.Window.Virtual.Dimension != Window.ClientDimension;
         if (useVirtual)
             return true;
@@ -651,21 +668,29 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
     private void UpdateFramebufferDimensionsIfNeeded()
     {
         var useVirtualBuffer = ShouldUseVirtualBuffer();
+        bool offscreenMain = UseOffscreenMainFramebuffer;
+        bool hdrActive = IsHdrPipelineActive;
 
-        if (Window.ClientDimension.HasPositiveArea && 
-            (m_mainFramebuffer.Dimension != Window.ClientDimension || m_useVirtualBuffer != useVirtualBuffer))
+        if (Window.ClientDimension.HasPositiveArea &&
+            (m_mainFramebuffer.Dimension != Window.ClientDimension ||
+             m_useVirtualBuffer != useVirtualBuffer ||
+             m_mainOffscreen != offscreenMain ||
+             m_hdrPipelineActive != hdrActive))
         {
             m_mainFramebuffer.Dispose();
             m_mainFramebuffer = GenerateMainFramebuffer();
         }
 
-        if (RenderDimension.HasPositiveArea && 
-            ((useVirtualBuffer && m_virtualFramebuffer == null) || 
-            (m_virtualFramebuffer != null && !useVirtualBuffer) || 
-            (m_virtualFramebuffer != null && m_virtualFramebuffer.Dimension != GetVirtualDimension())))
+        if (RenderDimension.HasPositiveArea &&
+            ((useVirtualBuffer && m_virtualFramebuffer == null) ||
+            (m_virtualFramebuffer != null && !useVirtualBuffer) ||
+            (m_virtualFramebuffer != null && m_virtualFramebuffer.Dimension != GetVirtualDimension()) ||
+            (m_virtualFramebuffer != null && m_hdrPipelineActive != hdrActive)))
         {
             m_virtualFramebuffer?.Dispose();
             m_virtualFramebuffer = GenerateVirtualFramebuffer();
+            m_virtualMagFilter = 0;
+            m_virtualMinFilter = 0;
         }
 
         if (useVirtualBuffer && m_virtualFramebuffer != null)
@@ -675,6 +700,8 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
 
         m_transitionRenderer.UpdateFramebufferDimensionsIfNeeded();
         m_useVirtualBuffer = useVirtualBuffer;
+        m_mainOffscreen = offscreenMain;
+        m_hdrPipelineActive = hdrActive;
     }
 
     public void Render(RenderCommands renderCommands)
@@ -694,6 +721,7 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
         // also prevents something from going terribly wrong if there is no
         // call to setting the viewport.
         bool virtualFrameBufferDraw = false;
+        m_renderedWorldThisFrame = false;
         for (int i = 0; i < renderCommands.Commands.Count; i++)
         {
             RenderCommand cmd = renderCommands.Commands[i];
@@ -712,6 +740,7 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
                     HandleClearCommand(renderCommands.ClearCommands[cmd.Index]);
                     break;
                 case RenderCommandType.World:
+                    m_renderedWorldThisFrame = true;
                     HandleRenderWorldCommand(renderCommands.WorldCommands[cmd.Index], m_viewport);
                     break;
                 case RenderCommandType.Automap:
@@ -1139,14 +1168,50 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
         if (m_worldFramebuffer == m_mainFramebuffer || m_virtualFramebuffer == null)
             return;
 
-        m_mainFramebuffer.BindDraw();
+        m_mainFramebuffer.Bind();
         UpdateVirtualTextureFilter(m_virtualFramebuffer);
 
         ScissorLetterBox(true, null);
 
         GL.Clear(ClearBufferMask.DepthBufferBit);
 
-        m_framebufferRenderer.Render(m_virtualFramebuffer, CalculateVirtualMvp(m_virtualFramebuffer, GetVirtualDimension()));
+        bool hdrExpand = false;
+        float boost = 0.0f;
+        float maxRatio = 1.0f;
+        if (IsHdrPipelineActive && m_renderedWorldThisFrame && Window.PresentationSurface is { } surface)
+        {
+            boost = (float)m_config.Window.HdrHighlightBoost.Value;
+            if (boost > 0.001f)
+            {
+                var info = surface.DisplayInfo;
+                var (paperWhite, peak, allowExpansion) = HdrColorMath.ResolveEffectiveLuminance(
+                    info.IsHdrEnabled,
+                    m_config.Window.HdrPaperWhite.Value,
+                    m_config.Window.HdrPeakBrightness.Value,
+                    info.SdrWhiteNits,
+                    info.MaxLuminanceNits);
+                if (allowExpansion)
+                {
+                    maxRatio = peak / MathF.Max(1.0f, paperWhite);
+                    hdrExpand = maxRatio > 1.01f;
+                }
+            }
+        }
+
+        m_framebufferRenderer.Render(
+            m_virtualFramebuffer,
+            CalculateVirtualMvp(m_virtualFramebuffer, GetVirtualDimension()),
+            hdrExpand: hdrExpand,
+            hdrHighlightBoost: boost,
+            hdrMaxRatio: maxRatio);
+    }
+
+    public void PresentToExternalSurface(int targetFbo, Dimension targetDimension, bool isHdr, float paperWhiteNits, float peakNits)
+    {
+        if (m_mainFramebuffer.IsMainBackBuffer)
+            return;
+
+        m_framebufferRenderer.RenderPresent(m_mainFramebuffer, targetFbo, targetDimension, isHdr, paperWhiteNits, peakNits);
     }
 
     private bool ScissorLetterBox(bool clearLetterBoxes, Action? action)

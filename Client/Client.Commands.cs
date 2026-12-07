@@ -839,6 +839,32 @@ public partial class Client
         }
     }
 
+    [ConsoleCommand("hdrinfo", "Displays current HDR and DXGI Flip-Model presentation status.")]
+    private void CommandHdrInfo(ConsoleCommandEventArgs args)
+    {
+        var surface = m_window.PresentationSurface;
+        if (surface == null || !surface.IsActive)
+        {
+            HelionLog.Info($"Presentation: Standard OpenGL WGL (window.dxgipresentation={m_config.Window.DxgiPresentation.Value}, window.hdr={m_config.Window.Hdr.Value})");
+            return;
+        }
+
+        m_window.RefreshHdrState();
+        var info = surface.DisplayInfo;
+        var (effPaperWhite, effPeak, allowExpansion) = Helion.Window.HdrColorMath.ResolveEffectiveLuminance(
+            info.IsHdrEnabled,
+            m_config.Window.HdrPaperWhite.Value,
+            m_config.Window.HdrPeakBrightness.Value,
+            info.SdrWhiteNits,
+            info.MaxLuminanceNits);
+
+        HelionLog.Info($"Presentation: {info.BackendName}");
+        HelionLog.Info($"  Display: {(string.IsNullOrEmpty(info.DeviceName) ? "unknown" : info.DeviceName)} ({info.BitsPerColor}-bit, ColorSpace={info.DisplayColorSpaceName}, HDR Supported={info.IsHdrSupported}, Windows HDR Enabled={info.IsHdrEnabled})");
+        HelionLog.Info($"  Swapchain: {info.SwapchainFormatName}, ColorSpace={info.SwapchainColorSpaceName}, HDR Active={surface.IsHdrActive}, AllowTearing={info.AllowTearing}");
+        HelionLog.Info(FormattableString.Invariant(
+            $"  Luminance: Windows SDR White={info.SdrWhiteNits:F0} nits (Effective={effPaperWhite:F0} nits), Display Peak={info.MaxLuminanceNits:F0} nits (Effective={effPeak:F0} nits), Highlight Boost={m_config.Window.HdrHighlightBoost.Value:F2} (Active={surface.IsHdrActive && allowExpansion})"));
+    }
+
     [ConsoleCommand("audio.device", "The current audio device")]
     private void CommandAudioDevice(ConsoleCommandEventArgs args)
     {

@@ -26,6 +26,8 @@ public class PlaneClipFrameBuffer : IDisposable
     private Dimension m_dimension;
     private GLTexture2D? m_depthTexture;
     private bool m_ownsDepthTexture;
+    private int m_attachedColorTextureName;
+    private int m_attachedDepthTextureName;
 
     /// <summary>
     /// Creates or updates internal buffers and textures.
@@ -35,7 +37,7 @@ public class PlaneClipFrameBuffer : IDisposable
     /// <param name="forceCreate">If the underlying buffers and textures should be forced to be recreated</param>
     public void CreateOrUpdate(string name, PlaneClipType type, Dimension dimension, GLFramebuffer? colorFramebuffer, bool forceCreate)
     {
-        if (!ShouldRecreate(dimension, forceCreate))
+        if (!ShouldRecreate(dimension, colorFramebuffer, forceCreate))
             return;
 
         DeleteData();
@@ -88,6 +90,8 @@ public class PlaneClipFrameBuffer : IDisposable
         }
 
         GL.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.DepthStencilAttachment, TextureTarget.Texture2D, depthTextureTarget, 0);
+        m_attachedColorTextureName = colorFramebuffer?.ColorAttachment0?.Name ?? 0;
+        m_attachedDepthTextureName = colorFramebuffer?.DepthTexture?.Name ?? 0;
 
         if (colorFramebuffer == null)
             GL.DrawBuffer(DrawBufferMode.ColorAttachment0);
@@ -99,12 +103,18 @@ public class PlaneClipFrameBuffer : IDisposable
             throw new Exception("Failed to complete PlaneClip framebuffer");
     }
 
-    private bool ShouldRecreate(Dimension dimension, bool force)
+    private bool ShouldRecreate(Dimension dimension, GLFramebuffer? colorFramebuffer, bool force)
     {
         if (force)
             return true;
 
-        if (m_framebuffer != 0 && dimension.Width == m_dimension.Width && dimension.Height == m_dimension.Height)
+        int colorName = colorFramebuffer?.ColorAttachment0?.Name ?? 0;
+        int depthName = colorFramebuffer?.DepthTexture?.Name ?? 0;
+        if (m_framebuffer != 0 &&
+            dimension.Width == m_dimension.Width &&
+            dimension.Height == m_dimension.Height &&
+            m_attachedColorTextureName == colorName &&
+            m_attachedDepthTextureName == depthName)
             return false;
 
         return true;
@@ -159,6 +169,8 @@ public class PlaneClipFrameBuffer : IDisposable
             GL.DeleteFramebuffer(m_framebuffer);
             m_framebuffer = 0;
             m_depthTexture = null;
+            m_attachedColorTextureName = 0;
+            m_attachedDepthTextureName = 0;
         }
     }
 }
