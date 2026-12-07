@@ -794,6 +794,27 @@ public static partial class EntityActionFunctions
 
     public static void A_Chase(Entity entity)
     {
+        int? meleeState = entity.Definition.MeleeState;
+        int? missileState = entity.Definition.MissileState;
+        int chaseFlags = 0;
+
+        if (FrameState.CurrentActionFrame is { } currentFrame &&
+            currentFrame.ActionFunction == A_Chase &&
+            currentFrame.Args.Count > 0)
+        {
+            var args = currentFrame.Args;
+            meleeState = ResolveChaseStateArg(entity, args.GetString(0), entity.Definition.MeleeState);
+            if (args.Count > 1)
+                missileState = ResolveChaseStateArg(entity, args.GetString(1), entity.Definition.MissileState);
+            if (args.Count > 2)
+                chaseFlags = args.EvalInt(2, entity, 0);
+        }
+
+        const int ChfFastChase = 1;
+        const int ChfNoPlayActive = 2;
+        const int ChfDontMove = 16;
+        const int ChfNoDirectionTurn = 64;
+
         entity.Flags.ClearAttacking();
         if (entity.ReactionTime > 0)
             entity.ReactionTime -= entity.SlowTickMultiplier;
@@ -807,7 +828,7 @@ public static partial class EntityActionFunctions
                 entity.Threshold -= entity.SlowTickMultiplier;
         }
 
-        if (entity.SlowTickMultiplier <= 1)
+        if (entity.SlowTickMultiplier <= 1 && (chaseFlags & ChfNoDirectionTurn) == 0)
             entity.TurnTowardsMovementDirection();
 
         if (target == null || target.IsDead())
@@ -823,16 +844,25 @@ public static partial class EntityActionFunctions
         if (entity.Flags.JustAttacked())
         {
             entity.Flags.ClearJustAttacked();
-            if (!WorldStatic.IsFastMonsters)
+            if (!WorldStatic.IsFastMonsters && (chaseFlags & ChfDontMove) == 0)
                 entity.SetNewChaseDirection();
             return;
         }
 
-        if (target != null && entity.Definition.MeleeState != null && entity.InMeleeRange(target))
+        if ((chaseFlags & ChfFastChase) != 0 && target != null && !target.IsDead() &&
+            WorldStatic.Random.NextByte() < 32 && !entity.IsFrozen())
+        {
+            double strafeAngle = entity.AngleRadians + ((WorldStatic.Random.NextByte() & 1) == 0 ? MathHelper.HalfPi : -MathHelper.HalfPi);
+            double spd = Math.Max(4.0, entity.MonsterMovementSpeed);
+            entity.Velocity.X += Math.Cos(strafeAngle) * spd * 0.5;
+            entity.Velocity.Y += Math.Sin(strafeAngle) * spd * 0.5;
+        }
+
+        if (target != null && meleeState != null && entity.InMeleeRange(target))
         {
             entity.Flags.SetAttacking();
             entity.PlayAttackSound();
-            entity.FrameState.SetFrameIndex(entity, entity.Definition.MeleeState.Value);
+            entity.FrameState.SetFrameIndex(entity, meleeState.Value);
             return;
         }
 
@@ -844,18 +874,18 @@ public static partial class EntityActionFunctions
             entity.MoveCount = Math.Clamp(entity.MoveCount - entity.SlowTickMultiplier, 1, int.MaxValue);
 
         if ((entity.MoveCount == 0 || WorldStatic.IsFastMonsters) &&
-            entity.Definition.MissileState != null && entity.CheckMissileRange())
+            missileState != null && entity.CheckMissileRange())
         {
             entity.Flags.SetAttacking();
             entity.Flags.SetJustAttacked();
-            entity.FrameState.SetFrameIndex(entity, entity.Definition.MissileState.Value);
+            entity.FrameState.SetFrameIndex(entity, missileState.Value);
         }
-        else if (WorldStatic.Random.NextByte() < 3)
+        else if ((chaseFlags & ChfNoPlayActive) == 0 && WorldStatic.Random.NextByte() < 3)
         {
             entity.PlayActiveSound();
         }
 
-        if (entity.IsDisposed)
+        if (entity.IsDisposed || (chaseFlags & ChfDontMove) != 0)
             return;
 
         entity.MoveCount--;
@@ -867,6 +897,25 @@ public static partial class EntityActionFunctions
             if (entity.SlowTickMultiplier > 1)
                 entity.SetToMovementDirection();
         }
+    }
+
+    private static int? ResolveChaseStateArg(Entity entity, string stateArg, int? defaultState)
+    {
+        if (string.IsNullOrEmpty(stateArg) ||
+            stateArg.Equals("null", StringComparison.OrdinalIgnoreCase) ||
+            stateArg.Equals("none", StringComparison.OrdinalIgnoreCase) ||
+            stateArg == "0")
+        {
+            return null;
+        }
+
+        if (stateArg.Equals("_a_chase_default", StringComparison.OrdinalIgnoreCase))
+            return defaultState;
+
+        if (entity.Definition.States.Labels.TryGetValue(stateArg, out int labelIdx))
+            return labelIdx;
+
+        return null;
     }
 
     private static void A_CheckBlock(Entity entity)

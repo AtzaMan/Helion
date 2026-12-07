@@ -984,7 +984,7 @@ public sealed class ZScriptWorldRuntime
                 f.ActionFunction?.Invoke(target);
                 if (f.ScriptAction != null)
                 {
-                    var jump = ExecuteStateAction(target, f.ScriptAction, invoker);
+                    var jump = ExecuteStateAction(target, f.ScriptAction, invoker, stateFrameIndex: idx);
                     if (jump != null)
                     {
                         idx = jump.MasterFrameIndex;
@@ -1433,13 +1433,19 @@ public sealed class ZScriptWorldRuntime
         }
     }
 
-    public EntityFrame? ExecuteStateAction(Entity entity, VmFunction scriptAction, ZScriptObject? invoker = null)
+    public EntityFrame? ExecuteStateAction(Entity entity, VmFunction scriptAction, ZScriptObject? invoker = null, int? stateFrameIndex = null)
     {
         var inst = GetOrWrapEntity(entity);
+        var prevPendingJump = Vm.PendingStateJump;
+        int prevFrameIdx = Vm.CurrentStateFrameIndex;
         Vm.PendingStateJump = null;
+        Vm.CurrentStateFrameIndex = stateFrameIndex ?? -1;
         try
         {
-            var ret = Vm.InvokeFunction(scriptAction, inst, ReadOnlySpan<ZScriptValue>.Empty, invoker);
+            // Pass explicit (invoker ?? inst) so a re-entrant state action (e.g. a monster's Death state
+            // triggered synchronously inside a weapon's A_GloryPunch/A_FireBullets) never inherits the
+            // outer weapon as CurrentInvoker or jumps into the weapon's state table!
+            var ret = Vm.InvokeFunction(scriptAction, inst, ReadOnlySpan<ZScriptValue>.Empty, invoker ?? inst);
             if (ret.Kind == ZScriptRegKind.Ref && ret.RefVal is EntityFrame targetFrame)
                 return targetFrame;
             if (Vm.PendingStateJump is EntityFrame pendingFrame)
@@ -1451,7 +1457,8 @@ public sealed class ZScriptWorldRuntime
         }
         finally
         {
-            Vm.PendingStateJump = null;
+            Vm.PendingStateJump = prevPendingJump;
+            Vm.CurrentStateFrameIndex = prevFrameIdx;
         }
         return null;
     }

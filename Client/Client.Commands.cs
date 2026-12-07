@@ -150,9 +150,25 @@ public partial class Client
 
         m_playtestBotEnabled = enable;
         if (m_layerManager.WorldLayer != null)
-            m_layerManager.WorldLayer.World.PlaytestBot = enable
-                ? new Helion.World.Impl.SinglePlayer.PlaytestBot { AssistDirectory = m_botAssistDir }
-                : null;
+        {
+            var world = m_layerManager.WorldLayer.World;
+            if (enable)
+            {
+                if (world.PlaytestBot == null)
+                {
+                    var newBot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AssistDirectory = m_botAssistDir };
+                    newBot.CopySessionUpgradesFrom(m_pausedPlaytestBot);
+                    m_pausedPlaytestBot = null;
+                    world.PlaytestBot = newBot;
+                }
+            }
+            else
+            {
+                if (world.PlaytestBot != null)
+                    m_pausedPlaytestBot = world.PlaytestBot;
+                world.PlaytestBot = null;
+            }
+        }
 
         Log.Info($"PlaytestBot {(enable ? "enabled (35 Hz real-time control active)" : "disabled")}");
     }

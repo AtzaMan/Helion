@@ -86,6 +86,7 @@ public partial class Client : IDisposable, IInputManagement
     private bool m_renderStateDelay;
     private bool m_playtestBotEnabled;
     private string? m_botAssistDir;
+    private Helion.World.Impl.SinglePlayer.PlaytestBot? m_pausedPlaytestBot;
     private uint m_minTimerResolution = 1;
     private nint m_mmcssHandle;
     private long m_lastFrameEndTicks;

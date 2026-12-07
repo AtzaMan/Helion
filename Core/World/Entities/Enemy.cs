@@ -86,8 +86,15 @@ public partial class Entity
                 SetTarget(newTarget);
                 if (newTarget != null && newTarget.IsPlayer && newTarget != previousTarget && Definition.MissileState.HasValue)
                 {
-                    SetSeeState();
-                    PlaySeeSound();
+                    // Only transition into SeeState when acquiring a target from A_Look (!allAround).
+                    // Calling SetSeeState() when already chasing (allAround == true from A_Chase) resets
+                    // the See loop and causes infinite recursion on friendly DECORATE actors whose See
+                    // state runs A_ClearTarget before A_Chase (e.g. FriendDog_Guarding).
+                    if (!allAround)
+                    {
+                        SetSeeState();
+                        PlaySeeSound();
+                    }
                     Flags.ClearJustHit();
                     return true;
                 }

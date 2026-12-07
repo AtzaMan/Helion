@@ -13805,5 +13805,2068 @@ actor Wave2Child : Wave2Base {
             }
         }
     }
+
+    [Fact(DisplayName = "Friendly actor A_ClearTarget+A_Chase (FriendDog_Guarding), A_Chase(\"\",\"\") args, and FrameState re-entrancy never stack overflow")]
+    public void FriendlyGuardingDogChaseArgsAndFrameStateReentrancyNeverStackOverflow()
+    {
+        string pk3Path = @"E:\source\repos\Helion\Wads\Offi_xp_v2.5.1_a.pk3";
+        string doom2Path = @"E:\source\repos\Helion\Wads\doom2.wad";
+        if (!System.IO.File.Exists(pk3Path) || !System.IO.File.Exists(doom2Path))
+            return;
+
+        var cfg = WorldAllocator.CreateConfig();
+        using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+        var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var map = arch.FindMap("MAP18")!;
+        var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP18");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP18", out var om).Should().BeTrue();
+        om!.Behavior = map.Behavior;
+
+        using var gd = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+            new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+        for (int pre = 0; pre < 10; pre++)
+            world.Tick();
+
+        var player = world.Player;
+        player.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+
+        // 1. Exact crash reproduction: FriendDog_Guarding enters See -> ACS_NamedExecuteAlways("DogLeash_Giver")
+        //    -> A_ClearTarget -> DOGS A 2 A_Chase -> SetNewTarget(allAround: true).
+        //    Previously SetNewTarget(true) unconditionally called SetSeeState(), causing 3,315x recursion
+        //    and 0xC00000FD (STATUS_STACK_OVERFLOW)!
+        var guardDef = world.EntityManager.DefinitionComposer.GetByName("FriendDog_Guarding")!;
+        guardDef.Should().NotBeNull();
+        var guardDog = world.EntityManager.Create(guardDef, player.Position + new Helion.Geometry.Vectors.Vec3D(32, 0, 0), 0, 0, 0, default);
+        guardDog.Should().NotBeNull();
+        guardDog.SetSeeState();
+        for (int t = 0; t < 140; t++)
+            world.Tick();
+
+        guardDog.IsDisposed.Should().BeFalse();
+        guardDog.Target().Should().Be(player);
+
+        // 2. Verify A_Chase("", "") suppresses both Melee and Missile transitions (e.g. Doggy:Missile chase frames)
+        var doggyDef = world.EntityManager.DefinitionComposer.GetByName("Doggy")!;
+        doggyDef.Should().NotBeNull();
+        var doggy = world.EntityManager.Create(doggyDef, player.Position + new Helion.Geometry.Vectors.Vec3D(-32, 0, 0), 0, 0, 0, default);
+        var impDef = world.EntityManager.DefinitionComposer.GetByName("DoomImp")!;
+        var targetImp = world.EntityManager.Create(impDef, doggy.Position + new Helion.Geometry.Vectors.Vec3D(32, 0, 0), 0, 0, 0, default);
+        doggy.SetTarget(targetImp);
+        doggy.MoveCount = 0;
+        doggy.Flags.ClearJustAttacked();
+
+        // Find the first DOGW A 0 A_Chase("","") frame inside Doggy:Missile
+        int missileStart = doggyDef.States.Labels["Missile"];
+        int blankChaseFrame = -1;
+        for (int idx = missileStart; idx < missileStart + 30 && idx < world.ArchiveCollection.EntityFrameTable.Frames.Count; idx++)
+        {
+            var f = world.ArchiveCollection.EntityFrameTable.Frames[idx];
+            if (f.ActionFunction == Helion.World.Entities.Definition.States.EntityActionFunctions.A_Chase && f.Args.Count >= 2 &&
+                string.IsNullOrEmpty(f.Args.GetString(0)) && string.IsNullOrEmpty(f.Args.GetString(1)))
+            {
+                blankChaseFrame = idx;
+                break;
+            }
+        }
+        blankChaseFrame.Should().BeGreaterThan(0, "Doggy:Missile must have A_Chase(\"\",\"\") frames");
+        int expectedNextFrame = world.ArchiveCollection.EntityFrameTable.Frames[blankChaseFrame].NextFrameIndex;
+        doggy.FrameState.SetFrameIndex(doggy, blankChaseFrame);
+        doggy.FrameState.FrameIndex.Should().NotBe(missileStart, "A_Chase(\"\",\"\") must not re-enter Missile state");
+        doggy.FrameState.FrameIndex.Should().Be(expectedNextFrame, "0-tic A_Chase(\"\",\"\") must advance to its next chase frame instead of jumping to Melee/Missile");
+
+        // 3. Verify FrameState re-entrant recursion depth guard catches arbitrary mutual state recursion cleanly
+        var frames = world.ArchiveCollection.EntityFrameTable.Frames;
+        int synthIdx = frames.Count;
+        int callCount = 0;
+        var synthFrame = new Helion.World.Entities.Definition.States.EntityFrame(
+            world.ArchiveCollection.EntityFrameTable, "TNT1", 0, 0, default,
+            e =>
+            {
+                callCount++;
+                e.FrameState.SetFrameIndex(e, synthIdx);
+            },
+            synthIdx, "SynthRecursiveTest")
+        {
+            MasterFrameIndex = synthIdx
+        };
+        frames.Add(synthFrame);
+        try
+        {
+            var testEnt = world.EntityManager.Create(impDef, player.Position + new Helion.Geometry.Vectors.Vec3D(64, 64, 0), 0, 0, 0, default);
+            testEnt.FrameState.SetFrameIndex(testEnt, synthIdx);
+            callCount.Should().BeGreaterThan(0).And.BeLessThanOrEqualTo(128, "FrameState re-entrancy guard must abort infinite recursion before stack overflow");
+            testEnt.FrameState.CurrentTick.Should().BeGreaterThanOrEqualTo(1, "aborted recursive 0-tic frame must stabilize with >= 1 tic");
+        }
+        finally
+        {
+            frames.RemoveAt(synthIdx);
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot autonomously shoots open MAP18 shootable door L39 (switching to safe hitscan weapon) in Doom EXP and Vanilla")]
+    public void PlaytestBotOpensMap18ShootableDoorAutonomously()
+    {
+        string pk3Path = @"E:\source\repos\Helion\Wads\Offi_xp_v2.5.1_a.pk3";
+        string doom2Path = @"E:\source\repos\Helion\Wads\doom2.wad";
+        if (!System.IO.File.Exists(doom2Path))
+            return;
+
+        static (SinglePlayerWorld world, ArchiveCollection arch, GlobalData gd) LoadMap18(string iwadPath, string? extraPk3)
+        {
+            var cfg = WorldAllocator.CreateConfig();
+            var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            string[] files = extraPk3 != null ? [extraPk3] : [];
+            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+            var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var map = arch.FindMap("MAP18")!;
+            var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP18");
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP18", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+
+            var gd = new GlobalData();
+            var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+            world.Start(null);
+            world.Finalize(false);
+            for (int pre = 0; pre < 10; pre++)
+                world.Tick();
+            return (world, arch, gd);
+        }
+
+        // Case 1 (Vanilla Doom 2): Starting in s61 facing L39 (sp=46 GR DoorOpenStay) with Pistol
+        {
+            var (world, arch, gd) = LoadMap18(doom2Path, extraPk3: null);
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                p.Flags.SetInvulnerable(true);
+                // Equip RocketLauncher (explosive projectile) while owning Pistol (hitscan) to prove
+                // PlaytestBot switches to a safe hitscan weapon before shooting L39!
+                world.GiveInventory(p, "RocketLauncher", 1);
+                world.GiveInventory(p, "RocketAmmo", 20);
+                var rl = p.Inventory.Weapons.GetWeapon("RocketLauncher");
+                if (rl != null)
+                {
+                    p.ChangeWeapon(rl);
+                    for (int w = 0; w < 45; w++)
+                        world.Tick();
+                }
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                bool doorOpened = false;
+                bool leftStartRoom = false;
+
+                for (int t = 0; t < 35 * 18; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    if (world.Sectors[62].Ceiling.Z - world.Sectors[62].Floor.Z >= 56.0)
+                        doorOpened = true;
+                    if (p.Position.X > -1360.0)
+                    {
+                        leftStartRoom = true;
+                        break;
+                    }
+                }
+
+                doorOpened.Should().BeTrue($"Vanilla MAP18: bot must switch to hitscan and shoot open L39 (s62 ceil={world.Sectors[62].Ceiling.Z}, goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}, wpn={p.Weapon?.Definition.Name})");
+                leftStartRoom.Should().BeTrue($"Vanilla MAP18: bot must walk through opened shootable door L39 out of s61 (pos=({p.Position.X:F0},{p.Position.Y:F0}))");
+            }
+        }
+
+        // Case 2 (Doom EXP): Starting in s61 holding upgraded laser Z86Chaingun (CGAM=1 -> ChaingunLaser projectile!)
+        // while owning DualPistol (PHCXp=1 -> A_RailAttack hitscan) -> must switch off laser chaingun to a true hitscan
+        // weapon, shoot open L39 autonomously, and leave s61!
+        if (System.IO.File.Exists(pk3Path))
+        {
+            var (world, arch, gd) = LoadMap18(doom2Path, pk3Path);
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                p.Flags.SetInvulnerable(true);
+                world.GiveInventory(p, "Z86Chaingun", 1);
+                world.GiveInventory(p, "DualPistol", 1);
+                world.GiveInventory(p, "XPClip", 100);
+                world.GiveInventory(p, "CGAM", 1);
+                world.GiveInventory(p, "PHCXp", 1);
+                var cg = p.Inventory.Weapons.GetWeapon("Z86Chaingun");
+                if (cg != null)
+                {
+                    p.ChangeWeapon(cg);
+                    for (int w = 0; w < 45; w++)
+                        world.Tick();
+                }
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                bool doorOpened = false;
+                bool leftStartRoom = false;
+
+                for (int t = 0; t < 35 * 18; t++)
+                {
+                    if (p.Health < 2000 && !p.IsDead())
+                        p.Health = 2000;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    if (world.Sectors[62].Ceiling.Z - world.Sectors[62].Floor.Z >= 56.0)
+                        doorOpened = true;
+                    if (p.Position.X > -1360.0)
+                    {
+                        leftStartRoom = true;
+                        break;
+                    }
+                }
+
+                doorOpened.Should().BeTrue($"Doom EXP MAP18 (upgraded CGAM Z86Chaingun): bot must switch to hitscan and shoot open L39 autonomously (s62 ceil={world.Sectors[62].Ceiling.Z}, goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}, wpn={p.Weapon?.Definition.Name})");
+                leftStartRoom.Should().BeTrue($"Doom EXP MAP18: bot must walk through opened L39 out of s61 (pos=({p.Position.X:F0},{p.Position.Y:F0}))");
+            }
+        }
+    }
+
+    private static (SinglePlayerWorld world, ArchiveCollection arch, GlobalData gd) LoadMap19ForBotTest(string iwadPath, string? extraPk3)
+    {
+        var cfg = WorldAllocator.CreateConfig();
+        var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+        var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        string[] files = extraPk3 != null ? [extraPk3] : [];
+        arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+        var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var map = arch.FindMap("MAP19")!;
+        var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP19");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP19", out var om).Should().BeTrue();
+        om!.Behavior = map.Behavior;
+
+        var gd = new GlobalData();
+        var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+            new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+        for (int pre = 0; pre < 10; pre++)
+            world.Tick();
+        return (world, arch, gd);
+    }
+
+    private static void SetupMap19BotPlayer(SinglePlayerWorld world, bool isDoomExp, double x, double y, bool killMonsters)
+    {
+        var p = world.Player;
+        p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+        p.Flags.SetInvulnerable(true);
+        world.GiveInventory(p, isDoomExp ? "ModdedBlueSkull" : "BlueSkull", 1);
+        world.GiveInventory(p, isDoomExp ? "ModdedYellowSkull" : "YellowSkull", 1);
+        world.GiveInventory(p, "BlueSkull", 1);
+        world.GiveInventory(p, "YellowSkull", 1);
+        if (isDoomExp)
+        {
+            world.GiveInventory(p, "PerkSuperShotgun", 1);
+            world.GiveInventory(p, "XPShell", 100);
+            world.GiveInventory(p, "DualPistol", 1);
+            world.GiveInventory(p, "XPClip", 200);
+        }
+        else
+        {
+            world.GiveInventory(p, "Shotgun", 1);
+            world.GiveInventory(p, "Shell", 50);
+        }
+
+        if (killMonsters)
+        {
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && !e.IsDead() && e.Flags.CountKill())
+                    e.Kill(null);
+            }
+            for (int k = 0; k < 5; k++)
+                world.Tick();
+        }
+
+        var startSec = world.ToSubsector(x, y).Sector;
+        world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(x, y, startSec.Floor.Z));
+        p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP19 shoots bridge switch from s249, waits for s218, and jumps into RedSkull room")]
+    public void PlaytestBot_Map19_ShootsBridgeSwitchWaitsAndJumpsIntoRedSkullRoom()
+    {
+        string pk3Path = @"E:\source\repos\Helion\Wads\Offi_xp_v2.5.1_a.pk3";
+        string doom2Path = @"E:\source\repos\Helion\Wads\doom2.wad";
+        if (!System.IO.File.Exists(doom2Path))
+            return;
+
+        static void AssertSolvesFromS249(string iwadPath, string? extraPk3, bool killMonsters, int maxTicks)
+        {
+            var (world, arch, gd) = LoadMap19ForBotTest(iwadPath, extraPk3);
+            using (arch) using (gd) using (world)
+            {
+                SetupMap19BotPlayer(world, extraPk3 != null, 1698, -952, killMonsters);
+                var p = world.Player;
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                bool gotRed = false;
+                for (int t = 0; t < maxTicks; t++)
+                {
+                    if (p.Health < 2000 && !p.IsDead())
+                        p.Health = 2000;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    if (p.Inventory.HasItem("RedSkull") || p.Inventory.HasItem("ModdedRedSkull"))
+                    {
+                        gotRed = true;
+                        break;
+                    }
+                }
+
+                world.Sectors[218].Floor.Z.Should().BeGreaterThanOrEqualTo(192.0,
+                    "PlaytestBot must shoot the G1 bridge switch (L578/L618) from s249 so bridge sector s218 raises to 200");
+                gotRed.Should().BeTrue(
+                    "PlaytestBot must wait for bridge sector s218 to rise, jump s249 -> s218, open L629, and collect RedSkull");
+            }
+        }
+
+        AssertSolvesFromS249(doom2Path, null, killMonsters: true, maxTicks: 35 * 30);
+        if (System.IO.File.Exists(pk3Path))
+        {
+            AssertSolvesFromS249(doom2Path, pk3Path, killMonsters: true, maxTicks: 35 * 30);
+            AssertSolvesFromS249(doom2Path, pk3Path, killMonsters: false, maxTicks: 35 * 50);
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP19 stair overhang next to damaging softlock pit s216 preserves cliff safety")]
+    public void PlaytestBot_Map19_AvoidsSoftlockPitNextToStairs()
+    {
+        string doom2Path = @"E:\source\repos\Helion\Wads\doom2.wad";
+        if (!System.IO.File.Exists(doom2Path))
+            return;
+
+        var (world, arch, gd) = LoadMap19ForBotTest(doom2Path, null);
+        using (arch) using (gd) using (world)
+        {
+            SetupMap19BotPlayer(world, isDoomExp: false, 992, 160, killMonsters: true);
+            var p = world.Player;
+            var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+            world.PlaytestBot = bot;
+            var cmd = new Helion.World.Entities.Players.TickCommand();
+
+            bool fellIntoPit = false;
+            for (int t = 0; t < 35 * 10; t++)
+            {
+                bot.FillTickCommand(world, p, cmd);
+                world.SetTickCommand(p, cmd);
+                world.Tick();
+                if (p.Sector.Id == 216 && p.Position.Z <= 72.0)
+                {
+                    fellIntoPit = true;
+                    break;
+                }
+            }
+
+            fellIntoPit.Should().BeFalse(
+                "descending stairs s201 -> s200 (16u step) must not treat stair overhang as an intentional drop into softlock pit s216");
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP19 collects RedSkull and reaches Exit from YellowSkull tower in Vanilla and Doom EXP")]
+    public void PlaytestBot_Map19_SolvesRedSkullAndExitsFromYellowSkullTower()
+    {
+        string pk3Path = @"E:\source\repos\Helion\Wads\Offi_xp_v2.5.1_a.pk3";
+        string doom2Path = @"E:\source\repos\Helion\Wads\doom2.wad";
+        if (!System.IO.File.Exists(doom2Path))
+            return;
+
+        static void AssertFullCompletion(string iwadPath, string? extraPk3)
+        {
+            var (world, arch, gd) = LoadMap19ForBotTest(iwadPath, extraPk3);
+            using (arch) using (gd) using (world)
+            {
+                SetupMap19BotPlayer(world, extraPk3 != null, -778, -877, killMonsters: true);
+                var p = world.Player;
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                bool gotRed = false;
+                bool exited = false;
+                for (int t = 0; t < 35 * 110; t++)
+                {
+                    if (p.Health < 2000 && !p.IsDead())
+                        p.Health = 2000;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    if (p.Inventory.HasItem("RedSkull") || p.Inventory.HasItem("ModdedRedSkull"))
+                        gotRed = true;
+                    if (world.WorldState == Helion.World.WorldState.Exit)
+                    {
+                        exited = true;
+                        break;
+                    }
+                }
+
+                gotRed.Should().BeTrue(
+                    "PlaytestBot must navigate from YellowSkull tower s133 through the transitive key chain to s249, raise s218, jump across, and collect RedSkull");
+                exited.Should().BeTrue(
+                    "PlaytestBot must open the RedSkull exit bar and exit MAP19");
+            }
+        }
+
+        AssertFullCompletion(doom2Path, null);
+        if (System.IO.File.Exists(pk3Path))
+            AssertFullCompletion(doom2Path, pk3Path);
+    }
+
+    private static (SinglePlayerWorld world, ArchiveCollection arch, GlobalData gd) LoadMap20ForBotTest(string iwadPath, string? extraPk3)
+    {
+        var cfg = WorldAllocator.CreateConfig();
+        var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+        var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        string[] files = extraPk3 != null ? [extraPk3] : [];
+        arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var map = arch.FindMap("MAP20")!;
+        var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP20");
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP20", out var om).Should().BeTrue();
+        om!.Behavior = map.Behavior;
+
+        var gd = new GlobalData();
+        var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+            new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+        for (int pre = 0; pre < 10; pre++)
+            world.Tick();
+        return (world, arch, gd);
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP20 avoids damaging lava from start and never drops off cliff-edge hazard triggers")]
+    public void PlaytestBot_Map20_AvoidsDamagingLavaFromStartAndNeverTripsCliffHazardTriggers()
+    {
+        string doom2Path = @"E:\source\repos\Helion\Wads\doom2.wad";
+        string pk3Path = @"E:\source\repos\Helion\Wads\Offi_xp_v2.5.1_a.pk3";
+        if (!System.IO.File.Exists(doom2Path))
+            return;
+
+        static void AssertStaysOffLava(string iwadPath, string? extraPk3, bool killMonsters, int ticks)
+        {
+            var (world, arch, gd) = LoadMap20ForBotTest(iwadPath, extraPk3);
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                p.Flags.SetInvulnerable(true);
+                if (extraPk3 != null)
+                {
+                    world.GiveInventory(p, "PerkSuperShotgun", 1);
+                    world.GiveInventory(p, "XPShell", 100);
+                }
+                else
+                {
+                    world.GiveInventory(p, "SuperShotgun", 1);
+                    world.GiveInventory(p, "Shell", 100);
+                }
+                if (killMonsters)
+                {
+                    for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                        if (!e.IsDisposed && !e.IsPlayer && !e.IsDead() && e.Flags.CountKill())
+                            e.Kill(null);
+                    for (int k = 0; k < 5; k++)
+                        world.Tick();
+                }
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                int hazardTicks = 0;
+                for (int t = 0; t < ticks && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    bool rad = p.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.IronFeet);
+                    if (p.Sector.SectorDamageSpecial != null && p.Position.Z <= p.Sector.Floor.Z + 1.0 && !rad)
+                        hazardTicks++;
+                }
+
+                hazardTicks.Should().Be(0,
+                    "PlaytestBot must not drop off start-room cliff-edge hazard triggers (L691..L694) or wade onto damaging lava when safe ground exists");
+            }
+        }
+
+        AssertStaysOffLava(doom2Path, null, killMonsters: true, ticks: 35 * 60);
+        if (System.IO.File.Exists(pk3Path))
+            AssertStaysOffLava(doom2Path, pk3Path, killMonsters: false, ticks: 35 * 60);
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP20 rapidly grabs RadSuit or escapes damaging lava sea and deep -280 pit")]
+    public void PlaytestBot_Map20_EscapesDamagingLavaAndGrabsRadSuitRapidly()
+    {
+        string doom2Path = @"E:\source\repos\Helion\Wads\doom2.wad";
+        string pk3Path = @"E:\source\repos\Helion\Wads\Offi_xp_v2.5.1_a.pk3";
+        if (!System.IO.File.Exists(doom2Path))
+            return;
+
+        static (int hazardTicks, bool gotRadSuit, bool escapedToHighSafe) RunDrop(
+            string iwadPath, string? extraPk3, double x, double y, bool killMonsters, int ticks)
+        {
+            var (world, arch, gd) = LoadMap20ForBotTest(iwadPath, extraPk3);
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                p.Flags.SetInvulnerable(true);
+                if (extraPk3 != null)
+                {
+                    world.GiveInventory(p, "PerkSuperShotgun", 1);
+                    world.GiveInventory(p, "XPShell", 100);
+                }
+                else
+                {
+                    world.GiveInventory(p, "SuperShotgun", 1);
+                    world.GiveInventory(p, "Shell", 100);
+                }
+                if (killMonsters)
+                {
+                    for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                        if (!e.IsDisposed && !e.IsPlayer && !e.IsDead() && e.Flags.CountKill())
+                            e.Kill(null);
+                    for (int k = 0; k < 5; k++)
+                        world.Tick();
+                }
+
+                var stSec = world.ToSubsector(x, y).Sector;
+                world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(x, y, stSec.Floor.Z));
+                p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                int hazardTicks = 0;
+                bool gotRadSuit = false;
+                bool escapedToHighSafe = false;
+                for (int t = 0; t < ticks && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    bool rad = p.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.IronFeet);
+                    if (rad)
+                        gotRadSuit = true;
+                    if (p.Sector.SectorDamageSpecial != null && p.Position.Z <= p.Sector.Floor.Z + 1.0 && !rad)
+                        hazardTicks++;
+                    if (p.Sector.SectorDamageSpecial == null && p.Position.Z >= 100.0)
+                        escapedToHighSafe = true;
+                }
+                return (hazardTicks, gotRadSuit, escapedToHighSafe);
+            }
+        }
+
+        // 1. South lava sea s0 (-72): grabs nearby RadSuit rapidly
+        var southRes = RunDrop(doom2Path, null, 1183, -3860, killMonsters: true, ticks: 35 * 20);
+        southRes.gotRadSuit.Should().BeTrue("bot dropped in MAP20 south lava must grab the nearby RadSuit");
+        southRes.hazardTicks.Should().BeLessThan(35 * 7, "unprotected lava exposure before grabbing RadSuit must be brief");
+
+        // 2. North lava sea s0 (-72): takes shortest path to L306 teleporter back to high safe ground
+        var northRes = RunDrop(doom2Path, null, 424, 804, killMonsters: true, ticks: 35 * 20);
+        northRes.escapedToHighSafe.Should().BeTrue("bot dropped in MAP20 north lava must escape via teleporter onto high safe ground");
+        northRes.hazardTicks.Should().BeLessThan(35 * 10, "unprotected lava exposure before teleport escape must stay short");
+
+        // 3. Deep -280 lava pit s2: immediately hits L679 and rides the 4-lift staircase back to safe high ground
+        var deepRes = RunDrop(doom2Path, null, 4391, -2726, killMonsters: true, ticks: 35 * 30);
+        deepRes.escapedToHighSafe.Should().BeTrue("bot dropped in MAP20 -280 pit must hit L679 and climb the 4-lift escape staircase");
+        deepRes.hazardTicks.Should().BeLessThan(35 * 6, "bot must leave the -280 lava floor within seconds");
+
+        // 4. Doom EXP live-monster south lava: runs-and-guns to RadSuit and escapes back up to safe ground
+        if (System.IO.File.Exists(pk3Path))
+        {
+            var expRes = RunDrop(doom2Path, pk3Path, 1183, -3860, killMonsters: false, ticks: 35 * 25);
+            expRes.gotRadSuit.Should().BeTrue("Doom EXP bot under live fire in lava must run-and-gun to the nearby RadSuit");
+            expRes.escapedToHighSafe.Should().BeTrue("Doom EXP bot must escape back onto safe high ground");
+            expRes.hazardTicks.Should().BeLessThan(35 * 10);
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP20 rejects hazard Assist directives, filters lava-pit telemetry, and escapes lava even with no RadSuits and explored landings")]
+    public void PlaytestBot_Map20_RejectsHazardAssistAndEscapesLavaWithoutRadSuitEvenAfterExploring()
+    {
+        string doom2Path = @"E:\source\repos\Helion\Wads\doom2.wad";
+        if (!System.IO.File.Exists(doom2Path))
+            return;
+
+        string assistDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "helion_map20_assist_test_" + System.Guid.NewGuid().ToString("N")[..8]);
+        System.IO.Directory.CreateDirectory(assistDir);
+        try
+        {
+            var (world, arch, gd) = LoadMap20ForBotTest(doom2Path, null);
+            using (arch) using (gd) using (world)
+            {
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                p.Flags.SetInvulnerable(true);
+
+                // Clear monsters & remove all RadSuits so every escape must reach genuine high dry ground
+                var toRemove = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (e.IsDisposed || e.IsPlayer)
+                        continue;
+                    if (e.Flags.CountKill() || e.Definition.EditorId == 2025 ||
+                        e.Definition.Name.Contains("RadSuit", System.StringComparison.OrdinalIgnoreCase))
+                        toRemove.Add(e);
+                }
+                foreach (var ent in toRemove)
+                    world.EntityManager.Destroy(ent);
+                for (int k = 0; k < 5; k++)
+                    world.Tick();
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot
+                {
+                    AutoRespawn = true,
+                    AssistDirectory = assistDir,
+                };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                // Pre-explore start platform s58, staircase s86, and north landing s143 (reproducing late-map state!)
+                foreach (var (ex, ey) in new[] { (2240.0, -3888.0), (2592.0, -3632.0), (2784.0, 240.0) })
+                {
+                    var sec = world.ToSubsector(ex, ey).Sector;
+                    world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(ex, ey, sec.Floor.Z));
+                    p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                    for (int t = 0; t < 20; t++)
+                    {
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                    }
+                }
+
+                // 1. CyberLedge s22 (3177,-2507,128): telemetry must NOT expose deep-pit switch L679 as reachable,
+                //    and an explicit Gemini goto to L679 must be rejected without ever touching lava!
+                var s22 = world.ToSubsector(3177, -2507).Sector;
+                world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(3177, -2507, s22.Floor.Z));
+                p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                for (int t = 0; t < 25; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                }
+                string stateFile = System.IO.Path.Combine(assistDir, "bot_state.json");
+                System.IO.File.Exists(stateFile).Should().BeTrue();
+                using (var doc = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(stateFile)))
+                {
+                    doc.RootElement.GetProperty("inDamageFloor").GetBoolean().Should().BeFalse();
+                    foreach (var n in doc.RootElement.GetProperty("nearby").EnumerateArray())
+                    {
+                        if (n.GetProperty("id").GetInt32() == 679)
+                            n.GetProperty("reachable").GetBoolean().Should().BeFalse("deep -280 lava pit switch L679 must not be exported as reachable from dry ground");
+                    }
+                }
+                System.IO.File.WriteAllText(
+                    System.IO.Path.Combine(assistDir, "bot_cmd.json"),
+                    "{\"seq\":1,\"action\":\"goto\",\"x\":3680,\"y\":-2860,\"targetLineId\":679,\"useOnArrive\":true,\"durationTicks\":420,\"deferCurrentGoal\":false}");
+                int cyberHazTicks = 0;
+                for (int t = 0; t < 35 * 10; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    if (p.Sector.SectorDamageSpecial != null && p.Position.Z <= p.Sector.Floor.Z + 1.0)
+                        cyberHazTicks++;
+                }
+                cyberHazTicks.Should().Be(0, "bot on dry CyberLedge must reject hazard-pit Assist goto L679");
+
+                // 2. NorthFort s143 (2784,240,240): explicit Gemini goto to across-lava target (3232,736) must be
+                //    rejected, and override_move facing off start ledge s58 must not sprint into lava!
+                var s143 = world.ToSubsector(2784, 240).Sector;
+                world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(2784, 240, s143.Floor.Z));
+                p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                System.IO.File.WriteAllText(
+                    System.IO.Path.Combine(assistDir, "bot_cmd.json"),
+                    "{\"seq\":2,\"action\":\"goto\",\"x\":3232,\"y\":736,\"useOnArrive\":false,\"durationTicks\":420,\"deferCurrentGoal\":false}");
+                int northFortHazTicks = 0;
+                var nfTrace = new System.Text.StringBuilder();
+                for (int t = 0; t < 35 * 6; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    if (t % 20 == 0 || (p.Sector.SectorDamageSpecial != null && northFortHazTicks < 3))
+                        nfTrace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[t={t}:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) dmg={(p.Sector.SectorDamageSpecial != null ? 1 : 0)} {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) {bot.CurrentNavDebug}] ");
+                    if (p.Sector.SectorDamageSpecial != null && p.Position.Z <= p.Sector.Floor.Z + 1.0)
+                        northFortHazTicks++;
+                }
+                northFortHazTicks.Should().Be(0, $"bot on dry NorthFort s143 must reject Assist goto across lava (trace={nfTrace})");
+
+                var s58 = world.ToSubsector(2280, -3923).Sector;
+                world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(2280, -3923, s58.Floor.Z));
+                p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                p.AngleRadians = -System.Math.PI * 0.5;
+                System.IO.File.WriteAllText(
+                    System.IO.Path.Combine(assistDir, "bot_cmd.json"),
+                    "{\"seq\":3,\"action\":\"override_move\",\"targetYawDeg\":-90,\"forward\":1,\"durationTicks\":55,\"deferCurrentGoal\":false}");
+                int overrideHazTicks = 0;
+                for (int t = 0; t < 70; t++)
+                {
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                    if (p.Sector.SectorDamageSpecial != null && p.Position.Z <= p.Sector.Floor.Z + 1.0)
+                        overrideHazTicks++;
+                }
+                overrideHazTicks.Should().Be(0, "override_move on dry ledge must enforce cliff/lava safety");
+
+                // 3. Even with ZERO RadSuits left and ALL escape landings already explored, dropping into ANY quadrant
+                //    of MAP20's -72 lava sea must escape rapidly onto genuine dry ground (never wading around the map
+                //    or getting trapped in dead-end alcove s56!) and stay completely off lava afterward!
+                foreach (var (label, sx, sy, maxLavaSec, minEscapeZ) in new (string, double, double, int, double)[]
+                {
+                    ("SouthLava", 2684, -4068, 6, 24.0),
+                    ("EastLava", 3480, -3024, 9, 24.0),
+                    ("WestLava", 1118, -3011, 10, 24.0),
+                    ("NorthLava", 2443, 993, 6, 180.0),
+                })
+                {
+                    bot.Reset();
+                    // Re-explore start platform s58, staircase s86, and north landing s143 for this clean run
+                    foreach (var (ex, ey) in new[] { (2240.0, -3888.0), (2592.0, -3632.0), (2784.0, 240.0) })
+                    {
+                        var esec = world.ToSubsector(ex, ey).Sector;
+                        world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(ex, ey, esec.Floor.Z));
+                        p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                        for (int et = 0; et < 10; et++)
+                        {
+                            bot.FillTickCommand(world, p, cmd);
+                            world.SetTickCommand(p, cmd);
+                            world.Tick();
+                        }
+                    }
+
+                    var dropSec = world.ToSubsector(sx, sy).Sector;
+                    world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(sx, sy, dropSec.Floor.Z));
+                    p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                    int lavaTicks = 0;
+                    int dryTicksAfterEscape = 0;
+                    bool reachedHighSafe = false;
+                    var tr = new System.Text.StringBuilder();
+                    for (int t = 0; t < 35 * 18; t++)
+                    {
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                        if (t % 70 == 0)
+                            tr.Append(System.Globalization.CultureInfo.InvariantCulture,
+                                $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) nav={bot.CurrentNavDebug}] ");
+                        if (p.Sector.SectorDamageSpecial != null && p.Position.Z <= p.Sector.Floor.Z + 1.0)
+                            lavaTicks++;
+                        if (p.Sector.SectorDamageSpecial == null && p.Position.Z >= minEscapeZ)
+                            reachedHighSafe = true;
+                        if (reachedHighSafe)
+                        {
+                            if (p.Sector.SectorDamageSpecial == null)
+                                dryTicksAfterEscape++;
+                            if (dryTicksAfterEscape >= 35 * 3)
+                                break;
+                        }
+                    }
+                    reachedHighSafe.Should().BeTrue($"{label}: must escape -72 lava sea onto genuine dry ground (PATH={bot.DumpCurrentPath()}, tr={tr})");
+                    lavaTicks.Should().BeLessThan(35 * maxLavaSec, $"{label}: must minimize lava exposure before escaping (actual={lavaTicks / 35.0:F1}s, tr={tr})");
+                }
+            }
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(assistDir))
+                System.IO.Directory.Delete(assistDir, recursive: true);
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot escapes MAP20 island-top lifts (s124, s55), central blood moat (s97/s118), and isolated pillar (s101) without no_path or lava loops")]
+    public void PlaytestBot_Map20_EscapesIslandTopLiftsBloodMoatAndNarrowLiftGaps()
+    {
+        var doom2Path = @"E:\source\repos\Helion\Wads\doom2.wad";
+        var pk3Path = @"E:\source\repos\Helion\Wads\Offi_xp_v2.5.1_a.pk3";
+        if (!System.IO.File.Exists(doom2Path) || !System.IO.File.Exists(pk3Path))
+            return;
+
+        static (SinglePlayerWorld World, ArchiveCollection Archives, GlobalData GlobalData) LoadMap20Clean(string iwadPath, string? extraPk3)
+        {
+            var (world, arch, gd) = LoadMap20ForBotTest(iwadPath, extraPk3);
+            var toDestroy = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.IsDisposed || e.IsPlayer)
+                    continue;
+                if (e.Flags.CountKill() || e.Definition.EditorId == 2025 ||
+                    e.Definition.Name.Contains("RadSuit", System.StringComparison.OrdinalIgnoreCase) ||
+                    e.Definition.Name.Contains("IronFeet", System.StringComparison.OrdinalIgnoreCase))
+                {
+                    toDestroy.Add(e);
+                }
+            }
+            foreach (var ent in toDestroy)
+                world.EntityManager.Destroy(ent);
+            for (int i = 0; i < 5; i++)
+                world.Tick();
+            return (world, arch, gd);
+        }
+
+        string assistDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "helion_map20_moat_" + System.Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(assistDir);
+        try
+        {
+            foreach (var (modeLabel, extraPk3) in new (string, string?)[] { ("DoomEXP", pk3Path), ("Vanilla", null) })
+            {
+                var (world, arch, gd) = LoadMap20Clean(doom2Path, extraPk3);
+                using (arch) using (gd) using (world)
+                {
+                    var p = world.Player;
+                    var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                    world.PlaytestBot = bot;
+                    var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                    // Scenario 1: Top of isolated central lift s124 (2240, -1120, 248) — must NEVER hit no_path,
+                    // must leap cleanly onto dry surrounding walkway s98/s109/s121/s108 without touching -72 blood s97!
+                    bot.Reset();
+                    world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(2240, -1120, 248));
+                    p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                    bool escapedS124 = false;
+                    int s124NoPathTicks = 0;
+                    int s124BloodTicks = 0;
+                    var tr1 = new System.Text.StringBuilder();
+                    for (int t = 0; t < 35 * 14 && !escapedS124; t++)
+                    {
+                        if (p.Health < 200) p.Health = 200;
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                        if (t % 35 == 0)
+                            tr1.Append(System.Globalization.CultureInfo.InvariantCulture,
+                                $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType} nav={bot.CurrentNavDebug}] ");
+                        if (bot.CurrentMode == "no_path")
+                            s124NoPathTicks++;
+                        if (p.Sector.SectorDamageSpecial != null && p.Position.Z <= p.Sector.Floor.Z + 1.0)
+                            s124BloodTicks++;
+                        if (p.Sector.Id != 124 && p.Sector.SectorDamageSpecial == null && p.OnGround && p.Sector.Floor.Z >= -24.0)
+                            escapedS124 = true;
+                    }
+                    s124NoPathTicks.Should().Be(0, $"{modeLabel} s124 top must never hit no_path (tr={tr1})");
+                    escapedS124.Should().BeTrue($"{modeLabel} s124 top must leap cleanly onto dry surrounding walkway (PATH={bot.DumpCurrentPath()}, tr={tr1})");
+                    s124BloodTicks.Should().Be(0, $"{modeLabel} s124 top must land cleanly on dry walkway without dropping into s97 blood (tr={tr1})");
+
+                    // Scenario 2: Inside -72 central blood moat s97 (2205, -1264, -72) with s118 & s124 pre-explored —
+                    // must NEVER hit no_path, must NOT export damaging s97 exploreTargets or impassible L179/L180 as reachable,
+                    // and must autonomously escape up s124 (248) and leap onto dry surrounding walkway s98/s109/s121!
+                    bot.Reset();
+                    foreach (var (ex, ey) in new[] { (2240.0, -1376.0), (2240.0, -1120.0) })
+                    {
+                        var esec = world.ToSubsector(ex, ey).Sector;
+                        world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(ex, ey, esec.Floor.Z));
+                        p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                        for (int et = 0; et < 6; et++)
+                        {
+                            bot.FillTickCommand(world, p, cmd);
+                            world.SetTickCommand(p, cmd);
+                            world.Tick();
+                        }
+                    }
+                    string stateFile = System.IO.Path.Combine(assistDir, "bot_state.json");
+                    if (System.IO.File.Exists(stateFile))
+                        System.IO.File.Delete(stateFile);
+                    world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(2205, -1264, -72));
+                    p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                    bool escapedMoat = false;
+                    int moatNoPathTicks = 0;
+                    int moatBloodTicks = 0;
+                    bool checkedMoatTelemetry = false;
+                    var tr2 = new System.Text.StringBuilder();
+                    for (int t = 0; t < 35 * 28 && !escapedMoat; t++)
+                    {
+                        if (p.Health < 200) p.Health = 200;
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                        if (!checkedMoatTelemetry && p.Sector.Id == 97 && System.IO.File.Exists(stateFile))
+                        {
+                            checkedMoatTelemetry = true;
+                            using var doc = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(stateFile));
+                            if (doc.RootElement.GetProperty("pos")[2].GetDouble() < -68.0)
+                                doc.RootElement.GetProperty("inDamageFloor").GetBoolean().Should().BeTrue();
+                            foreach (var et in doc.RootElement.GetProperty("exploreTargets").EnumerateArray())
+                            {
+                                double ex = et.GetProperty("x").GetDouble();
+                                double ey = et.GetProperty("y").GetDouble();
+                                world.ToSubsector(ex, ey).Sector.SectorDamageSpecial.Should().BeNull(
+                                    $"{modeLabel} s97 telemetry must NEVER export damaging blood coordinates ({ex:F0},{ey:F0}) in exploreTargets");
+                            }
+                            foreach (var nb in doc.RootElement.GetProperty("nearby").EnumerateArray())
+                            {
+                                int nid = nb.GetProperty("id").GetInt32();
+                                if (nid is 179 or 180)
+                                    nb.GetProperty("reachable").GetBoolean().Should().BeFalse(
+                                        $"{modeLabel} impassible 56u wall CrossLine L{nid} must not be marked reachable from s97");
+                            }
+                        }
+                        if (t % 70 == 0)
+                            tr2.Append(System.Globalization.CultureInfo.InvariantCulture,
+                                $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType} nav={bot.CurrentNavDebug}] ");
+                        if (bot.CurrentMode == "no_path")
+                        {
+                            moatNoPathTicks++;
+                            tr2.Append(System.Globalization.CultureInfo.InvariantCulture,
+                                $"[NOPATH@{t}:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) fz={p.Sector.Floor.Z:F0} onGnd={p.OnGround} goal={bot.CurrentGoalType} nav={bot.CurrentNavDebug}] ");
+                        }
+                        if (p.Sector.SectorDamageSpecial != null && p.Position.Z <= p.Sector.Floor.Z + 1.0)
+                            moatBloodTicks++;
+                        if (p.Sector.Id != 124 && p.Sector.Id != 118 && p.Sector.SectorDamageSpecial == null && p.OnGround && p.Sector.Floor.Z >= -24.0)
+                            escapedMoat = true;
+                    }
+                    moatNoPathTicks.Should().Be(0, $"{modeLabel} s97 moat must never hit no_path (tr={tr2})");
+                    escapedMoat.Should().BeTrue($"{modeLabel} s97 blood moat must escape via L445/s124 onto dry surrounding walkway (PATH={bot.DumpCurrentPath()}, tr={tr2})");
+                    moatBloodTicks.Should().BeLessThan(35 * 10, $"{modeLabel} s97 blood exposure must stay brief (actual={moatBloodTicks / 35.0:F1}s, tr={tr2})");
+
+                    // Scenario 3: Trapped inside low dry alcove s118 (2240, -1376, -64) with s124 already explored —
+                    // must NOT stall in no_path; must press L445, ride s124 to 248, and leap out to dry s98/s109/s121!
+                    bot.Reset();
+                    world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(2240, -1120, 248));
+                    p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                    for (int et = 0; et < 6; et++)
+                    {
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                    }
+                    world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(2240, -1376, -64));
+                    p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                    bool escapedAlcove = false;
+                    int alcoveNoPathTicks = 0;
+                    var tr3 = new System.Text.StringBuilder();
+                    for (int t = 0; t < 35 * 26 && !escapedAlcove; t++)
+                    {
+                        if (p.Health < 200) p.Health = 200;
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                        if (t % 70 == 0)
+                            tr3.Append(System.Globalization.CultureInfo.InvariantCulture,
+                                $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType} nav={bot.CurrentNavDebug}] ");
+                        if (bot.CurrentMode == "no_path")
+                            alcoveNoPathTicks++;
+                        if (p.Sector.Id != 124 && p.Sector.Id != 118 && p.Sector.SectorDamageSpecial == null && p.OnGround && p.Sector.Floor.Z >= -24.0)
+                            escapedAlcove = true;
+                    }
+                    alcoveNoPathTicks.Should().Be(0, $"{modeLabel} s118 alcove must never hit no_path (tr={tr3})");
+                    escapedAlcove.Should().BeTrue($"{modeLabel} s118 alcove must press L445, ride s124, and leap onto dry walkway (PATH={bot.DumpCurrentPath()}, tr={tr3})");
+
+                    // Scenario 4: Top of isolated West pillar s101 (1252, -1018, 248) — must leap cleanly East across
+                    // -72 lava onto dry s98 (-16) and air-brake without overshooting into -72 blood moat s97!
+                    bot.Reset();
+                    world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(1252, -1018, 248));
+                    p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                    bool landedS98 = false;
+                    int s101HazardTicks = 0;
+                    var tr4 = new System.Text.StringBuilder();
+                    for (int t = 0; t < 35 * 14 && !landedS98; t++)
+                    {
+                        if (p.Health < 200) p.Health = 200;
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                        if (t % 35 == 0)
+                            tr4.Append(System.Globalization.CultureInfo.InvariantCulture,
+                                $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType} nav={bot.CurrentNavDebug}] ");
+                        if (p.Sector.SectorDamageSpecial != null && p.Position.Z <= p.Sector.Floor.Z + 1.0)
+                            s101HazardTicks++;
+                        if (p.Sector.Id == 98 && p.OnGround)
+                            landedS98 = true;
+                    }
+                    landedS98.Should().BeTrue($"{modeLabel} s101 pillar must leap cleanly East onto dry s98 (PATH={bot.DumpCurrentPath()}, tr={tr4})");
+                    s101HazardTicks.Should().Be(0, $"{modeLabel} s101 -> s98 leap must not touch lava or overshoot into s97 blood (tr={tr4})");
+
+                    // Scenario 5: Narrow 24u-deep South lift s55 (2240, -4508, 240) — must step cleanly across the 16u
+                    // crack onto elevated balcony s52 (Z=232) instead of falling back down to Z=112!
+                    bot.Reset();
+                    world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(2240, -4508, 240));
+                    p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+                    bool reachedS52 = false;
+                    var tr5 = new System.Text.StringBuilder();
+                    for (int t = 0; t < 35 * 10 && !reachedS52; t++)
+                    {
+                        if (p.Health < 200) p.Health = 200;
+                        bot.FillTickCommand(world, p, cmd);
+                        world.SetTickCommand(p, cmd);
+                        world.Tick();
+                        if (t % 35 == 0)
+                            tr5.Append(System.Globalization.CultureInfo.InvariantCulture,
+                                $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType} nav={bot.CurrentNavDebug}] ");
+                        if (p.Sector.Id == 52 && p.OnGround)
+                            reachedS52 = true;
+                    }
+                    reachedS52.Should().BeTrue($"{modeLabel} narrow 24u lift s55 top must step across 16u gap onto s52 (PATH={bot.DumpCurrentPath()}, tr={tr5})");
+                }
+            }
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(assistDir))
+                System.IO.Directory.Delete(assistDir, recursive: true);
+        }
+    }
+
+    [Fact(DisplayName = "35 Hz PlaytestBot on MAP21 rejects locked-door diagonal corner squeezes, collects Yellow/Blue/Red skulls, and exits (Doom EXP & Vanilla)")]
+    public void PlaytestBot_Map21_CollectsAllThreeKeysAndExits()
+    {
+        var doom2Path = @"E:\source\repos\Helion\Wads\doom2.wad";
+        var pk3Path = @"E:\source\repos\Helion\Wads\Offi_xp_v2.5.1_a.pk3";
+        if (!System.IO.File.Exists(doom2Path) || !System.IO.File.Exists(pk3Path))
+            return;
+
+        string assistDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"helion_map21_{System.Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(assistDir);
+        try
+        {
+            foreach (bool useDoomExp in new[] { true, false })
+            {
+                string modeLabel = useDoomExp ? "DoomEXP" : "Vanilla";
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                string[] extraFiles = useDoomExp ? [pk3Path] : [];
+                arch.Load(extraFiles, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
+                var map = arch.FindMap("MAP21")!;
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP21");
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP21", out var om).Should().BeTrue();
+                om!.Behavior = map.Behavior;
+
+                using var gd = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+
+                for (int pre = 0; pre < 5; pre++)
+                    world.Tick();
+
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                if (useDoomExp)
+                {
+                    p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("BloxPlasmaRifle")!, null, pickupFlash: false);
+                    for (int c = 0; c < 6; c++)
+                        p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+                }
+                else
+                {
+                    p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("PlasmaRifle")!, null, pickupFlash: false);
+                    for (int c = 0; c < 6; c++)
+                        p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+                }
+
+                // Clear monsters so the regression test isolates pure MAP21 key/door/stair/lift/exit pathfinding!
+                var monstersToClear = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                        monstersToClear.Add(e);
+                foreach (var m in monstersToClear)
+                    world.EntityManager.Destroy(m);
+
+                // Scenario 1 (Exact User Repro): Standing inside S60 (2656, 4064, 128) with ZERO keys.
+                // Locked Yellow Doors S59/S58 (24x24 diagonal corner), Blue Doors S45/S44 (32x32 diagonal corner),
+                // and Red Doors S41/S43 (16u in front of Exit teleporter L17/L18) MUST all block BFS so Exit L319/L320
+                // is NEVER marked reachable before all 3 keys are collected!
+                string stateFile = System.IO.Path.Combine(assistDir, "bot_state.json");
+                if (System.IO.File.Exists(stateFile))
+                    System.IO.File.Delete(stateFile);
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(2656, 4064, 128));
+                p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+
+                bool sawPhantomExitBeforeKeys = false;
+                bool checkedS60Telemetry = false;
+                bool gotYellow = false;
+                bool gotBlue = false;
+                bool gotRed = false;
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 240 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    if (p.Health < 200) p.Health = 200;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    int keyCount = 0;
+                    foreach (var it in p.Inventory.GetInventoryItems())
+                    {
+                        if (it.Amount > 0 && it.Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName))
+                        {
+                            keyCount++;
+                            string kn = it.Definition.Name;
+                            if (kn.Contains("Yellow", System.StringComparison.OrdinalIgnoreCase)) gotYellow = true;
+                            if (kn.Contains("Blue", System.StringComparison.OrdinalIgnoreCase)) gotBlue = true;
+                            if (kn.Contains("Red", System.StringComparison.OrdinalIgnoreCase)) gotRed = true;
+                        }
+                    }
+
+                    if (!checkedS60Telemetry && keyCount == 0 && System.IO.File.Exists(stateFile))
+                    {
+                        checkedS60Telemetry = true;
+                        using var doc = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(stateFile));
+                        foreach (var inter in doc.RootElement.GetProperty("nearby").EnumerateArray())
+                        {
+                            if (inter.GetProperty("kind").GetString() == "exit" &&
+                                inter.GetProperty("reachable").GetBoolean())
+                                sawPhantomExitBeforeKeys = true;
+                        }
+                    }
+
+                    if (keyCount < 3 && bot.CurrentGoalType == "exit")
+                        sawPhantomExitBeforeKeys = true;
+
+                    if (t == 5 && keyCount == 0)
+                    {
+                        (bot.CurrentGoalType == "key" && (Math.Abs(bot.CurrentGoalPos.X - 1440) < 64 || Math.Abs(bot.CurrentGoalPos.X - 3504) < 64))
+                            .Should().BeFalse($"{modeLabel} (r={p.Radius:F2}) must NOT leak out of Yellow-locked S60 to Blue/Red skulls at t=5 (goal={bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}), PATH={bot.DumpCurrentPath()})");
+                    }
+
+                    if (t % 175 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) k={keyCount}({(gotYellow ? "Y" : "")}{(gotBlue ? "B" : "")}{(gotRed ? "R" : "")}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) s51z={world.Sectors[51].Floor.Z:F0} s53z={world.Sectors[53].Floor.Z:F0} nav={bot.CurrentNavDebug}] ");
+                    }
+                }
+
+                sawPhantomExitBeforeKeys.Should().BeFalse($"{modeLabel} MAP21 must never think Exit L319/L320 is reachable before collecting all 3 keys (trace={trace})");
+                gotYellow.Should().BeTrue($"{modeLabel} (r={p.Radius:F2}, h={p.Height:F1}, jumpZ={p.Properties.Player.JumpZ:F1}) MAP21 must build S51..S53 stairs, cross S11->S31->S25, and collect YellowSkull (PATH={bot.DumpCurrentPath()}, trace={trace})");
+                gotBlue.Should().BeTrue($"{modeLabel} MAP21 must unlock S58/S59, ride S38->S36, and collect BlueSkull (trace={trace})");
+                gotRed.Should().BeTrue($"{modeLabel} MAP21 must leap S14->S15, press L303, and collect RedSkull on S16 (trace={trace})");
+                world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"{modeLabel} MAP21 must unlock S44/S45 (Blue) & S41/S43 (Red), enter S42->S29, and exit (trace={trace})");
+            }
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(assistDir))
+                System.IO.Directory.Delete(assistDir, recursive: true);
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP22 rides 3-level S40 down to S0, opens Blue-key timed barrier + remote lift S25 for RedSkull, and exits (Doom EXP & Vanilla)")]
+    public void PlaytestBot_Map22_CollectsBothKeysAndExits()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        string assistDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"helion_map22_test_{System.Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(assistDir);
+        try
+        {
+            foreach (bool useDoomExp in new[] { true, false })
+            {
+                string modeLabel = useDoomExp ? "Doom EXP" : "Vanilla Doom 2";
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                string[] loadFiles = useDoomExp ? [pk3Path] : [];
+                arch.Load(loadFiles, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP22");
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = arch.FindMap("MAP22")!;
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP22", out var om).Should().BeTrue();
+                om!.Behavior = map.Behavior;
+
+                using var gd = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+
+                for (int pre = 0; pre < 5; pre++)
+                    world.Tick();
+
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+
+                // Clear monsters so the regression test isolates pure MAP22 lift/timed-door/key/exit pathfinding!
+                var monstersToClear = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                        monstersToClear.Add(e);
+                foreach (var m in monstersToClear)
+                    world.EntityManager.Destroy(m);
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                bool gotBlue = false;
+                bool gotRed = false;
+                bool enteredS0 = false;
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 240 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    if (p.Health < 200) p.Health = 200;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (p.Sector.Id == 0)
+                        enteredS0 = true;
+
+                    int keyCount = 0;
+                    foreach (var it in p.Inventory.GetInventoryItems())
+                    {
+                        if (it.Amount > 0 && it.Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName))
+                        {
+                            keyCount++;
+                            string kn = it.Definition.Name;
+                            if (kn.Contains("Blue", System.StringComparison.OrdinalIgnoreCase)) gotBlue = true;
+                            if (kn.Contains("Red", System.StringComparison.OrdinalIgnoreCase)) gotRed = true;
+                        }
+                    }
+
+                    if (t % 175 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) k={keyCount}({(gotBlue ? "B" : "")}{(gotRed ? "R" : "")}) {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) s40z={world.Sectors[40].Floor.Z:F0} s25z={world.Sectors[25].Floor.Z:F0} nav={bot.CurrentNavDebug}] ");
+                    }
+                }
+
+                gotBlue.Should().BeTrue($"{modeLabel} MAP22 must collect BlueSkull (trace={trace})");
+                enteredS0.Should().BeTrue($"{modeLabel} MAP22 must ride S40 downward into S0 (-136) (trace={trace})");
+                gotRed.Should().BeTrue($"{modeLabel} MAP22 must unlock Blue Door L193, sprint through timed bars tag=6, trigger remote door/lift S23+S25, and collect RedSkull (trace={trace})");
+                world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"{modeLabel} MAP22 must unlock Red Door L249/L250 and reach Exit L458 (trace={trace})");
+            }
+
+            // Scenario 2 (Exact User Repro with Monsters Alive): Starting inside S57 (144, -304, 48) in front of the
+            // locked Red-Skull door with ONLY BlueSkull (where the user hit no_path + S40 combat loop).
+            // Must NOT stall in no_path: must climb S57(48)->S71(72)->S70(0)->S39(0), ride S40 down into S0 while
+            // fighting monsters, collect RedSkull, unlock Red Door L249/L250, and exit!
+            {
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                arch.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP22");
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = arch.FindMap("MAP22")!;
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP22", out var om).Should().BeTrue();
+                om!.Behavior = map.Behavior;
+
+                using var gd = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+
+                for (int pre = 0; pre < 5; pre++)
+                    world.Tick();
+
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("BloxPlasmaRifle")!, null, pickupFlash: false);
+                for (int c = 0; c < 12; c++)
+                    p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("CellPack")!, null, pickupFlash: false);
+                var blueSkullDef = world.EntityManager.DefinitionComposer.GetByName("ModdedBlueSkull")
+                                   ?? world.EntityManager.DefinitionComposer.GetByName("BlueSkull");
+                p.GiveItem(blueSkullDef!, null, pickupFlash: false);
+
+                // Remove the map's BlueSkull pickup since the player already owns it
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && e.Flags.Special() && e.Definition.Name.Contains("BlueSkull", System.StringComparison.OrdinalIgnoreCase))
+                        world.EntityManager.Destroy(e);
+
+                world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(144, -304, 48));
+                p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                bool enteredS0 = false;
+                bool gotRed = false;
+                int noPathTicksInS57 = 0;
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 240 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    if (p.Health < 200) p.Health = 200;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (p.Sector.Id == 0)
+                        enteredS0 = true;
+                    if (p.Sector.Id == 57 && bot.CurrentMode == "no_path")
+                        noPathTicksInS57++;
+
+                    foreach (var it in p.Inventory.GetInventoryItems())
+                        if (it.Amount > 0 && it.Definition.Name.Contains("Red", System.StringComparison.OrdinalIgnoreCase) &&
+                            it.Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName))
+                            gotRed = true;
+
+                    if (t % 175 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) R={(gotRed ? 1 : 0)} {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) nav={bot.CurrentNavDebug}] ");
+                    }
+                }
+
+                noPathTicksInS57.Should().Be(0, $"MAP22 S57 (with BlueSkull, monsters alive) must never stall in no_path (trace={trace})");
+                enteredS0.Should().BeTrue($"MAP22 S57->S40 (monsters alive) must descend into S0 (trace={trace})");
+                gotRed.Should().BeTrue($"MAP22 (monsters alive) must collect RedSkull (trace={trace})");
+                world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"MAP22 (monsters alive) must unlock Red Door and exit (trace={trace})");
+            }
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(assistDir))
+                System.IO.Directory.Delete(assistDir, recursive: true);
+        }
+    }
+
+    [Fact(DisplayName = "Doom EXP: GloryFist A_GloryPunch synchronously killing ChainGunGuy_ never leaks weapon invoker into monster Death state")]
+    public void ZScript_GloryFistKillChainGunGuy_DoesNotLeakWeaponInvokerIntoMonsterDeathJump()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        var cfg = WorldAllocator.CreateConfig();
+        using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        arch.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var map = arch.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var om).Should().BeTrue();
+        om!.Behavior = map.Behavior;
+
+        using var gd = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+            new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        var p = world.Player;
+        var cposDef = world.EntityManager.DefinitionComposer.GetByName("ChainGunGuy_")!;
+        var gloryFistDef = world.EntityManager.DefinitionComposer.GetByName("GloryFist")!;
+        cposDef.Should().NotBeNull();
+        gloryFistDef.Should().NotBeNull();
+
+        var forward = Helion.Geometry.Vectors.Vec2D.UnitCircle(p.AngleRadians);
+        var cpos = world.EntityManager.Create(cposDef, new Helion.Geometry.Vectors.Vec3D(
+            p.Position.X + forward.X * 48.0, p.Position.Y + forward.Y * 48.0, p.Position.Z), 0, 0, 0, default)!;
+        cpos.Should().NotBeNull();
+
+        p.GiveItem(gloryFistDef, null, pickupFlash: false);
+        var weapon = p.Inventory.Weapons.GetWeapon("GloryFist");
+        weapon.Should().NotBeNull();
+        p.ChangeWeapon(weapon!);
+
+        // Simulate GloryFist's weapon frame synchronously calling A_Die("GloryKill") on ChainGunGuy_:
+        // ChainGunGuy_'s Death.GloryKill A_JumpIf must jump inside ChainGunGuy_, NEVER into GloryFist.Done!
+        var weaponObj = world.ZScriptRuntime!.WrapWeapon(weapon!);
+        weaponObj.Should().NotBeNull();
+        var ptargetField = weaponObj!.Class.FindField("ptarget");
+        ptargetField.Should().NotBeNull();
+        weaponObj.RefFields[ptargetField!.SlotIndex] = world.ZScriptRuntime.GetOrWrapEntity(cpos);
+
+        var punchMethod = weaponObj.Class.FindMethod("A_GloryPunch")!;
+        punchMethod.Should().NotBeNull();
+        var plrObj = world.ZScriptRuntime.GetOrWrapEntity(p);
+        world.ZScriptRuntime.Vm.InvokeMethod(punchMethod, plrObj, [Helion.ZScript.Runtime.ZScriptValue.FromBool(true)], weaponObj);
+
+        cpos.IsDead().Should().BeTrue();
+        cpos.FrameState.Frame.Should().NotBeNull();
+        cpos.FrameState.Frame!.VanillaActorName.Should().NotBe("GloryFist",
+            "ChainGunGuy_ Death state jump triggered inside GloryFist.A_GloryPunch must stay within ChainGunGuy_");
+
+        for (int t = 0; t < 20; t++)
+            world.Tick();
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP24 walks narrow tightrope catwalks across chasms cleanly and exits (Doom EXP & Vanilla)")]
+    public void PlaytestBot_Map24_NavigatesTightropeCatwalksAndExits()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        string assistDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"helion_map24_test_{System.Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(assistDir);
+        try
+        {
+            foreach (bool useDoomExp in new[] { true, false })
+            {
+                string modeLabel = useDoomExp ? "Doom EXP" : "Vanilla Doom 2";
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                string[] loadFiles = useDoomExp ? [pk3Path] : [];
+                arch.Load(loadFiles, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP24");
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = arch.FindMap("MAP24")!;
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP24", out var om).Should().BeTrue();
+                om!.Behavior = map.Behavior;
+
+                using var gd = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+
+                for (int pre = 0; pre < 5; pre++)
+                    world.Tick();
+
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+
+                // Clear monsters so Scenario 1 isolates pure MAP24 tightrope catwalk navigation from spawn -> exit!
+                var monstersToClear = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                        monstersToClear.Add(e);
+                foreach (var m in monstersToClear)
+                    world.EntityManager.Destroy(m);
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                bool gotBlue = false;
+                bool gotRed = false;
+                int abyssFalls = 0;
+                bool wasInAbyss = false;
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 240 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    if (p.Health < 200) p.Health = 200;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    bool inAbyss = p.Position.Z < -100.0;
+                    if (inAbyss && !wasInAbyss)
+                        abyssFalls++;
+                    wasInAbyss = inAbyss;
+
+                    foreach (var it in p.Inventory.GetInventoryItems())
+                        if (it.Amount > 0 && it.Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName))
+                        {
+                            if (it.Definition.Name.Contains("Blue", System.StringComparison.OrdinalIgnoreCase))
+                                gotBlue = true;
+                            if (it.Definition.Name.Contains("Red", System.StringComparison.OrdinalIgnoreCase))
+                                gotRed = true;
+                        }
+
+                    if (t % 175 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) B={(gotBlue ? 1 : 0)} R={(gotRed ? 1 : 0)} falls={abyssFalls} {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) nav={bot.CurrentNavDebug}] ");
+                    }
+                }
+
+                gotBlue.Should().BeTrue($"{modeLabel} MAP24 must collect BlueCard (trace={trace})");
+                gotRed.Should().BeTrue($"{modeLabel} MAP24 must collect RedCard (trace={trace})");
+                world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"{modeLabel} MAP24 must traverse tightrope catwalks to Exit L1104 (falls={abyssFalls}, trace={trace})");
+                abyssFalls.Should().Be(0, $"{modeLabel} MAP24 must stay cleanly on the narrow catwalks with zero falls into the chasm (trace={trace})");
+            }
+
+            // Scenario 2: Verify descending stepped-ceiling chasm recovery from S117 (1024,-3264,f=256,c=320) -> S118 (f=192,c=288) -> ... -> S95 (f=-64).
+            {
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                arch.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP24");
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = arch.FindMap("MAP24")!;
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP24", out var recOm).Should().BeTrue();
+                recOm!.Behavior = map.Behavior;
+
+                using var recGd = new GlobalData();
+                using var recWorld = WorldLayer.CreateWorldGeometry(recGd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, recOm, null, null, new DoomRandom(), unitTest: true)!;
+                recWorld.Start(null);
+                recWorld.Finalize(false);
+                for (int pre = 0; pre < 5; pre++)
+                    recWorld.Tick();
+
+                var rp = recWorld.Player;
+                rp.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                var recMonsters = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = recWorld.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                        recMonsters.Add(e);
+                foreach (var m in recMonsters)
+                    recWorld.EntityManager.Destroy(m);
+
+                // Teleport player onto S117 chasm-recovery island (where all S42 escape teleporters land)
+                rp.UnlinkFromWorld();
+                rp.Position = new Helion.Geometry.Vectors.Vec3D(1024, -3264, 256);
+                recWorld.Link(rp);
+                rp.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+
+                var recBot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                recWorld.PlaytestBot = recBot;
+                var recCmd = new Helion.World.Entities.Players.TickCommand();
+                bool escapedS117 = false;
+                int recAbyssFalls = 0;
+                bool recWasInAbyss = false;
+                var recTrace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 35 && recWorld.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    if (rp.Health < 200) rp.Health = 200;
+                    recBot.FillTickCommand(recWorld, rp, recCmd);
+                    recWorld.SetTickCommand(rp, recCmd);
+                    recWorld.Tick();
+
+                    bool inAbyss = rp.Position.Z < -100.0;
+                    if (inAbyss && !recWasInAbyss)
+                        recAbyssFalls++;
+                    recWasInAbyss = inAbyss;
+
+                    if (rp.OnGround && rp.Position.Z >= -80.0 && rp.Position.Y >= -2120.0)
+                    {
+                        escapedS117 = true;
+                        break;
+                    }
+                    if (t % 70 == 0)
+                    {
+                        recTrace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{rp.Sector.Id}@({rp.Position.X:F0},{rp.Position.Y:F0},{rp.Position.Z:F0}) falls={recAbyssFalls} {recBot.CurrentMode} {recBot.CurrentGoalType}@({recBot.CurrentGoalPos.X:F0},{recBot.CurrentGoalPos.Y:F0}) nav={recBot.CurrentNavDebug}] ");
+                    }
+                }
+
+                escapedS117.Should().BeTrue($"MAP24 must descend stepped-ceiling stepping stones S117->S118->...->S95 cleanly without getting trapped (falls={recAbyssFalls}, trace={recTrace})");
+                recAbyssFalls.Should().Be(0, $"MAP24 S117 stepping-stone descent must complete with zero chasm falls (trace={recTrace})");
+            }
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(assistDir))
+                System.IO.Directory.Delete(assistDir, recursive: true);
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP25 escapes spawn & alcove balconies cleanly, collects BlueSkull, and exits (Doom EXP & Vanilla)")]
+    public void PlaytestBot_Map25_EscapesBalconiesAndExits()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        string assistDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"helion_map25_test_{System.Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(assistDir);
+        try
+        {
+            using var scope = new FluentAssertions.Execution.AssertionScope();
+            // Scenario 1: Full MAP25 Spawn (S43 balcony z=280) -> BlueSkull -> Exit (Doom EXP & Vanilla)
+            foreach (bool useDoomExp in new[] { true, false })
+            {
+                string modeLabel = useDoomExp ? "Doom EXP" : "Vanilla Doom 2";
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                string[] loadFiles = useDoomExp ? [pk3Path] : [];
+                arch.Load(loadFiles, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP25");
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = arch.FindMap("MAP25")!;
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP25", out var om).Should().BeTrue();
+                om!.Behavior = map.Behavior;
+
+                using var gd = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+
+                for (int pre = 0; pre < 5; pre++)
+                    world.Tick();
+
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+
+                var monstersToClear = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                        monstersToClear.Add(e);
+                foreach (var m in monstersToClear)
+                    world.EntityManager.Destroy(m);
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                bool gotBlue = false;
+                bool leftSpawnBalcony = false;
+                int noPathTicks = 0;
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 180 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    if (p.Health < 200) p.Health = 200;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (p.Position.Z < 100.0)
+                        leftSpawnBalcony = true;
+                    if (bot.CurrentMode == "no_path")
+                        noPathTicks++;
+
+                    foreach (var it in p.Inventory.GetInventoryItems())
+                        if (it.Amount > 0 && it.Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName) &&
+                            it.Definition.Name.Contains("Blue", System.StringComparison.OrdinalIgnoreCase))
+                            gotBlue = true;
+
+                    if (t % 175 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) B={(gotBlue ? 1 : 0)} np={noPathTicks} {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) nav={bot.CurrentNavDebug}] ");
+                    }
+                }
+
+                leftSpawnBalcony.Should().BeTrue($"{modeLabel} MAP25 must drop off the starting balcony cleanly without no_path (np={noPathTicks}, trace={trace})");
+                noPathTicks.Should().Be(0, $"{modeLabel} MAP25 spawn balcony must navigate immediately with zero no_path ticks (trace={trace})");
+                gotBlue.Should().BeTrue($"{modeLabel} MAP25 must collect BlueSkull (trace={trace})");
+                world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"{modeLabel} MAP25 must exit cleanly (trace={trace})");
+            }
+
+            // Scenario 2: Exact user repro — trapped inside S77 Megasphere balcony (-800, 3220, -32) with BlueSkull (Doom EXP & Vanilla)
+            foreach (bool useDoomExp in new[] { true, false })
+            {
+                string modeLabel = useDoomExp ? "Doom EXP" : "Vanilla Doom 2";
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                string[] loadFiles = useDoomExp ? [pk3Path] : [];
+                arch.Load(loadFiles, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP25");
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = arch.FindMap("MAP25")!;
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP25", out var om).Should().BeTrue();
+                om!.Behavior = map.Behavior;
+
+                using var gd = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+
+                for (int pre = 0; pre < 5; pre++)
+                    world.Tick();
+
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                string keyName = useDoomExp ? "ModdedBlueSkull" : "BlueSkull";
+                var keyDef = world.EntityManager.DefinitionComposer.GetByName(keyName);
+                if (keyDef != null)
+                    p.GiveItem(keyDef, null, pickupFlash: false);
+
+                var monstersToClear = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                        monstersToClear.Add(e);
+                foreach (var m in monstersToClear)
+                    world.EntityManager.Destroy(m);
+
+                // Place player inside the walled S77 balcony overlooking damaging blood S48
+                p.UnlinkFromWorld();
+                p.Position = new Helion.Geometry.Vectors.Vec3D(-800, 3232, -32);
+                world.Link(p);
+                p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                bool escapedS77 = false;
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 120 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    if (p.Health < 200) p.Health = 200;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (p.Sector.Id != 77 && p.Position.Y < 3120.0)
+                        escapedS77 = true;
+
+                    if (t % 105 == 0)
+                    {
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) esc={(escapedS77 ? 1 : 0)} {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) nav={bot.CurrentNavDebug}] ");
+                    }
+                }
+
+                escapedS77.Should().BeTrue($"{modeLabel} MAP25 must escape S77 balcony cleanly (trace={trace})");
+                world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"{modeLabel} MAP25 must exit from S77 balcony with BlueSkull (trace={trace})");
+            }
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(assistDir))
+                System.IO.Directory.Delete(assistDir, recursive: true);
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot: MAP27 navigates lifts, switches, and doors to collect all three keys and exit")]
+    public void PlaytestBot_Map27_CollectsAllKeysAndExits()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        string assistDir = Path.Combine(Path.GetTempPath(), $"helion_bot_map27_{Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(assistDir);
+        try
+        {
+            using var scope = new FluentAssertions.Execution.AssertionScope();
+            foreach (bool useDoomExp in new[] { true, false })
+            {
+                string modeLabel = useDoomExp ? "Doom EXP" : "Vanilla Doom 2";
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                string[] loadFiles = useDoomExp ? [pk3Path] : [];
+                arch.Load(loadFiles, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP27");
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = arch.FindMap("MAP27")!;
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP27", out var om).Should().BeTrue();
+                om!.Behavior = map.Behavior;
+
+                using var gd = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+
+                for (int pre = 0; pre < 5; pre++)
+                    world.Tick();
+
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+
+                var monstersToClear = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                        monstersToClear.Add(e);
+                foreach (var m in monstersToClear)
+                    world.EntityManager.Destroy(m);
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                bool gotYellow = false;
+                bool gotBlue = false;
+                bool gotRed = false;
+                int stuckTicks = 0;
+                int noPathTicks = 0;
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 300 && world.WorldState == Helion.World.WorldState.Normal; t++)
+                {
+                    if (p.Health < 200) p.Health = 200;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (bot.CurrentMode == "stuck")
+                        stuckTicks++;
+                    if (bot.CurrentMode == "no_path")
+                        noPathTicks++;
+
+                    foreach (var it in p.Inventory.GetInventoryItems())
+                    {
+                        if (it.Amount > 0 && it.Definition.IsType(Helion.World.Entities.Inventories.Inventory.KeyClassName))
+                        {
+                            string name = it.Definition.Name;
+                            if (name.Contains("Yellow", System.StringComparison.OrdinalIgnoreCase)) gotYellow = true;
+                            if (name.Contains("Blue", System.StringComparison.OrdinalIgnoreCase)) gotBlue = true;
+                            if (name.Contains("Red", System.StringComparison.OrdinalIgnoreCase)) gotRed = true;
+                        }
+                    }
+
+                    if (t % 175 == 0)
+                    {
+                        double s50f = world.Sectors[50].Floor.Z;
+                        double s64c = world.Sectors[64].Ceiling.Z;
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) K={(gotYellow ? "Y" : "-")}{(gotBlue ? "B" : "-")}{(gotRed ? "R" : "-")} s50f={s50f:F0} s64c={s64c:F0} st={stuckTicks} np={noPathTicks} {bot.CurrentMode} {bot.CurrentGoalType}@({bot.CurrentGoalPos.X:F0},{bot.CurrentGoalPos.Y:F0}) nav={bot.CurrentNavDebug}] ");
+                    }
+                }
+
+                gotYellow.Should().BeTrue($"{modeLabel} MAP27 must collect YellowSkull (trace={trace})");
+                gotBlue.Should().BeTrue($"{modeLabel} MAP27 must collect BlueSkull (trace={trace})");
+                gotRed.Should().BeTrue($"{modeLabel} MAP27 must collect RedSkull (trace={trace})");
+                noPathTicks.Should().Be(0, $"{modeLabel} MAP27 full run must have zero no_path ticks (trace={trace})");
+                world.WorldState.Should().Be(Helion.World.WorldState.Exit, $"{modeLabel} MAP27 must exit cleanly (trace={trace})");
+            }
+
+            // Scenario 2: Nukage pit S105 (98, -766, -80) -> Lift S110 (L57) -> Curved narrow cliff bridge S109..S106 -> S170/S94
+            //             Must ride S110 up and traverse S109..S106 back onto dry main ground cleanly without falling back into S105!
+            {
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                arch.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP27");
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = arch.FindMap("MAP27")!;
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP27", out var om).Should().BeTrue();
+                om!.Behavior = map.Behavior;
+
+                using var gd = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+                for (int pre = 0; pre < 5; pre++) world.Tick();
+
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                var clearMobs = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                        clearMobs.Add(e);
+                foreach (var m in clearMobs) world.EntityManager.Destroy(m);
+
+                p.UnlinkFromWorld();
+                p.Position = new Helion.Geometry.Vectors.Vec3D(98, -766, -80);
+                world.Link(p);
+                p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                bool reachedMainGround = false;
+                bool climbedBridgeOnce = false;
+                int fellBackCount = 0;
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 45 && !reachedMainGround; t++)
+                {
+                    if (p.Health < 200) p.Health = 200;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (p.Sector.Id is 109 or 108 or 107 or 106)
+                        climbedBridgeOnce = true;
+                    if (climbedBridgeOnce && p.Sector.Id == 105)
+                    {
+                        fellBackCount++;
+                        climbedBridgeOnce = false;
+                    }
+                    if (p.Sector.Id is 170 or 94 or 151)
+                        reachedMainGround = true;
+
+                    if (t % 70 == 0)
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) {bot.CurrentMode} {bot.CurrentGoalType} nav={bot.CurrentNavDebug}] ");
+                }
+
+                reachedMainGround.Should().BeTrue($"MAP27 must escape S105 via lift S110 and curved bridge S109..S106 (falls={fellBackCount}, trace={trace})");
+                fellBackCount.Should().Be(0, $"MAP27 must not fall back off curved bridge S109..S106 into S105 (trace={trace})");
+            }
+
+            // Scenario 3: Trapped inside SE Library S154 (1040, -2130, 0) behind closed door S155 with S157 lowered ->
+            //             must activate L235 (sp=114 tag=19) and sprint through S155 back into S151 with zero no_path ticks!
+            {
+                var cfg = WorldAllocator.CreateConfig();
+                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
+                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+                {
+                    ArchiveType = ArchiveType.IWAD,
+                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+                };
+                arch.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP27");
+                var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+                var map = arch.FindMap("MAP27")!;
+                var zdbsp = new Zdbsp();
+                zdbsp.RunZdbsp(map.ArchivePath, "MAP27", out var om).Should().BeTrue();
+                om!.Behavior = map.Behavior;
+
+                using var gd = new GlobalData();
+                using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
+                    new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
+                world.Start(null);
+                world.Finalize(false);
+                for (int pre = 0; pre < 5; pre++) world.Tick();
+
+                var p = world.Player;
+                p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
+                var clearMobs = new System.Collections.Generic.List<Helion.World.Entities.Entity>();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && !e.IsPlayer && e.Flags.CountKill() && !e.IsDead())
+                        clearMobs.Add(e);
+                foreach (var m in clearMobs) world.EntityManager.Destroy(m);
+
+                // Simulate exact user state: YellowSkull already collected, L206 already activated (S157 lowered to f=8), S155 closed!
+                world.Lines[206].SetActivated(true);
+                world.Sectors[157].Floor.Z = 8;
+                var yk = world.EntityManager.DefinitionComposer.GetByName("ModdedYellowSkull");
+                if (yk != null) p.GiveItem(yk, null, pickupFlash: false);
+                var bk = world.EntityManager.DefinitionComposer.GetByName("ModdedBlueSkull");
+                if (bk != null) p.GiveItem(bk, null, pickupFlash: false);
+
+                p.UnlinkFromWorld();
+                p.Position = new Helion.Geometry.Vectors.Vec3D(1040, -2130, 0);
+                world.Link(p);
+                p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+
+                var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
+                world.PlaytestBot = bot;
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+
+                bool escapedToS151 = false;
+                int noPathTicks = 0;
+                var trace = new System.Text.StringBuilder();
+
+                for (int t = 0; t < 35 * 30 && !escapedToS151; t++)
+                {
+                    if (p.Health < 200) p.Health = 200;
+                    bot.FillTickCommand(world, p, cmd);
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+
+                    if (bot.CurrentMode == "no_path")
+                        noPathTicks++;
+                    if (p.Sector.Id == 151)
+                        escapedToS151 = true;
+
+                    if (t % 70 == 0)
+                        trace.Append(System.Globalization.CultureInfo.InvariantCulture,
+                            $"[{t / 35}s:s{p.Sector.Id}@({p.Position.X:F0},{p.Position.Y:F0},{p.Position.Z:F0}) s155c={world.Sectors[155].Ceiling.Z:F0} np={noPathTicks} {bot.CurrentMode} {bot.CurrentGoalType}#L{bot.CurrentGoalLineId} nav={bot.CurrentNavDebug}] ");
+                }
+
+                escapedToS151.Should().BeTrue($"MAP27 trapped in S154 must press L235 and escape through S155 into S151 (trace={trace})");
+                noPathTicks.Should().Be(0, $"MAP27 S154 escape must have zero no_path ticks (trace={trace})");
+            }
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(assistDir))
+                System.IO.Directory.Delete(assistDir, recursive: true);
+        }
+    }
 }
 

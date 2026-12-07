@@ -660,29 +660,69 @@ public sealed class ZScriptVm
                         break;
                     }
                     case VmOpcode.GetFieldI:
-                        m_regD[baseD + ins.A] = RequireObj(m_regA[baseA + ins.B], self, fn, pc - 1, frameTraceIdx).IntFields[ins.C];
+                    {
+                        var fldObj = RequireObj(m_regA[baseA + ins.B], self, fn, pc - 1, frameTraceIdx);
+                        if ((uint)ins.C >= (uint)fldObj.IntFields.Length)
+                            throw AbortAt(fn, pc - 1, frameTraceIdx, $"Int field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.IntFields.Length})");
+                        m_regD[baseD + ins.A] = fldObj.IntFields[ins.C];
                         break;
+                    }
                     case VmOpcode.GetFieldF:
-                        m_regF[baseF + ins.A] = RequireObj(m_regA[baseA + ins.B], self, fn, pc - 1, frameTraceIdx).FloatFields[ins.C];
+                    {
+                        var fldObj = RequireObj(m_regA[baseA + ins.B], self, fn, pc - 1, frameTraceIdx);
+                        if ((uint)ins.C >= (uint)fldObj.FloatFields.Length)
+                            throw AbortAt(fn, pc - 1, frameTraceIdx, $"Float field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.FloatFields.Length})");
+                        m_regF[baseF + ins.A] = fldObj.FloatFields[ins.C];
                         break;
+                    }
                     case VmOpcode.GetFieldS:
-                        m_regS[baseS + ins.A] = RequireObj(m_regA[baseA + ins.B], self, fn, pc - 1, frameTraceIdx).StringFields[ins.C];
+                    {
+                        var fldObj = RequireObj(m_regA[baseA + ins.B], self, fn, pc - 1, frameTraceIdx);
+                        if ((uint)ins.C >= (uint)fldObj.StringFields.Length)
+                            throw AbortAt(fn, pc - 1, frameTraceIdx, $"String field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.StringFields.Length})");
+                        m_regS[baseS + ins.A] = fldObj.StringFields[ins.C];
                         break;
+                    }
                     case VmOpcode.GetFieldA:
-                        m_regA[baseA + ins.A] = RequireObj(m_regA[baseA + ins.B], self, fn, pc - 1, frameTraceIdx).RefFields[ins.C];
+                    {
+                        var fldObj = RequireObj(m_regA[baseA + ins.B], self, fn, pc - 1, frameTraceIdx);
+                        if ((uint)ins.C >= (uint)fldObj.RefFields.Length)
+                            throw AbortAt(fn, pc - 1, frameTraceIdx, $"Ref field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.RefFields.Length})");
+                        m_regA[baseA + ins.A] = fldObj.RefFields[ins.C];
                         break;
+                    }
                     case VmOpcode.SetFieldI:
-                        RequireObj(m_regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx).IntFields[ins.C] = m_regD[baseD + ins.B];
+                    {
+                        var fldObj = RequireObj(m_regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx);
+                        if ((uint)ins.C >= (uint)fldObj.IntFields.Length)
+                            throw AbortAt(fn, pc - 1, frameTraceIdx, $"Int field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.IntFields.Length})");
+                        fldObj.IntFields[ins.C] = m_regD[baseD + ins.B];
                         break;
+                    }
                     case VmOpcode.SetFieldF:
-                        RequireObj(m_regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx).FloatFields[ins.C] = m_regF[baseF + ins.B];
+                    {
+                        var fldObj = RequireObj(m_regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx);
+                        if ((uint)ins.C >= (uint)fldObj.FloatFields.Length)
+                            throw AbortAt(fn, pc - 1, frameTraceIdx, $"Float field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.FloatFields.Length})");
+                        fldObj.FloatFields[ins.C] = m_regF[baseF + ins.B];
                         break;
+                    }
                     case VmOpcode.SetFieldS:
-                        RequireObj(m_regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx).StringFields[ins.C] = m_regS[baseS + ins.B];
+                    {
+                        var fldObj = RequireObj(m_regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx);
+                        if ((uint)ins.C >= (uint)fldObj.StringFields.Length)
+                            throw AbortAt(fn, pc - 1, frameTraceIdx, $"String field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.StringFields.Length})");
+                        fldObj.StringFields[ins.C] = m_regS[baseS + ins.B];
                         break;
+                    }
                     case VmOpcode.SetFieldA:
-                        RequireObj(m_regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx).RefFields[ins.C] = m_regA[baseA + ins.B];
+                    {
+                        var fldObj = RequireObj(m_regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx);
+                        if ((uint)ins.C >= (uint)fldObj.RefFields.Length)
+                            throw AbortAt(fn, pc - 1, frameTraceIdx, $"Ref field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.RefFields.Length})");
+                        fldObj.RefFields[ins.C] = m_regA[baseA + ins.B];
                         break;
+                    }
 
                     case VmOpcode.GetNativeField:
                     {

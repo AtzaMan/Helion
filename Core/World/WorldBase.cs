@@ -3047,7 +3047,7 @@ public abstract partial class WorldBase : IWorld
 
             if (f.ScriptAction != null && ZScriptRuntime != null && !recipient.IsDisposed)
             {
-                var jumpTarget = ZScriptRuntime.ExecuteStateAction(recipient, f.ScriptAction, null);
+                var jumpTarget = ZScriptRuntime.ExecuteStateAction(recipient, f.ScriptAction, null, stateFrameIndex: idx);
                 if (jumpTarget != null && !recipient.IsDisposed)
                 {
                     idx = jumpTarget.MasterFrameIndex;

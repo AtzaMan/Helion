@@ -3126,8 +3126,17 @@ public static class ZScriptNativeRegistry
                 curIdx = e.FrameState.FrameIndex;
 
             int targetIdx = curIdx + rawInt;
-            if (curIdx >= 0 && (uint)targetIdx < (uint)WorldStatic.Frames.Count)
-                return WorldStatic.Frames[targetIdx];
+            if (curIdx >= 0 && (uint)curIdx < (uint)WorldStatic.Frames.Count &&
+                (uint)targetIdx < (uint)WorldStatic.Frames.Count)
+            {
+                var curFrame = WorldStatic.Frames[curIdx];
+                var targetFrame = WorldStatic.Frames[targetIdx];
+                if (string.IsNullOrEmpty(curFrame.VanillaActorName) ||
+                    curFrame.VanillaActorName.Equals(targetFrame.VanillaActorName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return targetFrame;
+                }
+            }
             return null;
         }
 
