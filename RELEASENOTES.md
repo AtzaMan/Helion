@@ -1,28 +1,29 @@
-# 1.2.0.0-zscript.1
+# 1.2.0.0-zscript.2
 
-Built on Helion `1.2.0.0` (upstream through `#1900`), adding ZScript, 3D KVX voxel rendering, extended ZDoom DECORATE/ACS/HUD/audio/savegame compatibility, and a built-in 35 Hz `PlaytestBot`.
+Built on Helion `1.2.0.0` (upstream through `#1900`), adding native Windows HDR (FP16 scRGB) presentation, slaughter-map PlaytestBot/DECORATE performance optimizations, Solo-Net cooperative single-player mod compatibility, and full ZScript/3D voxel/Doom EXP support.
 
-## ZScript, DECORATE & ACS
-- Add ZScript compiler, register-based bytecode VM, native engine bindings, ZScript HUD drawer, and v3 savegame serializer.
-- Expand DECORATE parser, expression evaluator, ZDoom flags, and `A_*` action functions (including `A_Chase` custom melee/missile/flag arguments, safe re-entrant state action invokers, and state recursion protection).
-- Add extended ZDoom ACS runtime, HUD state renderer, and GDCC rewriter.
-- Add thread-safe PK3 loading, `FON2`/`FON1` bitmap font support, and ZDoom definition parsers (`CVARINFO`, `MENUDEF`, `SBARINFO`, `SBARDEF`, `SNDINFO`, `VOXELDEF`).
+## Highlights Since `1.2.0.0-zscript.1`
 
-## Voxels, Rendering & HUD
-- Add KVX 3D voxel loader, greedy mesher, and OpenGL world & HUD weapon voxel renderer.
-- Upgrade OpenGL renderer with dynamic lights, `Shape2D` triangles, particles, entity shade-color/script-sprite visibility, brightmap archive lookup fixes, and thread-safe texture disposal.
-- Add ZDoom `MENUDEF`/`SBARINFO`/`SBARDEF` HUD layers, isolated ACS HUD layouts, aspect-aware HUD scaling, custom crosshairs, console aliases, and high-refresh frame pacing.
+### Native Windows HDR & DXGI 1.6 Flip-Model Presentation
+- Add DXGI 1.6 DirectComposition flip-model presentation (`WinDxgiHdrPresenter` / `WinHdrDisplay`) with native FP16 scRGB HDR output, eliminating Windows desktop contrast/gamma flashes on fullscreen, Alt+Tab, and Alt+Enter transitions.
+- Upgrade OpenGL framebuffers, OIT/plane-clip buffers, transitions, and world/HUD shaders for extended linear HDR color headroom with configurable paper white, peak brightness, highlight boost, and `hdrinfo` console diagnostics.
+- Fix frozen frames on Alt+Tab and Alt+Enter fullscreen toggles under DXGI presentation.
 
-## Gameplay, Audio & Savegames
-- Integrate ZDoom gameplay physics, missiles, inventory, non-player inventory, powerups, particles, and monster count semantics (verified with Doom EXP v2.5.1a).
-- Harden OpenAL/ZMusic audio decoding, fix looping/channel playback (`CHAN_AUTO`/`CHAN_OVERLAP`), gain scaling, and silent sound suppression.
-- Serialize saves through a thread-safe FIFO queue and persist server CVars, crash state, and script player properties.
+### Slaughter-Map Performance & PlaytestBot Optimizations
+- Eliminate per-tic DECORATE/ACS `FrameArgs` hot-path allocations (~94% reduction in Doom EXP per-tic GC allocations).
+- Replace per-tic projectile blockmap scans with an O(1) incremental active projectile cache, cache navigation pathfinding with sector-move version invalidation, and offload PlaytestBot telemetry writes asynchronously (`PlaytestBot()` average 5.48 ms → 0.44 ms with 0 logic spikes > 16 ms on Okuplok + Doom EXP).
 
-## Built-in PlaytestBot
-- Add built-in 35 Hz autonomous `PlaytestBot` with CLI (`-bot`) and console (`playtestbot`) integration, preserving session upgrades across toggle/restart.
-- Includes real-time combat, hazard avoidance, lift/switch/door/chasm/balcony navigation, key hunting, and exit routing (verified across Doom II + Doom EXP MAP01–MAP27).
+### Solo-Net Cooperative Single-Player Mod Support
+- Suppress looping `LOADACS` `DEATH` screen fade/overlay scripts (such as Doom EXP's "You are dead" screen) in Solo-Net cooperative mode while preserving them in normal single player.
+- Retain mod progression inventory (XP, Rank, Power Nodes, Extra Lives, upgrades), script overrides, slotted weapons, ammo floors, player TID, and ZScript `ScriptInventory` across Solo-Net death and respawn while preserving vanilla Coop key-drop and pistol-start behavior.
+- Rebind running ACS `ENTER` HUD and gameplay scripts to respawned player entities (persisted across save/load) and enable single-player-gated `LOADACS` progression libraries in Solo-Net.
 
-## Base Helion 1.2.0.0 Highlights
-- Pack textures into 2D arrays for faster rendering, especially on older iGPUs, plus shader optimizations for sector color and fog.
-- Add chase/death camera (`freecam`), tabbed options menu, updated save/load menu styling, profiler view (`profiler.*`), and HUD font options.
-- Significant line-of-sight and blockmap traversal improvements, live video/colormap toggles without restart, and upstream Doom/Boom/UMAPINFO bug fixes.
+### Cross-Platform CI & Packaging
+- Gracefully handle missing native `zmusic` libraries during audio format fallback decoding so Linux `.NET Tests` CI passes without optional native audio packages.
+- Update `Make Tagged Release` workflow to use `macos-latest` with `fail-fast: false` for multi-platform release builds (`win-x64`, `linux-x64`, `osx-arm64`).
+
+## Included from `1.2.0.0-zscript.1`
+- ZScript compiler, register-based bytecode VM, native engine bindings, ZScript HUD drawer, and v3 savegame serializer.
+- KVX 3D voxel loader, greedy mesher, and OpenGL world & HUD weapon voxel renderer.
+- Extended ZDoom DECORATE/ACS/`CVARINFO`/`MENUDEF`/`SBARINFO`/`SBARDEF`/`SNDINFO`/`VOXELDEF`/`FON2` compatibility (verified with Doom EXP v2.5.1a).
+- Built-in 35 Hz autonomous `PlaytestBot` (`-bot` / `playtestbot`) verified across Doom II + Doom EXP MAP01–MAP29.

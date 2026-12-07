@@ -22,6 +22,7 @@ permissions:
 jobs:
   buildRelease:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-22.04
@@ -30,7 +31,7 @@ jobs:
           - os: windows-2025-vs2026
             rid: win-x64
             prereqs: echo "Hi"
-          - os: macos-15
+          - os: macos-latest
             rid: osx-arm64
             prereqs: brew install libsndfile mpg123
             

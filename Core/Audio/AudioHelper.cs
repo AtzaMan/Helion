@@ -202,6 +202,14 @@ public static class AudioHelper
                     ArrayPool<byte>.Shared.Return(rented);
                 }
             }
+            catch (DllNotFoundException)
+            {
+                convertedData = [];
+                sampleRate = 0;
+                stereo = false;
+                sampleType = default;
+                return false;
+            }
             finally
             {
                 pinnedData.Free();
