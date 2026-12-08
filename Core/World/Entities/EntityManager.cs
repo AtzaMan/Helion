@@ -45,13 +45,16 @@ public class EntityManager : IDisposable
     public List<Player> Players = [];
     public List<Player> RemovedPlayers = [];
     public List<Player> VoodooDolls = [];
+    public List<Entity> NonPlayerPawns = [];
     public List<Entity> MusicChangers = [];
     public List<Entity> Spotlights = [];
     public List<Entity> DynamicLights = [];
     private readonly LookupArray<Player?> RealPlayersByNumber = new();
     private readonly LookupArray<Entity?> EntityLookup = new(1024);
     private readonly Dictionary<int, LinkableList<Entity>> TidToEntity = [];
-    private readonly Queue<(Entity Entity, int Id)> m_corpseQueue = new(CorpseQueueLimit + 4);
+    private readonly Queue<(Entity Entity, int Id, int Seq)> m_corpseQueue = new(CorpseQueueLimit + 4);
+    private readonly Dictionary<int, int> m_corpseQueueSeq = new(CorpseQueueLimit + 4);
+    private int m_nextCorpseSeq;
 
     public EntityManager(IWorld world)
     {
@@ -206,6 +209,12 @@ public class EntityManager : IDisposable
         }
 
         EntityCount--;
+
+        if (entity.Definition.IsPlayerPawn && !entity.IsPlayer)
+            NonPlayerPawns.Remove(entity);
+
+        if (m_corpseQueueSeq.Count > 0)
+            m_corpseQueueSeq.Remove(entity.Id);
 
         RemoveEntityFromThingLookup(entity);
 
@@ -785,24 +794,37 @@ public class EntityManager : IDisposable
             return;
 
         int id = entity.Id;
-        int count = m_corpseQueue.Count;
-        bool alreadyQueued = false;
-        for (int i = 0; i < count; i++)
+        if (!m_corpseQueueSeq.ContainsKey(id))
         {
-            var entry = m_corpseQueue.Dequeue();
-            if (entry.Entity.IsDisposed || entry.Entity.Id != entry.Id)
-                continue;
-            if (entry.Id == id)
-                alreadyQueued = true;
-            m_corpseQueue.Enqueue(entry);
+            int seq = ++m_nextCorpseSeq;
+            m_corpseQueueSeq[id] = seq;
+            m_corpseQueue.Enqueue((entity, id, seq));
         }
 
-        if (!alreadyQueued)
-            m_corpseQueue.Enqueue((entity, id));
+        while (m_corpseQueue.Count > 0)
+        {
+            var peek = m_corpseQueue.Peek();
+            if (!m_corpseQueueSeq.TryGetValue(peek.Id, out int curSeq) || curSeq != peek.Seq)
+            {
+                m_corpseQueue.Dequeue();
+                continue;
+            }
+            if (peek.Entity.IsDisposed || peek.Entity.Id != peek.Id)
+            {
+                m_corpseQueue.Dequeue();
+                m_corpseQueueSeq.Remove(peek.Id);
+                continue;
+            }
+            break;
+        }
 
-        while (m_corpseQueue.Count > CorpseQueueLimit)
+        while (m_corpseQueueSeq.Count > CorpseQueueLimit && m_corpseQueue.Count > 0)
         {
             var oldest = m_corpseQueue.Dequeue();
+            if (!m_corpseQueueSeq.TryGetValue(oldest.Id, out int currentSeq) || currentSeq != oldest.Seq)
+                continue;
+
+            m_corpseQueueSeq.Remove(oldest.Id);
             if (!oldest.Entity.IsDisposed &&
                 oldest.Entity.Id == oldest.Id &&
                 !ReferenceEquals(oldest.Entity, entity) &&
@@ -816,22 +838,18 @@ public class EntityManager : IDisposable
 
     public void DeQueueCorpse(Entity entity)
     {
-        if (m_corpseQueue.Count == 0)
+        if (m_corpseQueueSeq.Count == 0)
             return;
 
-        int id = entity.Id;
-        int count = m_corpseQueue.Count;
-        for (int i = 0; i < count; i++)
-        {
-            var entry = m_corpseQueue.Dequeue();
-            if (!entry.Entity.IsDisposed && entry.Entity.Id == entry.Id && entry.Id != id)
-                m_corpseQueue.Enqueue(entry);
-        }
+        m_corpseQueueSeq.Remove(entity.Id);
     }
 
     private void PostProcessEntity(Entity entity)
     {
         SpawnLocations.AddPossibleSpawnLocation(entity);
+
+        if (entity.Definition.IsPlayerPawn && !entity.IsPlayer)
+            NonPlayerPawns.Add(entity);
 
         if (entity.PlayerObj != null && !entity.PlayerObj.IsVooDooDoll && entity.ThingId == NoTid)
             AddToThingLookup(entity, 0);
@@ -905,6 +923,7 @@ public class EntityManager : IDisposable
         Players.Clear();
         RemovedPlayers.Clear();
         VoodooDolls.Clear();
+        NonPlayerPawns.Clear();
         MusicChangers.Clear();
         Spotlights.Clear();
         DynamicLights.Clear();
@@ -916,6 +935,9 @@ public class EntityManager : IDisposable
     private void ClearEntities()
     {
         m_corpseQueue.Clear();
+        m_corpseQueueSeq.Clear();
+        m_nextCorpseSeq = 0;
+        NonPlayerPawns.Clear();
         TickNextEntity = null;
         var entity = Head;
         Entity? nextEntity;

@@ -34,6 +34,7 @@ public class EntityDefinition
     public readonly IList<string> ParentClassNames;
     public bool IsInventory;
     public bool IsAmmo;
+    public readonly bool IsPlayerPawn;
     public EntityType Type;
     public int? SpawnState;
     public int? MissileState;
@@ -101,6 +102,7 @@ public class EntityDefinition
             ParentClassLookup.Add(parentClass);
         IsInventory = IsType(EntityDefinitionType.Inventory);
         IsAmmo = IsType(Inventory.AmmoClassName);
+        IsPlayerPawn = IsType("PlayerPawn");
         IsSpotlight = IsType("Spotlight");
         IsDynamicLight = IsSpotlight || IsType("DynamicLight");
         if (ClassToType.TryGetValue(Name, out var type))

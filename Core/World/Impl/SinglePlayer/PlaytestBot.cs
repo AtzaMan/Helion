@@ -349,6 +349,7 @@ public sealed class PlaytestBot
     private readonly List<Entity> m_mapRadSuitEntities = [];
     private readonly List<Entity> m_mapStaticSolidEntities = [];
     private readonly List<Entity> m_mapStaticFenceEntities = [];
+    private readonly Dictionary<int, bool> m_hazardousProjectileDefCache = new();
     private readonly List<(Entity Entity, int Id)> m_activeProjectiles = new(64);
     private bool m_staticFenceCacheDirty;
     private Entity? m_lastSpecialScanHead;
@@ -718,6 +719,7 @@ public sealed class PlaytestBot
         m_gapCacheLastCheckTick = -1;
         m_lastSpecialScanHead = null;
         m_lastSpecialScanMaxId = -1;
+        m_hazardousProjectileDefCache.Clear();
         SyncSpecialEntityCaches(world);
     }
 
@@ -738,7 +740,8 @@ public sealed class PlaytestBot
                 continue;
             if (e.Flags.Missile())
             {
-                m_activeProjectiles.Add((e, e.Id));
+                if (IsHazardousProjectile(e))
+                    m_activeProjectiles.Add((e, e.Id));
             }
             else if (e.Flags.Special())
             {
@@ -757,6 +760,57 @@ public sealed class PlaytestBot
 
         m_lastSpecialScanHead = head;
         m_lastSpecialScanMaxId = maxSeenId;
+    }
+
+    private bool IsHazardousProjectile(Entity e)
+    {
+        // Decorative gibs, debris, blood spatter, and casings often use +MISSILE + +CORPSE or Damage 0
+        // with no explosive states; never waste dodge checks or evade harmless gibs.
+        if (e.Flags.Corpse())
+            return false;
+        if (e.ScriptDamageOverride > 0)
+            return true;
+
+        var def = e.Definition;
+        if (m_hazardousProjectileDefCache.TryGetValue(def.Id, out bool cached))
+            return cached;
+
+        bool hazardous = def.Properties.Damage.Value > 0 ||
+            def.ScriptDamageFunction != null ||
+            !string.IsNullOrEmpty(def.DamageExpression) ||
+            def.Flags.ForceRadiusDmg() ||
+            def.ExplicitAllowRadiusDmg ||
+            DefinitionHasHazardousMissileState(def);
+
+        m_hazardousProjectileDefCache[def.Id] = hazardous;
+        return hazardous;
+    }
+
+    private static bool DefinitionHasHazardousMissileState(EntityDefinition def)
+    {
+        var frames = WorldStatic.Frames;
+        if (frames == null || frames.Count == 0)
+            return false;
+
+        int[] starts = [def.DeathState ?? -1, def.XDeathState ?? -1, def.SpawnState ?? -1];
+        for (int s = 0; s < starts.Length; s++)
+        {
+            int idx = starts[s];
+            for (int step = 0; step < 16 && (uint)idx < (uint)frames.Count; step++)
+            {
+                var frame = frames[idx];
+                if (frame.IsNullFrame)
+                    break;
+                if (frame.ScriptAction != null || EntityActionFunctions.IsHazardousMissileAction(frame.ActionFunction))
+                    return true;
+                int next = frame.NextFrameIndex;
+                if (next == idx || next == Constants.NullFrameIndex)
+                    break;
+                idx = next;
+            }
+        }
+
+        return false;
     }
 
     private Box2D GetSectorBounds(Sector sec)

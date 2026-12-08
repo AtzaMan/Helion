@@ -174,6 +174,8 @@ public interface IWorld : IDisposable
     void HandleEntityIntersections(Entity entity, in Vec3D previousVelocity, TryMoveData? tryMove);
     void HandleFinalizeEntityIntersections(Entity entity, TryMoveData? tryMove);
     bool CheckLineOfSight(Entity from, Entity to);
+    bool CheckProximity(Entity origin, string className, double distance, int reqCount, int flags, out Entity? closest);
+    bool TryClipSegmentToBlockmap(in Vec2D start, in Vec2D end, out Vec2D clippedStart, out Vec2D clippedEnd);
     bool InFieldOfView(Entity from, Entity to, double fieldOfViewRadians);
     void RadiusExplosion(Entity damageSource, Entity? attackSource, int radius, int maxDamage,
         bool hurtSource = true, int fullDamageDistance = 0, bool thrustless = false, bool circular = false, bool zdoomFalloff = false,

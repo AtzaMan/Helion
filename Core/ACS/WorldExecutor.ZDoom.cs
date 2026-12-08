@@ -5,9 +5,12 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using Helion.Geometry.Segments;
 using Helion.Geometry.Vectors;
 using Helion.Resources.Definitions.ZDoom;
 using Helion.Util;
+using Helion.World;
+using Helion.World.Blockmap;
 using Helion.World.Entities;
 using Helion.World.Entities.Definition.Flags;
 using Helion.World.Entities.Players;
@@ -2283,38 +2286,57 @@ public partial class WorldExecutor
         Entity? best = null;
         double bestT = maxDist;
 
-        for (var ent = m_world.EntityManager.Head; ent != null; ent = ent.Next)
+        Vec3D rayEnd = start + dir * bestT;
+        if (m_world.TryClipSegmentToBlockmap(start.XY, rayEnd.XY, out var clipStart, out var clipEnd))
         {
-            if (ent.IsDisposed || ReferenceEquals(ent, origin))
-                continue;
-            if (reqShootable && !ent.Flags.Shootable())
-                continue;
-            if (reqSolid && !ent.Flags.Solid())
-                continue;
-            if (reqMonster && !ent.Flags.IsMonster())
-                continue;
-
-            double minX = ent.Position.X - ent.Radius;
-            double maxX = ent.Position.X + ent.Radius;
-            double minY = ent.Position.Y - ent.Radius;
-            double maxY = ent.Position.Y + ent.Radius;
-            double minZ = ent.Position.Z;
-            double maxZ = ent.Position.Z + Math.Max(1.0, ent.Height);
-
-            double tMin = 0.0;
-            double tMax = bestT;
-
-            if (!RayAxisSlab(start.X, invDx, minX, maxX, ref tMin, ref tMax))
-                continue;
-            if (!RayAxisSlab(start.Y, invDy, minY, maxY, ref tMin, ref tMax))
-                continue;
-            if (!RayAxisSlab(start.Z, invDz, minZ, maxZ, ref tMin, ref tMax))
-                continue;
-
-            if (tMin >= 0.0 && tMin < bestT)
+            var bm = m_world.Blockmap;
+            var entities = m_world.DataCache.Entities;
+            int checkCounter = ++WorldStatic.CheckCounter;
+            var segIt = new BlockmapSegIterator(bm, new Seg2D(clipStart, clipEnd));
+            int blockIndex;
+            while ((blockIndex = segIt.NextIndex()) != -1)
             {
-                bestT = tMin;
-                best = ent;
+                ref var block = ref bm.Entities[blockIndex];
+                var indices = block.EntityIndices;
+                for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                {
+                    var ent = entities[indices[i]];
+                    if (ent.BlockmapCount == checkCounter)
+                        continue;
+                    ent.BlockmapCount = checkCounter;
+
+                    if (ent.IsDisposed || ReferenceEquals(ent, origin))
+                        continue;
+                    if (reqShootable && !ent.Flags.Shootable())
+                        continue;
+                    if (reqSolid && !ent.Flags.Solid())
+                        continue;
+                    if (reqMonster && !ent.Flags.IsMonster())
+                        continue;
+
+                    double minX = ent.Position.X - ent.Radius;
+                    double maxX = ent.Position.X + ent.Radius;
+                    double minY = ent.Position.Y - ent.Radius;
+                    double maxY = ent.Position.Y + ent.Radius;
+                    double minZ = ent.Position.Z;
+                    double maxZ = ent.Position.Z + Math.Max(1.0, ent.Height);
+
+                    double tMin = 0.0;
+                    double tMax = bestT;
+
+                    if (!RayAxisSlab(start.X, invDx, minX, maxX, ref tMin, ref tMax))
+                        continue;
+                    if (!RayAxisSlab(start.Y, invDy, minY, maxY, ref tMin, ref tMax))
+                        continue;
+                    if (!RayAxisSlab(start.Z, invDz, minZ, maxZ, ref tMin, ref tMax))
+                        continue;
+
+                    if (tMin >= 0.0 && tMin < bestT)
+                    {
+                        bestT = tMin;
+                        best = ent;
+                    }
+                }
             }
         }
 
@@ -2401,60 +2423,11 @@ public partial class WorldExecutor
         if (origin == null || origin.IsDisposed)
             return false;
 
-        bool ancestor = (flags & 8) != 0;       // CPXF_ANCESTOR
-        bool deadOnly = (flags & 16) != 0;      // CPXF_DEADONLY
-        bool exact = (flags & 32) != 0;         // CPXF_EXACT
-        bool lessOrEqual = (flags & 64) != 0;   // CPXF_LESSOREQUAL
-        bool noZ = (flags & 256) != 0;          // CPXF_NOZ
-        bool checkSight = (flags & 512) != 0;   // CPXF_CHECKSIGHT
         bool setTarget = (flags & 1024) != 0;   // CPXF_SETTARGET
         bool setMaster = (flags & 2048) != 0;   // CPXF_SETMASTER
         bool setTracer = (flags & 4096) != 0;   // CPXF_SETTRACER
 
-        double distSq = distance * distance;
-        int found = 0;
-        Entity? closest = null;
-        double closestDistSq = double.MaxValue;
-
-        for (var ent = m_world.EntityManager.Head; ent != null; ent = ent.Next)
-        {
-            if (ent.IsDisposed || ReferenceEquals(ent, origin))
-                continue;
-
-            bool isDead = ent.Flags.Corpse() || (ent.Flags.IsMonster() && ent.IsDead());
-            if (deadOnly ? !isDead : isDead)
-                continue;
-
-            if (!string.IsNullOrEmpty(className))
-            {
-                bool matches = ancestor
-                    ? ent.Definition.IsType(className)
-                    : ent.Definition.Name.Equals(className, StringComparison.OrdinalIgnoreCase);
-                if (!matches)
-                    continue;
-            }
-
-            double dx = ent.Position.X - origin.Position.X;
-            double dy = ent.Position.Y - origin.Position.Y;
-            double dz = noZ ? 0.0 : (ent.Position.Z - origin.Position.Z);
-            double d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 > distSq)
-                continue;
-
-            if (checkSight && !m_world.CheckLineOfSight(origin, ent))
-                continue;
-
-            found++;
-            if (d2 < closestDistSq)
-            {
-                closestDistSq = d2;
-                closest = ent;
-            }
-
-            if (!exact && !lessOrEqual && !setTarget && !setMaster && !setTracer && found >= reqCount)
-                return true;
-        }
-
+        bool matched = m_world.CheckProximity(origin, className, distance, reqCount, flags, out var closest);
         if (closest != null)
         {
             if (setTarget) origin.SetTarget(closest);
@@ -2462,9 +2435,7 @@ public partial class WorldExecutor
             if (setTracer) origin.SetTracer(closest);
         }
 
-        if (exact) return found == reqCount;
-        if (lessOrEqual) return found <= reqCount;
-        return found >= reqCount;
+        return matched;
     }
 
     private bool CF_CheckClass(ThreadHandle thread, ReadOnlySpan<uint> args)

@@ -1689,35 +1689,73 @@ public static partial class EntityActionFunctions
 
         Entity? source = (!notMissile && entity.Flags.Missile()) ? (entity.Owner() ?? entity) : entity;
 
-        for (var target = WorldStatic.EntityManager.Head; target != null; target = target.Next)
+        var world = WorldStatic.World;
+        var bm = world.Blockmap;
+        var entities = WorldStatic.DataCache.Entities;
+        var candidates = WorldStatic.DataCache.GetEntityList();
+        try
         {
-            if (target.IsDisposed || !target.Flags.Shootable() || (target.ZDoomFlags & ZDoomEntityFlags.DontThrust) != 0)
-                continue;
-            if (!affectSource && (ReferenceEquals(target, entity) || ReferenceEquals(target, source)))
-                continue;
-
-            double dx = target.Position.X - entity.Position.X;
-            double dy = target.Position.Y - entity.Position.Y;
-            double dz = (target.Position.Z + target.Height * 0.5) - (entity.Position.Z + entity.Height * 0.5);
-            double dist = Math.Sqrt(dx * dx + dy * dy);
-            if (dist >= distance)
-                continue;
-
-            if (!WorldStatic.World.CheckLineOfSight(entity, target))
-                continue;
-
-            double scale = dist <= fullDist ? 1.0 : (1.0 - (dist - fullDist) / Math.Max(1.0, distance - fullDist));
-            double mass = Math.Max(1.0, target.Properties.Mass);
-            double thrust = force * scale * 12.5 / mass;
-            double ang = dist > 0.001 ? Math.Atan2(dy, dx) : entity.AngleRadians;
-            target.Velocity.X += Math.Cos(ang) * thrust;
-            target.Velocity.Y += Math.Sin(ang) * thrust;
-            if (thrustZ)
+            double distSq = (double)distance * distance;
+            var it = bm.CreateBoxIteration(entity.Position.X, entity.Position.Y, distance);
+            int checkCounter = ++WorldStatic.CheckCounter;
+            for (int by = it.BlockStartY; by <= it.BlockEndY; by++)
             {
-                double dist3d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-                if (dist3d > 0.001)
-                    target.Velocity.Z += (dz / dist3d) * thrust;
+                int rowOffset = by * it.Width;
+                for (int bx = it.BlockStartX; bx <= it.BlockEndX; bx++)
+                {
+                    ref var block = ref bm.Entities[rowOffset + bx];
+                    var indices = block.EntityIndices;
+                    for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                    {
+                        var target = entities[indices[i]];
+                        if (target.BlockmapCount == checkCounter)
+                            continue;
+                        target.BlockmapCount = checkCounter;
+                        if (target.IsDisposed || !target.Flags.Shootable() || (target.ZDoomFlags & ZDoomEntityFlags.DontThrust) != 0)
+                            continue;
+                        if (!affectSource && (ReferenceEquals(target, entity) || ReferenceEquals(target, source)))
+                            continue;
+                        double dx = target.Position.X - entity.Position.X;
+                        double dy = target.Position.Y - entity.Position.Y;
+                        if (dx * dx + dy * dy >= distSq)
+                            continue;
+                        candidates.Add(target);
+                    }
+                }
             }
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                var target = candidates.Data[i];
+                if (target.IsDisposed)
+                    continue;
+                double dx = target.Position.X - entity.Position.X;
+                double dy = target.Position.Y - entity.Position.Y;
+                double dz = (target.Position.Z + target.Height * 0.5) - (entity.Position.Z + entity.Height * 0.5);
+                double dist = Math.Sqrt(dx * dx + dy * dy);
+                if (dist >= distance)
+                    continue;
+
+                if (!world.CheckLineOfSight(entity, target))
+                    continue;
+
+                double scale = dist <= fullDist ? 1.0 : (1.0 - (dist - fullDist) / Math.Max(1.0, distance - fullDist));
+                double mass = Math.Max(1.0, target.Properties.Mass);
+                double thrust = force * scale * 12.5 / mass;
+                double ang = dist > 0.001 ? Math.Atan2(dy, dx) : entity.AngleRadians;
+                target.Velocity.X += Math.Cos(ang) * thrust;
+                target.Velocity.Y += Math.Sin(ang) * thrust;
+                if (thrustZ)
+                {
+                    double dist3d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                    if (dist3d > 0.001)
+                        target.Velocity.Z += (dz / dist3d) * thrust;
+                }
+            }
+        }
+        finally
+        {
+            WorldStatic.DataCache.FreeEntityList(candidates);
         }
     }
 
@@ -1778,22 +1816,59 @@ public static partial class EntityActionFunctions
                 double bestDist = maxDist * maxDist;
                 Entity? best = null;
                 var owner = entity.Owner();
-                for (var cand = WorldStatic.EntityManager.Head; cand != null; cand = cand.Next)
+                var world = WorldStatic.World;
+                var bm = world.Blockmap;
+                var entities = WorldStatic.DataCache.Entities;
+                var candidates = WorldStatic.DataCache.GetEntityList();
+                try
                 {
-                    if (cand.IsDisposed || cand.IsDead() || !cand.Flags.Shootable() || (!cand.Flags.IsMonster() && !cand.IsPlayer))
-                        continue;
-                    if (ReferenceEquals(cand, owner) || ReferenceEquals(cand, entity))
-                        continue;
-                    if (owner != null && owner.IsFriend(cand))
-                        continue;
-                    double dx = cand.Position.X - entity.Position.X;
-                    double dy = cand.Position.Y - entity.Position.Y;
-                    double d2 = dx * dx + dy * dy;
-                    if (d2 < bestDist && WorldStatic.World.CheckLineOfSight(entity, cand))
+                    var it = bm.CreateBoxIteration(entity.Position.X, entity.Position.Y, maxDist);
+                    int checkCounter = ++WorldStatic.CheckCounter;
+                    for (int by = it.BlockStartY; by <= it.BlockEndY; by++)
                     {
-                        bestDist = d2;
-                        best = cand;
+                        int rowOffset = by * it.Width;
+                        for (int bx = it.BlockStartX; bx <= it.BlockEndX; bx++)
+                        {
+                            ref var block = ref bm.Entities[rowOffset + bx];
+                            var indices = block.EntityIndices;
+                            for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                            {
+                                var cand = entities[indices[i]];
+                                if (cand.BlockmapCount == checkCounter)
+                                    continue;
+                                cand.BlockmapCount = checkCounter;
+                                if (cand.IsDisposed || cand.IsDead() || !cand.Flags.Shootable() || (!cand.Flags.IsMonster() && !cand.IsPlayer))
+                                    continue;
+                                if (ReferenceEquals(cand, owner) || ReferenceEquals(cand, entity))
+                                    continue;
+                                if (owner != null && owner.IsFriend(cand))
+                                    continue;
+                                double dx = cand.Position.X - entity.Position.X;
+                                double dy = cand.Position.Y - entity.Position.Y;
+                                if (dx * dx + dy * dy < bestDist)
+                                    candidates.Add(cand);
+                            }
+                        }
                     }
+
+                    for (int i = 0; i < candidates.Length; i++)
+                    {
+                        var cand = candidates.Data[i];
+                        if (cand.IsDisposed)
+                            continue;
+                        double dx = cand.Position.X - entity.Position.X;
+                        double dy = cand.Position.Y - entity.Position.Y;
+                        double d2 = dx * dx + dy * dy;
+                        if (d2 < bestDist && world.CheckLineOfSight(entity, cand))
+                        {
+                            bestDist = d2;
+                            best = cand;
+                        }
+                    }
+                }
+                finally
+                {
+                    WorldStatic.DataCache.FreeEntityList(candidates);
                 }
                 if (best != null)
                 {
@@ -1893,6 +1968,9 @@ public static partial class EntityActionFunctions
         entity.Velocity = Vec3D.Zero;
     }
 
+    internal static bool IsHazardousMissileAction(ActionFunction? action) =>
+        action == A_Explode || action == ZD_RadiusThrust || action == ZD_Blast;
+
     private static void ZD_CheckProximity(Entity entity)
     {
         var args = GetActionArgs(entity);
@@ -1907,59 +1985,11 @@ public static partial class EntityActionFunctions
         if (origin == null || origin.IsDisposed)
             return;
 
-        bool ancestor = (flags & 8) != 0;
-        bool deadOnly = (flags & 16) != 0;
-        bool exact = (flags & 32) != 0;
-        bool lessOrEqual = (flags & 64) != 0;
-        bool noZ = (flags & 256) != 0;
-        bool checkSight = (flags & 512) != 0;
         bool setTarget = (flags & 1024) != 0;
         bool setMaster = (flags & 2048) != 0;
         bool setTracer = (flags & 4096) != 0;
 
-        double distSq = distance * distance;
-        int found = 0;
-        Entity? closest = null;
-        double closestDistSq = double.MaxValue;
-
-        for (var other = WorldStatic.EntityManager.Head; other != null; other = other.Next)
-        {
-            if (other.IsDisposed || ReferenceEquals(other, origin))
-                continue;
-
-            bool isDead = other.Flags.Corpse() || (other.Flags.IsMonster() && other.IsDead());
-            if (deadOnly ? !isDead : isDead)
-                continue;
-
-            if (!string.IsNullOrEmpty(className))
-            {
-                bool matches = ancestor
-                    ? other.Definition.IsType(className)
-                    : other.Definition.Name.Equals(className, StringComparison.OrdinalIgnoreCase);
-                if (!matches)
-                    continue;
-            }
-
-            double dx = other.Position.X - origin.Position.X;
-            double dy = other.Position.Y - origin.Position.Y;
-            double dz = noZ ? 0.0 : (other.Position.Z - origin.Position.Z);
-            double d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 > distSq)
-                continue;
-
-            if (checkSight && !WorldStatic.World.CheckLineOfSight(origin, other))
-                continue;
-
-            found++;
-            if (d2 < closestDistSq)
-            {
-                closestDistSq = d2;
-                closest = other;
-            }
-        }
-
-        bool match = exact ? found == reqCount : (lessOrEqual ? found <= reqCount : found >= reqCount);
-        if (match)
+        if (WorldStatic.World.CheckProximity(origin, className, distance, reqCount, flags, out var closest))
         {
             if (closest != null)
             {
@@ -2154,15 +2184,20 @@ public static partial class EntityActionFunctions
         bool missiles = (flags & 2048) != 0;
 
         double distSq = dist * dist;
-        for (var other = WorldStatic.EntityManager.Head; other != null; other = other.Next)
+        var world = WorldStatic.World;
+        var targetRef = noTarget ? entity.Target() : null;
+        var tracerRef = noTracer ? entity.Tracer() : null;
+        var masterRef = noMaster ? entity.Master() : null;
+
+        bool MatchesRadiusGive(Entity other)
         {
             if (other.IsDisposed)
-                continue;
+                return false;
             if (!giveSelf && ReferenceEquals(other, entity))
-                continue;
-            if (noTarget && ReferenceEquals(other, entity.Target())) continue;
-            if (noTracer && ReferenceEquals(other, entity.Tracer())) continue;
-            if (noMaster && ReferenceEquals(other, entity.Master())) continue;
+                return false;
+            if (noTarget && ReferenceEquals(other, targetRef)) return false;
+            if (noTracer && ReferenceEquals(other, tracerRef)) return false;
+            if (noMaster && ReferenceEquals(other, masterRef)) return false;
 
             bool kindOk = (players && other.IsPlayer) ||
                           (monsters && other.Flags.IsMonster() && !other.IsDead()) ||
@@ -2170,23 +2205,87 @@ public static partial class EntityActionFunctions
                           (missiles && other.Flags.Missile()) ||
                           (objects && !other.IsPlayer && !other.Flags.IsMonster() && !other.Flags.Missile());
             if (!kindOk)
-                continue;
+                return false;
 
             double dx = Math.Abs(other.Position.X - entity.Position.X);
             double dy = Math.Abs(other.Position.Y - entity.Position.Y);
             if (cube)
+                return dx <= dist && dy <= dist;
+            return dx * dx + dy * dy <= distSq;
+        }
+
+        var recipients = WorldStatic.DataCache.GetEntityList();
+        try
+        {
+            if (players && !monsters && !corpses && !missiles && !objects)
             {
-                if (dx > dist || dy > dist) continue;
+                var playerList = WorldStatic.EntityManager.Players;
+                for (int i = 0; i < playerList.Count; i++)
+                {
+                    if (MatchesRadiusGive(playerList[i]))
+                        recipients.Add(playerList[i]);
+                }
+                var dolls = WorldStatic.EntityManager.VoodooDolls;
+                for (int i = 0; i < dolls.Count; i++)
+                {
+                    if (MatchesRadiusGive(dolls[i]))
+                        recipients.Add(dolls[i]);
+                }
             }
-            else if (dx * dx + dy * dy > distSq)
+            else if (!objects && !missiles && dist > 0.0 && dist <= 4096.0 && WorldStatic.EntityManager.EntityCount > 64)
             {
-                continue;
+                var bm = world.Blockmap;
+                var entities = WorldStatic.DataCache.Entities;
+                var it = bm.CreateBoxIteration(entity.Position.X, entity.Position.Y, dist);
+                int checkCounter = ++WorldStatic.CheckCounter;
+
+                if (giveSelf && entity.Flags.NoBlockmap() && MatchesRadiusGive(entity))
+                {
+                    entity.BlockmapCount = checkCounter;
+                    recipients.Add(entity);
+                }
+
+                for (int by = it.BlockStartY; by <= it.BlockEndY; by++)
+                {
+                    int rowOffset = by * it.Width;
+                    for (int bx = it.BlockStartX; bx <= it.BlockEndX; bx++)
+                    {
+                        ref var block = ref bm.Entities[rowOffset + bx];
+                        var indices = block.EntityIndices;
+                        for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                        {
+                            var other = entities[indices[i]];
+                            if (other.BlockmapCount == checkCounter)
+                                continue;
+                            other.BlockmapCount = checkCounter;
+                            if (MatchesRadiusGive(other))
+                                recipients.Add(other);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                for (var other = WorldStatic.EntityManager.Head; other != null; other = other.Next)
+                {
+                    if (MatchesRadiusGive(other))
+                        recipients.Add(other);
+                }
             }
 
-            if (!noSight && !WorldStatic.World.CheckLineOfSight(entity, other))
-                continue;
-
-            GiveActorInventory(other, itemName, amount);
+            for (int i = 0; i < recipients.Length; i++)
+            {
+                var other = recipients.Data[i];
+                if (other.IsDisposed)
+                    continue;
+                if (!noSight && !world.CheckLineOfSight(entity, other))
+                    continue;
+                GiveActorInventory(other, itemName, amount);
+            }
+        }
+        finally
+        {
+            WorldStatic.DataCache.FreeEntityList(recipients);
         }
     }
 

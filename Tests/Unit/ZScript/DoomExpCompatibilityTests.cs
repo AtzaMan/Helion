@@ -17491,5 +17491,350 @@ actor Wave2Child : Wave2Base {
         AssertMinibossRewardsActive(reloaded.Player, "after Save/Load followed by Solo-Net respawn #2");
     }
 
+    [Fact(DisplayName = "Spatialized CheckProximity, RadiusThrust, SeekerMissile, RadiusGive, Blast, and LineTrace preserve exact semantics")]
+    public void SpatializedActionFunctionsAndLineTracePreserveExactSemantics()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class ProximityProbe : Actor
+            {
+                Default
+                {
+                    Radius 16;
+                    Height 32;
+                    +NOGRAVITY;
+                }
+                States
+                {
+                Spawn:
+                    PLAY A -1;
+                    Stop;
+                }
+            }
+
+            class BigMultiCellTarget : Actor
+            {
+                Default
+                {
+                    Radius 96;
+                    Height 56;
+                    Health 500;
+                    +SOLID;
+                    +SHOOTABLE;
+                    +ISMONSTER;
+                }
+                States
+                {
+                Spawn:
+                    TROO A -1;
+                    Stop;
+                }
+            }
+
+            class NoBlockmapMarker : Actor
+            {
+                Default
+                {
+                    Radius 8;
+                    Height 8;
+                    +NOBLOCKMAP;
+                    +NOGRAVITY;
+                }
+                States
+                {
+                Spawn:
+                    PLAY A -1;
+                    Stop;
+                }
+            }
+
+            class ThrustPulse : Actor
+            {
+                Default
+                {
+                    Radius 16;
+                    Height 16;
+                    +NOGRAVITY;
+                }
+                States
+                {
+                Spawn:
+                    PLAY A 1;
+                    PLAY A 1 A_RadiusThrust(400, 320, 0);
+                    PLAY A 1 A_RadiusGive("HealthBonus", 320, 2, 20);
+                    PLAY A 1 A_Blast(0, 255, 320, 12);
+                    Stop;
+                }
+            }
+
+            class TestSeeker : Rocket
+            {
+                Default
+                {
+                    +SEEKERMISSILE;
+                    Speed 15;
+                }
+                States
+                {
+                Spawn:
+                    MISL A 1 A_SeekerMissile(45, 45, 1, 256, 8);
+                    Loop;
+                }
+            }
+
+            class RayTester : Actor
+            {
+                Actor lastHitActor;
+                int lastHitType;
+
+                void FireRay()
+                {
+                    FLineTraceData d;
+                    LineTrace(angle, 1024, 0, offsetz: 24, data: d);
+                    lastHitType = d.HitType;
+                    lastHitActor = d.HitActor;
+                }
+
+                Default
+                {
+                    Radius 16;
+                    Height 32;
+                    +NOGRAVITY;
+                }
+                States
+                {
+                Spawn:
+                    PLAY A 1;
+                    PLAY A 1 FireRay();
+                    PLAY A -1;
+                    Stop;
+                }
+            }
+            """;
+
+        using var world = WorldAllocator.LoadMap(
+            "Resources/box.zip",
+            "box.WAD",
+            "MAP01",
+            nameof(SpatializedActionFunctionsAndLineTracePreserveExactSemantics),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(zscript, "spatial_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        world.ZScriptRuntime!.Program.HasErrors.Should().BeFalse(string.Join("\n", world.ZScriptRuntime.Program.Diagnostics));
+
+        // box.WAD is an open square room spanning [-512..0, -512..0].
+        // Place player, probe, DeadMarine (DoomPlayer/PlayerPawn decoration), and a radius=96 actor
+        // straddling the x=-256 / y=-256 blockmap boundary well clear of walls.
+        var player = world.Player;
+        player.Position = new Vec3D(-420, -256, 0);
+        player.UnlinkFromWorld();
+        world.Link(player);
+
+        var originPos = new Vec3D(-340, -256, 0);
+        var probe = world.EntityManager.Create("ProximityProbe", originPos)!;
+        probe.Should().NotBeNull();
+
+        var deadMarine = world.EntityManager.Create("DeadMarine", new Vec3D(-380, -200, 0))!;
+        deadMarine.Should().NotBeNull();
+        deadMarine.Definition.IsPlayerPawn.Should().BeTrue();
+        world.EntityManager.NonPlayerPawns.Should().Contain(deadMarine);
+
+        // Place a large radius=96 actor straddling the (-256, -256) blockmap cell boundary to verify zero double-counting
+        var multiCell = world.EntityManager.Create("BigMultiCellTarget", new Vec3D(-256, -256, 0))!;
+        multiCell.Should().NotBeNull();
+
+        var marker = world.EntityManager.Create("NoBlockmapMarker", originPos + new Vec3D(24, 24, 0))!;
+        marker.Should().NotBeNull();
+        marker.Flags.NoBlockmap().Should().BeTrue();
+
+        // Populate >70 extra actors so CheckProximity & RadiusGive take the Blockmap path (>64 entities)
+        for (int i = 0; i < 75; i++)
+            world.EntityManager.Create("ProximityProbe", new Vec3D(-480 + (i % 10) * 12, -480 + (i / 10) * 12, 0));
+
+        // 1. PlayerPawn fast path: exact player class finds live player even when DeadMarine exists in NonPlayerPawns
+        world.CheckProximity(probe, player.Definition.Name, 512, 1, 512 | 1024, out var foundPlayer).Should().BeTrue();
+        foundPlayer.Should().BeSameAs(player);
+
+        // CPXF_ANCESTOR with "PlayerPawn" finds live player (and excludes dead DeadMarine unless CPXF_DEADONLY)
+        world.CheckProximity(probe, "PlayerPawn", 512, 1, 8 | 32 | 1024, out var exactOnePlayer).Should().BeTrue();
+        exactOnePlayer.Should().BeSameAs(player);
+
+        // 2. Multi-cell actor must be counted EXACTLY once under CPXF_EXACT (flags = 32)
+        double distToMultiCell = probe.Position.Distance(multiCell.Position) + 64.0;
+        world.CheckProximity(probe, "BigMultiCellTarget", distToMultiCell, 1, 32 | 1024, out var foundMulti).Should().BeTrue();
+        foundMulti.Should().BeSameAs(multiCell);
+        world.CheckProximity(probe, "BigMultiCellTarget", distToMultiCell, 2, 32, out _).Should().BeFalse();
+
+        // 3. +NOBLOCKMAP actor still matches cleanly via fallback
+        world.CheckProximity(probe, "NoBlockmapMarker", 128, 1, 32 | 1024, out var foundMarker).Should().BeTrue();
+        foundMarker.Should().BeSameAs(marker);
+
+        // 4. Spatialized ZScript LineTrace hits multiCell accurately via BlockmapSegIterator (clear north ray)
+        var rayTester = world.EntityManager.Create("RayTester", new Vec3D(-256, -460, 0))!;
+        rayTester.Should().NotBeNull();
+        rayTester.AngleRadians = Math.PI * 0.5;
+
+        // 5. RadiusThrust + RadiusGive + Blast via spatialized blockmap paths
+        var pulsePos = multiCell.Position + new Vec3D(-110, 0, 0);
+        player.Position = multiCell.Position + new Vec3D(-150, 0, 0);
+        player.UnlinkFromWorld();
+        world.Link(player);
+        int hpBefore = player.Health;
+        int multiHpBefore = multiCell.Health;
+        double multiStartX = multiCell.Position.X;
+        var pulse = world.EntityManager.Create("ThrustPulse", pulsePos)!;
+        pulse.Should().NotBeNull();
+        for (int t = 0; t < 6; t++)
+            world.Tick();
+        player.Health.Should().BeGreaterThan(hpBefore, "spatialized A_RadiusGive(RGF_PLAYERS) must grant HealthBonus");
+        multiCell.Health.Should().BeLessThan(multiHpBefore, "spatialized A_Blast must damage shootable target in radius");
+        (multiCell.Position.X - multiStartX).Should().BeGreaterThan(1.0, "spatialized A_RadiusThrust/A_Blast must push target outward");
+
+        var rayObj = world.ZScriptRuntime.GetOrWrapEntity(rayTester);
+        rayObj.GetScriptField(rayObj.Class.FindField("lastHitType")!).AsInt().Should().Be(4,
+            "spatialized LineTrace must hit the shootable actor along the ray");
+        rayObj.GetScriptField(rayObj.Class.FindField("lastHitActor")!).RefVal.Should().BeSameAs(
+            world.ZScriptRuntime.GetOrWrapEntity(multiCell),
+            "spatialized LineTrace must identify the exact hit actor");
+
+        // 6. SeekerMissile via spatialized blockmap acquires shootable monster target
+        var seeker = world.EntityManager.Create("TestSeeker", multiCell.Position + new Vec3D(-140, 0, 24))!;
+        seeker.Should().NotBeNull();
+        seeker.SetOwner(player);
+        seeker.AngleRadians = 0;
+        for (int t = 0; t < 3; t++)
+            world.Tick();
+        seeker.Tracer().Should().BeSameAs(multiCell, "spatialized A_SeekerMissile must acquire nearby shootable monster");
+    }
+
+    [Fact(DisplayName = "Doom EXP mass-kill magnet drops converge to player with DeadMarine present and gibs do not clog PlaytestBot")]
+    public void DoomExpMassKillMagnetDropsConvergeAndGibsDoNotClogBot()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        var audio = new MockAudioSystem();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var map = archives.FindMap("MAP01")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives, new Profiler(),
+            mapDef, skillDef, outputMap, null, null, new DoomRandom(7), unitTest: true)!;
+        world.Should().NotBeNull();
+        world.Start(null);
+        world.Finalize(false);
+
+        for (int t = 0; t < 220; t++)
+            world.Tick();
+
+        // Give magnet (XPSucker), wound player slightly, and place a DeadMarine decoration to exercise NonPlayerPawns.
+        world.GiveInventory(world.Player, "XPSucker", 1);
+        world.Player.Flags.SetInvulnerable();
+        world.Player.Health = 60;
+        var deadMarine = world.EntityManager.Create("DeadMarine", world.Player.Position + new Vec3D(24, 24, 0));
+        deadMarine.Should().NotBeNull();
+
+        // Spawn Doom EXP monsters directly in front of MAP01's player start (guaranteed valid open space in sight)
+        // and gib them simultaneously during Time Freeze so all gibs and magnet drops burst on thaw.
+        var spawnedMonsters = new List<Entity>();
+        var demonDef = world.EntityManager.DefinitionComposer.GetByName("Demon_xp")
+            ?? world.EntityManager.DefinitionComposer.GetByName("DoomImp")!;
+        Vec3D basePos = world.Player.Position + new Vec3D(0, 128, 0);
+        for (int i = 0; i < 12; i++)
+        {
+            var pos = basePos + new Vec3D(((i % 4) - 1.5) * 32.0, (i / 4) * 32.0, 0);
+            var m = world.EntityManager.Create(demonDef, pos, 0, 0, 0, default);
+            if (m != null)
+                spawnedMonsters.Add(m);
+        }
+
+        world.GiveInventory(world.Player, "XPTimeFreezer", 1);
+        world.Tick();
+        foreach (var m in spawnedMonsters)
+        {
+            if (!m.IsDisposed && !m.IsDead())
+                world.DamageEntity(m, world.Player, 4000, DamageType.AlwaysApply, Helion.World.Physics.Thrust.Horizontal);
+        }
+        for (int i = 0; i < 3; i++)
+            world.Tick();
+        foreach (var p in world.Player.Inventory.Powerups)
+        {
+            if (p.PowerupType == Helion.World.Entities.Inventories.Powerups.PowerupType.TimeFreezer &&
+                p is Helion.World.Entities.Inventories.Powerups.PowerupBase pb)
+                pb.SetEffectTics(1);
+        }
+
+        string assistDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dexp_magnet_reg_" + Guid.NewGuid().ToString("N")[..8]);
+        System.IO.Directory.CreateDirectory(assistDir);
+        try
+        {
+            var bot = new PlaytestBot { AssistDirectory = assistDir };
+            var cmd = new TickCommand();
+
+            int sawMagnetTargetingPlayer = 0;
+            int sawAnyDrop = 0;
+            int sawConvergedDrop = 0;
+            int armorBefore = world.Player.Armor;
+            int clipsBefore = world.Player.Inventory.Amount("Clip");
+            int shellsBefore = world.Player.Inventory.Amount("Shell");
+            for (int t = 0; t < 110; t++)
+            {
+                world.Player.Flags.SetInvulnerable();
+                // Exercise PlaytestBot every tick while nudging the player slightly in-place so Doom's pickup touch triggers
+                bot.FillTickCommand(world, world.Player, cmd);
+                world.Player.Velocity.X = (t & 1) == 0 ? 1.5 : -1.5;
+                world.Tick();
+
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (e.Definition.Name.EndsWith("Drop", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sawAnyDrop++;
+                        if (ReferenceEquals(e.Target(), world.Player))
+                        {
+                            sawMagnetTargetingPlayer++;
+                            if (e.Position.XY.Distance(world.Player.Position.XY) < 64.0)
+                                sawConvergedDrop++;
+                        }
+                    }
+                }
+            }
+
+            sawAnyDrop.Should().BeGreaterThan(0, "gibbed Doom EXP monsters must spawn bonus drops after Time Freeze thaw");
+            sawMagnetTargetingPlayer.Should().BeGreaterThan(0,
+                "magnet drops must still acquire PerkDPlayer via spatialized A_CheckProximity after Time Freeze thaw");
+            (sawConvergedDrop > 0 || world.Player.Health > 60 || world.Player.Armor > armorBefore ||
+             world.Player.Inventory.Amount("Clip") > clipsBefore || world.Player.Inventory.Amount("Shell") > shellsBefore)
+                .Should().BeTrue("magnet drops must converge onto and reward the player");
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(assistDir))
+                System.IO.Directory.Delete(assistDir, true);
+        }
+    }
+
 }
 

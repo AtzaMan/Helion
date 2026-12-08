@@ -587,26 +587,59 @@ public static partial class EntityActionFunctions
         double radSq = radius * radius;
         var effectDef = !string.IsNullOrEmpty(effectName) ? WorldStatic.EntityManager.DefinitionComposer.GetByName(effectName) : null;
 
-        for (var other = WorldStatic.EntityManager.Head; other != null; other = other.Next)
+        var world = WorldStatic.World;
+        var bm = world.Blockmap;
+        var entities = WorldStatic.DataCache.Entities;
+        var targets = WorldStatic.DataCache.GetEntityList();
+        try
         {
-            if (other.IsDisposed || ReferenceEquals(other, entity) || other.IsDead())
-                continue;
-            if (other.Flags.Boss() && !affectBosses)
-                continue;
-            if (!other.Flags.Shootable() && !other.Flags.Missile())
-                continue;
-            double d2 = entity.Position.XY.DistanceSquared(other.Position.XY);
-            if (d2 > radSq)
-                continue;
-            double ang = entity.Position.Angle(other.Position);
-            double scale = strength / Math.Max(1.0, other.EffectiveMass) * 0.5;
-            other.Velocity.X += Math.Cos(ang) * speed * Math.Clamp(scale, 0.2, 2.0);
-            other.Velocity.Y += Math.Sin(ang) * speed * Math.Clamp(scale, 0.2, 2.0);
-            other.Velocity.Z += 4.0;
-            if (!noImpactDmg && other.Flags.Shootable())
-                WorldStatic.World.DamageEntity(other, entity, 5, DamageType.Normal, Thrust.None);
-            if (effectDef != null)
-                WorldStatic.EntityManager.Create(effectDef, other.CenterPoint, 0, ang, 0, default);
+            var it = bm.CreateBoxIteration(entity.Position.X, entity.Position.Y, radius);
+            int checkCounter = ++WorldStatic.CheckCounter;
+            for (int by = it.BlockStartY; by <= it.BlockEndY; by++)
+            {
+                int rowOffset = by * it.Width;
+                for (int bx = it.BlockStartX; bx <= it.BlockEndX; bx++)
+                {
+                    ref var block = ref bm.Entities[rowOffset + bx];
+                    var indices = block.EntityIndices;
+                    for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                    {
+                        var other = entities[indices[i]];
+                        if (other.BlockmapCount == checkCounter)
+                            continue;
+                        other.BlockmapCount = checkCounter;
+                        if (other.IsDisposed || ReferenceEquals(other, entity) || other.IsDead())
+                            continue;
+                        if (other.Flags.Boss() && !affectBosses)
+                            continue;
+                        if (!other.Flags.Shootable() && !other.Flags.Missile())
+                            continue;
+                        if (entity.Position.XY.DistanceSquared(other.Position.XY) > radSq)
+                            continue;
+                        targets.Add(other);
+                    }
+                }
+            }
+
+            for (int i = 0; i < targets.Length; i++)
+            {
+                var other = targets.Data[i];
+                if (other.IsDisposed || other.IsDead())
+                    continue;
+                double ang = entity.Position.Angle(other.Position);
+                double scale = strength / Math.Max(1.0, other.EffectiveMass) * 0.5;
+                other.Velocity.X += Math.Cos(ang) * speed * Math.Clamp(scale, 0.2, 2.0);
+                other.Velocity.Y += Math.Sin(ang) * speed * Math.Clamp(scale, 0.2, 2.0);
+                other.Velocity.Z += 4.0;
+                if (!noImpactDmg && other.Flags.Shootable())
+                    world.DamageEntity(other, entity, 5, DamageType.Normal, Thrust.None);
+                if (effectDef != null)
+                    WorldStatic.EntityManager.Create(effectDef, other.CenterPoint, 0, ang, 0, default);
+            }
+        }
+        finally
+        {
+            WorldStatic.DataCache.FreeEntityList(targets);
         }
     }
 

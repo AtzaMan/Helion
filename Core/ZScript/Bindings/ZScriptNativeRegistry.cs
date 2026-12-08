@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Helion.Geometry.Segments;
 using Helion.Geometry.Vectors;
 using Helion.Maps.Specials;
 using Helion.Maps.Specials.ZDoom;
@@ -11,6 +12,7 @@ using Helion.Resources.IWad;
 using Helion.Util;
 using Helion.Util.Loggers;
 using Helion.World;
+using Helion.World.Blockmap;
 using Helion.World.Entities;
 using Helion.World.Entities.Definition.Flags;
 using Helion.World.Entities.Definition.States;
@@ -3038,44 +3040,63 @@ public static class ZScriptNativeRegistry
             double invDy = Math.Abs(dir.Y) > 1e-9 ? 1.0 / dir.Y : double.PositiveInfinity;
             double invDz = Math.Abs(dir.Z) > 1e-9 ? 1.0 / dir.Z : double.PositiveInfinity;
 
-            for (var ent = world.EntityManager.Head; ent != null; ent = ent.Next)
+            Vec3D rayEnd = start + dir * bestT;
+            if (world.TryClipSegmentToBlockmap(start.XY, rayEnd.XY, out var clipStart, out var clipEnd))
             {
-                if (ent.IsDisposed || ReferenceEquals(ent, shooter))
-                    continue;
-                if (allActors)
+                var bm = world.Blockmap;
+                var entities = world.DataCache.Entities;
+                int checkCounter = ++WorldStatic.CheckCounter;
+                var segIt = new BlockmapSegIterator(bm, new Seg2D(clipStart, clipEnd));
+                int blockIndex;
+                while ((blockIndex = segIt.NextIndex()) != -1)
                 {
-                    if ((ent.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0)
-                        continue;
-                }
-                else if (solidActors)
-                {
-                    if (!ent.Flags.Solid())
-                        continue;
-                }
-                else if (!ent.Flags.Shootable())
-                {
-                    continue;
-                }
+                    ref var block = ref bm.Entities[blockIndex];
+                    var indices = block.EntityIndices;
+                    for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                    {
+                        var ent = entities[indices[i]];
+                        if (ent.BlockmapCount == checkCounter)
+                            continue;
+                        ent.BlockmapCount = checkCounter;
 
-                double tMin = 0.0;
-                double tMax = bestT;
-                if (!RayAxisSlab(start.X, invDx, ent.Position.X - ent.Radius, ent.Position.X + ent.Radius, ref tMin, ref tMax))
-                    continue;
-                if (!RayAxisSlab(start.Y, invDy, ent.Position.Y - ent.Radius, ent.Position.Y + ent.Radius, ref tMin, ref tMax))
-                    continue;
-                if (!RayAxisSlab(start.Z, invDz, ent.Position.Z, ent.Position.Z + Math.Max(1.0, ent.Height), ref tMin, ref tMax))
-                    continue;
+                        if (ent.IsDisposed || ReferenceEquals(ent, shooter))
+                            continue;
+                        if (allActors)
+                        {
+                            if ((ent.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0)
+                                continue;
+                        }
+                        else if (solidActors)
+                        {
+                            if (!ent.Flags.Solid())
+                                continue;
+                        }
+                        else if (!ent.Flags.Shootable())
+                        {
+                            continue;
+                        }
 
-                if (tMin >= 0.0 && tMin < bestT)
-                {
-                    bestT = tMin;
-                    hit.HitActor = ent;
-                    hit.HitLine = null;
-                    hit.HitSector = ent.Sector;
-                    hit.HitType = 4; // TRACE_HitActor
-                    hit.HitPos = start + dir * bestT;
-                    hit.HitTexture = 0;
-                    hit.Hit3DFloor = false;
+                        double tMin = 0.0;
+                        double tMax = bestT;
+                        if (!RayAxisSlab(start.X, invDx, ent.Position.X - ent.Radius, ent.Position.X + ent.Radius, ref tMin, ref tMax))
+                            continue;
+                        if (!RayAxisSlab(start.Y, invDy, ent.Position.Y - ent.Radius, ent.Position.Y + ent.Radius, ref tMin, ref tMax))
+                            continue;
+                        if (!RayAxisSlab(start.Z, invDz, ent.Position.Z, ent.Position.Z + Math.Max(1.0, ent.Height), ref tMin, ref tMax))
+                            continue;
+
+                        if (tMin >= 0.0 && tMin < bestT)
+                        {
+                            bestT = tMin;
+                            hit.HitActor = ent;
+                            hit.HitLine = null;
+                            hit.HitSector = ent.Sector;
+                            hit.HitType = 4; // TRACE_HitActor
+                            hit.HitPos = start + dir * bestT;
+                            hit.HitTexture = 0;
+                            hit.Hit3DFloor = false;
+                        }
+                    }
                 }
             }
         }

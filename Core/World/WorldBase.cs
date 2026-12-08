@@ -1911,37 +1911,56 @@ public abstract partial class WorldBase : IWorld
         Entity? best = null;
         double bestDistSq = double.MaxValue;
 
-        for (var e = EntityManager.Head; e != null; e = e.Next)
+        double searchRadius = range + user.Radius + 128.0;
+        var it = Blockmap.CreateBoxIteration(user.Position.X, user.Position.Y, searchRadius);
+        var entities = DataCache.Entities;
+        int checkCounter = ++WorldStatic.CheckCounter;
+
+        for (int by = it.BlockStartY; by <= it.BlockEndY; by++)
         {
-            if (ReferenceEquals(e, user) || e.IsDisposed)
-                continue;
-            bool isScriptUsed = e.Definition.HasScriptUsed && ZScriptRuntime != null;
-            if (!isScriptUsed && !e.Flags.UseSpecial())
-                continue;
-            if (!isScriptUsed && e.Special == ZDoomLineSpecialType.None && !e.Definition.States.Labels.ContainsKey("Active"))
-                continue;
-
-            double dx = e.Position.X - user.Position.X;
-            double dy = e.Position.Y - user.Position.Y;
-            double maxDist = range + e.Radius + user.Radius;
-            double distSq = dx * dx + dy * dy;
-            if (distSq > maxDist * maxDist)
-                continue;
-            if (user.Position.Z + user.Height < e.Position.Z - 16 || user.Position.Z > e.Position.Z + e.Height + 16)
-                continue;
-
-            double dist = Math.Sqrt(distSq);
-            if (dist > 0.001)
+            int rowOffset = by * it.Width;
+            for (int bx = it.BlockStartX; bx <= it.BlockEndX; bx++)
             {
-                double dot = (dx * lookX + dy * lookY) / dist;
-                if (dot < 0.5)
-                    continue;
-            }
+                ref var block = ref Blockmap.Entities[rowOffset + bx];
+                var indices = block.EntityIndices;
+                for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                {
+                    var e = entities[indices[i]];
+                    if (e.BlockmapCount == checkCounter)
+                        continue;
+                    e.BlockmapCount = checkCounter;
 
-            if (distSq < bestDistSq)
-            {
-                bestDistSq = distSq;
-                best = e;
+                    if (ReferenceEquals(e, user) || e.IsDisposed)
+                        continue;
+                    bool isScriptUsed = e.Definition.HasScriptUsed && ZScriptRuntime != null;
+                    if (!isScriptUsed && !e.Flags.UseSpecial())
+                        continue;
+                    if (!isScriptUsed && e.Special == ZDoomLineSpecialType.None && !e.Definition.States.Labels.ContainsKey("Active"))
+                        continue;
+
+                    double dx = e.Position.X - user.Position.X;
+                    double dy = e.Position.Y - user.Position.Y;
+                    double maxDist = range + e.Radius + user.Radius;
+                    double distSq = dx * dx + dy * dy;
+                    if (distSq > maxDist * maxDist)
+                        continue;
+                    if (user.Position.Z + user.Height < e.Position.Z - 16 || user.Position.Z > e.Position.Z + e.Height + 16)
+                        continue;
+
+                    double dist = Math.Sqrt(distSq);
+                    if (dist > 0.001)
+                    {
+                        double dot = (dx * lookX + dy * lookY) / dist;
+                        if (dot < 0.5)
+                            continue;
+                    }
+
+                    if (distSq < bestDistSq)
+                    {
+                        bestDistSq = distSq;
+                        best = e;
+                    }
+                }
             }
         }
 
@@ -4932,6 +4951,289 @@ public abstract partial class WorldBase : IWorld
         {
             player.Health = player.Definition.Properties.Player.MaxHealth;
         }
+    }
+
+    public bool CheckProximity(Entity origin, string className, double distance, int reqCount, int flags, out Entity? closest)
+    {
+        closest = null;
+        if (origin.IsDisposed)
+            return false;
+
+        bool ancestor = (flags & 8) != 0;       // CPXF_ANCESTOR
+        bool deadOnly = (flags & 16) != 0;      // CPXF_DEADONLY
+        bool exact = (flags & 32) != 0;         // CPXF_EXACT
+        bool lessOrEqual = (flags & 64) != 0;   // CPXF_LESSOREQUAL
+        bool noZ = (flags & 256) != 0;          // CPXF_NOZ
+        bool checkSight = (flags & 512) != 0;   // CPXF_CHECKSIGHT
+        bool needClosest = (flags & (1024 | 2048 | 4096)) != 0; // CPXF_SETTARGET | CPXF_SETMASTER | CPXF_SETTRACER
+
+        bool hasClassFilter = !string.IsNullOrEmpty(className);
+        EntityDefinition? exactDef = null;
+        int exactDefId = -1;
+        if (hasClassFilter)
+        {
+            var candidateDef = EntityManager.DefinitionComposer.GetByExactName(className);
+            if (candidateDef != null && candidateDef.Name.Equals(className, StringComparison.OrdinalIgnoreCase))
+            {
+                exactDef = candidateDef;
+                exactDefId = candidateDef.Id;
+            }
+        }
+
+        double distSq = distance * distance;
+        int found = 0;
+        double closestDistSq = double.MaxValue;
+        Entity? best = null;
+        double ox = origin.Position.X;
+        double oy = origin.Position.Y;
+        double oz = origin.Position.Z;
+
+        bool EvaluateCandidate(Entity other, bool doSightCheck)
+        {
+            if (other.IsDisposed || ReferenceEquals(other, origin))
+                return false;
+
+            bool isDead = other.Flags.Corpse() || (other.Flags.IsMonster() && other.IsDead());
+            if (deadOnly ? !isDead : isDead)
+                return false;
+
+            if (hasClassFilter)
+            {
+                bool matches = ancestor
+                    ? other.Definition.IsType(className)
+                    : (exactDefId >= 0
+                        ? other.Definition.Id == exactDefId
+                        : other.Definition.Name.Equals(className, StringComparison.OrdinalIgnoreCase));
+                if (!matches)
+                    return false;
+            }
+
+            double dx = other.Position.X - ox;
+            double dy = other.Position.Y - oy;
+            double dz = noZ ? 0.0 : (other.Position.Z - oz);
+            double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > distSq)
+                return false;
+
+            if (doSightCheck && !CheckLineOfSight(origin, other))
+                return false;
+
+            found++;
+            if (d2 < closestDistSq)
+            {
+                closestDistSq = d2;
+                best = other;
+            }
+
+            if (!needClosest)
+            {
+                if (!exact && !lessOrEqual && found >= reqCount)
+                    return true;
+                if ((exact || lessOrEqual) && found > reqCount)
+                    return true;
+            }
+
+            return false;
+        }
+
+        // Fast path 1: PlayerPawn (or subclass) query — check only Players, VoodooDolls, NonPlayerPawns
+        // (e.g. map DeadMarine/GibbedMarineExtra decorations), and RemovedPlayers if deadOnly.
+        // Avoids scanning tens of thousands of map actors or wide blockmap boxes on every drop tick.
+        if (exactDef != null && exactDef.IsPlayerPawn)
+        {
+            bool stopped = false;
+            var players = EntityManager.Players;
+            for (int i = 0; i < players.Count && !stopped; i++)
+                stopped = EvaluateCandidate(players[i], checkSight);
+            var dolls = EntityManager.VoodooDolls;
+            for (int i = 0; i < dolls.Count && !stopped; i++)
+                stopped = EvaluateCandidate(dolls[i], checkSight);
+            var nonPlayers = EntityManager.NonPlayerPawns;
+            for (int i = 0; i < nonPlayers.Count && !stopped; i++)
+                stopped = EvaluateCandidate(nonPlayers[i], checkSight);
+            if (deadOnly)
+            {
+                var removed = EntityManager.RemovedPlayers;
+                for (int i = 0; i < removed.Count && !stopped; i++)
+                    stopped = EvaluateCandidate(removed[i], checkSight);
+            }
+
+            closest = best;
+            return exact ? found == reqCount : (lessOrEqual ? found <= reqCount : found >= reqCount);
+        }
+
+        // Fast path 2: Bounded Blockmap query for blockmap-linked actors.
+        // Because CheckLineOfSight increments WorldStatic.CheckCounter, checkSight uses a 2-pass pooled candidate list.
+        bool canUseBlockmap = distance > 0.0 && distance <= 4096.0 &&
+            EntityManager.EntityCount > 64 &&
+            (exactDef == null || !exactDef.Flags.NoBlockmap());
+        if (canUseBlockmap)
+        {
+            var it = Blockmap.CreateBoxIteration(ox, oy, distance);
+            int cellsX = it.BlockEndX - it.BlockStartX + 1;
+            int cellsY = it.BlockEndY - it.BlockStartY + 1;
+            if (cellsX > 0 && cellsY > 0 && (long)cellsX * cellsY <= Blockmap.TotalBlocks / 2)
+            {
+                var entities = DataCache.Entities;
+                int checkCounter = ++WorldStatic.CheckCounter;
+
+                if (!checkSight)
+                {
+                    bool stopped = false;
+                    for (int by = it.BlockStartY; by <= it.BlockEndY && !stopped; by++)
+                    {
+                        int rowOffset = by * it.Width;
+                        for (int bx = it.BlockStartX; bx <= it.BlockEndX && !stopped; bx++)
+                        {
+                            ref var block = ref Blockmap.Entities[rowOffset + bx];
+                            var indices = block.EntityIndices;
+                            for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                            {
+                                var other = entities[indices[i]];
+                                if (other.BlockmapCount == checkCounter)
+                                    continue;
+                                other.BlockmapCount = checkCounter;
+                                if (EvaluateCandidate(other, doSightCheck: false))
+                                {
+                                    stopped = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    var candidates = DataCache.GetEntityList();
+                    try
+                    {
+                        for (int by = it.BlockStartY; by <= it.BlockEndY; by++)
+                        {
+                            int rowOffset = by * it.Width;
+                            for (int bx = it.BlockStartX; bx <= it.BlockEndX; bx++)
+                            {
+                                ref var block = ref Blockmap.Entities[rowOffset + bx];
+                                var indices = block.EntityIndices;
+                                for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                                {
+                                    var other = entities[indices[i]];
+                                    if (other.BlockmapCount == checkCounter)
+                                        continue;
+                                    other.BlockmapCount = checkCounter;
+                                    if (other.IsDisposed || ReferenceEquals(other, origin))
+                                        continue;
+                                    bool isDead = other.Flags.Corpse() || (other.Flags.IsMonster() && other.IsDead());
+                                    if (deadOnly ? !isDead : isDead)
+                                        continue;
+                                    if (hasClassFilter)
+                                    {
+                                        bool matches = ancestor
+                                            ? other.Definition.IsType(className)
+                                            : (exactDefId >= 0
+                                                ? other.Definition.Id == exactDefId
+                                                : other.Definition.Name.Equals(className, StringComparison.OrdinalIgnoreCase));
+                                        if (!matches)
+                                            continue;
+                                    }
+                                    double dx = other.Position.X - ox;
+                                    double dy = other.Position.Y - oy;
+                                    double dz = noZ ? 0.0 : (other.Position.Z - oz);
+                                    if (dx * dx + dy * dy + dz * dz > distSq)
+                                        continue;
+                                    candidates.Add(other);
+                                }
+                            }
+                        }
+
+                        for (int i = 0; i < candidates.Length; i++)
+                        {
+                            var cand = candidates.Data[i];
+                            if (cand.IsDisposed || !CheckLineOfSight(origin, cand))
+                                continue;
+                            double dx = cand.Position.X - ox;
+                            double dy = cand.Position.Y - oy;
+                            double dz = noZ ? 0.0 : (cand.Position.Z - oz);
+                            double d2 = dx * dx + dy * dy + dz * dz;
+                            found++;
+                            if (d2 < closestDistSq)
+                            {
+                                closestDistSq = d2;
+                                best = cand;
+                            }
+                            if (!needClosest)
+                            {
+                                if (!exact && !lessOrEqual && found >= reqCount)
+                                    break;
+                                if ((exact || lessOrEqual) && found > reqCount)
+                                    break;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        DataCache.FreeEntityList(candidates);
+                    }
+                }
+
+                closest = best;
+                return exact ? found == reqCount : (lessOrEqual ? found <= reqCount : found >= reqCount);
+            }
+        }
+
+        // Fallback: full list scan (unbounded distance, +NOBLOCKMAP target class, or small entity count)
+        for (var other = EntityManager.Head; other != null; other = other.Next)
+        {
+            if (EvaluateCandidate(other, checkSight))
+                break;
+        }
+
+        closest = best;
+        return exact ? found == reqCount : (lessOrEqual ? found <= reqCount : found >= reqCount);
+    }
+
+    public bool TryClipSegmentToBlockmap(in Vec2D start, in Vec2D end, out Vec2D clippedStart, out Vec2D clippedEnd)
+    {
+        const double Eps = 1e-4;
+        double minX = Blockmap.Origin.X + Eps;
+        double minY = Blockmap.Origin.Y + Eps;
+        double maxX = Blockmap.Origin.X + (double)Blockmap.Width * Blockmap.Dimension - Eps;
+        double maxY = Blockmap.Origin.Y + (double)Blockmap.Height * Blockmap.Dimension - Eps;
+
+        double dx = end.X - start.X;
+        double dy = end.Y - start.Y;
+        double tMin = 0.0;
+        double tMax = 1.0;
+
+        if (!ClipRaySlab(start.X, dx, minX, maxX, ref tMin, ref tMax) ||
+            !ClipRaySlab(start.Y, dy, minY, maxY, ref tMin, ref tMax))
+        {
+            clippedStart = default;
+            clippedEnd = default;
+            return false;
+        }
+
+        clippedStart = new Vec2D(
+            Math.Clamp(start.X + dx * tMin, minX, maxX),
+            Math.Clamp(start.Y + dy * tMin, minY, maxY));
+        clippedEnd = new Vec2D(
+            Math.Clamp(start.X + dx * tMax, minX, maxX),
+            Math.Clamp(start.Y + dy * tMax, minY, maxY));
+        return true;
+    }
+
+    private static bool ClipRaySlab(double origin, double delta, double minVal, double maxVal, ref double tMin, ref double tMax)
+    {
+        if (Math.Abs(delta) < 1e-12)
+            return origin >= minVal && origin <= maxVal;
+
+        double inv = 1.0 / delta;
+        double t1 = (minVal - origin) * inv;
+        double t2 = (maxVal - origin) * inv;
+        if (t1 > t2)
+            (t1, t2) = (t2, t1);
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        return tMin <= tMax;
     }
 
     public int EntityCount(int entityDefinitionId) =>

@@ -1725,8 +1725,8 @@ doneLinkToSectors:
         
         int checkCounter = ++WorldStatic.CheckCounter;
         bool isMissile = entity.Flags.Missile();
-        bool checkEntities = isMissile || entity.Flags.Solid();
         bool canPickup = entity.Flags.Pickup();
+        bool checkEntities = canPickup || (!entity.Flags.ThruActors() && (isMissile || entity.Flags.Solid()));
         Entity? nextEntity;
                 
         var boxMinX = x - entity.Radius;
@@ -2614,7 +2614,7 @@ doneLinkToSectors:
         // Passing MoveLinked emulates some vanilla functionality where things are not checked against linked sectors when they haven't moved
         ClampBetweenFloorAndCeiling(entity, null, smoothZ: true, entity.MoveLinked || floatZ > 0);
 
-        if (!bouncedInMoveXY && entity.Flags.Missile() && !entity.Flags.NoClip() && entity.BlockingEntity == null &&
+        if (!bouncedInMoveXY && entity.Flags.Missile() && !entity.Flags.NoClip() && !entity.Flags.ThruActors() && entity.BlockingEntity == null &&
             (previousVelocity.Z != 0 || floatZ != 0 || (previousVelocity.X == 0 && previousVelocity.Y == 0)))
         {
             var hitEntity = FindVerticalMissileHitEntity(entity);
