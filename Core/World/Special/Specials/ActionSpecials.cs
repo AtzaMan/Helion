@@ -331,7 +331,11 @@ public static class ActionSpecials
         if (max == 0 || !activator.IsPlayer)
         {
             if (max == 0)
-                max = activator.Properties.Health;
+            {
+                max = activator.PlayerObj != null
+                    ? activator.PlayerObj.GetEffectiveMaxHealth()
+                    : (activator.ScriptSpawnHealthOverride > 0 ? activator.ScriptSpawnHealthOverride : activator.Properties.Health);
+            }
 
             activator.AddHealth(args.Arg0, max);
             return true;
@@ -339,7 +343,7 @@ public static class ActionSpecials
         else
         {
             if (max == 1)
-                max = WorldStatic.MaxSoulsphere;
+                max = WorldStatic.MaxSoulsphere + (activator.PlayerObj?.GetHealthStaminaBonus() ?? 0);
 
             activator.AddHealth(args.Arg0, max);
             return true;

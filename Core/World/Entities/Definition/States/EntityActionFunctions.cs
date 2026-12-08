@@ -2496,7 +2496,7 @@ public static partial class EntityActionFunctions
             if (lifesteal > 0)
             {
                 int heal = Math.Max(1, (int)(damage * lifesteal));
-                int maxHp = lifestealMax > 0 ? lifestealMax : player.Definition.Properties.Player.MaxHealth;
+                int maxHp = lifestealMax > 0 ? lifestealMax : player.GetEffectiveMaxHealth();
                 if (player.Health < maxHp)
                     player.Health = Math.Min(maxHp, player.Health + heal);
             }
@@ -3243,9 +3243,15 @@ public static partial class EntityActionFunctions
 
         int max = args.Count > 1 ? args.GetInt(1) : 0;
         if (max <= 0)
-            max = target.IsPlayer ? Math.Max(target.Properties.Player.MaxHealth, 100) : target.Properties.Health;
+        {
+            max = target.PlayerObj != null
+                ? target.PlayerObj.GetEffectiveMaxHealth()
+                : (target.ScriptSpawnHealthOverride > 0 ? target.ScriptSpawnHealthOverride : target.Properties.Health);
+        }
         else if (max == 1 && target.IsPlayer)
-            max = WorldStatic.MaxSoulsphere;
+        {
+            max = WorldStatic.MaxSoulsphere + (target.PlayerObj?.GetHealthStaminaBonus() ?? 0);
+        }
 
         target.AddHealth(healAmount, max);
     }

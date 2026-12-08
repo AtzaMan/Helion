@@ -51,4 +51,5 @@ public class PlayerModel : EntityModel
     public Dictionary<string, int>? ScriptAmmoCapacities;
     public double? ScriptSpeedMultiplier;
     public double? ScriptJumpZ;
+    public int? ScriptSpawnHealthOverride;
 }

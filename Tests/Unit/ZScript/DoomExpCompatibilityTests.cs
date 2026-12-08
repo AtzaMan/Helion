@@ -16857,6 +16857,253 @@ actor Wave2Child : Wave2Base {
         (world.Player.ScriptCheatsMask & (64 | 2048)).Should().Be(0);
     }
 
+    [Fact(DisplayName = "PlaytestBot balances Max Health and Max Ammo overcap upgrades and UpgradeStamina persists across respawn and save/load")]
+    public void DoomExpBotBalancesHealthAndAmmoOvercapUpgradesAndPersistsState()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        config.Game.SoloNet.Set(true);
+        var audio = new MockAudioSystem();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var map = archives.FindMap("MAP01")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        // Let MAP01 welcome intro finish and clear ambient monsters so the bot shops deterministically without combat interference
+        for (int i = 0; i < 360; i++)
+            world.Tick();
+
+        var ambientMonsters = new List<Entity>();
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (!e.IsPlayer && (e.Flags.IsMonster() || e.Flags.CountKill()))
+                ambientMonsters.Add(e);
+        }
+        foreach (var m in ambientMonsters)
+            world.EntityManager.Destroy(m);
+
+        // Disable exit line specials on MAP01 during this test so the bot doesn't finish the empty map
+        // before purchasing multiple rounds of Max Health & Max Ammo capacity upgrades.
+        for (int i = 0; i < world.Lines.Count; i++)
+        {
+            if (world.Lines[i].Special.IsExitSpecial())
+                world.Lines[i].Special = Helion.World.Special.LineSpecial.Default;
+        }
+
+        // Give abundant XP + Power Nodes + Clip ammo so bot is never in ammo/health emergency and can buy capacity upgrades freely
+        world.Player.ScriptCheatsMask = 0;
+        world.Player.Flags.ClearInvulnerable();
+        world.Player.Inventory.Remove("ExtraLife", 99);
+        world.GiveInventory(world.Player, "Clip", 150);
+        world.GiveInventory(world.Player, "PointDummy", 300000);
+        world.GiveInventory(world.Player, "WeaponToken", 80);
+
+        // Pre-mark one-time store items purchased on a bot session by running until capacity upgrades start,
+        // or feed enough ticks for the bot to buy several capacity upgrades while asserting balance at every single step.
+        var bot = new PlaytestBot();
+        world.PlaytestBot = bot;
+
+        int maxImbalanceObserved = 0;
+        var botCmd = new Helion.World.Entities.Players.TickCommand();
+        for (int t = 0; t < 4500; t++)
+        {
+            // Keep XP/Nodes topped up so the bot buys through one-time upgrades and then buys multiple capacity overcaps
+            if (t % 200 == 0)
+            {
+                if (world.Player.Inventory.Amount("PointDummy") < 120000)
+                    world.GiveInventory(world.Player, "PointDummy", 120000);
+                if (world.Player.Inventory.Amount("WeaponToken") < 40)
+                    world.GiveInventory(world.Player, "WeaponToken", 40);
+                if (world.Player.Inventory.Amount("Clip") < 100)
+                    world.GiveInventory(world.Player, "Clip", 100);
+            }
+
+            bot.FillTickCommand(world, world.Player, botCmd);
+            world.SetTickCommand(world.Player, botCmd);
+            world.Tick();
+
+            int imbalance = Math.Abs(bot.HealthCapacityUpgradesPurchased - bot.AmmoCapacityUpgradesPurchased);
+            if (imbalance > maxImbalanceObserved)
+                maxImbalanceObserved = imbalance;
+
+            if (bot.HealthCapacityUpgradesPurchased >= 3 && bot.AmmoCapacityUpgradesPurchased >= 3)
+                break;
+        }
+
+        bot.HealthCapacityUpgradesPurchased.Should().BeGreaterThanOrEqualTo(3,
+            $"Bot must purchase Max Health overcap upgrades alongside Max Ammo (purchases={bot.ModPurchasesCount}, owned={bot.OwnedStoreUpgradesCount}, last='{bot.LastPurchasedItem}', ammoCap={bot.AmmoCapacityUpgradesPurchased}, state={world.WorldState})");
+        bot.AmmoCapacityUpgradesPurchased.Should().BeGreaterThanOrEqualTo(3,
+            "Bot must purchase Max Ammo overcap upgrades alongside Max Health");
+        maxImbalanceObserved.Should().BeLessThanOrEqualTo(1,
+            "Bot must keep Health and Ammo overcap upgrade counts balanced within +/- 1 tier at all times");
+
+        int expectedMinMaxHp = 100 + bot.HealthCapacityUpgradesPurchased * 25;
+        world.Player.ScriptSpawnHealthOverride.Should().BeGreaterThanOrEqualTo(expectedMinMaxHp,
+            "UpgradeStamina2 (+25 Max Health) must actually raise Player.ScriptSpawnHealthOverride");
+        world.Player.Health.Should().BeGreaterThanOrEqualTo(expectedMinMaxHp,
+            "UpgradeStamina2 must also heal player up to the upgraded max health cap");
+
+        // Verify upgraded Max Health persists across Solo-Net respawn
+        int preRespawnMaxHp = world.Player.ScriptSpawnHealthOverride;
+        world.Player.ScriptCheatsMask = 0;
+        world.Player.Flags.ClearInvulnerable();
+        world.Player.ForceGib();
+        for (int t = 0; t < 3; t++)
+            world.Tick();
+        world.EntityUse(world.Player);
+        world.Player.IsDead().Should().BeFalse();
+        world.Player.ScriptSpawnHealthOverride.Should().Be(preRespawnMaxHp,
+            "Upgraded Max Health must persist across Solo-Net respawn");
+        world.Player.Health.Should().BeGreaterThanOrEqualTo(preRespawnMaxHp,
+            "Respawned player should spawn at upgraded Max Health");
+
+        // Verify upgraded Max Health persists across Save/Load (PlayerModel.ScriptSpawnHealthOverride)
+        var savedModel = world.ToWorldModel();
+        using var reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
+        var reloadMap = reloadArchives.FindMap("MAP01")!;
+        var reloadMapDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        zdbsp.RunZdbsp(reloadMap.ArchivePath, "MAP01", out var reloadOutputMap).Should().BeTrue();
+        reloadOutputMap!.Behavior = reloadMap.Behavior;
+
+        using var reloadedGlobal = new GlobalData();
+        using var reloaded = WorldLayer.CreateWorldGeometry(reloadedGlobal, config, audio, reloadArchives,
+            new Profiler(), reloadMapDef, reloadSkillDef, reloadOutputMap, null, savedModel, new DoomRandom(savedModel.RandomIndex), unitTest: true)!;
+        reloaded.Should().NotBeNull();
+        reloaded.Start(savedModel);
+        reloaded.Finalize(false);
+        reloaded.Player.ScriptSpawnHealthOverride.Should().Be(preRespawnMaxHp,
+            "Upgraded Max Health must persist across Save/Load");
+
+        // Verify PowerRegeneration (REGEN_POWER) regenerates up to the upgraded Max Health cap (not hardcoded 100),
+        // stops at the upgraded Max Health cap without overhealing, and never reduces HP when overhealed via HealthDrop/XPHealthBonus.
+        reloaded.GiveInventory(reloaded.Player, "REGEN_POWER", 1);
+        reloaded.Player.Health = preRespawnMaxHp - 2;
+        for (int t = 0; t < 35 * 4; t++)
+            reloaded.Tick();
+        reloaded.Player.Health.Should().Be(preRespawnMaxHp,
+            "PowerRegeneration must heal up to the upgraded Max Health cap and stop there without overhealing");
+
+        var healthDrop = reloaded.EntityManager.Create("HealthDrop", reloaded.Player.Position)!;
+        reloaded.PerformItemPickup(reloaded.Player, healthDrop);
+        reloaded.Player.Health.Should().Be(preRespawnMaxHp + 5,
+            "Magnet/dropped HealthDrop (+5 XPHealthBonus) must overheal past upgraded Max Health up to 200 + staminaBonus");
+
+        for (int t = 0; t < 35 * 2; t++)
+            reloaded.Tick();
+        reloaded.Player.Health.Should().Be(preRespawnMaxHp + 5,
+            "PowerRegeneration must never reduce existing overheal above upgraded Max Health");
+
+        // Verify session JSON and CopySessionUpgradesFrom preserve both capacity counters
+        string tempSession = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"helion_cap_balance_{Guid.NewGuid():N}.json");
+        try
+        {
+            bot.SaveSessionState(tempSession);
+            var loadedBot = new PlaytestBot();
+            loadedBot.TryLoadSessionState(tempSession).Should().BeTrue();
+            loadedBot.HealthCapacityUpgradesPurchased.Should().Be(bot.HealthCapacityUpgradesPurchased);
+            loadedBot.AmmoCapacityUpgradesPurchased.Should().Be(bot.AmmoCapacityUpgradesPurchased);
+
+            var copiedBot = new PlaytestBot();
+            copiedBot.CopySessionUpgradesFrom(loadedBot);
+            copiedBot.HealthCapacityUpgradesPurchased.Should().Be(bot.HealthCapacityUpgradesPurchased);
+            copiedBot.AmmoCapacityUpgradesPurchased.Should().Be(bot.AmmoCapacityUpgradesPurchased);
+
+            // Scenario B: Simulate resuming an unbalanced save where Max Ammo is 3 tiers ahead of Max Health
+            // (resetting ScriptSpawnHealthOverride to 100 while Clip cap is +75 above base, with fresh zeroed counts)
+            reloaded.Player.ScriptSpawnHealthOverride = 0;
+            reloaded.Player.Health = 100;
+            reloaded.Player.ScriptAmmoCapacities ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var clipDef = reloaded.EntityManager.DefinitionComposer.GetAmmoDefinition("Clip")!;
+            bool hasBp = reloaded.Player.Inventory.HasItemOfClass(Helion.World.Entities.Inventories.Inventory.BackPackBaseClassName);
+            int baseClipCap = hasBp
+                ? Math.Max(clipDef.Properties.Ammo.BackpackMaxAmount, clipDef.Properties.Inventory.MaxAmount * 2)
+                : clipDef.Properties.Inventory.MaxAmount;
+            reloaded.Player.ScriptAmmoCapacities["Clip"] = baseClipCap + 75; // 3 tiers ahead!
+
+            // Copy one-time purchased set into catchupBot while leaving capacity counts at 0 so it infers imbalance from live player caps
+            var catchupBot = new PlaytestBot();
+            catchupBot.TryLoadSessionState(tempSession);
+            // Write a session with only one-time purchases (0 capacity counts) to simulate upgrading from an older savegame
+            string legacySession = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"helion_cap_legacy_{Guid.NewGuid():N}.json");
+            try
+            {
+                string json = System.IO.File.ReadAllText(tempSession)
+                    .Replace($"\"healthCapacityUpgrades\":{bot.HealthCapacityUpgradesPurchased}", "\"healthCapacityUpgrades\":0")
+                    .Replace($"\"ammoCapacityUpgrades\":{bot.AmmoCapacityUpgradesPurchased}", "\"ammoCapacityUpgrades\":0");
+                System.IO.File.WriteAllText(legacySession, json);
+                var resumedBot = new PlaytestBot();
+                resumedBot.TryLoadSessionState(legacySession).Should().BeTrue();
+                resumedBot.HealthCapacityUpgradesPurchased.Should().Be(0);
+                resumedBot.AmmoCapacityUpgradesPurchased.Should().Be(0);
+
+                reloaded.Player.ScriptCheatsMask = 0;
+                reloaded.Player.Flags.ClearInvulnerable();
+                for (int i = 0; i < reloaded.Lines.Count; i++)
+                {
+                    if (reloaded.Lines[i].Special.IsExitSpecial())
+                        reloaded.Lines[i].Special = Helion.World.Special.LineSpecial.Default;
+                }
+                reloaded.GiveInventory(reloaded.Player, "PointDummy", 150000);
+                reloaded.GiveInventory(reloaded.Player, "WeaponToken", 40);
+                reloaded.GiveInventory(reloaded.Player, "Clip", 100);
+                reloaded.PlaytestBot = resumedBot;
+
+                var resumedCmd = new Helion.World.Entities.Players.TickCommand();
+                for (int t = 0; t < 2000 && resumedBot.HealthCapacityUpgradesPurchased < 3; t++)
+                {
+                    resumedBot.FillTickCommand(reloaded, reloaded.Player, resumedCmd);
+                    reloaded.SetTickCommand(reloaded.Player, resumedCmd);
+                    reloaded.Tick();
+                    if (resumedBot.HealthCapacityUpgradesPurchased < 3)
+                    {
+                        resumedBot.AmmoCapacityUpgradesPurchased.Should().Be(0,
+                            "Bot must catch up lagging Max Health overcap before buying more Max Ammo upgrades");
+                    }
+                }
+
+                resumedBot.HealthCapacityUpgradesPurchased.Should().BeGreaterThanOrEqualTo(3,
+                    "Bot should buy 3 Max Health upgrades to match the pre-existing +75 Max Ammo overcap");
+                reloaded.Player.ScriptSpawnHealthOverride.Should().BeGreaterThanOrEqualTo(175);
+            }
+            finally
+            {
+                if (System.IO.File.Exists(legacySession))
+                    System.IO.File.Delete(legacySession);
+            }
+        }
+        finally
+        {
+            if (System.IO.File.Exists(tempSession))
+                System.IO.File.Delete(tempSession);
+        }
+    }
+
     [Fact(DisplayName = "Doom EXP Shoulder Cannon fire mode and delayed cooldown tokens recover cleanly after Solo-Net respawns")]
     public void DoomExpShoulderCannonAndCooldownTokensWorkAfterSoloNetRespawn()
     {

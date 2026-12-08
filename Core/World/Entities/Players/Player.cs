@@ -316,6 +316,8 @@ public class Player : Entity
         ScriptLastPitchInput = 0;
         ScriptSpeedMultiplier = playerModel.ScriptSpeedMultiplier ?? 1.0;
         ScriptJumpZ = playerModel.ScriptJumpZ;
+        if (playerModel.ScriptSpawnHealthOverride is > 0)
+            ScriptSpawnHealthOverride = playerModel.ScriptSpawnHealthOverride.Value;
         ScriptViewHeight = null;
         ScriptAmmoCapacities = playerModel.ScriptAmmoCapacities is { Count: > 0 }
             ? new Dictionary<string, int>(playerModel.ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase)
@@ -441,6 +443,7 @@ public class Player : Entity
             : null;
         playerModel.ScriptSpeedMultiplier = ScriptSpeedMultiplier != 1.0 ? ScriptSpeedMultiplier : null;
         playerModel.ScriptJumpZ = ScriptJumpZ;
+        playerModel.ScriptSpawnHealthOverride = ScriptSpawnHealthOverride > 0 ? ScriptSpawnHealthOverride : null;
 
         Inventory.ToInventoryModel(playerModel.Inventory);
 
@@ -480,6 +483,8 @@ public class Player : Entity
                 ScriptAmmoCapacities = new Dictionary<string, int>(player.ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase);
             ScriptSpeedMultiplier = player.ScriptSpeedMultiplier;
             ScriptJumpZ = player.ScriptJumpZ;
+            if (player.ScriptSpawnHealthOverride > 0)
+                ScriptSpawnHealthOverride = player.ScriptSpawnHealthOverride;
 
             foreach (InventoryItem item in player.Inventory.GetInventoryItems())
             {
@@ -1767,6 +1772,22 @@ public class Player : Entity
         {
             return AddHealthOrArmor(definition, flags, ref Health, amount, false);
         }
+        else if (definition.IsType("UpgradeStamina"))
+        {
+            int baseMax = Math.Max(Properties.Player.MaxHealth, Properties.Health);
+            int currentMax = ScriptSpawnHealthOverride > 0 ? ScriptSpawnHealthOverride : baseMax;
+            int currentStamina = Math.Max(0, currentMax - baseMax);
+            int maxStamina = definition.Properties.Inventory.MaxAmount > 0 ? definition.Properties.Inventory.MaxAmount : 100;
+            if (currentStamina >= maxStamina)
+                return false;
+
+            int gain = Math.Min(Math.Max(1, amount), maxStamina - currentStamina);
+            int newMax = baseMax + currentStamina + gain;
+            ScriptSpawnHealthOverride = newMax;
+            if (Health < newMax)
+                Health = newMax;
+            return true;
+        }
         else if (isArmor)
         {
             bool canIncrease = Armor < GetMaxAmount(definition, true);
@@ -1922,6 +1943,22 @@ public class Player : Entity
         return true;
     }
 
+    public int GetEffectiveMaxHealth()
+    {
+        int baseMax = Math.Max(Properties.Player.MaxHealth, Properties.Health);
+        if (baseMax <= 0)
+            baseMax = 100;
+        return ScriptSpawnHealthOverride > 0 ? ScriptSpawnHealthOverride : baseMax;
+    }
+
+    public int GetHealthStaminaBonus()
+    {
+        int baseMax = Math.Max(Properties.Player.MaxHealth, Properties.Health);
+        if (baseMax <= 0)
+            baseMax = 100;
+        return ScriptSpawnHealthOverride > baseMax ? ScriptSpawnHealthOverride - baseMax : 0;
+    }
+
     private int GetMaxAmount(EntityDefinition def, bool isArmor)
     {
         // I wish decorate made sense...
@@ -1934,9 +1971,9 @@ public class Player : Entity
         }
 
         if (def.Properties.Inventory.MaxAmount > 0)
-            return def.Properties.Inventory.MaxAmount;
+            return def.Properties.Inventory.MaxAmount + GetHealthStaminaBonus();
 
-        return ScriptSpawnHealthOverride > 0 ? ScriptSpawnHealthOverride : Properties.Player.MaxHealth;
+        return GetEffectiveMaxHealth();
     }
 
     private void CheckAutoSwitchAmmo(EntityDefinition ammoDef, int oldCount)

@@ -574,7 +574,7 @@ public static partial class EntityActionFunctions
                 }
                 else
                 {
-                    int maxHp = lifestealMax > 0 ? lifestealMax : player.Definition.Properties.Player.MaxHealth;
+                    int maxHp = lifestealMax > 0 ? lifestealMax : player.GetEffectiveMaxHealth();
                     if (player.Health < maxHp)
                         player.Health = Math.Min(maxHp, player.Health + heal);
                 }

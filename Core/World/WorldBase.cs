@@ -2904,7 +2904,7 @@ public abstract partial class WorldBase : IWorld
                 drainPlayer.Inventory.IsPowerupActive(PowerupType.Drain))
             {
                 int steal = Math.Max(1, damage / 2);
-                int maxHealth = Math.Max(drainPlayer.Properties.Player.MaxHealth, 100);
+                int maxHealth = drainPlayer.GetEffectiveMaxHealth();
                 if (drainPlayer.Health < maxHealth)
                     drainPlayer.Health = Math.Min(maxHealth, drainPlayer.Health + steal);
             }

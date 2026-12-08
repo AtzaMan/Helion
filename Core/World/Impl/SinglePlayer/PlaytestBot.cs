@@ -930,6 +930,8 @@ public sealed class PlaytestBot
         public bool IsShoulderUnlock;
         public bool IsHookUnlock;
         public bool IsDashUpgrade;
+        public bool IsHealthCapacityUpgrade;
+        public bool IsAmmoCapacityUpgrade;
         public bool Purchased;
         public int CooldownUntilTick;
         public int RejectCount;
@@ -957,6 +959,8 @@ public sealed class PlaytestBot
     private int m_pendingKeys;
     private int m_pendingLives;
     private int m_totalPurchases;
+    private int m_healthCapacityUpgradesPurchased;
+    private int m_ammoCapacityUpgradesPurchased;
     private int m_storeRejectionsCount;
     private string m_lastPurchasedLabel = string.Empty;
     private string? m_bladeAbilityCmd;
@@ -1012,6 +1016,8 @@ public sealed class PlaytestBot
     public int CurrentGoalLineId => m_currentGoalLineId;
     public int StoreCatalogCount => m_storeItems.Count;
     public int ModPurchasesCount => m_totalPurchases;
+    public int HealthCapacityUpgradesPurchased => m_healthCapacityUpgradesPurchased;
+    public int AmmoCapacityUpgradesPurchased => m_ammoCapacityUpgradesPurchased;
     public int ModStoreRejectedCount => m_storeRejectionsCount;
     public string LastPurchasedItem => m_lastPurchasedLabel;
     public int ModAbilitiesUsedCount => m_abilitiesUsedCount;
@@ -1076,6 +1082,8 @@ public sealed class PlaytestBot
         m_ownsHookEquipment |= previous.m_ownsHookEquipment;
         m_ownsDashUpgrade |= previous.m_ownsDashUpgrade;
         m_totalPurchases = previous.m_totalPurchases;
+        m_healthCapacityUpgradesPurchased = previous.m_healthCapacityUpgradesPurchased;
+        m_ammoCapacityUpgradesPurchased = previous.m_ammoCapacityUpgradesPurchased;
         m_lastPurchasedLabel = previous.m_lastPurchasedLabel;
         m_sessionLoaded = true;
         m_sessionDirty = true;
@@ -1118,6 +1126,8 @@ public sealed class PlaytestBot
                 w.WriteStartObject();
                 w.WriteNumber("version", 1);
                 w.WriteNumber("totalPurchases", m_totalPurchases);
+                w.WriteNumber("healthCapacityUpgrades", m_healthCapacityUpgradesPurchased);
+                w.WriteNumber("ammoCapacityUpgrades", m_ammoCapacityUpgradesPurchased);
                 w.WriteString("lastPurchasedLabel", m_lastPurchasedLabel);
                 w.WriteBoolean("ownsBladeUpgrade", m_ownsBladeUpgrade);
                 w.WriteBoolean("ownsShoulderEquipment", m_ownsShoulderEquipment);
@@ -1183,6 +1193,10 @@ public sealed class PlaytestBot
 
             if (root.TryGetProperty("totalPurchases", out var tpEl) && tpEl.TryGetInt32(out int tp) && tp > m_totalPurchases)
                 m_totalPurchases = tp;
+            if (root.TryGetProperty("healthCapacityUpgrades", out var hcEl) && hcEl.TryGetInt32(out int hc) && hc > m_healthCapacityUpgradesPurchased)
+                m_healthCapacityUpgradesPurchased = hc;
+            if (root.TryGetProperty("ammoCapacityUpgrades", out var acEl) && acEl.TryGetInt32(out int ac) && ac > m_ammoCapacityUpgradesPurchased)
+                m_ammoCapacityUpgradesPurchased = ac;
             if (root.TryGetProperty("lastPurchasedLabel", out var lblEl) && lblEl.ValueKind == JsonValueKind.String)
             {
                 string lbl = lblEl.GetString() ?? string.Empty;
@@ -17055,6 +17069,11 @@ public sealed class PlaytestBot
                     w.WriteNumber("purchases", m_totalPurchases);
                     w.WriteString("lastPurchase", m_lastPurchasedLabel);
                 }
+                if (m_healthCapacityUpgradesPurchased > 0 || m_ammoCapacityUpgradesPurchased > 0)
+                {
+                    w.WriteNumber("healthCapUpgrades", m_healthCapacityUpgradesPurchased);
+                    w.WriteNumber("ammoCapUpgrades", m_ammoCapacityUpgradesPurchased);
+                }
                 var lastSave = m_lastSaveNotification;
                 if (lastSave != null)
                 {
@@ -17776,9 +17795,17 @@ public sealed class PlaytestBot
 
         // 6. Permanent Upgrades & Repeatable Capacity Upgrades (Abilities, Equipment, Weapon Altfire, Ammo, Defensive, Useful)
         entry.Category = StoreCategory.PermanentUpgrade;
-        bool isCapacity = itemName.Contains("+25", StringComparison.OrdinalIgnoreCase) ||
-                          itemName.Contains("Max Health", StringComparison.OrdinalIgnoreCase) ||
-                          itemName.Contains("Max Ammo", StringComparison.OrdinalIgnoreCase);
+        bool isHealthCapacity = itemName.Contains("Max Health", StringComparison.OrdinalIgnoreCase) ||
+                                itemName.Contains("Stamina", StringComparison.OrdinalIgnoreCase) ||
+                                (itemName.Contains("+25", StringComparison.OrdinalIgnoreCase) &&
+                                 itemName.Contains("Health", StringComparison.OrdinalIgnoreCase));
+        bool isAmmoCapacity = itemName.Contains("Max Ammo", StringComparison.OrdinalIgnoreCase) ||
+                              itemName.Contains("Ammo Capacity", StringComparison.OrdinalIgnoreCase) ||
+                              (itemName.Contains("+25", StringComparison.OrdinalIgnoreCase) &&
+                               itemName.Contains("Ammo", StringComparison.OrdinalIgnoreCase));
+        bool isCapacity = isHealthCapacity || isAmmoCapacity;
+        entry.IsHealthCapacityUpgrade = isHealthCapacity;
+        entry.IsAmmoCapacityUpgrade = isAmmoCapacity;
         entry.IsOneTime = !isCapacity;
 
         entry.IsAltfireUnlock = menuTitle.Contains("Altfire", StringComparison.OrdinalIgnoreCase) ||
@@ -17840,7 +17867,7 @@ public sealed class PlaytestBot
         else if (menuTitle.Contains("Secondary Altfire", StringComparison.OrdinalIgnoreCase))
             entry.BasePriority = 795;
         else if (isCapacity)
-            entry.BasePriority = itemName.Contains("Max Ammo", StringComparison.OrdinalIgnoreCase) ? 650 : 620;
+            entry.BasePriority = 600;
         else
             entry.BasePriority = 720;
 
@@ -17985,6 +18012,10 @@ public sealed class PlaytestBot
                         m_ownsHookEquipment = true;
                     if (item.IsDashUpgrade)
                         m_ownsDashUpgrade = true;
+                    if (item.IsHealthCapacityUpgrade)
+                        m_healthCapacityUpgradesPurchased++;
+                    if (item.IsAmmoCapacityUpgrade)
+                        m_ammoCapacityUpgradesPurchased++;
 
                     // Promptly persist session & publish telemetry when Assist bridge is active so live log shows the purchase!
                     m_sessionDirty = true;
@@ -18048,9 +18079,11 @@ public sealed class PlaytestBot
             return;
 
         // Compute XP & Power Node savings targets for unpurchased one-time permanent weapon/equipment upgrades
-        // so repeatable capacity upgrades (+25 Max Ammo for 3 PN) and temporary combat powerups NEVER starve
+        // so repeatable capacity upgrades (+25 Max Health / +25 Max Ammo) and temporary combat powerups NEVER starve
         // permanent weapon/ammo/altfire upgrades!
         ComputePendingUpgradeReserves(world, player, nodes, out bool hasPendingNodeUpgrade, out int nextNodeTarget, out int xpReserve);
+        ComputeEffectiveCapacityCounts(world, player, out int healthCapTiers, out int ammoCapTiers,
+            out bool healthCapAvailable, out bool ammoCapAvailable);
 
         int bestIdx = -1;
         int bestScore = int.MinValue;
@@ -18081,7 +18114,8 @@ public sealed class PlaytestBot
                 continue;
 
             int score = ScoreStoreCandidate(player, item, xp, nodes, keys, ammoEmergency, healthEmergency, armorLow,
-                combatTarget != null, hasPendingNodeUpgrade, nextNodeTarget, xpReserve);
+                combatTarget != null, hasPendingNodeUpgrade, nextNodeTarget, xpReserve,
+                healthCapTiers, ammoCapTiers, healthCapAvailable, ammoCapAvailable);
             if (score > bestScore)
             {
                 bestScore = score;
@@ -18153,6 +18187,60 @@ public sealed class PlaytestBot
             xpReserve = 20000;
     }
 
+    private void ComputeEffectiveCapacityCounts(
+        WorldBase world,
+        Player player,
+        out int healthCapTiers,
+        out int ammoCapTiers,
+        out bool healthCapAvailable,
+        out bool ammoCapAvailable)
+    {
+        int baseMaxHp = Math.Max(player.Properties.Player.MaxHealth, player.Properties.Health);
+        int liveHealthTiers = player.ScriptSpawnHealthOverride > baseMaxHp
+            ? (player.ScriptSpawnHealthOverride - baseMaxHp + 12) / 25
+            : 0;
+
+        int liveAmmoTiers = 0;
+        if (player.ScriptAmmoCapacities != null && player.ScriptAmmoCapacities.Count > 0)
+        {
+            var composer = world.EntityManager.DefinitionComposer;
+            bool hasBackpack = player.Inventory.HasItemOfClass(Inventory.BackPackBaseClassName);
+            foreach (var (ammoName, cap) in player.ScriptAmmoCapacities)
+            {
+                var ammoDef = composer.GetAmmoDefinition(ammoName) ?? composer.GetByName(ammoName);
+                if (ammoDef == null)
+                    continue;
+                int baseCap = hasBackpack
+                    ? Math.Max(ammoDef.Properties.Ammo.BackpackMaxAmount, ammoDef.Properties.Inventory.MaxAmount * 2)
+                    : ammoDef.Properties.Inventory.MaxAmount;
+                if (baseCap >= 20 && cap > baseCap)
+                {
+                    int tiers = (cap - baseCap + 12) / 25;
+                    if (tiers > liveAmmoTiers)
+                        liveAmmoTiers = tiers;
+                }
+            }
+        }
+
+        healthCapTiers = Math.Max(m_healthCapacityUpgradesPurchased, liveHealthTiers);
+        ammoCapTiers = Math.Max(m_ammoCapacityUpgradesPurchased, liveAmmoTiers);
+
+        healthCapAvailable = false;
+        ammoCapAvailable = false;
+        for (int i = 0; i < m_storeItems.Count; i++)
+        {
+            var s = m_storeItems[i];
+            if (s.Purchased || m_disabledStoreMenus.Contains(s.MenuName) || s.RejectCount >= 2)
+                continue;
+            if (!string.IsNullOrEmpty(s.GateCVarName) && !IsModGateCVarEnabled(world, s.GateCVarName))
+                continue;
+            if (s.IsHealthCapacityUpgrade)
+                healthCapAvailable = true;
+            else if (s.IsAmmoCapacityUpgrade)
+                ammoCapAvailable = true;
+        }
+    }
+
     private static int ScoreStoreCandidate(
         Player player,
         StoreItem item,
@@ -18165,7 +18253,11 @@ public sealed class PlaytestBot
         bool inCombat,
         bool hasPendingNodeUpgrade,
         int nextNodeTarget,
-        int xpReserve)
+        int xpReserve,
+        int healthCapTiers,
+        int ammoCapTiers,
+        bool healthCapAvailable,
+        bool ammoCapAvailable)
     {
         switch (item.Category)
         {
@@ -18199,15 +18291,12 @@ public sealed class PlaytestBot
 
             case StoreCategory.PermanentUpgrade:
             {
-                bool isMaxAmmo = item.ItemName.Contains("Max Ammo", StringComparison.OrdinalIgnoreCase);
-                if (ammoEmergency && isMaxAmmo)
-                    return 920; // Raises ammo cap and grants bonus ammo/BFG core!
                 if (ammoEmergency || healthEmergency)
                     return item.ItemName.Contains("Regeneration", StringComparison.OrdinalIgnoreCase) && healthEmergency
                         ? 900
                         : int.MinValue;
 
-                // Protect Power Nodes and XP from repeatable capacity upgrades (+25 Max Ammo / +25 Max Health)
+                // Protect Power Nodes and XP from repeatable capacity upgrades (+25 Max Health / +25 Max Ammo)
                 // whenever unpurchased one-time weapon/ammo/altfire/ability upgrades are still waiting!
                 if (!item.IsOneTime)
                 {
@@ -18218,6 +18307,29 @@ public sealed class PlaytestBot
                 }
 
                 int score = item.BasePriority;
+                if (item.IsHealthCapacityUpgrade || item.IsAmmoCapacityUpgrade)
+                {
+                    int myCount = item.IsHealthCapacityUpgrade ? healthCapTiers : ammoCapTiers;
+                    int otherCount = item.IsHealthCapacityUpgrade ? ammoCapTiers : healthCapTiers;
+                    bool otherAvailable = item.IsHealthCapacityUpgrade ? ammoCapAvailable : healthCapAvailable;
+
+                    // Keep Max Health and Max Ammo overcaps balanced: never pull ahead of the other set
+                    // while the lagging set is still enabled and buyable.
+                    if (otherAvailable && myCount > otherCount)
+                        return int.MinValue;
+
+                    int deficit = otherCount - myCount;
+                    score += Math.Clamp(deficit, 0, 2) * 40;
+                    if (deficit == 0)
+                    {
+                        bool preferHealthOnTie = (healthCapTiers + ammoCapTiers) % 2 == 0;
+                        if (item.IsHealthCapacityUpgrade == preferHealthOnTie)
+                            score += 10;
+                    }
+                    if (item.XpCost > 0 && item.PowerNodeCost == 0 && (hasPendingNodeUpgrade || nodes < 15))
+                        score += 5;
+                }
+
                 if (!string.IsNullOrEmpty(item.WeaponHint))
                 {
                     if (PlayerOwnsWeaponMatchingHint(player, item.WeaponHint))
@@ -18225,8 +18337,10 @@ public sealed class PlaytestBot
                     else
                         score -= 180; // Strongly prefer upgrading weapons we currently carry!
                 }
-                if (!item.IsOneTime)
+                else if (!item.IsOneTime && !item.IsHealthCapacityUpgrade && !item.IsAmmoCapacityUpgrade)
+                {
                     score -= 180;
+                }
                 return score;
             }
 

@@ -363,7 +363,7 @@ public class PowerupBase : IPowerup
                     ? m_giverDef.Properties.Powerup.Strength
                     : EntityDefinition.Properties.Powerup.Strength;
                 int heal = Math.Max(1, (int)Math.Round(strength > 0 ? strength : 5));
-                int maxHealth = Math.Max(player.Properties.Player.MaxHealth, 100);
+                int maxHealth = player.GetEffectiveMaxHealth();
                 if (player.Health < maxHealth)
                     player.Health = Math.Min(maxHealth, player.Health + heal);
             }
