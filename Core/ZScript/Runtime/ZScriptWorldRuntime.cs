@@ -23,7 +23,7 @@ namespace Helion.ZScript.Runtime;
 
 public sealed class ZScriptPSpriteHost(Player player, int layer)
 {
-    public Player Player { get; } = player;
+    public Player Player { get; set; } = player;
     public int Layer { get; } = layer;
 }
 
@@ -78,6 +78,7 @@ public sealed class ZScriptWorldRuntime
     private readonly Dictionary<int, ZScriptObject> m_playerWrappers = [];
     private readonly Dictionary<int, ZScriptObject> m_userCmdWrappers = [];
     private readonly Dictionary<(int PlayerNum, int Layer), ZScriptObject> m_pspriteWrappers = [];
+    private readonly Dictionary<int, List<Entity>> m_playerInteractionTargets = [];
     private readonly Dictionary<string, ZScriptObject> m_entityDefDefaultObjects = new(StringComparer.OrdinalIgnoreCase);
     private ZScriptArray? m_sectorsArray;
     private ZScriptArray? m_linesArray;
@@ -382,14 +383,30 @@ public sealed class ZScriptWorldRuntime
 
     public ZScriptObject? CreateFont(string fontName) => m_fontClass?.CreateInstance(0, fontName);
 
+    private Player ResolveLivePlayer(Player player)
+    {
+        if (!player.IsVooDooDoll &&
+            World.EntityManager.GetRealPlayer(player.PlayerNumber) is { } live &&
+            !live.IsDisposed)
+        {
+            return live;
+        }
+        return player;
+    }
+
     public ZScriptObject? WrapPSprite(Player player, int layer = 1)
     {
         if (m_pspriteClass == null) return null;
-        var key = (player.PlayerNumber, layer);
+        Player target = ResolveLivePlayer(player);
+        var key = (target.PlayerNumber, layer);
         if (!m_pspriteWrappers.TryGetValue(key, out var obj))
         {
-            obj = m_pspriteClass.CreateInstance(0, new ZScriptPSpriteHost(player, layer));
+            obj = m_pspriteClass.CreateInstance(0, new ZScriptPSpriteHost(target, layer));
             m_pspriteWrappers[key] = obj;
+        }
+        else if (obj.NativeHost is ZScriptPSpriteHost host && !ReferenceEquals(host.Player, target))
+        {
+            host.Player = target;
         }
         return obj;
     }
@@ -397,10 +414,15 @@ public sealed class ZScriptWorldRuntime
     public ZScriptObject? WrapUserCmd(Player player)
     {
         if (m_userCmdClass == null) return null;
-        if (!m_userCmdWrappers.TryGetValue(player.PlayerNumber, out var obj))
+        Player target = ResolveLivePlayer(player);
+        if (!m_userCmdWrappers.TryGetValue(target.PlayerNumber, out var obj))
         {
-            obj = m_userCmdClass.CreateInstance(0, player);
-            m_userCmdWrappers[player.PlayerNumber] = obj;
+            obj = m_userCmdClass.CreateInstance(0, target);
+            m_userCmdWrappers[target.PlayerNumber] = obj;
+        }
+        else if (!ReferenceEquals(obj.NativeHost, target))
+        {
+            obj.NativeHost = target;
         }
         return obj;
     }
@@ -585,7 +607,7 @@ public sealed class ZScriptWorldRuntime
             }
             else
             {
-                addedNative = plr.GiveItem(def, null, pickupFlash: false, amount: amount);
+                addedNative = plr.GiveItem(def, null, pickupFlash: false, amount: amount, allowWhenDead: true);
             }
         }
 
@@ -746,7 +768,7 @@ public sealed class ZScriptWorldRuntime
         if (found != null)
             return found;
 
-        if (target is Player plr && plr.Inventory.HasItem(itemName) && m_inventoryClass != null)
+        if (target is Player plr && plr.Inventory.CheckInventory(itemName) > 0 && m_inventoryClass != null)
         {
             int curAmt = Math.Max(1, plr.Inventory.CheckInventory(itemName));
             var def = World.EntityManager.DefinitionComposer.GetAmmoDefinition(itemName) ??
@@ -866,6 +888,12 @@ public sealed class ZScriptWorldRuntime
         if (item.IsDestroyed)
             return;
 
+        // Track non-player entities whose transient ScriptInventory referenced a live player
+        // (e.g., an active glory-kill mover detaching right before the player dies/respawns)
+        // so NotifyPlayerRespawned can clear stale EventHandler pointers to that interaction.
+        if (target is not Player && !target.IsDisposed && !target.IsDead() && item.RefFields.Length > 0)
+            RecordPlayerInteractionTarget(target, item);
+
         target.ScriptInventory?.Remove(item);
         if (item.Class.FindMethod("DetachFromOwner") is { } dfo && dfo.NativeImpl == null)
             SafeInvoke(dfo, item);
@@ -879,6 +907,28 @@ public sealed class ZScriptWorldRuntime
         }
 
         item.IsDestroyed = true;
+    }
+
+    private void RecordPlayerInteractionTarget(Entity target, ZScriptObject item)
+    {
+        for (int i = 0; i < item.RefFields.Length; i++)
+        {
+            if (item.RefFields[i] is ZScriptObject refObj && refObj.NativeHost is Player refPlayer)
+            {
+                if (!m_playerInteractionTargets.TryGetValue(refPlayer.Id, out var list))
+                {
+                    list = [];
+                    m_playerInteractionTargets[refPlayer.Id] = list;
+                }
+                else if (list.Count > 16)
+                {
+                    list.RemoveAll(e => e.IsDisposed || e.IsDead());
+                }
+
+                if (!list.Contains(target))
+                    list.Add(target);
+            }
+        }
     }
 
     public void DetachAllScriptInventory(Entity target)
@@ -897,7 +947,14 @@ public sealed class ZScriptWorldRuntime
         target.ScriptInventory.Clear();
     }
 
-    public void TransferScriptInventory(Entity from, Entity to)
+    public void TransferScriptInventory(Entity from, Entity to) =>
+        TransferScriptInventory(from, to, excludedTransientItems: null, abortedTargets: null);
+
+    private void TransferScriptInventory(
+        Entity from,
+        Entity to,
+        IReadOnlySet<string>? excludedTransientItems,
+        HashSet<Entity>? abortedTargets)
     {
         if (from.ScriptInventory == null || from.ScriptInventory.Count == 0)
             return;
@@ -911,7 +968,8 @@ public sealed class ZScriptWorldRuntime
 
             bool skip = item.Class.IsDescendantOf("Key") ||
                         item.Class.IsDescendantOf("Powerup") ||
-                        item.Class.IsDescendantOf("PowerupGiver");
+                        item.Class.IsDescendantOf("PowerupGiver") ||
+                        (excludedTransientItems != null && excludedTransientItems.Contains(item.Class.Name));
             if (!skip && item.Class.IsDescendantOf("Weapon"))
             {
                 if (toPlayer == null)
@@ -928,6 +986,8 @@ public sealed class ZScriptWorldRuntime
 
             if (skip || FindScriptInventoryObject(to, item.Class.Name) != null)
             {
+                if (abortedTargets != null && item.RefFields.Length > 0)
+                    CollectReferencedNonPlayerEntities(item, abortedTargets);
                 if (item.Class.FindMethod("DetachFromOwner") is { } dfo && dfo.NativeImpl == null)
                     SafeInvoke(dfo, item);
                 item.IsDestroyed = true;
@@ -941,6 +1001,138 @@ public sealed class ZScriptWorldRuntime
         }
 
         from.ScriptInventory.Clear();
+    }
+
+    /// <summary>
+    /// Synchronizes ZScript player wrappers, transfers persistent ScriptInventory, rebinds
+    /// player-following spotlights, and cleans up aborted mid-action interactions / stale
+    /// EventHandler references when a player respawns in cooperative (Solo-Net) mode.
+    /// </summary>
+    public void NotifyPlayerRespawned(Player oldPlayer, Player newPlayer, IReadOnlySet<string>? excludedTransientItems = null)
+    {
+        int pNum = newPlayer.PlayerNumber;
+
+        // 1. Immediately rebind PlayerInfo, UserCmd, and PSprite wrappers to the live respawned player
+        //    so players[pNum].mo, CPlayer, cmd, ReadyWeapon, and psprites never point to the dead corpse.
+        var wrappedPlayer = WrapPlayer(newPlayer);
+        if (wrappedPlayer != null)
+            PlayersArray.Set(pNum, ZScriptValue.FromRef(wrappedPlayer));
+        PlayerInGameArray.Set(pNum, ZScriptValue.FromBool(true));
+
+        if (m_userCmdWrappers.TryGetValue(pNum, out var cmdObj))
+            cmdObj.NativeHost = newPlayer;
+
+        foreach (var (key, psObj) in m_pspriteWrappers)
+        {
+            if (key.PlayerNum == pNum && psObj.NativeHost is ZScriptPSpriteHost host)
+                host.Player = newPlayer;
+        }
+
+        HashSet<Entity>? abortedTargets = null;
+        if (m_playerInteractionTargets.Remove(oldPlayer.Id, out var priorTargets))
+        {
+            for (int i = 0; i < priorTargets.Count; i++)
+            {
+                var t = priorTargets[i];
+                if (!t.IsDisposed)
+                    (abortedTargets ??= []).Add(t);
+            }
+        }
+
+        // 2. Transfer surviving ScriptInventory and capture any non-player targets held by destroyed
+        //    unslotted weapons (e.g., an interrupted GloryFist holding ptarget with tics == -1).
+        abortedTargets ??= [];
+        TransferScriptInventory(oldPlayer, newPlayer, excludedTransientItems, abortedTargets);
+
+        // 3. Scan live entities: rebind persistent player-following spotlights and detach transient
+        //    inventory items on other entities that were actively targeting the dead player.
+        ZScriptObject? oldPlayerObj = oldPlayer.ScriptInstance;
+        ZScriptObject? newPlayerObj = null;
+        for (var ent = World.EntityManager.Head; ent != null; ent = ent.Next)
+        {
+            if (ent.IsDisposed || ReferenceEquals(ent, oldPlayer) || ReferenceEquals(ent, newPlayer))
+                continue;
+
+            if (ent.Definition.IsSpotlight && ent.ScriptInstance != null)
+            {
+                var fields = ent.ScriptInstance.RefFields;
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    if (ReferencesEntity(fields[i], oldPlayer, oldPlayerObj))
+                        fields[i] = newPlayerObj ??= GetOrWrapEntity(newPlayer);
+                }
+            }
+
+            if (ent.ScriptInventory != null && ent.ScriptInventory.Count > 0)
+            {
+                for (int i = ent.ScriptInventory.Count - 1; i >= 0; i--)
+                {
+                    var invItem = ent.ScriptInventory[i];
+                    if (invItem.IsDestroyed)
+                        continue;
+
+                    if (ObjectReferencesEntity(invItem, oldPlayer, oldPlayerObj))
+                    {
+                        RemoveScriptInventory(ent, invItem, removeNativePlayerInventory: false);
+                        abortedTargets.Add(ent);
+                    }
+                }
+            }
+        }
+
+        // 4. Unfreeze any live entities that were frozen (tics == -1) by an aborted player action.
+        foreach (var targetEnt in abortedTargets)
+        {
+            if (!targetEnt.IsDisposed && !targetEnt.IsDead() && targetEnt.FrameState.CurrentTick == -1)
+                targetEnt.FrameState.CurrentTick = Math.Max(1, targetEnt.FrameState.Frame.Ticks);
+        }
+
+        // 5. Clear stale references on registered EventHandlers / StaticEventHandlers pointing to
+        //    the dead player, destroyed weapons/items, or aborted interaction targets.
+        var handlers = Events.Handlers;
+        for (int h = 0; h < handlers.Count; h++)
+        {
+            var fields = handlers[h].RefFields;
+            for (int i = 0; i < fields.Length; i++)
+            {
+                if (fields[i] is not ZScriptObject refObj)
+                    continue;
+
+                if (refObj.IsDestroyed ||
+                    ReferencesEntity(refObj, oldPlayer, oldPlayerObj) ||
+                    (abortedTargets.Count > 0 && refObj.NativeHost is Entity e && abortedTargets.Contains(e)))
+                {
+                    fields[i] = null;
+                }
+            }
+        }
+
+        m_playerInteractionTargets.Remove(oldPlayer.Id);
+    }
+
+    private static bool ReferencesEntity(object? candidate, Entity target, ZScriptObject? targetWrapper) =>
+        candidate is ZScriptObject obj &&
+        ((targetWrapper != null && ReferenceEquals(obj, targetWrapper)) || ReferenceEquals(obj.NativeHost, target));
+
+    private static bool ObjectReferencesEntity(ZScriptObject obj, Entity target, ZScriptObject? targetWrapper)
+    {
+        var fields = obj.RefFields;
+        for (int i = 0; i < fields.Length; i++)
+        {
+            if (ReferencesEntity(fields[i], target, targetWrapper))
+                return true;
+        }
+        return false;
+    }
+
+    private static void CollectReferencedNonPlayerEntities(ZScriptObject obj, HashSet<Entity> destination)
+    {
+        var fields = obj.RefFields;
+        for (int i = 0; i < fields.Length; i++)
+        {
+            if (fields[i] is ZScriptObject refObj && refObj.NativeHost is Entity ent && ent is not Player && !ent.IsDisposed)
+                destination.Add(ent);
+        }
     }
 
     public static int CountScriptInventory(Entity target, string itemName) =>
@@ -1378,10 +1570,15 @@ public sealed class ZScriptWorldRuntime
     public ZScriptObject? WrapPlayer(Player player)
     {
         if (m_playerInfoClass == null) return null;
-        if (!m_playerWrappers.TryGetValue(player.PlayerNumber, out var obj))
+        Player target = ResolveLivePlayer(player);
+        if (!m_playerWrappers.TryGetValue(target.PlayerNumber, out var obj))
         {
-            obj = m_playerInfoClass.CreateInstance(0, player);
-            m_playerWrappers[player.PlayerNumber] = obj;
+            obj = m_playerInfoClass.CreateInstance(0, target);
+            m_playerWrappers[target.PlayerNumber] = obj;
+        }
+        else if (!ReferenceEquals(obj.NativeHost, target))
+        {
+            obj.NativeHost = target;
         }
         return obj;
     }

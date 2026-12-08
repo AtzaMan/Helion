@@ -99,29 +99,64 @@ public partial class WorldExecutor : Executor
             ? canonical
             : scriptName;
 
-    public new bool ScriptStart(string scriptName, uint hubId, uint mapId, uint[] args, ThreadInfoData threadInfo) =>
-        base.ScriptStart(ResolveCanonicalScriptName(scriptName), hubId, mapId, args, WithFreshInvocationId(threadInfo));
+    public new bool ScriptStart(string scriptName, uint hubId, uint mapId, uint[] args, ThreadInfoData threadInfo)
+    {
+        var fresh = WithFreshInvocationId(threadInfo);
+        PropagateRespawnLineage(fresh.PolyObj);
+        return base.ScriptStart(ResolveCanonicalScriptName(scriptName), hubId, mapId, args, fresh);
+    }
 
-    public new bool ScriptStart(uint scriptNumber, uint hubId, uint mapId, uint[] args, ThreadInfoData threadInfo) =>
-        base.ScriptStart(scriptNumber, hubId, mapId, args, WithFreshInvocationId(threadInfo));
+    public new bool ScriptStart(uint scriptNumber, uint hubId, uint mapId, uint[] args, ThreadInfoData threadInfo)
+    {
+        var fresh = WithFreshInvocationId(threadInfo);
+        PropagateRespawnLineage(fresh.PolyObj);
+        return base.ScriptStart(scriptNumber, hubId, mapId, args, fresh);
+    }
 
-    public new bool ScriptStartForced(string scriptName, uint hubId, uint mapId, uint[] args, ThreadInfoData threadInfo) =>
-        base.ScriptStartForced(ResolveCanonicalScriptName(scriptName), hubId, mapId, args, WithFreshInvocationId(threadInfo));
+    public new bool ScriptStartForced(string scriptName, uint hubId, uint mapId, uint[] args, ThreadInfoData threadInfo)
+    {
+        string canonical = ResolveCanonicalScriptName(scriptName);
+        var fresh = WithFreshInvocationId(threadInfo);
+        TrackPlayerExecuteAlwaysInvocation(canonical, fresh);
+        return base.ScriptStartForced(canonical, hubId, mapId, args, fresh);
+    }
 
-    public new bool ScriptStartForced(uint scriptNumber, uint hubId, uint mapId, uint[] args, ThreadInfoData threadInfo) =>
-        base.ScriptStartForced(scriptNumber, hubId, mapId, args, WithFreshInvocationId(threadInfo));
+    public new bool ScriptStartForced(uint scriptNumber, uint hubId, uint mapId, uint[] args, ThreadInfoData threadInfo)
+    {
+        var fresh = WithFreshInvocationId(threadInfo);
+        TrackPlayerExecuteAlwaysInvocation(FormattableString.Invariant($"#{scriptNumber}"), fresh);
+        return base.ScriptStartForced(scriptNumber, hubId, mapId, args, fresh);
+    }
 
-    public new uint ScriptStartResult(string scriptName, uint[] args, ThreadInfoData threadInfo) =>
-        base.ScriptStartResult(ResolveCanonicalScriptName(scriptName), args, WithFreshInvocationId(threadInfo));
+    public new uint ScriptStartResult(string scriptName, uint[] args, ThreadInfoData threadInfo)
+    {
+        var fresh = WithFreshInvocationId(threadInfo);
+        PropagateRespawnLineage(fresh.PolyObj);
+        return base.ScriptStartResult(ResolveCanonicalScriptName(scriptName), args, fresh);
+    }
 
-    public new uint ScriptStartResult(uint scriptNumber, uint[] args, ThreadInfoData threadInfo) =>
-        base.ScriptStartResult(scriptNumber, args, WithFreshInvocationId(threadInfo));
+    public new uint ScriptStartResult(uint scriptNumber, uint[] args, ThreadInfoData threadInfo)
+    {
+        var fresh = WithFreshInvocationId(threadInfo);
+        PropagateRespawnLineage(fresh.PolyObj);
+        return base.ScriptStartResult(scriptNumber, args, fresh);
+    }
 
-    public new uint ScriptStartType(ScriptType type, uint[] args, ThreadInfoData threadInfo) =>
-        base.ScriptStartType(type, args, WithFreshBatchInvocationId(threadInfo));
+    public new uint ScriptStartType(ScriptType type, uint[] args, ThreadInfoData threadInfo)
+    {
+        var fresh = WithFreshBatchInvocationId(threadInfo);
+        if (type == ScriptType.Respawn)
+            m_respawnLineageInvocations.Add(fresh.PolyObj);
+        return base.ScriptStartType(type, args, fresh);
+    }
 
-    public new uint ScriptStartTypeForced(ScriptType type, uint[] args, ThreadInfoData threadInfo) =>
-        base.ScriptStartTypeForced(type, args, WithFreshBatchInvocationId(threadInfo));
+    public new uint ScriptStartTypeForced(ScriptType type, uint[] args, ThreadInfoData threadInfo)
+    {
+        var fresh = WithFreshBatchInvocationId(threadInfo);
+        if (type == ScriptType.Respawn)
+            m_respawnLineageInvocations.Add(fresh.PolyObj);
+        return base.ScriptStartTypeForced(type, args, fresh);
+    }
 
     public new bool ScriptPause(string scriptName, uint hubId, uint mapId) =>
         base.ScriptPause(ResolveCanonicalScriptName(scriptName), hubId, mapId);
@@ -529,31 +564,40 @@ public partial class WorldExecutor : Executor
             HandleSetPlayerProperty(thread.GetActivator(m_world) ?? m_world.Player, arg0, arg1, arg2);
             return 1;
         }
-        if (spec == 84) // ACS_ExecuteWithResult
+        int prevParentInv = m_currentCallParentInvocationId;
+        m_currentCallParentInvocationId = thread.GetThreadInfo().PolyObj;
+        try
         {
-            var tInfo = CreateThreadInfoData(thread.GetActivator(m_world) ?? m_world.Player, thread.GetLine(m_world), thread.GetThreadInfo().Side <= 0);
-            return unchecked((uint)ScriptStartResult((uint)arg0, [(uint)arg1, (uint)arg2, (uint)arg3, (uint)arg4], tInfo));
-        }
-        if (zdoomSpec == ZDoomLineSpecialType.ThingHate)
-        {
-            HandleThingHate(thread, arg0, arg1, arg2);
-            return 1;
-        }
-        if (zdoomSpec == ZDoomLineSpecialType.ScrollFloor || zdoomSpec == ZDoomLineSpecialType.ScrollCeiling)
-        {
-            arg1 |= (int)ZDoomScroll.Replace;
-            arg1 &= ~(int)ZDoomScroll.Line;
-            arg2 = args.Get(3);
-            arg3 = 128 + args.Get(1);
-            arg4 = 128 + args.Get(2);
-        }
+            if (spec == 84) // ACS_ExecuteWithResult
+            {
+                var tInfo = CreateThreadInfoData(thread.GetActivator(m_world) ?? m_world.Player, thread.GetLine(m_world), thread.GetThreadInfo().Side <= 0);
+                return unchecked((uint)ScriptStartResult((uint)arg0, [(uint)arg1, (uint)arg2, (uint)arg3, (uint)arg4], tInfo));
+            }
+            if (zdoomSpec == ZDoomLineSpecialType.ThingHate)
+            {
+                HandleThingHate(thread, arg0, arg1, arg2);
+                return 1;
+            }
+            if (zdoomSpec == ZDoomLineSpecialType.ScrollFloor || zdoomSpec == ZDoomLineSpecialType.ScrollCeiling)
+            {
+                arg1 |= (int)ZDoomScroll.Replace;
+                arg1 &= ~(int)ZDoomScroll.Line;
+                arg2 = args.Get(3);
+                arg3 = 128 + args.Get(1);
+                arg4 = 128 + args.Get(2);
+            }
 
-        bool activated = m_world.SpecialManager.AddActivatedLineSpecial(
-            thread.GetActivator(m_world) ?? m_world.Player,
-            zdoomSpec,
-            new SpecialArgs(arg0, arg1, arg2, arg3, arg4)
-        );
-        return activated ? 1u : 0u;
+            bool activated = m_world.SpecialManager.AddActivatedLineSpecial(
+                thread.GetActivator(m_world) ?? m_world.Player,
+                zdoomSpec,
+                new SpecialArgs(arg0, arg1, arg2, arg3, arg4)
+            );
+            return activated ? 1u : 0u;
+        }
+        finally
+        {
+            m_currentCallParentInvocationId = prevParentInv;
+        }
     }
 
     private static readonly ConcurrentDictionary<string, byte[]> s_pinnedArgStrings = new(StringComparer.Ordinal);
@@ -611,6 +655,9 @@ public partial class WorldExecutor : Executor
     public new unsafe void LoadHubMap(uint hubId, uint mapId, string[] moduleNames)
     {
         m_respawnedPlayerMap.Clear();
+        m_respawnLineageInvocations.Clear();
+        m_playerExecuteAlwaysInvocations.Clear();
+        m_supersededRespawnInvocations.Clear();
         m_acsStringIndexCache.Clear();
         m_indexedTableLength = 0;
 

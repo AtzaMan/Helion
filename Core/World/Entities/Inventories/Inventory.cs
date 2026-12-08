@@ -432,6 +432,26 @@ public sealed class Inventory
         SetPriorityPowerupEffects();
     }
 
+    public void CopyPersistentPowerupsFrom(Inventory previousInventory, bool includeLevelLongPowerups)
+    {
+        bool copied = false;
+        for (int i = 0; i < previousInventory.Powerups.Count; i++)
+        {
+            IPowerup powerup = previousInventory.Powerups[i];
+            bool keep = includeLevelLongPowerups
+                ? PowerupBase.IsPersistentAcrossRespawn(powerup)
+                : (powerup.Ticks > 0 && PowerupBase.HasPersistentPowerFlag(powerup));
+            if (!keep)
+                continue;
+
+            Powerups.Add(new PowerupBase(Owner, powerup.EntityDefinition, powerup.ToPowerupModel(), powerup.GiverDefinition));
+            copied = true;
+        }
+
+        if (copied)
+            SetPriorityPowerupEffects();
+    }
+
     public static PowerupType ResolvePowerupType(EntityDefinition def)
     {
         if (def.IsType("PowerInvulnerable")) return PowerupType.Invulnerable;

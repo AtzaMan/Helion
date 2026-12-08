@@ -34,7 +34,7 @@ public partial class WorldExecutor
         using var ms = new MemoryStream(512);
         using var bw = new BinaryWriter(ms);
         bw.Write(ExtraStateMagic);
-        bw.Write(3); // version
+        bw.Write(4); // version
 
         Hud.Serialize(bw);
 
@@ -56,6 +56,22 @@ public partial class WorldExecutor
             bw.Write(kv.Key);
             bw.Write(kv.Value);
         }
+
+        bw.Write(m_supersededRespawnInvocations.Count);
+        foreach (int invId in m_supersededRespawnInvocations)
+            bw.Write(invId);
+
+        bw.Write(m_playerExecuteAlwaysInvocations.Count);
+        foreach (var kv in m_playerExecuteAlwaysInvocations)
+        {
+            bw.Write(kv.Key.PlayerNumber);
+            bw.Write(kv.Key.ScriptKey);
+            bw.Write(kv.Value);
+        }
+
+        bw.Write(m_respawnLineageInvocations.Count);
+        foreach (int invId in m_respawnLineageInvocations)
+            bw.Write(invId);
 
         return ms.ToArray();
     }
@@ -94,7 +110,7 @@ public partial class WorldExecutor
             if (br.ReadUInt32() != ExtraStateMagic)
                 return;
             int ver = br.ReadInt32();
-            if (ver < 1 || ver > 3)
+            if (ver < 1 || ver > 4)
                 return;
 
             Hud.Deserialize(br);
@@ -144,6 +160,9 @@ public partial class WorldExecutor
             }
 
             m_respawnedPlayerMap.Clear();
+            m_supersededRespawnInvocations.Clear();
+            m_playerExecuteAlwaysInvocations.Clear();
+            m_respawnLineageInvocations.Clear();
             if (ver >= 3)
             {
                 int respawnCount = br.ReadInt32();
@@ -152,6 +171,32 @@ public partial class WorldExecutor
                     int oldEntityId = br.ReadInt32();
                     int playerNum = br.ReadInt32();
                     m_respawnedPlayerMap[oldEntityId] = playerNum;
+                }
+            }
+            if (ver >= 4)
+            {
+                int supCount = br.ReadInt32();
+                for (int i = 0; i < supCount; i++)
+                {
+                    int invId = br.ReadInt32();
+                    m_supersededRespawnInvocations.Add(invId);
+                    AdvanceThreadInvocationId(invId);
+                }
+                int execCount = br.ReadInt32();
+                for (int i = 0; i < execCount; i++)
+                {
+                    int playerNum = br.ReadInt32();
+                    string scriptKey = br.ReadString();
+                    int invId = br.ReadInt32();
+                    m_playerExecuteAlwaysInvocations[(playerNum, scriptKey)] = invId;
+                    AdvanceThreadInvocationId(invId);
+                }
+                int linCount = br.ReadInt32();
+                for (int i = 0; i < linCount; i++)
+                {
+                    int invId = br.ReadInt32();
+                    m_respawnLineageInvocations.Add(invId);
+                    AdvanceThreadInvocationId(invId);
                 }
             }
         }

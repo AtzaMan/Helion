@@ -91,9 +91,10 @@ public class PowerupBase : IPowerup
         InitType();
     }
 
-    public PowerupBase(Player player, EntityDefinition definition, PowerupModel model)
+    public PowerupBase(Player player, EntityDefinition definition, PowerupModel model, EntityDefinition? giverDef = null)
     {
         m_player = player;
+        m_giverDef = giverDef;
         EntityDefinition = definition;
         PowerupType = (PowerupType)model.PowerupType;
         PowerupColor = ColorModel.ToColor(model.PowerupColor);
@@ -111,6 +112,36 @@ public class PowerupBase : IPowerup
         m_grantedReflective = model.GrantedReflective;
         if (m_grantedReflective)
             m_player.ZDoomFlags |= ZDoomEntityFlags.Reflective;
+        if (PowerupType is PowerupType.Invisibility or PowerupType.Flight)
+            InitType();
+    }
+
+    /// <summary>
+    /// Threshold (~66.6 hours in tics) identifying level-long permanent powerups authored with ZDoom's
+    /// <c>Powerup.Duration 0xFFFFFF</c> idiom (e.g. passive upgrades and miniboss rewards) even after Save/Load.
+    /// </summary>
+    public const int PermanentDurationThresholdTics = 0x7FFFFF;
+
+    public static bool HasPersistentPowerFlag(IPowerup powerup)
+    {
+        const ZDoomEntityFlags persistentFlag = ZDoomEntityFlags.InventoryPersistentPower;
+        return (powerup.EntityDefinition.ZDoomFlags & persistentFlag) != 0 ||
+               (powerup.GiverDefinition != null && (powerup.GiverDefinition.ZDoomFlags & persistentFlag) != 0);
+    }
+
+    public static bool IsPersistentAcrossRespawn(IPowerup powerup)
+    {
+        if (powerup.Ticks <= 0)
+            return false;
+
+        if (HasPersistentPowerFlag(powerup))
+            return true;
+
+        if (powerup.PowerupType == PowerupType.Strength)
+            return false;
+
+        return powerup.Ticks >= PermanentDurationThresholdTics ||
+               ComputeDurationTics(powerup.EntityDefinition, powerup.GiverDefinition) >= PermanentDurationThresholdTics;
     }
 
     public PowerupModel ToPowerupModel()

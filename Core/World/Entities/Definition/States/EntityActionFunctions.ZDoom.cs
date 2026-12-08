@@ -114,7 +114,7 @@ public static partial class EntityActionFunctions
                 }
                 else
                 {
-                    player.GiveItem(def, null, pickupFlash: false, amount: amount);
+                    player.GiveItem(def, null, pickupFlash: false, amount: amount, allowWhenDead: true);
                 }
             }
 
@@ -2968,5 +2968,133 @@ public static partial class EntityActionFunctions
                 break;
         }
         return (stmtStart, pos);
+    }
+
+    /// <summary>
+    /// Extracts inventory item class names released via <c>A_TakeInventory</c> / <c>TakeInventory</c>
+    /// from a state frame (DECORATE action, anonymous DECORATE block, or compiled ZScript state action).
+    /// </summary>
+    public static void CollectTakeInventoryTargets(EntityFrame frame, ZScriptClass? ownerClass, Action<string> onTarget)
+    {
+        if (frame.ActionFunction == ZD_TakeInventory || frame.ActionFunction == A_TakeInventory)
+        {
+            if (frame.Args.Count > 0)
+            {
+                string name = frame.Args.GetString(0);
+                if (!string.IsNullOrEmpty(name))
+                    onTarget(name);
+            }
+        }
+        else if (frame.ActionFunction == ExecuteDecorateAnonymousBlock && frame.Args.Count > 0)
+        {
+            CollectTakeInventoryTargetsFromDecorateBlock(frame.Args.GetString(0), onTarget);
+        }
+
+        if (frame.ScriptAction != null)
+            CollectTakeInventoryTargetsFromBytecode(frame.ScriptAction, ownerClass, onTarget);
+    }
+
+    public static void CollectTakeInventoryTargetsFromBytecode(VmFunction fn, ZScriptClass? ownerClass, Action<string> onTarget)
+    {
+        var code = fn.Code;
+        if (code.Length == 0 || fn.StringConsts.Length == 0)
+            return;
+
+        string?[] strRegs = fn.NumRegS > 0 ? new string?[fn.NumRegS] : [];
+        string? firstStringArg = null;
+        int argCount = 0;
+
+        for (int i = 0; i < code.Length; i++)
+        {
+            var inst = code[i];
+            switch (inst.Op)
+            {
+                case VmOpcode.LoadStringConst:
+                    if (inst.A < strRegs.Length && inst.U16 < fn.StringConsts.Length)
+                        strRegs[inst.A] = fn.StringConsts[inst.U16];
+                    break;
+                case VmOpcode.MoveS:
+                    if (inst.A < strRegs.Length)
+                        strRegs[inst.A] = inst.B < strRegs.Length ? strRegs[inst.B] : null;
+                    break;
+                case VmOpcode.PushParamS:
+                    if (argCount == 0 && inst.A < strRegs.Length)
+                        firstStringArg = strRegs[inst.A];
+                    argCount++;
+                    break;
+                case VmOpcode.PushParamD:
+                case VmOpcode.PushParamF:
+                case VmOpcode.PushParamA:
+                    argCount++;
+                    break;
+                case VmOpcode.CallStatic:
+                case VmOpcode.CallSuper:
+                    if (!string.IsNullOrEmpty(firstStringArg) &&
+                        inst.A < fn.RefConsts.Length &&
+                        fn.RefConsts[inst.A] is ZScriptMethodInfo staticMethod &&
+                        IsTakeInventoryMethodName(staticMethod.Name))
+                    {
+                        onTarget(firstStringArg);
+                    }
+                    argCount = 0;
+                    firstStringArg = null;
+                    break;
+                case VmOpcode.CallVirtual:
+                    if (!string.IsNullOrEmpty(firstStringArg) &&
+                        ownerClass != null &&
+                        inst.A < ownerClass.VTable.Count &&
+                        IsTakeInventoryMethodName(ownerClass.VTable[inst.A].Name))
+                    {
+                        onTarget(firstStringArg);
+                    }
+                    argCount = 0;
+                    firstStringArg = null;
+                    break;
+                case VmOpcode.CallArrayMethod:
+                case VmOpcode.CallMapMethod:
+                case VmOpcode.CallStringMethod:
+                    argCount = 0;
+                    firstStringArg = null;
+                    break;
+            }
+        }
+    }
+
+    private static bool IsTakeInventoryMethodName(string name) =>
+        name.Equals("A_TakeInventory", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("TakeInventory", StringComparison.OrdinalIgnoreCase);
+
+    private static void CollectTakeInventoryTargetsFromDecorateBlock(string code, Action<string> onTarget)
+    {
+        if (string.IsNullOrEmpty(code))
+            return;
+
+        const string needle = "A_TakeInventory";
+        int idx = 0;
+        while ((idx = code.IndexOf(needle, idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            bool wordBoundaryBefore = idx == 0 || (!char.IsLetterOrDigit(code[idx - 1]) && code[idx - 1] != '_');
+            int pos = idx + needle.Length;
+            idx = pos;
+            if (!wordBoundaryBefore)
+                continue;
+
+            while (pos < code.Length && char.IsWhiteSpace(code[pos]))
+                pos++;
+            if (pos >= code.Length || code[pos] != '(')
+                continue;
+            pos++;
+            while (pos < code.Length && char.IsWhiteSpace(code[pos]))
+                pos++;
+            if (pos >= code.Length || (code[pos] != '"' && code[pos] != '\''))
+                continue;
+
+            char quote = code[pos++];
+            int start = pos;
+            while (pos < code.Length && code[pos] != quote)
+                pos++;
+            if (pos > start && pos < code.Length)
+                onTarget(code[start..pos]);
+        }
     }
 }

@@ -2964,7 +2964,8 @@ public static class ZScriptNativeRegistry
             var hitOpts = HitScanOptions.PassThroughEntities | ((flags & 32) != 0 ? HitScanOptions.Default : HitScanOptions.NoIgnoreSky);
             var bi = world.FireHitScan(traceEntity, start, end, angRad, pitchRad, maxDist, Constants.HitscanTestDamage,
                 hitOpts, tanPitch, ref geomHit, out var hitSector, out var hitPlane3D);
-            if (bi.HasValue || hitSector != null || hitPlane3D != null)
+            bool hasLineHit = bi.HasValue && bi.Value.GetIndex(out _) == IntersectType.Line;
+            if (hasLineHit || hitSector != null || hitPlane3D != null)
             {
                 double geomT = start.Distance(geomHit);
                 if (geomT >= 0.0 && geomT <= bestT)
@@ -2985,10 +2986,10 @@ public static class ZScriptNativeRegistry
                         hit.HitSector = hitSector;
                         hit.HitTexture = isFloor ? hitSector.Floor.TextureHandle : hitSector.Ceiling.TextureHandle;
                     }
-                    else if (bi.HasValue)
+                    else if (hasLineHit)
                     {
                         hit.HitType = 3; // TRACE_HitWall
-                        if (bi.Value.GetIndex(out int blockLineIdx) == IntersectType.Line &&
+                        if (bi!.Value.GetIndex(out int blockLineIdx) == IntersectType.Line &&
                             (uint)blockLineIdx < (uint)world.Blockmap.BlockLines.Length)
                         {
                             int lineId = world.Blockmap.BlockLines[blockLineIdx].LineId;

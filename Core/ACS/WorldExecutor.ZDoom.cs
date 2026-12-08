@@ -75,6 +75,10 @@ public partial class WorldExecutor
     private readonly Dictionary<int, ThreadHudContext> m_restoredInvocationHud = [];
     private readonly Dictionary<int, ThreadActivatorOverride> m_restoredInvocationActivators = [];
     private readonly Dictionary<int, int> m_respawnedPlayerMap = [];
+    private readonly HashSet<int> m_respawnLineageInvocations = [];
+    private readonly Dictionary<(int PlayerNumber, string ScriptKey), int> m_playerExecuteAlwaysInvocations = [];
+    private readonly HashSet<int> m_supersededRespawnInvocations = [];
+    private int m_currentCallParentInvocationId;
     private readonly Dictionary<string, int> m_acsStringIndexCache = new(StringComparer.OrdinalIgnoreCase);
     private uint m_indexedTableLength;
 
@@ -88,11 +92,45 @@ public partial class WorldExecutor
             m_respawnedPlayerMap[oldPlayerEntityId] = playerNumber;
     }
 
-    private Entity? ResolveEntityOrRespawnedPlayer(int entityId)
+    private void PropagateRespawnLineage(int childInvocationId)
+    {
+        if (m_currentCallParentInvocationId != 0 && m_respawnLineageInvocations.Contains(m_currentCallParentInvocationId))
+            m_respawnLineageInvocations.Add(childInvocationId);
+    }
+
+    /// <summary>
+    /// Tracks ExecuteAlways scripts launched per player. When a RESPAWN script (or a script
+    /// transitively launched by one) starts a fresh ExecuteAlways worker for a player, any prior-life
+    /// invocation of that same script is marked superseded so it stops rebinding to the respawned
+    /// player and cannot stack duplicate per-tic effects (e.g., SpectreLatch air acceleration).
+    /// </summary>
+    private void TrackPlayerExecuteAlwaysInvocation(string scriptKey, ThreadInfoData childThreadInfo)
+    {
+        if (string.IsNullOrEmpty(scriptKey))
+            return;
+
+        int childInvocationId = childThreadInfo.PolyObj;
+        bool fromRespawn = m_currentCallParentInvocationId != 0 &&
+                           m_respawnLineageInvocations.Contains(m_currentCallParentInvocationId);
+        if (fromRespawn)
+            m_respawnLineageInvocations.Add(childInvocationId);
+
+        var act = ResolveEntityOrRespawnedPlayer(childThreadInfo.Activator);
+        if (act?.PlayerObj is not { IsVooDooDoll: false } player)
+            return;
+
+        var key = (player.PlayerNumber, scriptKey.ToUpperInvariant());
+        if (fromRespawn && m_playerExecuteAlwaysInvocations.TryGetValue(key, out int prevInvocationId) && prevInvocationId != childInvocationId)
+            m_supersededRespawnInvocations.Add(prevInvocationId);
+
+        m_playerExecuteAlwaysInvocations[key] = childInvocationId;
+    }
+
+    private Entity? ResolveEntityOrRespawnedPlayer(int entityId, bool allowRespawnRebind = true)
     {
         if (entityId < 0)
             return null;
-        if (m_respawnedPlayerMap.TryGetValue(entityId, out int playerNumber))
+        if (allowRespawnRebind && m_respawnedPlayerMap.TryGetValue(entityId, out int playerNumber))
             return m_world.EntityManager.GetRealPlayer(playerNumber) ?? m_world.Player;
         return m_world.EntityManager.FindById(entityId);
     }
@@ -142,6 +180,7 @@ public partial class WorldExecutor
         int invocationId = info.PolyObj;
         int nativeId = info.Activator;
         ulong key = GetThreadKey(thread);
+        bool allowRespawnRebind = !m_supersededRespawnInvocations.Contains(invocationId);
 
         if (invocationId > 0 && m_restoredInvocationActivators.Count > 0 &&
             m_restoredInvocationActivators.Remove(invocationId, out var restoredOv))
@@ -151,18 +190,18 @@ public partial class WorldExecutor
                 if (m_threadActivators.Count > 512)
                     m_threadActivators.Clear();
                 m_threadActivators[key] = restoredOv;
-                return ResolveEntityOrRespawnedPlayer(restoredOv.OverrideActivatorId);
+                return ResolveEntityOrRespawnedPlayer(restoredOv.OverrideActivatorId, allowRespawnRebind);
             }
         }
 
         if (m_threadActivators.TryGetValue(key, out var ov))
         {
             if (ov.InvocationId == invocationId && ov.NativeActivatorId == nativeId)
-                return ResolveEntityOrRespawnedPlayer(ov.OverrideActivatorId);
+                return ResolveEntityOrRespawnedPlayer(ov.OverrideActivatorId, allowRespawnRebind);
             m_threadActivators.Remove(key);
         }
 
-        return ResolveEntityOrRespawnedPlayer(nativeId);
+        return ResolveEntityOrRespawnedPlayer(nativeId, allowRespawnRebind);
     }
 
     private void SetThreadActivator(ThreadHandle thread, Entity? newActivator)
@@ -184,6 +223,9 @@ public partial class WorldExecutor
         m_restoredInvocationHud.Clear();
         m_restoredInvocationActivators.Clear();
         m_respawnedPlayerMap.Clear();
+        m_respawnLineageInvocations.Clear();
+        m_playerExecuteAlwaysInvocations.Clear();
+        m_supersededRespawnInvocations.Clear();
         m_acsStringIndexCache.Clear();
         m_indexedTableLength = 0;
         Hud.Clear();
@@ -905,7 +947,16 @@ public partial class WorldExecutor
         for (int i = 0; i < argc; i++)
             scriptArgs[i] = args[i + 2];
         var tInfo = CreateInheritedThreadInfo(thread);
-        return ScriptStart(name, 0, mapId, scriptArgs, tInfo) ? 1 : 0;
+        int prevParentInv = m_currentCallParentInvocationId;
+        m_currentCallParentInvocationId = thread.GetThreadInfo().PolyObj;
+        try
+        {
+            return ScriptStart(name, 0, mapId, scriptArgs, tInfo) ? 1 : 0;
+        }
+        finally
+        {
+            m_currentCallParentInvocationId = prevParentInv;
+        }
     }
 
     private int CF_AcsNamedExecuteAlways(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -919,7 +970,16 @@ public partial class WorldExecutor
         for (int i = 0; i < argc; i++)
             scriptArgs[i] = args[i + 2];
         var tInfo = CreateInheritedThreadInfo(thread);
-        return ScriptStartForced(name, 0, mapId, scriptArgs, tInfo) ? 1 : 0;
+        int prevParentInv = m_currentCallParentInvocationId;
+        m_currentCallParentInvocationId = thread.GetThreadInfo().PolyObj;
+        try
+        {
+            return ScriptStartForced(name, 0, mapId, scriptArgs, tInfo) ? 1 : 0;
+        }
+        finally
+        {
+            m_currentCallParentInvocationId = prevParentInv;
+        }
     }
 
     private int CF_AcsNamedExecuteWithResult(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -932,7 +992,16 @@ public partial class WorldExecutor
         for (int i = 0; i < argc; i++)
             scriptArgs[i] = args[i + 1];
         var tInfo = CreateInheritedThreadInfo(thread);
-        return unchecked((int)ScriptStartResult(name, scriptArgs, tInfo));
+        int prevParentInv = m_currentCallParentInvocationId;
+        m_currentCallParentInvocationId = thread.GetThreadInfo().PolyObj;
+        try
+        {
+            return unchecked((int)ScriptStartResult(name, scriptArgs, tInfo));
+        }
+        finally
+        {
+            m_currentCallParentInvocationId = prevParentInv;
+        }
     }
 
     private int CF_AcsNamedSuspend(ThreadHandle thread, ReadOnlySpan<uint> args)

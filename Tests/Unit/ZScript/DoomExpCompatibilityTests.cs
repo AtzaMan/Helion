@@ -16444,5 +16444,805 @@ actor Wave2Child : Wave2Base {
         GetHudText(reloaded, 48).Should().Be(nodesAfterRankUp.ToString(System.Globalization.CultureInfo.InvariantCulture));
         GetHudText(reloaded, 32).Should().Be("R5");
     }
+
+    [Fact(DisplayName = "Doom EXP mid-air jump speed (SpectreLatch) does not stack across many Solo-Net respawns")]
+    public void DoomExpJumpAirSpeedDoesNotStackAcrossManySoloNetRespawns()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        config.Game.SoloNet.Set(true);
+        var audio = new MockAudioSystem();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var map = archives.FindMap("MAP01")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        for (int i = 0; i < 15; i++)
+            world.Tick();
+
+        // Clear intro freeze/invulnerability and ensure SpectreLatch is enabled
+        world.Player.ScriptCheatsMask = 0;
+        world.Player.Flags.ClearInvulnerable();
+        world.ZScriptRuntime!.SetOrCreateCVar("jpm_enable_latch", Helion.Resources.Definitions.ZDoom.CVarInfoType.Int, "1");
+
+        static double MeasureJumpPeakHorizontalSpeed(SinglePlayerWorld w)
+        {
+            var p = w.Player;
+            p.Velocity = Helion.Geometry.Vectors.Vec3D.Zero;
+            p.ScriptCheatsMask = 0;
+            double peakSpeed = 0.0;
+            bool wasAirborne = false;
+            for (int t = 0; t < 10; t++)
+            {
+                var cmd = new Helion.World.Entities.Players.TickCommand();
+                cmd.Add(Helion.World.Entities.Players.TickCommands.Forward);
+                cmd.ForwardMoveSpeed = Helion.World.Entities.Players.Player.ForwardMovementSpeedRun;
+                if (t == 0)
+                    cmd.Add(Helion.World.Entities.Players.TickCommands.Jump);
+                w.SetTickCommand(p, cmd);
+                w.Tick();
+                if (p.Position.Z - p.HighestFloorZ > 1.0)
+                {
+                    wasAirborne = true;
+                    double horiz = Math.Sqrt(p.Velocity.X * p.Velocity.X + p.Velocity.Y * p.Velocity.Y);
+                    if (horiz > peakSpeed)
+                        peakSpeed = horiz;
+                }
+            }
+            wasAirborne.Should().BeTrue("Player should become airborne during jump measurement");
+            return peakSpeed;
+        }
+
+        double baselinePeakAirSpeed = MeasureJumpPeakHorizontalSpeed(world);
+        baselinePeakAirSpeed.Should().BeGreaterThan(15.0);
+
+        // Die and respawn 15 times in Solo-Net (each triggers JPMobilitySpawn RESPAWN -> JPMobilityInit -> SpectreLatch)
+        world.Player.Inventory.Remove("ExtraLife", 99);
+        for (int r = 0; r < 15; r++)
+        {
+            world.Player.ForceGib();
+            for (int t = 0; t < 3; t++)
+                world.Tick();
+            world.EntityUse(world.Player);
+            world.Player.IsDead().Should().BeFalse();
+            for (int t = 0; t < 4; t++)
+                world.Tick();
+        }
+
+        // Let the last gibbing corpse finish A_NoBlocking so the spawn point is unclipped before jumping
+        for (int t = 0; t < 25; t++)
+            world.Tick();
+
+        world.Player.PlayerStats.DeathCount.Should().Be(15);
+
+        // Measure mid-air jump speed after 15 respawns; without superseding prior ExecuteAlways workers,
+        // 16 concurrent SpectreLatch threads would add +8.0 velocity/tic and blast past 60+ units/tic.
+        double postRespawnPeakAirSpeed = MeasureJumpPeakHorizontalSpeed(world);
+        postRespawnPeakAirSpeed.Should().BeApproximately(baselinePeakAirSpeed, 0.5,
+            "Mid-air jump speed after 15 Solo-Net respawns must match spawn #1 instead of stacking SpectreLatch acceleration");
+
+        // Confirm Doom EXP HUD ENTER scripts still actively refresh after 15 respawns
+        world.AcsExecutor.Hud.Clear();
+        for (int t = 0; t < 10; t++)
+            world.Tick();
+        System.Linq.Enumerable.Any(world.AcsExecutor.Hud.KeyedMessages, m => m.Id == 4)
+            .Should().BeTrue("Doom EXP XP HUD must continue rendering after 15 Solo-Net respawns");
+    }
+
+    [Fact(DisplayName = "Doom EXP Doom Blade, Waveslash, and Glory Kill continue working after normal and mid-action Solo-Net respawns")]
+    public void DoomExpBladeWaveslashAndGloryKillWorkAfterSoloNetRespawns()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        config.Game.SoloNet.Set(true);
+        var audio = new MockAudioSystem();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var map = archives.FindMap("MAP01")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        // Let MAP01's welcome intro (Overlay_Welcome -> Delayed_Pose -> BladePose, ~340 tics) finish cleanly
+        for (int i = 0; i < 360; i++)
+            world.Tick();
+
+        // Clear ambient MAP01 monsters AFTER initial ticks (once RandomSpawners have resolved) so
+        // isolated respawn/glory-kill checks are deterministic and unobstructed.
+        var ambientMonsters = new List<Entity>();
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (!e.IsPlayer && (e.Flags.IsMonster() || e.Flags.CountKill()))
+                ambientMonsters.Add(e);
+        }
+        foreach (var m in ambientMonsters)
+            world.EntityManager.Destroy(m);
+
+        // Use the flat, unobstructed 208-unit MAP01 corridor between the two zombieman spawns at (352, 1040) -> (352, 1248)
+        Vec2D openCorridorStart = new(352, 1040);
+        var rt = world.ZScriptRuntime!;
+        world.Player.ScriptCheatsMask = 0;
+        world.Player.Flags.ClearInvulnerable();
+        world.Player.Inventory.Remove("ExtraLife", 99);
+        world.GiveInventory(world.Player, "DBXP", 1);
+        world.GiveInventory(world.Player, "BladeWave", 1);
+
+        static void KillAndRespawn(SinglePlayerWorld w)
+        {
+            w.Player.ScriptCheatsMask = 0;
+            w.Player.Flags.ClearInvulnerable();
+            w.Player.ForceGib();
+            for (int t = 0; t < 3; t++)
+                w.Tick();
+            w.EntityUse(w.Player);
+            w.Player.IsDead().Should().BeFalse("Solo-Net respawn should revive the player immediately");
+            w.Player.ScriptCheatsMask = 0;
+            w.Player.Flags.ClearInvulnerable();
+            for (int t = 0; t < 6; t++)
+                w.Tick();
+        }
+
+        static void TriggerKick(SinglePlayerWorld w)
+        {
+            var info = Helion.ACS.WorldExecutor.CreateThreadInfoData(w.Player, null, true);
+            w.AcsExecutor.ScriptStart("kick", 0, (uint)w.MapInfo.LevelNumber, [], info);
+        }
+
+        Entity SpawnStaggeredTargetInFront(SinglePlayerWorld w, double distance)
+        {
+            // Remove any prior live/corpse test monsters in the corridor so LineTrace has clear LOS
+            var oldImps = new List<Entity>();
+            for (var e = w.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsPlayer && e.Definition.Name.Equals("DoomImp_xp", StringComparison.OrdinalIgnoreCase))
+                    oldImps.Add(e);
+            }
+            foreach (var oldImp in oldImps)
+                w.EntityManager.Destroy(oldImp);
+
+            var p = w.Player;
+            p.Velocity = Vec3D.Zero;
+            p.AngleRadians = Math.PI / 2.0; // Face North along the flat corridor (352, 1040) -> (352, 1248)
+            p.PitchRadians = 0.0;
+            p.UnlinkFromWorld();
+            var startSector = w.ToSubsector(openCorridorStart.X, openCorridorStart.Y).Sector;
+            p.Position = new Vec3D(openCorridorStart.X, openCorridorStart.Y, startSector.Floor.Z);
+            p.PrevPosition = p.Position;
+            w.Link(p);
+
+            var dir = Vec2D.UnitCircle(p.AngleRadians);
+            var xy = p.Position.XY + dir * distance;
+            var sector = w.ToSubsector(xy.X, xy.Y).Sector;
+            var pos = xy.To3D(sector.Floor.Z);
+            var imp = w.EntityManager.Create("DoomImp_xp", pos)!;
+            imp.Should().NotBeNull();
+            imp.Health = 20;
+            w.ZScriptRuntime!.GiveScriptInventory(imp, "IStagger", 1);
+
+            double dz = (imp.Position.Z + imp.Height * 0.5) - (p.Position.Z + p.ViewHeight);
+            p.PitchRadians = Math.Atan2(dz, Math.Max(1.0, distance));
+            return imp;
+        }
+
+        static bool HasEntityOfName(SinglePlayerWorld w, params string[] names)
+        {
+            for (var e = w.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.IsDisposed)
+                    continue;
+                for (int i = 0; i < names.Length; i++)
+                {
+                    if (e.Definition.Name.Equals(names[i], StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        // Warm up ZScript player wrappers before the first respawn (simulates normal play where
+        // lk_GGKHandler.WorldTick / WeaponSway / DmgDirHandler have already accessed players[0]).
+        var preRespawnPlayer = world.Player;
+        var preWrapper = rt.GetPlayersArray().Get(0).RefVal as ZScriptObject;
+        preWrapper.Should().NotBeNull();
+        preWrapper!.NativeHost.Should().BeSameAs(preRespawnPlayer);
+
+        // === Phase 1: Normal Solo-Net death & respawn ===
+        KillAndRespawn(world);
+        world.Player.Should().NotBeSameAs(preRespawnPlayer);
+
+        // Verify ZScript players[0] wrapper immediately tracks the NEW respawned player (not the dead corpse)
+        var postWrapper = rt.GetPlayersArray().Get(0).RefVal as ZScriptObject;
+        postWrapper.Should().NotBeNull();
+        postWrapper!.NativeHost.Should().BeSameAs(world.Player,
+            "ZScript players[0] must rebind to the respawned live player instead of staying pinned to the dead corpse");
+
+        // 1a. Waveslash + Doom Blade after normal respawn
+        world.Player.Inventory.CheckInventory("DBXP").Should().Be(1);
+        world.Player.Inventory.CheckInventory("BladeWave").Should().Be(1);
+        TriggerKick(world);
+
+        bool sawKickWeaponUp = false;
+        bool sawWaveslashMissile = false;
+        for (int t = 0; t < 35; t++)
+        {
+            world.Tick();
+            if (world.Player.Weapon?.Definition.Name.Equals("KickWeaponUp", StringComparison.OrdinalIgnoreCase) == true)
+                sawKickWeaponUp = true;
+            if (HasEntityOfName(world, "UpKickAttack", "UpKickAttack2"))
+                sawWaveslashMissile = true;
+        }
+
+        sawKickWeaponUp.Should().BeTrue("KickWeaponUp must activate when triggering Doom Blade / Waveslash after respawn");
+        sawWaveslashMissile.Should().BeTrue("Waveslash projectile (UpKickAttack) must fire after respawn");
+        world.Player.Inventory.CheckInventory("BladeWave").Should().Be(0, "Waveslash should consume BladeWave charge");
+        world.Player.Inventory.CheckInventory("Kicking").Should().Be(0, "Kicking lock must clear after Waveslash completes");
+        world.Player.Weapon.Should().NotBeNull();
+        world.Player.Inventory.Weapons.GetWeaponSlot(world.Player.Weapon!.Definition).Slot.Should().BeGreaterThanOrEqualTo(0,
+            "Slotted weapon must be restored after Waveslash completes");
+
+        // Trigger basic Doom Blade while BladeWave is on cooldown and verify it swings & damages a target in front
+        world.Player.Velocity = Vec3D.Zero;
+        world.Player.AngleRadians = Math.PI / 2.0;
+        world.Player.PitchRadians = 0.0;
+        world.Player.UnlinkFromWorld();
+        var bladeSector = world.ToSubsector(openCorridorStart.X, openCorridorStart.Y).Sector;
+        world.Player.Position = new Vec3D(openCorridorStart.X, openCorridorStart.Y, bladeSector.Floor.Z);
+        world.Player.PrevPosition = world.Player.Position;
+        world.Link(world.Player);
+        var bladeTargetPos = new Vec3D(openCorridorStart.X, openCorridorStart.Y + 48.0, bladeSector.Floor.Z);
+        var bladeTarget = world.EntityManager.Create("DoomImp_xp", bladeTargetPos)!;
+        bladeTarget.Health = 200;
+        TriggerKick(world);
+        bool sawBasicKickWep = false;
+        for (int t = 0; t < 35; t++)
+        {
+            world.Tick();
+            if (world.Player.Weapon?.Definition.Name.Equals("KickWeaponUp", StringComparison.OrdinalIgnoreCase) == true)
+                sawBasicKickWep = true;
+        }
+        sawBasicKickWep.Should().BeTrue("KickWeaponUp must activate for basic Doom Blade after respawn");
+        bladeTarget.Health.Should().BeLessThan(200, "Basic Doom Blade swing must damage an enemy in front after respawn");
+        world.EntityManager.Destroy(bladeTarget);
+        world.Player.Inventory.CheckInventory("Kicking").Should().Be(0);
+
+        // Wait for BladeWaveCoolDown (200 tics total) to recharge BladeWave
+        for (int t = 0; t < 180; t++)
+            world.Tick();
+        world.Player.Inventory.CheckInventory("BladeWave").Should().Be(1,
+            "BladeWaveCoolDown must recharge BladeWave after respawn");
+
+        // 1b. Glory Kill after normal respawn
+        world.Player.Inventory.CheckInventory("Kicking").Should().Be(0);
+        world.Player.Inventory.CheckInventory("ShoulderInv").Should().Be(0);
+        var imp1 = SpawnStaggeredTargetInFront(world, 96.0);
+        rt.Events.OnNetworkEvent(world.Player.PlayerNumber, "glory_kill", isManual: true);
+        world.Player.Inventory.CheckInventory("ShoulderInv").Should().Be(1,
+            "glory_kill must lock onto the staggered enemy in front of the respawned player");
+        rt.FindScriptInventory(imp1, "ObjectMover").Should().NotBeNull(
+            "glory_kill must attach ObjectMover to the staggered enemy");
+
+        bool sawGloryFist = false;
+        for (int t = 0; t < 80; t++)
+        {
+            world.Tick();
+            if (world.Player.Weapon?.Definition.Name.Equals("GloryFist", StringComparison.OrdinalIgnoreCase) == true)
+                sawGloryFist = true;
+            if (imp1.IsDead() && world.Player.Inventory.CheckInventory("ShoulderInv") == 0 &&
+                world.Player.Weapon != null && world.Player.Inventory.Weapons.GetWeaponSlot(world.Player.Weapon.Definition).Slot >= 0)
+            {
+                break;
+            }
+        }
+
+        sawGloryFist.Should().BeTrue("GloryFist must activate on the respawned player during Glory Kill");
+        imp1.IsDead().Should().BeTrue("Staggered enemy must die from Glory Kill after respawn");
+        world.Player.Inventory.CheckInventory("ShoulderInv").Should().Be(0, "ShoulderInv must clear after Glory Kill completes");
+        (world.Player.ScriptCheatsMask & (64 | 2048)).Should().Be(0, "Player must not remain frozen after Glory Kill");
+        world.Player.Inventory.Weapons.GetWeaponSlot(world.Player.Weapon!.Definition).Slot.Should().BeGreaterThanOrEqualTo(0);
+
+        // === Phase 2: Mid-Waveslash death & respawn recovery ===
+        world.Player.Inventory.CheckInventory("BladeWave").Should().Be(1);
+        TriggerKick(world);
+        for (int t = 0; t < 2; t++)
+            world.Tick();
+        world.Player.Inventory.CheckInventory("Kicking").Should().Be(1, "Player should be mid-Waveslash before fatal hit");
+
+        KillAndRespawn(world);
+
+        world.Player.Inventory.CheckInventory("Kicking").Should().Be(0,
+            "Transient Kicking lock must not be copied onto the respawned player");
+        world.Player.Inventory.CheckInventory("DBXP").Should().Be(1,
+            "Permanent DBXP upgrade must persist across mid-action respawn");
+
+        // Wait for BladeWaveCoolDown (started before death) to finish recharging BladeWave on the respawned player
+        for (int t = 0; t < 210; t++)
+            world.Tick();
+        world.Player.Inventory.CheckInventory("BladeWave").Should().Be(1,
+            "In-flight BladeWaveCoolDown must recharge BladeWave on the respawned player");
+
+        TriggerKick(world);
+        bool sawPostMidDeathWaveslash = false;
+        for (int t = 0; t < 35; t++)
+        {
+            world.Tick();
+            if (HasEntityOfName(world, "UpKickAttack", "UpKickAttack2"))
+                sawPostMidDeathWaveslash = true;
+        }
+        sawPostMidDeathWaveslash.Should().BeTrue(
+            "Waveslash must work cleanly after dying mid-swing and respawning");
+        world.Player.Inventory.CheckInventory("Kicking").Should().Be(0);
+
+        // === Phase 3a: Mid-Glory-Kill death during ObjectMover pull & respawn recovery ===
+        var imp2 = SpawnStaggeredTargetInFront(world, 108.0);
+        rt.Events.OnNetworkEvent(world.Player.PlayerNumber, "glory_kill", isManual: true);
+        world.Tick();
+        world.Player.Inventory.CheckInventory("ShoulderInv").Should().Be(1, "Glory Kill pull should set ShoulderInv");
+        rt.FindScriptInventory(imp2, "ObjectMover").Should().NotBeNull("ObjectMover should be pulling staggered enemy");
+
+        KillAndRespawn(world);
+
+        world.Player.Inventory.CheckInventory("ShoulderInv").Should().Be(0,
+            "Transient ShoulderInv lock must not be copied onto the respawned player");
+        rt.FindScriptInventory(imp2, "ObjectMover").Should().BeNull(
+            "ObjectMover targeting the dead player must be detached on respawn");
+
+        // === Phase 3b: Mid-Glory-Kill death while GloryFist has frozen target (tics == -1) & recovery ===
+        var imp3 = SpawnStaggeredTargetInFront(world, 48.0);
+        rt.Events.OnNetworkEvent(world.Player.PlayerNumber, "glory_kill", isManual: true);
+        for (int t = 0; t < 3; t++)
+            world.Tick();
+        imp3.FrameState.CurrentTick.Should().Be(-1, "GloryFist.DoEffect should freeze pending glory-kill target");
+
+        KillAndRespawn(world);
+
+        world.Player.Inventory.CheckInventory("ShoulderInv").Should().Be(0);
+        world.Player.Inventory.Weapons.GetWeapon("GloryFist").Should().BeNull(
+            "Unslotted GloryFist must not persist across respawn");
+        var ggkHandler = System.Linq.Enumerable.First(rt.Events.Handlers,
+            h => h.Class.Name.Equals("lk_GGKHandler", StringComparison.OrdinalIgnoreCase));
+        ggkHandler.GetScriptField(ggkHandler.Class.FindField("pendingkill")!).RefVal.Should().BeNull(
+            "lk_GGKHandler.pendingkill must be cleared when a Glory Kill is aborted by player death/respawn");
+        ggkHandler.GetScriptField(ggkHandler.Class.FindField("pfist")!).RefVal.Should().BeNull(
+            "lk_GGKHandler.pfist must be cleared when GloryFist is destroyed on player respawn");
+
+        // Confirm a brand-new Glory Kill succeeds cleanly after both mid-Glory-Kill deaths!
+        var imp4 = SpawnStaggeredTargetInFront(world, 96.0);
+        rt.Events.OnNetworkEvent(world.Player.PlayerNumber, "glory_kill", isManual: true);
+        world.Player.Inventory.CheckInventory("ShoulderInv").Should().Be(1);
+        for (int t = 0; t < 80; t++)
+        {
+            world.Tick();
+            if (imp4.IsDead() && world.Player.Inventory.CheckInventory("ShoulderInv") == 0)
+                break;
+        }
+        imp4.IsDead().Should().BeTrue(
+            "A new Glory Kill must succeed cleanly after dying mid-Glory-Kill and respawning");
+        world.Player.Inventory.CheckInventory("ShoulderInv").Should().Be(0);
+        (world.Player.ScriptCheatsMask & (64 | 2048)).Should().Be(0);
+    }
+
+    [Fact(DisplayName = "Doom EXP Shoulder Cannon fire mode and delayed cooldown tokens recover cleanly after Solo-Net respawns")]
+    public void DoomExpShoulderCannonAndCooldownTokensWorkAfterSoloNetRespawn()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        config.Game.SoloNet.Set(true);
+        var audio = new MockAudioSystem();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var map = archives.FindMap("MAP01")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives, new Profiler(),
+            mapDef, skillDef, outputMap, null, null, new DoomRandom(1), unitTest: true)!;
+        world.Should().NotBeNull();
+        world.Start(null);
+        world.Finalize(false);
+
+        for (int t = 0; t < 360; t++)
+            world.Tick();
+
+        var ambientMonsters = new List<Entity>();
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (!e.IsPlayer && (e.Flags.IsMonster() || e.Flags.CountKill()))
+                ambientMonsters.Add(e);
+        }
+        foreach (var m in ambientMonsters)
+            world.EntityManager.Destroy(m);
+
+        world.Player.ScriptCheatsMask = 0;
+        world.Player.Flags.ClearInvulnerable();
+        world.Player.Inventory.Remove("ExtraLife", 99);
+
+        static void KillPlayer(SinglePlayerWorld w)
+        {
+            w.Player.ScriptCheatsMask = 0;
+            w.Player.Flags.ClearInvulnerable();
+            w.Player.ForceGib();
+            w.Player.IsDead().Should().BeTrue();
+        }
+
+        static void RespawnViaUse(SinglePlayerWorld w)
+        {
+            var oldPlayer = w.Player;
+            w.EntityUse(oldPlayer);
+            w.Player.Should().NotBeSameAs(oldPlayer);
+            w.Player.IsDead().Should().BeFalse("Solo-Net Use must respawn the player");
+            w.Player.ScriptCheatsMask = 0;
+            w.Player.Flags.ClearInvulnerable();
+            for (int t = 0; t < 6; t++)
+                w.Tick();
+        }
+
+        static void RunNamedScript(WorldBase w, string scriptName)
+        {
+            var info = Helion.ACS.WorldExecutor.CreateThreadInfoData(w.Player, null, true);
+            w.AcsExecutor.ScriptStart(scriptName, 0, (uint)w.MapInfo.LevelNumber, [], info);
+            w.Tick();
+        }
+
+        static bool HasRechargingHudMessage(WorldBase w)
+        {
+            foreach (var msg in w.AcsExecutor.Hud.KeyedMessages)
+            {
+                if (msg.Text.Contains("recharging", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            foreach (var msg in w.AcsExecutor.Hud.UnkeyedMessages)
+            {
+                if (msg.Text.Contains("recharging", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        // Give Shoulder Cannon + Fast Charge + ammo + FlameOn ready state (mode 0)
+        world.GiveInventory(world.Player, "SHCAXP", 1);
+        world.GiveInventory(world.Player, "FSHCAXP", 1);
+        world.GiveInventory(world.Player, "FlameOn", 1);
+        world.GiveInventory(world.Player, "Fuel", 100);
+        world.GiveInventory(world.Player, "RocketAmmo", 50);
+        world.GiveInventory(world.Player, "Cell", 300);
+        world.ZScriptRuntime!.SetOrCreateCVar("xp_flamemode", CVarInfoType.Int, "0");
+
+        // Switch mode 0 -> 1 (Grenade Mode)
+        world.AcsExecutor.Hud.Clear();
+        RunNamedScript(world, "changemode");
+        HasRechargingHudMessage(world).Should().BeFalse();
+        world.Player.Inventory.CheckInventory("FlameOn").Should().Be(0);
+        world.Player.Inventory.CheckInventory("NadeOn").Should().Be(1);
+        world.ZScriptRuntime.TryGetCVar("xp_flamemode", out var modeCv).Should().BeTrue();
+        modeCv.IntValue.Should().Be(1);
+
+        // === Scenario 1: Fire Shoulder Cannon (Script 791 Delay(100)), die, and stay DEAD past cooldown expiry ===
+        RunNamedScript(world, "shoulder");
+        bool sawShoulderNade = false;
+        for (int t = 0; t < 25; t++)
+        {
+            world.Tick();
+            if (world.Player.Weapon?.Definition.Name.Equals("ShoulderNade", StringComparison.OrdinalIgnoreCase) == true)
+                sawShoulderNade = true;
+            if (world.Player.Inventory.CheckInventory("NadeOn") == 0)
+                break;
+        }
+        sawShoulderNade.Should().BeTrue("ShoulderNade must equip when firing Shoulder Cannon in Grenade mode");
+        world.Player.Inventory.CheckInventory("NadeOn").Should().Be(0, "Script 791 must consume NadeOn while recharging");
+
+        // Kill player during cooldown and leave dead for 120 ticks so Script 791 completes while player.IsDead() == true
+        var deadPlayer = world.Player;
+        KillPlayer(world);
+
+        // Guard check: dead player must NOT heal/resurrect/gain armor/powerups via script or pick up floor items
+        world.GiveInventory(deadPlayer, "Medikit", 1).Should().BeFalse();
+        world.GiveInventory(deadPlayer, "HealthBonus", 10).Should().BeFalse();
+        world.GiveInventory(deadPlayer, "UpgradeStamina2", 25).Should().BeFalse();
+        world.GiveInventory(deadPlayer, "GreenArmor", 1).Should().BeFalse();
+        world.GiveInventory(deadPlayer, "InvulnerabilitySphere", 1).Should().BeFalse();
+        deadPlayer.Health.Should().BeLessThanOrEqualTo(0);
+        deadPlayer.Armor.Should().Be(0);
+        deadPlayer.Inventory.Powerups.Should().BeEmpty();
+
+        var floorHealth = world.EntityManager.Create("XPHealthBonus", deadPlayer.Position)!;
+        var floorSuperHealth = world.EntityManager.Create("SuperHealthBonus", deadPlayer.Position)!;
+        world.PerformItemPickup(deadPlayer, floorHealth);
+        world.PerformItemPickup(deadPlayer, floorSuperHealth);
+        floorHealth.IsDisposed.Should().BeFalse("Dead player must not pick up floor HealthBonus");
+        floorSuperHealth.IsDisposed.Should().BeFalse("Dead player must not pick up floor ZScript CustomInventory");
+        deadPlayer.Health.Should().BeLessThanOrEqualTo(0);
+        world.EntityManager.Destroy(floorHealth);
+        world.EntityManager.Destroy(floorSuperHealth);
+
+        for (int t = 0; t < 120; t++)
+            world.Tick();
+
+        deadPlayer.Inventory.CheckInventory("NadeOn").Should().Be(1,
+            "Script 791 completing while player is dead must still restore NadeOn so respawn preserves it");
+
+        // Respawn in Solo-Net via real Use input
+        RespawnViaUse(world);
+        world.Player.Inventory.CheckInventory("NadeOn").Should().Be(1,
+            "Respawned player must keep the recharged NadeOn token");
+        world.Player.Inventory.CheckInventory("ShoulderInv").Should().Be(0,
+            "Transient ShoulderInv lock must be cleared on respawn");
+
+        // Switch mode 1 -> 2 (Freeze Mode) must succeed with zero "Weapon is recharging!" message
+        world.AcsExecutor.Hud.Clear();
+        RunNamedScript(world, "changemode");
+        HasRechargingHudMessage(world).Should().BeFalse(
+            "Shoulder Cannon fire mode must not display 'Weapon is recharging!' after respawn");
+        world.Player.Inventory.CheckInventory("NadeOn").Should().Be(0);
+        world.Player.Inventory.CheckInventory("IceOn").Should().Be(1);
+        world.ZScriptRuntime.TryGetCVar("xp_flamemode", out modeCv).Should().BeTrue();
+        modeCv.IntValue.Should().Be(2);
+
+        // === Scenario 2: Fire ShoulderFreeze, die, respawn BEFORE Delay(100) expires, then finish cooldown alive ===
+        world.AcsExecutor.Hud.Clear();
+        RunNamedScript(world, "shoulder");
+        bool sawShoulderFreeze = false;
+        for (int t = 0; t < 25; t++)
+        {
+            world.Tick();
+            if (world.Player.Weapon?.Definition.Name.Equals("ShoulderFreeze", StringComparison.OrdinalIgnoreCase) == true)
+                sawShoulderFreeze = true;
+            if (world.Player.Inventory.CheckInventory("IceOn") == 0)
+                break;
+        }
+        sawShoulderFreeze.Should().BeTrue("ShoulderFreeze must equip in Freeze mode after respawn");
+        world.Player.Inventory.CheckInventory("IceOn").Should().Be(0);
+
+        KillPlayer(world);
+        for (int t = 0; t < 5; t++)
+            world.Tick();
+        RespawnViaUse(world);
+        world.Player.Inventory.CheckInventory("ShoulderInv").Should().Be(0);
+        world.Player.Inventory.CheckInventory("IceOn").Should().Be(0, "IceOn is still mid-cooldown right after immediate respawn");
+
+        for (int t = 0; t < 120; t++)
+            world.Tick();
+        world.Player.Inventory.CheckInventory("IceOn").Should().Be(1,
+            "In-flight Script 791 must rebind and restore IceOn onto the respawned player");
+
+        // Switch mode 2 -> 0 (Flame Mode) and fire ShoulderFlame cleanly
+        world.AcsExecutor.Hud.Clear();
+        RunNamedScript(world, "changemode");
+        HasRechargingHudMessage(world).Should().BeFalse();
+        world.Player.Inventory.CheckInventory("FlameOn").Should().Be(1);
+        world.ZScriptRuntime.TryGetCVar("xp_flamemode", out modeCv).Should().BeTrue();
+        modeCv.IntValue.Should().Be(0);
+
+        RunNamedScript(world, "shoulder");
+        bool sawShoulderFlame = false;
+        for (int t = 0; t < 35; t++)
+        {
+            world.Tick();
+            if (world.Player.Weapon?.Definition.Name.Equals("ShoulderFlame", StringComparison.OrdinalIgnoreCase) == true)
+                sawShoulderFlame = true;
+        }
+        sawShoulderFlame.Should().BeTrue("ShoulderFlame must equip in Flame mode after consecutive respawns");
+        HasRechargingHudMessage(world).Should().BeFalse();
+
+        // === Scenario 3: BladeWaveCoolDown & FloorStompCoolDown completing while dead before respawn ===
+        world.GiveInventory(world.Player, "DBXP", 1);
+        world.GiveInventory(world.Player, "FABLXP", 1);
+        world.GiveInventory(world.Player, "XPFLST", 1);
+        world.GiveInventory(world.Player, "XPFFLST", 1);
+        world.TakeInventory(world.Player, "BladeWave", 1);
+        world.TakeInventory(world.Player, "FloorStompReady", 1);
+        RunNamedScript(world, "BladeWaveCoolDown");
+        RunNamedScript(world, "FloorStompCoolDown");
+
+        KillPlayer(world);
+        for (int t = 0; t < 220; t++)
+            world.Tick();
+        RespawnViaUse(world);
+        world.Player.Inventory.CheckInventory("BladeWave").Should().Be(1,
+            "BladeWaveCoolDown completing while dead must survive respawn");
+        world.Player.Inventory.CheckInventory("FloorStompReady").Should().Be(1,
+            "FloorStompCoolDown completing while dead must survive respawn");
+    }
+
+    [Fact(DisplayName = "Doom EXP permanent miniboss powerup rewards persist across Solo-Net respawns and Save/Load while timed powerups drop")]
+    public void DoomExpMinibossRewardsPersistAcrossSoloNetRespawnsAndSaveLoad()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        config.Game.SoloNet.Set(true);
+        var audio = new MockAudioSystem();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var map = archives.FindMap("MAP01")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives, new Profiler(),
+            mapDef, skillDef, outputMap, null, null, new DoomRandom(1), unitTest: true)!;
+        world.Should().NotBeNull();
+        world.Start(null);
+        world.Finalize(false);
+
+        for (int t = 0; t < 360; t++)
+            world.Tick();
+
+        var ambientMonsters = new List<Entity>();
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (!e.IsPlayer && (e.Flags.IsMonster() || e.Flags.CountKill()))
+                ambientMonsters.Add(e);
+        }
+        foreach (var m in ambientMonsters)
+            world.EntityManager.Destroy(m);
+
+        world.Player.ScriptCheatsMask = 0;
+        world.Player.Flags.ClearInvulnerable();
+        world.Player.Inventory.Remove("ExtraLife", 99);
+
+        // Trigger all four 5-kill miniboss achievements via Display_Achievments (Pyro, Archon, Aracnorb Queen, Marauder)
+        world.GiveInventory(world.Player, "PyroAchieve", 5);
+        world.GiveInventory(world.Player, "ArchonAchieve", 5);
+        world.GiveInventory(world.Player, "QueenAchieve", 5);
+        world.GiveInventory(world.Player, "MarauderAchieve", 5);
+
+        // Display_Achievments processes each 5/5 achievement with Delay(70) sequentially -> ~320 ticks total
+        for (int t = 0; t < 400; t++)
+            world.Tick();
+
+        // Also grant a partial counter (3/5) and several temporary/timed powerups to verify contrast
+        world.GiveInventory(world.Player, "PyroAchieve", 3);
+        world.GiveInventory(world.Player, "XPInvulnerabilitySphere", 1);
+        world.GiveInventory(world.Player, "PowerSpeed@Offi_xp_v1", 1);
+        world.GiveInventory(world.Player, "RadSuit", 1);
+        world.GiveInventory(world.Player, "Berserk", 1);
+
+        static void AssertMinibossRewardsActive(Player p, string context)
+        {
+            p.HasInfiniteAmmo().Should().BeTrue($"Pyro Demon Infinite Ammo must stay active {context}");
+            p.Inventory.CheckInventory("XPInfiniteAmmo2").Should().Be(1, $"XPInfiniteAmmo2 must remain active {context}");
+            p.Inventory.CheckInventory("PowerDoubleDamage2").Should().Be(1, $"Archon Double Damage must remain active {context}");
+            p.Inventory.CheckInventory("PowerDoubleFiringSpeed2").Should().Be(1, $"Aracnorb Queen Fast Firing must remain active {context}");
+            p.Inventory.CheckInventory("PowerQuadDamage2").Should().Be(1, $"Marauder Quad Damage must remain active {context}");
+            p.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.DoubleFiringSpeed)
+                .Should().BeTrue($"DoubleFiringSpeed powerup must remain active {context}");
+            p.Inventory.GetPowerDamageMultiplier(null).Should().BeGreaterThanOrEqualTo(4.0,
+                $"Double + Quad damage multiplier must remain active {context}");
+            p.Inventory.Amount("WeaponToken").Should().BeGreaterThanOrEqualTo(20,
+                $"20 Power Nodes from 4 miniboss achievements must persist {context}");
+            p.Inventory.CheckInventory("PyroAchieve").Should().Be(3,
+                $"Partial miniboss kill progress must persist {context}");
+        }
+
+        AssertMinibossRewardsActive(world.Player, "before respawn");
+        world.Player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.Invulnerable).Should().BeTrue();
+        world.Player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.Speed).Should().BeTrue();
+        world.Player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.IronFeet).Should().BeTrue();
+        world.Player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.Strength).Should().BeTrue();
+
+        // === Respawn #1 (Solo-Net) ===
+        var old1 = world.Player;
+        old1.ScriptCheatsMask = 0;
+        old1.Flags.ClearInvulnerable();
+        old1.ForceGib();
+        for (int t = 0; t < 4; t++)
+            world.Tick();
+        world.EntityUse(old1);
+        world.Player.Should().NotBeSameAs(old1);
+        world.Player.IsDead().Should().BeFalse();
+        for (int t = 0; t < 10; t++)
+            world.Tick();
+
+        AssertMinibossRewardsActive(world.Player, "after Solo-Net respawn #1");
+        world.Player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.Invulnerable)
+            .Should().BeFalse("Timed Invulnerability must still drop on respawn");
+        world.Player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.Speed)
+            .Should().BeFalse("Timed Speed must still drop on respawn");
+        world.Player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.IronFeet)
+            .Should().BeFalse("Timed RadSuit must still drop on respawn");
+        world.Player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.Strength)
+            .Should().BeFalse("Berserk (PowerStrength) must still drop on respawn");
+
+        // === Save/Load -> Respawn #2 (verifies giver-defined 0xFFFFFF powerups still survive respawn after Save/Load) ===
+        var savedModel = world.ToWorldModel();
+        using var reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
+        var reloadMap = reloadArchives.FindMap("MAP01")!;
+        var reloadMapDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        zdbsp.RunZdbsp(reloadMap.ArchivePath, "MAP01", out var reloadOutputMap).Should().BeTrue();
+        reloadOutputMap!.Behavior = reloadMap.Behavior;
+
+        using var reloadedGlobal = new GlobalData();
+        using var reloaded = WorldLayer.CreateWorldGeometry(reloadedGlobal, config, audio, reloadArchives,
+            new Profiler(), reloadMapDef, reloadSkillDef, reloadOutputMap, null, savedModel, new DoomRandom(savedModel.RandomIndex), unitTest: true)!;
+        reloaded.Should().NotBeNull();
+        reloaded.Start(savedModel);
+        reloaded.Finalize(false);
+
+        AssertMinibossRewardsActive(reloaded.Player, "immediately after Save/Load");
+
+        var old2 = reloaded.Player;
+        old2.ScriptCheatsMask = 0;
+        old2.Flags.ClearInvulnerable();
+        old2.ForceGib();
+        for (int t = 0; t < 4; t++)
+            reloaded.Tick();
+        reloaded.EntityUse(old2);
+        reloaded.Player.Should().NotBeSameAs(old2);
+        reloaded.Player.IsDead().Should().BeFalse();
+        for (int t = 0; t < 10; t++)
+            reloaded.Tick();
+
+        AssertMinibossRewardsActive(reloaded.Player, "after Save/Load followed by Solo-Net respawn #2");
+    }
+
 }
 

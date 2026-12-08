@@ -487,6 +487,8 @@ public class Player : Entity
                     Inventory.SetOrAddExact(item.Definition, item.Amount);
             }
 
+            Inventory.CopyPersistentPowerupsFrom(player.Inventory, includeLevelLongPowerups: false);
+
             foreach (Weapon weapon in player.Inventory.Weapons.GetWeaponsInSelectionOrder())
                 GiveWeapon(weapon.Definition, giveDefaultAmmo: false, autoSwitch: false);
 
@@ -517,10 +519,13 @@ public class Player : Entity
 
     /// <summary>
     /// Preserves persistent mod/script progression across cooperative (Solo-Net) player respawn
-    /// while dropping keys and temporary powerups (and preserving vanilla pistol-start semantics
-    /// when no gameplay mod is active).
+    /// while dropping keys, temporary powerups, and transient unslotted-weapon action-lock tokens
+    /// (and preserving vanilla pistol-start semantics when no gameplay mod is active).
     /// </summary>
-    public void CopyRespawnState(Player previousPlayer, bool preserveWeaponsAndAmmo)
+    public void CopyRespawnState(
+        Player previousPlayer,
+        bool preserveWeaponsAndAmmo,
+        IReadOnlySet<string>? excludedTransientItems = null)
     {
         if (previousPlayer.ScriptAmmoCapacities != null && previousPlayer.ScriptAmmoCapacities.Count > 0)
             ScriptAmmoCapacities = new Dictionary<string, int>(previousPlayer.ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase);
@@ -540,10 +545,16 @@ public class Player : Entity
                 continue;
             if (!preserveWeaponsAndAmmo && IsVanillaCoopResetItem(item.Definition))
                 continue;
+            if (excludedTransientItems != null &&
+                (excludedTransientItems.Contains(item.Definition.Name) ||
+                 excludedTransientItems.Contains(Inventory.GetBaseInventoryName(item.Definition))))
+                continue;
 
             int existingAmount = Inventory.Amount(item.Definition);
             Inventory.SetOrAddExact(item.Definition, Math.Max(existingAmount, item.Amount));
         }
+
+        Inventory.CopyPersistentPowerupsFrom(previousPlayer.Inventory, includeLevelLongPowerups: true);
 
         if (preserveWeaponsAndAmmo)
         {
@@ -1712,18 +1723,32 @@ public class Player : Entity
         return Inventory.Weapons.OwnsWeapon(definition);
     }
 
-    public bool GiveItem(EntityDefinition definition, EntityFlags? flags, bool pickupFlash = true, int amount = -1)
+    public bool GiveItem(EntityDefinition definition, EntityFlags? flags, bool pickupFlash = true, int amount = -1, bool allowWhenDead = false)
     {
-        if (IsDead())
-            return false;
+        bool dead = IsDead();
+        if (dead)
+        {
+            if (!allowWhenDead)
+                return false;
+
+            // Scripted GiveInventory on a dead player (e.g. delayed ACS cooldown/ready tokens
+            // completing before respawn) must never heal/resurrect, grant armor/powerups,
+            // or auto-switch weapons on a corpse, while still recording inventory/ammo/tokens
+            // so CopyRespawnState preserves them on respawn (matching ZDoom GiveInventory).
+            if (definition.IsType(Inventory.HealthClassName) ||
+                definition.IsType(Inventory.ArmorClassName) ||
+                definition.IsType("UpgradeStamina") ||
+                Inventory.IsPowerup(definition))
+                return false;
+        }
 
         bool success = definition.Properties.Inventory.NoItem || definition.Properties.Inventory.MessageOnly;
         if (!success)
-            success = GiveWeapon(definition, flags);
+            success = GiveWeapon(definition, flags, autoSwitch: !dead);
         if (!success)
-            success = GiveItemBase(definition, flags, amount: amount);
+            success = GiveItemBase(definition, flags, autoSwitchWeapon: !dead, amount: amount);
 
-        if (success && pickupFlash)
+        if (success && pickupFlash && !dead)
             BonusCount = definition.Properties.Inventory.PickupBonusCount;
 
         return success;

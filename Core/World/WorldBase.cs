@@ -236,6 +236,7 @@ public abstract partial class WorldBase : IWorld
     private string m_activeMusic = string.Empty;
     private bool m_explosionTraverseLines;
     private Sector? m_lastSector3D;
+    private HashSet<string>? m_transientRespawnLockTokens;
 
     const int HighlightSize = 112;
     private readonly List<object> m_findObjects = [];
@@ -3141,7 +3142,7 @@ public abstract partial class WorldBase : IWorld
 
     public virtual void PerformItemPickup(Entity entity, Entity item)
     {
-        if (entity.PlayerObj == null)
+        if (entity.PlayerObj == null || entity.PlayerObj.IsDead())
             return;
 
         var shouldStay = ShouldItemStay(item);
@@ -3193,7 +3194,7 @@ public abstract partial class WorldBase : IWorld
             return any;
         }
 
-        return player.GiveItem(def, null, pickupFlash: false, amount: amount);
+        return player.GiveItem(def, null, pickupFlash: false, amount: amount, allowWhenDead: true);
     }
 
     public virtual void TakeInventory(Player player, ReadOnlySpan<char> className, int amount)
@@ -5717,8 +5718,8 @@ public abstract partial class WorldBase : IWorld
         bool preserveWeaponsAndAmmo = ArchiveCollection.Definitions.LoadAcs.Modules.Count > 0 ||
                                       ZScriptRuntime != null ||
                                       !newPlayer.Definition.Name.EqualsIgnoreCase(Constants.PlayerClass);
-        newPlayer.CopyRespawnState(oldPlayer, preserveWeaponsAndAmmo);
-        ZScriptRuntime?.TransferScriptInventory(oldPlayer, newPlayer);
+        var transientLockTokens = GetTransientRespawnLockTokens(newPlayer);
+        newPlayer.CopyRespawnState(oldPlayer, preserveWeaponsAndAmmo, transientLockTokens);
 
         if (ReferenceEquals(oldPlayer, Player))
         {
@@ -5727,12 +5728,113 @@ public abstract partial class WorldBase : IWorld
         }
 
         AcsExecutor.NotifyPlayerRespawned(oldId, newPlayer.PlayerNumber);
+        ZScriptRuntime?.NotifyPlayerRespawned(oldPlayer, newPlayer, transientLockTokens);
         CreateTeleportFog(newPlayer);
         AcsExecutor.Hud.CancelFade();
         SetMusicVolume(1.0f);
         StartScript(HelionACS.ScriptType.Respawn, [], newPlayer, null, false);
         ZScriptRuntime?.Events.OnPlayerRespawned(newPlayer.PlayerNumber);
         return newPlayer;
+    }
+
+    /// <summary>
+    /// Discovers transient action-lock tokens (MaxAmount &lt;= 1, non-persistent, non-undroppable,
+    /// non-weapon-ammo) whose release (<c>A_TakeInventory</c>) resides on unslotted action weapons
+    /// (<c>Slot &lt; 0</c>). Because unslotted action weapons are not restored across respawn, copying
+    /// their lock tokens onto a respawned player would permanently deadlock quick-melee, ability,
+    /// or glory-kill scripts if the player died mid-action.
+    /// </summary>
+    private HashSet<string> GetTransientRespawnLockTokens(Player player)
+    {
+        if (m_transientRespawnLockTokens != null)
+            return m_transientRespawnLockTokens;
+
+        var tokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var composer = EntityManager.DefinitionComposer;
+        var allDefs = composer.GetEntityDefinitions();
+
+        var weaponAmmoTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < allDefs.Count; i++)
+        {
+            var def = allDefs[i];
+            if (!def.IsType(Inventory.WeaponClassName))
+                continue;
+            if (!string.IsNullOrEmpty(def.Properties.Weapons.AmmoType))
+                weaponAmmoTypes.Add(def.Properties.Weapons.AmmoType);
+            if (!string.IsNullOrEmpty(def.Properties.Weapons.AmmoType2))
+                weaponAmmoTypes.Add(def.Properties.Weapons.AmmoType2);
+        }
+
+        void ConsiderToken(string rawName)
+        {
+            if (string.IsNullOrEmpty(rawName))
+                return;
+
+            var tokenDef = composer.GetByName(rawName);
+            if (tokenDef == null)
+                return;
+            if (tokenDef.IsType(Inventory.WeaponClassName) ||
+                tokenDef.IsType(Inventory.KeyClassName) ||
+                Inventory.IsPowerup(tokenDef))
+                return;
+            if ((tokenDef.ZDoomFlags & (ZDoomEntityFlags.InventoryPersistentPower | ZDoomEntityFlags.InventoryUndroppable)) != 0)
+                return;
+
+            string baseName = Inventory.GetBaseInventoryName(tokenDef);
+            if (weaponAmmoTypes.Contains(tokenDef.Name) || weaponAmmoTypes.Contains(baseName))
+                return;
+
+            int maxAmount = tokenDef.Properties.Inventory.MaxAmount;
+            if (maxAmount > 1)
+                return;
+
+            tokens.Add(tokenDef.Name);
+            tokens.Add(baseName);
+        }
+
+        var frames = WorldStatic.Frames;
+        var visitedFrames = new HashSet<int>();
+
+        for (int i = 0; i < allDefs.Count; i++)
+        {
+            var def = allDefs[i];
+            if (!def.IsType(Inventory.WeaponClassName))
+                continue;
+            if (player.Inventory.Weapons.GetWeaponSlot(def).Slot >= 0)
+                continue;
+
+            visitedFrames.Clear();
+            foreach (int startIdx in def.States.Labels.Values)
+            {
+                int idx = startIdx;
+                while ((uint)idx < (uint)frames.Count && visitedFrames.Add(idx))
+                {
+                    var frame = frames[idx];
+                    if (frame.IsNullFrame)
+                        break;
+
+                    EntityActionFunctions.CollectTakeInventoryTargets(frame, def.ScriptClass, ConsiderToken);
+
+                    if (frame.BranchType == Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Stop)
+                        break;
+                    idx = frame.NextFrameIndex;
+                }
+            }
+
+            if (def.ScriptClass != null)
+            {
+                foreach (var fn in def.ScriptClass.StateActionFunctions)
+                    EntityActionFunctions.CollectTakeInventoryTargetsFromBytecode(fn, def.ScriptClass, ConsiderToken);
+                foreach (var method in def.ScriptClass.MethodsByName.Values)
+                {
+                    if (method.Bytecode != null)
+                        EntityActionFunctions.CollectTakeInventoryTargetsFromBytecode(method.Bytecode, def.ScriptClass, ConsiderToken);
+                }
+            }
+        }
+
+        m_transientRespawnLockTokens = tokens;
+        return tokens;
     }
 
     public Entity? Summon(Entity source, EntityDefinition definition, SummonOptions options)
