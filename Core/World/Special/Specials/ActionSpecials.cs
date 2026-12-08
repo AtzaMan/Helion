@@ -478,9 +478,23 @@ public static class ActionSpecials
 
     public static bool ThingChangeTid(Entity activator, IWorld world, in SpecialArgs args)
     {
-        var targets = GetActivatorOrEntities(activator, world, args.Arg0);
-        for (var target = targets.Current(); target != null; target = targets.Advance())
+        if (args.Arg0 == 0)
+        {
+            world.EntityManager.SetThingId(activator, args.Arg1);
+            return true;
+        }
+
+        if (args.Arg0 == args.Arg1)
+            return true;
+
+        var list = world.FindByTid(args.Arg0);
+        while (list.Head != null)
+        {
+            var target = list.Head.Value;
             world.EntityManager.SetThingId(target, args.Arg1);
+            if (ReferenceEquals(list.Head?.Value, target))
+                break;
+        }
         return true;
     }
 
@@ -845,6 +859,6 @@ public static class ActionSpecials
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static double FromByteAngle(int angle)
     {
-        return angle / 32 * MathHelper.QuarterPi; 
+        return MathHelper.FromByteAngle(angle);
     }
 }

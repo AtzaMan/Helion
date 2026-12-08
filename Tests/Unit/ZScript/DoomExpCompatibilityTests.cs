@@ -17836,5 +17836,668 @@ actor Wave2Child : Wave2Base {
         }
     }
 
+    [Fact(DisplayName = "Doom EXP shotgun grapple hook continues working after Solo-Net respawn (normal, mid-hook, and upgraded)")]
+    public void DoomExpShotgunHookWorksAfterSoloNetRespawn()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        config.Game.SoloNet.Set(true);
+        var audio = new MockAudioSystem();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var map = archives.FindMap("MAP01")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives, new Profiler(),
+            mapDef, skillDef, outputMap, null, null, new DoomRandom(1), unitTest: true)!;
+        world.Should().NotBeNull();
+        world.Start(null);
+        world.Finalize(false);
+
+        for (int t = 0; t < 360; t++)
+            world.Tick();
+
+        // Give SSG + rank/points/tokens and purchase Shotgun Hook via BuyMenu ACS script
+        world.GiveInventory(world.Player, "PerkSuperShotgun", 1);
+        world.GiveInventory(world.Player, "Shell", 50);
+        world.GiveInventory(world.Player, "Rank", 20);
+        world.GiveInventory(world.Player, "Upgrade", 20);
+        world.GiveInventory(world.Player, "WeaponToken", 50);
+        var ssg = world.Player.Inventory.Weapons.GetWeapon("PerkSuperShotgun")!;
+        ssg.Should().NotBeNull();
+        world.Player.ChangeWeapon(ssg);
+        for (int t = 0; t < 40; t++)
+            world.Tick();
+
+        var pointDummyDef = world.EntityManager.DefinitionComposer.GetByName("PointDummy")!;
+        world.Player.Inventory.SetOrAddExact(pointDummyDef, 100000);
+        world.AcsExecutor.ScriptStart("ShotgunHook_Xp", 0, (uint)world.MapInfo.LevelNumber, [],
+            Helion.ACS.WorldExecutor.CreateThreadInfoData(world.Player, null, true)).Should().BeTrue();
+        for (int t = 0; t < 10; t++)
+            world.Tick();
+
+        int pdAfterBuy = world.Player.Inventory.CheckInventory("PointDummy");
+        int wtAfterBuy = world.Player.Inventory.CheckInventory("WeaponToken");
+        int xpHookAfterBuy = world.ZScriptRuntime?.GetCVar("xp_hook")?.IntValue ?? -999;
+        xpHookAfterBuy.Should().Be(1, $"ShotgunHook_Xp must set xp_hook=1 (PointDummy={pdAfterBuy} WeaponToken={wtAfterBuy} hp={world.Player.Health})");
+
+        int TryFireHook(string phase)
+        {
+            // Release User1 first so edge detection (current & BT_USER1) && !(prev & BT_USER1) is clean
+            var idleCmd = new TickCommand();
+            world.SetTickCommand(world.Player, idleCmd);
+            world.Tick();
+
+            var pressCmd = new TickCommand();
+            pressCmd.Add(TickCommands.User1);
+            world.SetTickCommand(world.Player, pressCmd);
+            world.Tick();
+
+            int spawnedHooks = 0;
+            for (int t = 0; t < 20; t++)
+            {
+                world.SetTickCommand(world.Player, idleCmd);
+                world.Tick();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (e.Definition.Name.Contains("HookShot", StringComparison.OrdinalIgnoreCase))
+                        spawnedHooks++;
+                }
+            }
+            // Wait remaining cooldown so xp_hook restores to 1
+            for (int t = 0; t < 30; t++)
+            {
+                world.SetTickCommand(world.Player, idleCmd);
+                world.Tick();
+            }
+            return spawnedHooks;
+        }
+
+        string DiagState()
+        {
+            var p = world.Player;
+            int xpHook = world.ZScriptRuntime?.GetCVar("xp_hook")?.IntValue ?? -999;
+            int svAllow = world.ZScriptRuntime?.GetCVar("sv_allowhookshot")?.IntValue ?? -999;
+            int fireH = p.Inventory.CheckInventory("FireHookxp");
+            int frostH = p.Inventory.CheckInventory("FrostHookxp");
+            int lightH = p.Inventory.CheckInventory("LightningHookxp");
+            int hookShooter = p.Inventory.CheckInventory("HookShooter");
+            return $"weapon={p.Weapon?.Definition.Name ?? "null"} xp_hook={xpHook} sv_allow={svAllow} fire={fireH} frost={frostH} light={lightH} shooter={hookShooter} frozen={(p.ScriptCheatsMask & 64) != 0} tid={p.ThingId}";
+        }
+
+        int before = TryFireHook("before respawn");
+        before.Should().BeGreaterThan(0, $"hook must fire before respawn ({DiagState()})");
+
+        // === Case 1: Normal death + Solo-Net respawn ===
+        var old1 = world.Player;
+        old1.ScriptCheatsMask = 0;
+        old1.Flags.ClearInvulnerable();
+        old1.Inventory.Remove("ExtraLife", 99);
+        old1.ForceGib();
+        for (int t = 0; t < 5; t++)
+            world.Tick();
+        world.EntityUse(old1);
+        world.Player.Should().NotBeSameAs(old1);
+        for (int t = 0; t < 25; t++)
+            world.Tick();
+
+        int afterNormal = TryFireHook("after normal respawn");
+        afterNormal.Should().BeGreaterThan(0, $"hook must fire after normal Solo-Net respawn ({DiagState()})");
+
+        // === Case 2: Die MID-HOOK (while xp_hook == 0 and PROP_FROZEN == 1 during Delay(10)/Delay(25)) ===
+        var press = new TickCommand();
+        press.Add(TickCommands.User1);
+        world.SetTickCommand(world.Player, press);
+        world.Tick();
+        world.SetTickCommand(world.Player, new TickCommand());
+        world.Tick();
+
+        var old2 = world.Player;
+        old2.ScriptCheatsMask = 0;
+        old2.Flags.ClearInvulnerable();
+        old2.ForceGib();
+        for (int t = 0; t < 4; t++)
+            world.Tick();
+        world.EntityUse(old2);
+        world.Player.Should().NotBeSameAs(old2);
+        for (int t = 0; t < 50; t++)
+            world.Tick();
+
+        int afterMidHook = TryFireHook("after mid-hook respawn");
+        afterMidHook.Should().BeGreaterThan(0, $"hook must fire after dying mid-hook and respawning ({DiagState()})");
+
+        // === Case 3: Upgraded Fire Hook + Solo-Net respawn ===
+        world.AcsExecutor.ScriptStart("UpgradeHook_Xp", 0, (uint)world.MapInfo.LevelNumber, [],
+            Helion.ACS.WorldExecutor.CreateThreadInfoData(world.Player, null, true)).Should().BeTrue();
+        for (int t = 0; t < 5; t++)
+            world.Tick();
+        world.AcsExecutor.ScriptStart("changehookmode2", 0, (uint)world.MapInfo.LevelNumber, [],
+            Helion.ACS.WorldExecutor.CreateThreadInfoData(world.Player, null, true)).Should().BeTrue();
+        for (int t = 0; t < 5; t++)
+            world.Tick();
+
+        int beforeFire = TryFireHook("fire hook before respawn");
+        beforeFire.Should().BeGreaterThan(0, $"upgraded FireHook must fire before respawn ({DiagState()})");
+
+        var old3 = world.Player;
+        old3.ScriptCheatsMask = 0;
+        old3.Flags.ClearInvulnerable();
+        old3.ForceGib();
+        for (int t = 0; t < 5; t++)
+            world.Tick();
+        world.EntityUse(old3);
+        world.Player.Should().NotBeSameAs(old3);
+        for (int t = 0; t < 25; t++)
+            world.Tick();
+
+        int afterFire = TryFireHook("fire hook after respawn");
+        afterFire.Should().BeGreaterThan(0, $"upgraded FireHook must fire after Solo-Net respawn ({DiagState()})");
+
+        // === Case 4: Verify Hook_HitWall ACTUALLY pulls player and Hook_HitEnemy ACTUALLY pulls enemy after respawn ===
+        // Reset back to normal hook mode or fire hook into nearby enemy + wall
+        double TestHookWallPull(string phase)
+        {
+            world.Player.Velocity = Vec3D.Zero;
+            world.Player.AngleRadians = Math.PI; // Aim directly at nearby wall
+            var idle = new TickCommand();
+            world.SetTickCommand(world.Player, idle);
+            world.Tick();
+
+            var pressCmd = new TickCommand();
+            pressCmd.Add(TickCommands.User1);
+            world.SetTickCommand(world.Player, pressCmd);
+            world.Tick();
+
+            double maxSpeed = 0.0;
+            for (int t = 0; t < 30; t++)
+            {
+                world.SetTickCommand(world.Player, idle);
+                world.Tick();
+                double spd = world.Player.Velocity.XY.Length();
+                if (spd > maxSpeed)
+                    maxSpeed = spd;
+            }
+            for (int t = 0; t < 25; t++)
+            {
+                world.SetTickCommand(world.Player, idle);
+                world.Tick();
+            }
+            return maxSpeed;
+        }
+
+        double TestHookEnemyPull(string phase, out string diag)
+        {
+            // Place player and Imp on flat MAP01 floor with clear LOS; use Normal hook mode (Damage 1, minimal impact knockback)
+            // and verify Hook_HitEnemy pulls the Imp strongly West toward the player.
+            world.Player.Inventory.Remove("FireHookxp", 99);
+            world.Player.Inventory.Remove("FrostHookxp", 99);
+            world.Player.Inventory.Remove("LightningHookxp", 99);
+            world.Player.Position = new Vec3D(-64, 960, 0);
+            world.Player.UnlinkFromWorld();
+            world.Link(world.Player);
+            world.Player.Position = new Vec3D(-64, 960, world.Player.Sector.Floor.Z);
+            world.Player.Velocity = Vec3D.Zero;
+            world.Player.AngleRadians = 0; // East
+            world.Player.PitchRadians = 0;
+            var impDef = world.EntityManager.DefinitionComposer.GetByName("DoomImp_xp")
+                ?? world.EntityManager.DefinitionComposer.GetByName("DoomImp")!;
+            var targetPos = new Vec3D(world.Player.Position.X + 96, world.Player.Position.Y, world.Player.Position.Z);
+            var target = world.EntityManager.Create(impDef, targetPos, 0, 0, 0, default)!;
+            target.FrozenTics = 100;
+            target.Velocity = Vec3D.Zero;
+            int hpBefore = target.Health;
+
+            var idle = new TickCommand();
+            world.SetTickCommand(world.Player, idle);
+            world.Tick();
+
+            var pressCmd = new TickCommand();
+            pressCmd.Add(TickCommands.User1);
+            world.SetTickCommand(world.Player, pressCmd);
+            world.Tick();
+
+            double maxPullTowardPlayer = 0.0;
+            int hookSaw = 0;
+            for (int t = 0; t < 30; t++)
+            {
+                world.SetTickCommand(world.Player, idle);
+                world.Tick();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (e.Definition.Name.Contains("HookShot", StringComparison.OrdinalIgnoreCase))
+                        hookSaw++;
+                if (!target.IsDisposed)
+                {
+                    // Player is West of target, so pulling toward player means negative Velocity.X
+                    double pullSpeed = -target.Velocity.X;
+                    if (pullSpeed > maxPullTowardPlayer)
+                        maxPullTowardPlayer = pullSpeed;
+                }
+            }
+            for (int t = 0; t < 25; t++)
+            {
+                world.SetTickCommand(world.Player, idle);
+                world.Tick();
+            }
+            diag = $"phase={phase} hookSaw={hookSaw} hp={target.Health}/{hpBefore} dead={target.IsDead()} pos={target.Position} pPos={world.Player.Position} {DiagState()}";
+            if (!target.IsDisposed)
+                world.EntityManager.Destroy(target);
+            return maxPullTowardPlayer;
+        }
+
+        double wallPullAfterRespawn = TestHookWallPull("wall pull after respawn");
+        wallPullAfterRespawn.Should().BeGreaterThan(2.0, $"Hook_HitWall must thrust player after respawn ({DiagState()})");
+
+        double enemyPullAfterRespawn = TestHookEnemyPull("enemy pull after respawn", out string enemyDiag);
+        enemyPullAfterRespawn.Should().BeGreaterThan(2.0, $"Hook_HitEnemy must pull enemy toward player after respawn ({enemyDiag})");
+
+        // === Case 5: Long death (120 ticks dead) -> Respawn -> Hook via ScriptUserButtons (WorldLayer.Input path) ===
+        var old4 = world.Player;
+        old4.ScriptCheatsMask = 0;
+        old4.Flags.ClearInvulnerable();
+        old4.ForceGib();
+        for (int t = 0; t < 120; t++)
+            world.Tick();
+        world.EntityUse(old4);
+        world.Player.Should().NotBeSameAs(old4);
+        for (int t = 0; t < 25; t++)
+            world.Tick();
+
+        world.Player.PrevScriptUserButtons = 0;
+        world.Player.ScriptUserButtons = 0;
+        world.Tick();
+        world.Player.PrevScriptUserButtons = 0;
+        world.Player.ScriptUserButtons = 0x200000;
+        world.Tick();
+        int spawnedViaUserBtns = 0;
+        for (int t = 0; t < 20; t++)
+        {
+            world.Player.PrevScriptUserButtons = world.Player.ScriptUserButtons;
+            world.Player.ScriptUserButtons = 0;
+            world.Tick();
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.Definition.Name.Contains("HookShot", StringComparison.OrdinalIgnoreCase))
+                    spawnedViaUserBtns++;
+            }
+        }
+        spawnedViaUserBtns.Should().BeGreaterThan(0, $"hook via ScriptUserButtons must work after long death + respawn ({DiagState()})");
+        for (int t = 0; t < 30; t++)
+            world.Tick();
+
+        // === Case 6: Save/Load -> Solo-Net Respawn -> Hook ===
+        var savedModel = world.ToWorldModel();
+        using var reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
+        var reloadMap = reloadArchives.FindMap("MAP01")!;
+        var reloadMapDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        zdbsp.RunZdbsp(reloadMap.ArchivePath, "MAP01", out var reloadOutputMap).Should().BeTrue();
+        reloadOutputMap!.Behavior = reloadMap.Behavior;
+
+        using var reloadedGlobal = new GlobalData();
+        using var reloaded = WorldLayer.CreateWorldGeometry(reloadedGlobal, config, audio, reloadArchives,
+            new Profiler(), reloadMapDef, reloadSkillDef, reloadOutputMap, null, savedModel, new DoomRandom(savedModel.RandomIndex), unitTest: true)!;
+        reloaded.Start(savedModel);
+        reloaded.Finalize(false);
+
+        var old5 = reloaded.Player;
+        old5.ScriptCheatsMask = 0;
+        old5.Flags.ClearInvulnerable();
+        old5.ForceGib();
+        for (int t = 0; t < 10; t++)
+            reloaded.Tick();
+        reloaded.EntityUse(old5);
+        reloaded.Player.Should().NotBeSameAs(old5);
+        for (int t = 0; t < 25; t++)
+            reloaded.Tick();
+
+        var rIdle = new TickCommand();
+        reloaded.SetTickCommand(reloaded.Player, rIdle);
+        reloaded.Tick();
+        var rPress = new TickCommand();
+        rPress.Add(TickCommands.User1);
+        reloaded.SetTickCommand(reloaded.Player, rPress);
+        reloaded.Tick();
+        int spawnedAfterSaveLoadRespawn = 0;
+        for (int t = 0; t < 20; t++)
+        {
+            reloaded.SetTickCommand(reloaded.Player, rIdle);
+            reloaded.Tick();
+            for (var e = reloaded.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.Definition.Name.Contains("HookShot", StringComparison.OrdinalIgnoreCase))
+                    spawnedAfterSaveLoadRespawn++;
+            }
+        }
+        spawnedAfterSaveLoadRespawn.Should().BeGreaterThan(0,
+            $"hook must fire after Save/Load followed by Solo-Net respawn (weapon={reloaded.Player.Weapon?.Definition.Name} xp_hook={reloaded.ZScriptRuntime?.GetCVar("xp_hook")?.IntValue})");
+    }
+
+    [Fact(DisplayName = "EntityManager TID lookup, ThrustThing 256-step byte angles, and high-FPS PendingScriptUserButtons latch")]
+    public void EntityManagerTidLookupThrustThingAndHighFpsUserButtonsWorkCleanly()
+    {
+        var config = WorldAllocator.CreateConfig();
+        config.Game.SoloNet.Set(true);
+        using var world = WorldAllocator.LoadMap("Resources/box.zip", "box.WAD", "MAP01", Guid.NewGuid().ToString(),
+            (w) => { }, IWadType.Doom2, config: config, cacheWorld: false);
+
+        // 1. IsTIDUsed(0) must always be false even though active players with TID 0 are indexed in TidToEntity[0]
+        world.Player.ThingId.Should().Be(0);
+        world.EntityManager.TidInUse(0).Should().BeFalse("TID 0 means no TID and IsTIDUsed(0) must always return false");
+
+        // 2. Empty TID buckets are pruned so TidInUse(oldTid) returns false once empty
+        var imp1 = GameActions.CreateEntity(world, "DoomImp", new Vec3D(128, 0, 0), tid: 777);
+        world.EntityManager.TidInUse(777).Should().BeTrue();
+        world.EntityManager.SetThingId(imp1, 0);
+        world.EntityManager.TidInUse(777).Should().BeFalse("clearing the last entity from a TID must prune the empty bucket");
+
+        // 3. Multi-entity Thing_ChangeTID must move every entity sharing the old TID
+        var impA = GameActions.CreateEntity(world, "DoomImp", new Vec3D(160, 0, 0), tid: 888);
+        var impB = GameActions.CreateEntity(world, "DoomImp", new Vec3D(192, 0, 0), tid: 888);
+        var impC = GameActions.CreateEntity(world, "DoomImp", new Vec3D(224, 0, 0), tid: 888);
+        Helion.World.Special.Specials.ActionSpecials.ThingChangeTid(world.Player, world, new Helion.Maps.Specials.SpecialArgs(888, 999, 0, 0, 0)).Should().BeTrue();
+        impA.ThingId.Should().Be(999);
+        impB.ThingId.Should().Be(999);
+        impC.ThingId.Should().Be(999);
+        world.EntityManager.TidInUse(888).Should().BeFalse();
+        world.EntityManager.TidInUse(999).Should().BeTrue();
+
+        // 4. Solo-Net respawn must unlink dead player corpses from TidToEntity (both for TID 0 and non-zero TIDs)
+        var oldP0 = world.Player;
+        oldP0.ForceGib();
+        for (int t = 0; t < 10; t++)
+            world.Tick();
+        world.EntityUse(oldP0);
+        world.Player.Should().NotBeSameAs(oldP0);
+        world.EntityManager.TidInUse(0).Should().BeFalse();
+        int tid0Count = 0;
+        foreach (var e in world.FindByTid(0))
+        {
+            ReferenceEquals(e, oldP0).Should().BeFalse("dead player corpse must not remain in TidToEntity[0]");
+            tid0Count++;
+        }
+        tid0Count.Should().Be(1);
+
+        world.EntityManager.SetThingId(world.Player, 1234);
+        world.EntityManager.TidInUse(1234).Should().BeTrue();
+        world.FindByTid(0).Head.Should().BeNull("moving player from TID 0 to 1234 must unlink it from TidToEntity[0]");
+        var oldP1 = world.Player;
+        oldP1.ForceGib();
+        for (int t = 0; t < 10; t++)
+            world.Tick();
+        world.EntityUse(oldP1);
+        world.Player.Should().NotBeSameAs(oldP1);
+        world.Player.ThingId.Should().Be(1234);
+        oldP1.ThingId.Should().Be(0);
+        int tid1234Count = 0;
+        foreach (var e in world.FindByTid(1234))
+        {
+            ReferenceEquals(e, oldP1).Should().BeFalse();
+            tid1234Count++;
+        }
+        tid1234Count.Should().Be(1);
+
+        // 5. ThrustThing uses full 256-step byte angles (byte angle 16 = 22.5 deg, not snapped to 0 deg)
+        world.Player.Velocity = Vec3D.Zero;
+        Helion.World.Special.Specials.ActionSpecials.ThingThrust(world.Player, world, new Helion.Maps.Specials.SpecialArgs(16, 10, 1, 0, 0)).Should().BeTrue();
+        double expectedAngle = 16 * (MathHelper.TwoPi / 256.0);
+        world.Player.Velocity.X.Should().BeApproximately(Math.Cos(expectedAngle) * 10.0, 0.001);
+        world.Player.Velocity.Y.Should().BeApproximately(Math.Sin(expectedAngle) * 10.0, 0.001);
+
+        // 6. High-FPS button tap latched in PendingScriptUserButtons is not dropped if released before the next game tick
+        world.SetTickCommand(world.Player, new TickCommand());
+        world.Tick();
+        world.Player.ScriptUserButtons = 0x200000;
+        world.Player.PendingScriptUserButtons |= 0x200000;
+        // Key released on a subsequent render frame before World.Tick() runs:
+        world.Player.ScriptUserButtons = 0;
+        world.Tick();
+        (world.Player.ScriptButtons & 0x200000).Should().NotBe(0, "latched high-FPS +User1 tap must be observed on the next 35 Hz tick");
+        world.Player.PendingScriptUserButtons.Should().Be(0, "pending latch must be cleared once consumed by UpdateScriptButtons");
+        world.Tick();
+        (world.Player.ScriptButtons & 0x200000).Should().Be(0);
+        (world.Player.PrevScriptButtons & 0x200000).Should().NotBe(0);
+    }
+
+    [Fact(DisplayName = "Doom EXP shotgun hook works after ExtraLife, JSON save/load, map transition, and PlaytestBot HookSwitch upgrade")]
+    public void DoomExpShotgunHookWorksWithExtraLifeJsonSaveLoadMapTransitionAndPlaytestBot()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        SinglePlayerWorld CreateWorld(string mapName, out ArchiveCollection archives, out GlobalData globalData,
+            Helion.Models.WorldModel? worldModel = null, GlobalData? existingGlobal = null, Player? existingPlayer = null,
+            bool enableExtraLife = false)
+        {
+            var config = WorldAllocator.CreateConfig();
+            config.Game.SoloNet.Set(true);
+            if (enableExtraLife)
+                config.SetSavedCVarValue("xp_lifeOn", "1");
+            var audio = new MockAudioSystem();
+            archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var map = archives.FindMap(mapName)!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var zdbsp = new Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, mapName, out var outputMap).Should().BeTrue();
+            outputMap!.Behavior = map.Behavior;
+            globalData = existingGlobal ?? new GlobalData();
+            var w = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives, new Profiler(),
+                mapDef, skillDef, outputMap, existingPlayer, worldModel, new DoomRandom(worldModel?.RandomIndex ?? 1), unitTest: true)!;
+            w.Start(worldModel);
+            w.Finalize(false);
+            return w;
+        }
+
+        static int FireHook(SinglePlayerWorld w)
+        {
+            var idle = new TickCommand();
+            w.SetTickCommand(w.Player, idle);
+            w.Tick();
+            var press = new TickCommand();
+            press.Add(TickCommands.User1);
+            w.SetTickCommand(w.Player, press);
+            w.Tick();
+            int saw = 0;
+            for (int t = 0; t < 20; t++)
+            {
+                w.SetTickCommand(w.Player, idle);
+                w.Tick();
+                for (var e = w.EntityManager.Head; e != null; e = e.Next)
+                    if (e.Definition.Name.Contains("HookShot", StringComparison.OrdinalIgnoreCase))
+                        saw++;
+            }
+            for (int t = 0; t < 30; t++)
+            {
+                w.SetTickCommand(w.Player, idle);
+                w.Tick();
+            }
+            return saw;
+        }
+
+        static void SetupHookAndShotguns(SinglePlayerWorld w)
+        {
+            for (int t = 0; t < 360; t++) w.Tick();
+            w.GiveInventory(w.Player, "PerkShotgun", 1);
+            w.GiveInventory(w.Player, "PerkSuperShotgun", 1);
+            w.GiveInventory(w.Player, "Shell", 50);
+            w.GiveInventory(w.Player, "Rank", 20);
+            w.GiveInventory(w.Player, "Upgrade", 20);
+            w.GiveInventory(w.Player, "WeaponToken", 50);
+            var ssg = w.Player.Inventory.Weapons.GetWeapon("PerkSuperShotgun")!;
+            w.Player.ChangeWeapon(ssg);
+            for (int t = 0; t < 40; t++) w.Tick();
+            var pdDef = w.EntityManager.DefinitionComposer.GetByName("PointDummy")!;
+            w.Player.Inventory.SetOrAddExact(pdDef, 100000);
+            w.AcsExecutor.ScriptStart("ShotgunHook_Xp", 0, (uint)w.MapInfo.LevelNumber, [],
+                Helion.ACS.WorldExecutor.CreateThreadInfoData(w.Player, null, true)).Should().BeTrue();
+            for (int t = 0; t < 10; t++) w.Tick();
+        }
+
+        static void KillAndRespawn(SinglePlayerWorld w, int deadTicks = 10)
+        {
+            var oldP = w.Player;
+            oldP.ScriptCheatsMask = 0;
+            oldP.Flags.ClearInvulnerable();
+            oldP.Inventory.Remove("ExtraLife", 99);
+            w.DamageEntity(oldP, null, 9999, DamageType.AlwaysApply);
+            for (int t = 0; t < deadTicks; t++) w.Tick();
+            w.EntityUse(oldP);
+            w.Player.Should().NotBeSameAs(oldP);
+            for (int t = 0; t < 25; t++) w.Tick();
+        }
+
+        // 1. ExtraLife resurrection (xp_lifeOn = 1) followed by real death + Solo-Net respawn
+        using (var wEl = CreateWorld("MAP01", out var aEl, out var gEl, enableExtraLife: true))
+        {
+            using (aEl) using (gEl)
+            {
+                SetupHookAndShotguns(wEl);
+                wEl.GiveInventory(wEl.Player, "ExtraLife", 1);
+                wEl.Player.Health = 100;
+                for (int k = 0; k < 20; k++) wEl.Tick();
+                wEl.DamageEntity(wEl.Player, null, 500, DamageType.Normal);
+                for (int k = 0; k < 350; k++) wEl.Tick();
+                FireHook(wEl).Should().BeGreaterThan(0, "hook must fire after ExtraLife resurrection");
+                KillAndRespawn(wEl);
+                FireHook(wEl).Should().BeGreaterThan(0, "hook must fire after Solo-Net respawn with xp_lifeOn=1");
+            }
+        }
+
+        // 2. Real JSON SaveGame round-trip -> Solo-Net respawn -> hook fires
+        using (var wJson = CreateWorld("MAP01", out var aJson, out var gJson))
+        {
+            using (aJson) using (gJson)
+            {
+                SetupHookAndShotguns(wJson);
+                byte[] jsonBytes = Helion.World.Save.SaveGame.SerializeWorldModel(wJson.ToWorldModel());
+                var roundTripped = System.Text.Json.JsonSerializer.Deserialize(jsonBytes,
+                    Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+                roundTripped.Should().NotBeNull();
+                using var wReload = CreateWorld("MAP01", out var aReload, out var gReload, worldModel: roundTripped);
+                using (aReload) using (gReload)
+                {
+                    FireHook(wReload).Should().BeGreaterThan(0, "hook must fire after JSON save/load");
+                    KillAndRespawn(wReload);
+                    FireHook(wReload).Should().BeGreaterThan(0, "hook must fire after JSON save/load + Solo-Net respawn");
+                }
+            }
+        }
+
+        // 3. MAP01 -> MAP02 transition preserving GlobalData + Player -> Solo-Net respawn -> hook fires
+        using (var wMap1 = CreateWorld("MAP01", out var aMap1, out var gMap1))
+        {
+            using (aMap1) using (gMap1)
+            {
+                SetupHookAndShotguns(wMap1);
+                using var wMap2 = CreateWorld("MAP02", out var aMap2, out _, existingGlobal: gMap1, existingPlayer: wMap1.Player);
+                using (aMap2)
+                {
+                    for (int k = 0; k < 60; k++) wMap2.Tick();
+                    FireHook(wMap2).Should().BeGreaterThan(0, "hook must fire after MAP01 -> MAP02 transition");
+                    KillAndRespawn(wMap2);
+                    FireHook(wMap2).Should().BeGreaterThan(0, "hook must fire after MAP01 -> MAP02 transition + Solo-Net respawn");
+                }
+            }
+        }
+
+        // 4. PlaytestBot discovers HookSwitch and automatically resolves UpgradeHook_Xp's 3-token lockout
+        using (var wBot = CreateWorld("MAP01", out var aBot, out var gBot))
+        {
+            using (aBot) using (gBot)
+            {
+                for (int t = 0; t < 360; t++) wBot.Tick();
+                // Disable level exits so bot stays on MAP01 while buying upgrades
+                for (int i = 0; i < wBot.Lines.Count; i++)
+                {
+                    if (wBot.Lines[i].Special.IsExitSpecial())
+                        wBot.Lines[i].Special = Helion.World.Special.LineSpecial.Default;
+                }
+                wBot.GiveInventory(wBot.Player, "PerkShotgun", 1);
+                wBot.GiveInventory(wBot.Player, "PerkSuperShotgun", 1);
+                wBot.GiveInventory(wBot.Player, "Shell", 50);
+                wBot.GiveInventory(wBot.Player, "Rank", 20);
+                wBot.GiveInventory(wBot.Player, "Upgrade", 20);
+
+                var bot = new PlaytestBot();
+                wBot.PlaytestBot = bot;
+                var botCmd = new TickCommand();
+                bool boughtUpgradedHook = false;
+                for (int t = 0; t < 1800; t++)
+                {
+                    wBot.Player.Flags.SetInvulnerable();
+                    if (t % 100 == 0)
+                    {
+                        if (wBot.Player.Inventory.Amount("PointDummy") < 120000)
+                            wBot.GiveInventory(wBot.Player, "PointDummy", 120000);
+                        if (wBot.Player.Inventory.Amount("WeaponToken") < 40)
+                            wBot.GiveInventory(wBot.Player, "WeaponToken", 40);
+                    }
+                    bot.FillTickCommand(wBot, wBot.Player, botCmd);
+                    wBot.SetTickCommand(wBot.Player, botCmd);
+                    wBot.Tick();
+                    if (wBot.Player.Inventory.CheckInventory("HookFireSwitcher") > 0)
+                    {
+                        boughtUpgradedHook = true;
+                        // Give 5 more ticks so PlaytestBot's 3-tick purchase settle runs HookSwitch
+                        for (int k = 0; k < 5; k++)
+                        {
+                            bot.FillTickCommand(wBot, wBot.Player, botCmd);
+                            wBot.SetTickCommand(wBot.Player, botCmd);
+                            wBot.Tick();
+                        }
+                        break;
+                    }
+                }
+
+                bot.HookModeCommand.Should().NotBeNullOrEmpty("PlaytestBot must discover MENUDEF 'Hook Type' -> 'HookSwitch'");
+                bot.OwnsHookEquipment.Should().BeTrue();
+                boughtUpgradedHook.Should().BeTrue("PlaytestBot should purchase UpgradeHook_Xp");
+
+                // Crucially, all 3 elemental hook tokens must NOT all be 1 simultaneously (HookSwitch must have been executed)
+                int activeHookTokens =
+                    (wBot.Player.Inventory.CheckInventory("FireHookxp") > 0 ? 1 : 0) +
+                    (wBot.Player.Inventory.CheckInventory("FrostHookxp") > 0 ? 1 : 0) +
+                    (wBot.Player.Inventory.CheckInventory("LightningHookxp") > 0 ? 1 : 0);
+                activeHookTokens.Should().BeLessThanOrEqualTo(1,
+                    "PlaytestBot must execute HookSwitch after buying UpgradeHook_Xp to avoid Doom EXP's all-3-token hook lockout");
+
+                var ssg = wBot.Player.Inventory.Weapons.GetWeapon("PerkSuperShotgun")!;
+                wBot.Player.ChangeWeapon(ssg);
+                for (int t = 0; t < 40; t++) wBot.Tick();
+                FireHook(wBot).Should().BeGreaterThan(0, "upgraded hook must fire right after PlaytestBot purchases UpgradeHook_Xp");
+                KillAndRespawn(wBot);
+                FireHook(wBot).Should().BeGreaterThan(0, "upgraded hook must continue firing after Solo-Net respawn");
+            }
+        }
+    }
 }
 

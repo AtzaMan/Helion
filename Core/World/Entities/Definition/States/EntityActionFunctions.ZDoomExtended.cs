@@ -1578,7 +1578,12 @@ public static partial class EntityActionFunctions
         {
             resolved = ResolveDecoratePointer(entity, srcPtr);
         }
-        if (assignSlot == 2) entity.SetTarget(resolved);
+        if (assignSlot == 2)
+        {
+            entity.SetTarget(resolved);
+            if (entity.Flags.Missile() || entity.Definition.Flags.Missile())
+                entity.SetOwner(resolved);
+        }
         else if (assignSlot == 4) entity.SetMaster(resolved);
         else if (assignSlot == 8) entity.SetTracer(resolved);
     }

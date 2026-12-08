@@ -2233,19 +2233,19 @@ public static partial class EntityActionFunctions
         if (!noSecondary && player.Weapon.HasAltFire && (!noAutoFire || !player.AltAttackDown))
             player.Weapon.ReadyToAltFire = true;
 
-        // Check Reload / Zoom / User1..4 weapon buttons (ZDoom BT_RELOAD=0x80000, BT_ZOOM=0x100000, BT_USER1..4=0x1000..0x8000)
-        int btns = player.ScriptButtons | player.ScriptUserButtons;
-        if (allowReload && (btns & 0x80000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "Reload"))
+        // Check Reload / Zoom / User1..4 weapon buttons (ZDoom BT_RELOAD=0x40, BT_ZOOM=0x80, BT_USER1..4=0x200000..0x1000000)
+        int btns = player.ScriptButtons | player.ScriptUserButtons | player.PendingScriptUserButtons;
+        if (allowReload && (btns & 0x40) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "Reload"))
             return;
-        if (allowZoom && (btns & 0x100000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "Zoom"))
+        if (allowZoom && (btns & 0x80) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "Zoom"))
             return;
-        if (allowUser1 && (btns & 0x1000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User1"))
+        if (allowUser1 && (btns & 0x200000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User1"))
             return;
-        if (allowUser2 && (btns & 0x2000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User2"))
+        if (allowUser2 && (btns & 0x400000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User2"))
             return;
-        if (allowUser3 && (btns & 0x4000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User3"))
+        if (allowUser3 && (btns & 0x800000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User3"))
             return;
-        if (allowUser4 && (btns & 0x8000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User4"))
+        if (allowUser4 && (btns & 0x1000000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User4"))
             return;
 
         bool primaryHeld = player.TickCommand.Has(TickCommands.Attack);

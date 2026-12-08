@@ -77,7 +77,7 @@ public class EntityManager : IDisposable
 
     public bool TidInUse(int tid)
     {
-        return TidToEntity.ContainsKey(tid);
+        return tid != NoTid && TidToEntity.TryGetValue(tid, out var entities) && entities.Head != null;
     }
 
     public Entity? FindById(int id)
@@ -186,10 +186,17 @@ public class EntityManager : IDisposable
         return entity;
     }
 
-    private static void RemoveEntityFromThingLookup(Entity entity)
+    private void RemoveEntityFromThingLookup(Entity entity)
     {
-        entity.ThingIdNode?.Unlink();
+        if (entity.ThingIdNode == null)
+            return;
+
+        entity.ThingIdNode.Unlink();
         entity.ThingIdNode = null;
+
+        int lookupTid = entity.ThingId;
+        if (TidToEntity.TryGetValue(lookupTid, out var entities) && entities.Head == null)
+            TidToEntity.Remove(lookupTid);
     }
 
     public void Destroy(Entity entity)
@@ -851,7 +858,8 @@ public class EntityManager : IDisposable
         if (entity.Definition.IsPlayerPawn && !entity.IsPlayer)
             NonPlayerPawns.Add(entity);
 
-        if (entity.PlayerObj != null && !entity.PlayerObj.IsVooDooDoll && entity.ThingId == NoTid)
+        if (entity.PlayerObj != null && !entity.PlayerObj.IsVooDooDoll && entity.PlayerObj.PlayerState != PlayerState.Ignore &&
+            entity.ThingId == NoTid && entity.ThingIdNode == null)
             AddToThingLookup(entity, 0);
 
         if (entity.Flags.IsTeleportSpot())
@@ -885,13 +893,18 @@ public class EntityManager : IDisposable
         if (entity.ThingId == thingId)
             return;
 
-        if (entity.ThingId != NoTid)
-            RemoveEntityFromThingLookup(entity);
+        RemoveEntityFromThingLookup(entity);
 
         entity.SetThingIdWithoutAddingToList(thingId);
 
-        if (entity.ThingId != NoTid)
+        if (entity.ThingId != NoTid || (entity.PlayerObj != null && !entity.PlayerObj.IsVooDooDoll && entity.PlayerObj.PlayerState != PlayerState.Ignore))
             AddToThingLookup(entity, entity.ThingId);
+    }
+
+    public void ClearThingId(Entity entity)
+    {
+        RemoveEntityFromThingLookup(entity);
+        entity.SetThingIdWithoutAddingToList(NoTid);
     }
 
     private Player CreatePlayerEntity(int playerNumber, EntityDefinition definition, Vec3D position, double zHeight, double angle)

@@ -294,7 +294,9 @@ public static partial class EntityActionFunctions
         if ((selector & 1) != 0) // AAPTR_NULL
             return null;
         if ((selector & 2) != 0) // AAPTR_TARGET
-            return entity.Flags.Missile() ? (entity.Owner() ?? entity.Target()) : entity.Target();
+            return entity.Flags.Missile()
+                ? (entity.Owner() ?? entity.Target())
+                : (entity.Target() ?? entity.Owner());
         if ((selector & 4) != 0) // AAPTR_MASTER
             return entity.Master();
         if ((selector & 8) != 0) // AAPTR_TRACER

@@ -325,7 +325,7 @@ public static class MathHelper
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static double FromByteAngle(int angle)
     {
-        return angle / 255.0 * TwoPi;
+        return (angle & 0xFF) * (TwoPi / 256.0);
     }
 
     /// <summary>

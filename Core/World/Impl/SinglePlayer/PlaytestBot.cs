@@ -983,6 +983,7 @@ public sealed class PlaytestBot
         public bool IsBladeUpgrade;
         public bool IsShoulderUnlock;
         public bool IsHookUnlock;
+        public bool IsHookUpgrade;
         public bool IsDashUpgrade;
         public bool IsHealthCapacityUpgrade;
         public bool IsAmmoCapacityUpgrade;
@@ -1020,6 +1021,7 @@ public sealed class PlaytestBot
     private string? m_bladeAbilityCmd;
     private string? m_shoulderAbilityCmd;
     private string? m_shoulderModeCmd;
+    private string? m_hookModeCmd;
     private string? m_weaponModeCmd;
     private bool m_hasUser1Ability;
     private bool m_hasUser2Ability;
@@ -1034,6 +1036,7 @@ public sealed class PlaytestBot
     private int m_shoulderFiresSinceModeCycle;
     private int m_lastDashTick = -1000;
     private int m_lastHookTick = -1000;
+    private int m_hookFiresSinceModeCycle;
     private int m_lastAltFireTick = -1000;
     private int m_lastWeaponModeToggleTick = -1000;
     private int m_pendingModeRecoveryUntilTick = -1000;
@@ -1157,6 +1160,7 @@ public sealed class PlaytestBot
     public bool OwnsBladeUpgrade => m_ownsBladeUpgrade;
     public bool OwnsShoulderEquipment => m_ownsShoulderEquipment;
     public bool OwnsHookEquipment => m_ownsHookEquipment;
+    public string? HookModeCommand => m_hookModeCmd;
     public bool OwnsDashUpgrade => m_ownsDashUpgrade;
 
     /// <summary>
@@ -1450,6 +1454,7 @@ public sealed class PlaytestBot
         m_shoulderFiresSinceModeCycle = 0;
         m_lastDashTick = -1000;
         m_lastHookTick = -1000;
+        m_hookFiresSinceModeCycle = 0;
         m_lastAltFireTick = -1000;
         m_lastWeaponModeToggleTick = -1000;
         m_pendingModeRecoveryUntilTick = -1000;
@@ -1506,6 +1511,9 @@ public sealed class PlaytestBot
                 m_deathCount++;
             m_deadTicks++;
             m_currentMode = "dead";
+            m_user1PulseTicks = 0;
+            m_user2PulseTicks = 0;
+            m_user3PulseTicks = 0;
             ClearAssistDirective();
             if (AutoRespawn && m_deadTicks > 35 && (m_deadTicks % 10) == 0)
                 cmd.Add(TickCommands.Use);
@@ -17469,6 +17477,7 @@ public sealed class PlaytestBot
         m_bladeAbilityCmd = null;
         m_shoulderAbilityCmd = null;
         m_shoulderModeCmd = null;
+        m_hookModeCmd = null;
         m_weaponModeCmd = null;
         m_hasUser1Ability = false;
         m_hasUser2Ability = false;
@@ -17654,6 +17663,19 @@ public sealed class PlaytestBot
              command.Contains("mode", StringComparison.OrdinalIgnoreCase)))
         {
             m_shoulderModeCmd ??= command;
+            return;
+        }
+
+        // Hook mode / type toggle (e.g. "Hook Type" -> "HookSwitch")
+        if ((label.Contains("hook", StringComparison.OrdinalIgnoreCase) ||
+             command.Contains("hook", StringComparison.OrdinalIgnoreCase)) &&
+            (label.Contains("type", StringComparison.OrdinalIgnoreCase) ||
+             label.Contains("mode", StringComparison.OrdinalIgnoreCase) ||
+             label.Contains("switch", StringComparison.OrdinalIgnoreCase) ||
+             command.Contains("switch", StringComparison.OrdinalIgnoreCase) ||
+             command.Contains("mode", StringComparison.OrdinalIgnoreCase)))
+        {
+            m_hookModeCmd ??= command;
             return;
         }
 
@@ -17897,6 +17919,13 @@ public sealed class PlaytestBot
                                itemName.Contains("Waveslash", StringComparison.OrdinalIgnoreCase);
         entry.IsShoulderUnlock = itemName.Contains("Shoulder", StringComparison.OrdinalIgnoreCase);
         entry.IsHookUnlock = itemName.Contains("Hook", StringComparison.OrdinalIgnoreCase);
+        entry.IsHookUpgrade = entry.IsHookUnlock &&
+                              (entry.RawCommand.Contains("Upgrade", StringComparison.OrdinalIgnoreCase) ||
+                               itemName.Contains("Upgrade", StringComparison.OrdinalIgnoreCase) ||
+                               itemName.Contains("Fire", StringComparison.OrdinalIgnoreCase) ||
+                               itemName.Contains("Frost", StringComparison.OrdinalIgnoreCase) ||
+                               itemName.Contains("Lightning", StringComparison.OrdinalIgnoreCase) ||
+                               entry.PowerNodeCost > 0);
         entry.IsDashUpgrade = itemName.Contains("Dash", StringComparison.OrdinalIgnoreCase);
 
         if (itemName.Contains("Magnet", StringComparison.OrdinalIgnoreCase))
@@ -18063,7 +18092,14 @@ public sealed class PlaytestBot
                     if (item.IsShoulderUnlock)
                         m_ownsShoulderEquipment = true;
                     if (item.IsHookUnlock)
+                    {
                         m_ownsHookEquipment = true;
+                        if (item.IsHookUpgrade && m_hookModeCmd != null)
+                        {
+                            ExecuteModCommandInWorld(world, player, m_hookModeCmd);
+                            m_weaponModeChangesCount++;
+                        }
+                    }
                     if (item.IsDashUpgrade)
                         m_ownsDashUpgrade = true;
                     if (item.IsHealthCapacityUpgrade)
@@ -18649,6 +18685,12 @@ public sealed class PlaytestBot
             if (IsDirectionCliffSafe(world, player, toEnemyDir, lookDist: Math.Min(dist, 220.0), useWhiskers: true, maxWhiskerDist: 40.0,
                     world.ArchiveCollection.Definitions.LockDefinitions))
             {
+                if (m_hookModeCmd != null && ++m_hookFiresSinceModeCycle >= 3)
+                {
+                    m_hookFiresSinceModeCycle = 0;
+                    ExecuteModCommandInWorld(world, player, m_hookModeCmd);
+                    m_weaponModeChangesCount++;
+                }
                 m_user1PulseTicks = 2;
                 cmd.Add(TickCommands.User1);
                 m_lastHookTick = world.Gametick;

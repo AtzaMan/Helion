@@ -123,6 +123,8 @@ public class Player : Entity
     public int ScriptCheatsMask;
     public int ScriptUserButtons;
     public int PrevScriptUserButtons;
+    public int PendingScriptUserButtons;
+    private int m_lastTickScriptUserButtons;
     public int ScriptButtons;
     public int PrevScriptButtons;
     public int ScriptForwardMove;
@@ -227,6 +229,10 @@ public class Player : Entity
         PrevWeaponOffset.Y = Constants.WeaponBottom;
 
         StatusBar = new PlayerStatusBar(this);
+        ScriptUserButtons = 0;
+        PrevScriptUserButtons = 0;
+        PendingScriptUserButtons = 0;
+        m_lastTickScriptUserButtons = 0;
         ScriptButtons = 0;
         PrevScriptButtons = 0;
         ScriptForwardMove = 0;
@@ -308,6 +314,10 @@ public class Player : Entity
         PrevAngle = AngleRadians;
         m_prevPitch = PitchRadians;
         m_prevViewZ = m_viewZ;
+        ScriptUserButtons = 0;
+        PrevScriptUserButtons = 0;
+        PendingScriptUserButtons = 0;
+        m_lastTickScriptUserButtons = 0;
         ScriptButtons = 0;
         PrevScriptButtons = 0;
         ScriptForwardMove = 0;
@@ -1372,7 +1382,11 @@ public class Player : Entity
     private void UpdateScriptButtons()
     {
         PrevScriptButtons = ScriptButtons;
-        int btns = ScriptUserButtons;
+        PrevScriptUserButtons = m_lastTickScriptUserButtons;
+        int userBtns = ScriptUserButtons | PendingScriptUserButtons;
+        PendingScriptUserButtons = 0;
+        m_lastTickScriptUserButtons = userBtns;
+        int btns = userBtns;
         if (TickCommand.Has(TickCommands.Attack)) btns |= 0x1;
         if (TickCommand.Has(TickCommands.Use)) btns |= 0x2;
         if (TickCommand.Has(TickCommands.Jump)) btns |= 0x4;

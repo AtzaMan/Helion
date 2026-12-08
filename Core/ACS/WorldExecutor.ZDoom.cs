@@ -1810,7 +1810,9 @@ public partial class WorldExecutor
             switch (selector & AaptrGeneralSelectors)
             {
                 case AaptrTarget:
-                    return origin.Flags.Missile() ? (origin.Owner() ?? origin.Target()) : origin.Target();
+                    return origin.Flags.Missile()
+                        ? (origin.Owner() ?? origin.Target())
+                        : (origin.Target() ?? origin.Owner());
                 case AaptrMaster:
                     return origin.Master();
                 case AaptrTracer:
@@ -1951,7 +1953,7 @@ public partial class WorldExecutor
         {
             case AaptrTarget:
                 activator.SetTarget(resolved);
-                if (activator.Flags.Missile())
+                if (activator.Flags.Missile() || activator.Definition.Flags.Missile())
                     activator.SetOwner(resolved);
                 return resolved != null;
             case AaptrMaster:

@@ -3360,7 +3360,7 @@ public static class ZScriptNativeRegistry
             (_, self) =>
             {
                 if (self?.NativeHost is not Player p) return ZScriptValue.Zero;
-                int btns = p.ScriptUserButtons | p.ScriptButtons;
+                int btns = p.ScriptButtons | p.ScriptUserButtons | p.PendingScriptUserButtons;
                 if (p.TickCommand.Has(TickCommands.Attack)) btns |= 1;
                 if (p.TickCommand.Has(TickCommands.Use)) btns |= 2;
                 if (p.TickCommand.Has(TickCommands.Jump)) btns |= 4;
@@ -3472,7 +3472,7 @@ public static class ZScriptNativeRegistry
                 }
                 else if (inputNum is 0 or 2) // MODINPUT_BUTTONS / INPUT_BUTTONS
                 {
-                    int btns = p.ScriptUserButtons;
+                    int btns = p.ScriptButtons | p.ScriptUserButtons | p.PendingScriptUserButtons;
                     if (p.TickCommand.Has(TickCommands.Attack)) btns |= 1;
                     if (p.TickCommand.Has(TickCommands.Use)) btns |= 2;
                     if (p.TickCommand.Has(TickCommands.Jump)) btns |= 4;
@@ -3482,7 +3482,7 @@ public static class ZScriptNativeRegistry
                 }
                 else if (inputNum is 1 or 3) // MODINPUT_OLDBUTTONS / INPUT_OLDBUTTONS
                 {
-                    res[0] = ZScriptValue.FromInt(p.PrevScriptUserButtons);
+                    res[0] = ZScriptValue.FromInt(p.PrevScriptButtons);
                 }
             }, ("inputnum", ZScriptType.Int, null));
 

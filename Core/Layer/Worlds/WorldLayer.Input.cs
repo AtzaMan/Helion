@@ -278,7 +278,6 @@ public partial class WorldLayer
         }
 
         cmd.WeaponScroll = weaponScroll;
-        Player.PrevScriptUserButtons = Player.ScriptUserButtons;
         int userBtns = 0;
         if (m_config.Keys.IsCommandKeyDown("+Reload", input)) userBtns |= 64;
         if (m_config.Keys.IsCommandKeyDown("+Zoom", input)) userBtns |= 128;
@@ -287,6 +286,7 @@ public partial class WorldLayer
         if (m_config.Keys.IsCommandKeyDown("+User3", input)) userBtns |= 0x800000;
         if (m_config.Keys.IsCommandKeyDown("+User4", input)) userBtns |= 0x1000000;
         Player.ScriptUserButtons = userBtns;
+        Player.PendingScriptUserButtons |= userBtns;
 
         int yMove = input.GetMouseMove().Y;
         if (!m_config.Mouse.Look && m_config.Mouse.ForwardBackwardSpeed > 0 && yMove != 0)

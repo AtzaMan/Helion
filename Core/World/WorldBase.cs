@@ -6007,10 +6007,8 @@ public abstract partial class WorldBase : IWorld
         int playerNumber = oldPlayer.PlayerNumber;
         var stats = oldPlayer.PlayerStats;
 
-        if (oldTid != EntityManager.NoTid)
-            EntityManager.SetThingId(oldPlayer, EntityManager.NoTid);
-
         oldPlayer.PlayerState = PlayerState.Ignore;
+        EntityManager.ClearThingId(oldPlayer);
         var newPlayer = EntityManager.RespawnPlayer(playerNumber, spawn);
         newPlayer.PlayerStats = stats;
         if (oldTid != EntityManager.NoTid)
