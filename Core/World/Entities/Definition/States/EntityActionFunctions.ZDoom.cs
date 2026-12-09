@@ -108,7 +108,7 @@ public static partial class EntityActionFunctions
             return;
 
         var player = ResolveActionPlayer(entity);
-        var def = WorldStatic.EntityManager.DefinitionComposer.GetByName(itemName);
+        var def = WorldStatic.EntityManager.DefinitionComposer.ResolveInventoryDefinition(itemName);
         if (player != null)
         {
             if (def != null)
@@ -2268,13 +2268,9 @@ public static partial class EntityActionFunctions
 
     private static void ZD_Wander(Entity entity)
     {
-        if (entity.IsFrozen() || entity.Flags.Dormant())
-            return;
-        if (--entity.MoveCount < 0 || !entity.MoveEnemy(out _))
-        {
-            entity.SetMoveDirection((Entity.MoveDir)(WorldStatic.Random.NextByte() & 7));
-            entity.MoveCount = WorldStatic.Random.NextByte() & 15;
-        }
+        var args = GetActionArgs(entity);
+        int flags = args.Count > 0 ? args.EvalInt(0, entity, 0) : 0;
+        A_Wander(entity, flags);
     }
 
     private static void ZD_Countdown(Entity entity)

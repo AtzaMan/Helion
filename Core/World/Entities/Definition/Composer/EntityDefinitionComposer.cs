@@ -137,6 +137,25 @@ public class EntityDefinitionComposer
         return exactDefinition?.IsAmmo == true ? exactDefinition : definition;
     }
 
+    /// <summary>
+    /// Resolves an inventory/pickup class name while skipping RandomSpawner replacements
+    /// (e.g. a RandomSpawner replacing RocketAmmo must not be added to player inventory or
+    /// returned as a pickup definition).
+    /// </summary>
+    public EntityDefinition? ResolveInventoryDefinition(ReadOnlySpan<char> name)
+    {
+        var def = GetByName(name);
+        if (def != null && def.IsType("RandomSpawner"))
+        {
+            var ammoDef = GetAmmoDefinition(name);
+            if (ammoDef != null && !ammoDef.IsType("RandomSpawner"))
+                return ammoDef;
+            return GetByExactName(name.ToString());
+        }
+
+        return def;
+    }
+
     public bool HasReplacement(string name) =>
         m_definitions.TryGetValue(name, out var active) &&
         m_definitionsByExactName.TryGetValue(name, out var exact) &&
@@ -292,6 +311,10 @@ public class EntityDefinitionComposer
         EntityDefinition definition = new(id, actorDefinition.Name, actorDefinition.EditorNumber, parentClassNames);
 
         ApplyFlagsAndPropertiesFrom(definition, definitions);
+        // Vanilla DeHackEd sprite-based pickup remapping applies only to built-in actors,
+        // never to mod-defined DECORATE actors that happen to reuse a vanilla sprite name.
+        if (!actorDefinition.IsFromAssets)
+            definition.IgnoreVanillaSpriteLookup = true;
         if (definition.IsType("FastProjectile"))
             definition.ZDoomFlags |= Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.FastProjectile;
         m_definitionStateApplier.Apply(m_archiveCollection.Definitions.EntityFrameTable, definition, definitions);

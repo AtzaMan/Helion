@@ -3398,8 +3398,8 @@ public abstract partial class WorldBase : IWorld
             return false;
         }
 
-        definition = ArchiveCollection.EntityDefinitionComposer.GetByName(def);
-        return definition != null;
+        definition = ArchiveCollection.EntityDefinitionComposer.ResolveInventoryDefinition(def);
+        return definition != null && !definition.IsType("RandomSpawner");
     }
 
     public virtual void PerformItemPickup(Entity entity, Entity item)
@@ -3438,9 +3438,7 @@ public abstract partial class WorldBase : IWorld
 
     public virtual bool GiveInventory(Player player, ReadOnlySpan<char> className, int amount)
     {
-        var def = EntityManager.DefinitionComposer.GetByName(className);
-        if (def != null && def.IsType("RandomSpawner"))
-            def = EntityManager.DefinitionComposer.GetByExactName(className.ToString()) ?? def;
+        var def = EntityManager.DefinitionComposer.ResolveInventoryDefinition(className);
         if (def == null)
             return false;
 

@@ -80,6 +80,24 @@ public sealed class ZScriptHudScreenDrawer : IZScriptScreenDrawer
         m_clipBottom = y + Math.Max(0, height);
     }
 
+    public void GetClipRect(out int x, out int y, out int width, out int height)
+    {
+        if (m_hasClipRect)
+        {
+            x = m_clipLeft;
+            y = m_clipTop;
+            width = Math.Max(0, m_clipRight - m_clipLeft);
+            height = Math.Max(0, m_clipBottom - m_clipTop);
+        }
+        else
+        {
+            x = 0;
+            y = 0;
+            width = Width;
+            height = Height;
+        }
+    }
+
     public void ClearClipRect() => m_hasClipRect = false;
 
     public void Dim(uint argbColor, float alpha, int x, int y, int width, int height)
@@ -228,6 +246,8 @@ public sealed class ZScriptHudScreenDrawer : IZScriptScreenDrawer
             return;
 
         float alpha = Math.Clamp(options.Alpha, 0f, 1f);
+        if (alpha <= 0f)
+            return;
         if (m_hud.Textures.TryGet(texName, out var handle))
         {
             w = Math.Max(1, handle.Dimension.Width);

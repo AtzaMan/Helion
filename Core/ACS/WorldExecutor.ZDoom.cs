@@ -1756,7 +1756,7 @@ public partial class WorldExecutor
     {
         string item = args.GetString(thread, 1);
         int amount = args.Get(2);
-        var def = m_world.EntityManager.DefinitionComposer.GetByName(item);
+        var def = m_world.EntityManager.DefinitionComposer.ResolveInventoryDefinition(item);
         ForEachTidOrActivator(thread, args.Get(0), ent =>
         {
             if (ent.PlayerObj != null)

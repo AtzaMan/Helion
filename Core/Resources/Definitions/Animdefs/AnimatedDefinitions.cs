@@ -12,6 +12,7 @@ public class AnimatedDefinitions
     public readonly List<AnimatedSwitch> AnimatedSwitches = new();
     public readonly List<AnimatedWarpTexture> WarpTextures = new();
     public readonly List<AnimatedCameraTexture> CameraTextures = new();
+    public readonly List<AnimatedCameraTexture> CanvasTextures = new();
     public readonly List<AnimatedRange> AnimatedRanges = new();
 
     public void Parse(string text)
@@ -45,6 +46,25 @@ public class AnimatedDefinitions
         }
 
         CameraTextures.Add(new AnimatedCameraTexture(name, width, height, fitWidth, fitHeight, worldPanning));
+    }
+
+    private void ConsumeCanvasTexture(SimpleParser parser)
+    {
+        string name = parser.ConsumeString();
+        int width = parser.ConsumeInteger();
+        int height = parser.ConsumeInteger();
+        int? fitWidth = null;
+        int? fitHeight = null;
+        bool worldPanning = false;
+
+        if (parser.ConsumeIf("FIT"))
+        {
+            fitWidth = parser.ConsumeInteger();
+            fitHeight = parser.ConsumeInteger();
+            worldPanning = parser.ConsumeIf("WORLDPANNING");
+        }
+
+        CanvasTextures.Add(new AnimatedCameraTexture(name, width, height, fitWidth, fitHeight, worldPanning));
     }
 
     private void ConsumeWarp(SimpleParser parser, bool waterEffect)
@@ -293,6 +313,8 @@ public class AnimatedDefinitions
             ConsumeAnimatedDoor(parser);
         else if (text.Equals("CAMERATEXTURE", StringComparison.OrdinalIgnoreCase))
             ConsumeCameraTexture(parser);
+        else if (text.Equals("CANVASTEXTURE", StringComparison.OrdinalIgnoreCase))
+            ConsumeCanvasTexture(parser);
         else if (text.Equals("FLAT", StringComparison.OrdinalIgnoreCase))
             ConsumeGraphicAnimation(parser, ResourceNamespace.Flats);
         else if (text.Equals("SWITCH", StringComparison.OrdinalIgnoreCase))

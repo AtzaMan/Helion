@@ -52,4 +52,5 @@ public class PlayerModel : EntityModel
     public double? ScriptSpeedMultiplier;
     public double? ScriptJumpZ;
     public int? ScriptSpawnHealthOverride;
+    public int ScriptCheatsMask;
 }

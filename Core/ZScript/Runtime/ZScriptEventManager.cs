@@ -404,6 +404,8 @@ public sealed class ZScriptEventManager
             InvokeSafe(m_handlers[i], "OnUnregister", ReadOnlySpan<ZScriptValue>.Empty);
     }
 
+    private const int WorldLoadedInstructionLimit = 16_000_000;
+
     public void OnWorldLoaded(bool isSaveGame, bool isReopen = false)
     {
         m_worldUnloadedFired = false;
@@ -411,7 +413,16 @@ public sealed class ZScriptEventManager
         var ev = m_worldEventClass.CreateInstance(0);
         SetField(ev, "IsSaveGame", ZScriptValue.FromBool(isSaveGame));
         SetField(ev, "IsReopen", ZScriptValue.FromBool(isReopen));
-        Dispatch("WorldLoaded", ZScriptValue.FromRef(ev));
+        int prevLimit = m_runtime.Vm.InstructionLimit;
+        m_runtime.Vm.InstructionLimit = Math.Max(prevLimit, WorldLoadedInstructionLimit);
+        try
+        {
+            Dispatch("WorldLoaded", ZScriptValue.FromRef(ev));
+        }
+        finally
+        {
+            m_runtime.Vm.InstructionLimit = prevLimit;
+        }
     }
 
     public void OnWorldUnloaded(string nextMap)

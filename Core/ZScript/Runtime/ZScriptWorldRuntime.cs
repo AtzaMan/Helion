@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using Helion.Geometry.Vectors;
 using Helion.Resources;
+using Helion.Resources.Archives.Entries;
 using Helion.Resources.Definitions.ZDoom;
 using Helion.Util;
 using Helion.Util.Loggers;
@@ -31,6 +32,15 @@ public sealed class ZScriptVertexHost(int index, Vec2D position)
 {
     public int Index { get; } = index;
     public Vec2D Position { get; } = position;
+}
+
+public sealed class ZScriptCanvas(string name, int width, int height)
+{
+    public string Name { get; } = name;
+    public int Width { get; } = Math.Max(1, width);
+    public int Height { get; } = Math.Max(1, height);
+    public uint LastClearColor { get; set; }
+    public bool HasBeenCleared { get; set; }
 }
 
 /// <summary>
@@ -76,6 +86,11 @@ public sealed class ZScriptWorldRuntime
     private readonly Dictionary<int, ZScriptObject> m_sideWrappers = [];
     private readonly Dictionary<int, ZScriptObject> m_vertexWrappers = [];
     private readonly Dictionary<int, ZScriptObject> m_secPlaneWrappers = [];
+    private readonly Dictionary<Sector3D, ZScriptObject> m_f3dFloorWrappers = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<string, ZScriptObject> m_canvasWrappers = new(StringComparer.OrdinalIgnoreCase);
+    private List<Entry>? m_allArchiveEntries;
+    private Dictionary<(string Name, int StartLump, int Ns), int>? m_findLumpCache;
+    private Dictionary<(string Name, int StartLump, bool NoExt), int>? m_findLumpFullNameCache;
     private readonly Dictionary<int, ZScriptObject> m_playerWrappers = [];
     private readonly Dictionary<int, ZScriptObject> m_userCmdWrappers = [];
     private readonly Dictionary<(int PlayerNum, int Layer), ZScriptObject> m_pspriteWrappers = [];
@@ -98,6 +113,8 @@ public sealed class ZScriptWorldRuntime
     private readonly ZScriptClass? m_sideClass;
     private readonly ZScriptClass? m_vertexClass;
     private readonly ZScriptClass? m_secPlaneClass;
+    private readonly ZScriptClass? m_f3dFloorClass;
+    private readonly ZScriptClass? m_canvasClass;
     private readonly ZScriptClass? m_playerInfoClass;
     private readonly ZScriptClass? m_userCmdClass;
     private readonly ZScriptClass? m_pspriteClass;
@@ -136,6 +153,8 @@ public sealed class ZScriptWorldRuntime
         m_sideClass = program.FindClass("Side");
         m_vertexClass = program.FindClass("Vertex");
         m_secPlaneClass = program.FindClass("SecPlane");
+        m_f3dFloorClass = program.FindClass("F3DFloor");
+        m_canvasClass = program.FindClass("Canvas");
         m_playerInfoClass = program.FindClass("PlayerInfo");
         m_userCmdClass = program.FindClass("UserCmd");
         m_pspriteClass = program.FindClass("PSprite");
@@ -335,6 +354,18 @@ public sealed class ZScriptWorldRuntime
             m_graphicTextures.Add((name, img.Width, img.Height));
             m_graphicTextureIds[name] = id;
             return id;
+        }
+
+        var canvasTextures = World.ArchiveCollection.Definitions.Animdefs.CanvasTextures;
+        for (int i = 0; i < canvasTextures.Count; i++)
+        {
+            if (canvasTextures[i].Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                int id = GraphicTextureHandleBase + m_graphicTextures.Count;
+                m_graphicTextures.Add((canvasTextures[i].Name, canvasTextures[i].Width, canvasTextures[i].Height));
+                m_graphicTextureIds[name] = id;
+                return id;
+            }
         }
 
         return 0;
@@ -557,7 +588,7 @@ public sealed class ZScriptWorldRuntime
         if (string.IsNullOrEmpty(itemName) || amount <= 0 || target.IsDisposed)
             return false;
 
-        var def = World.EntityManager.DefinitionComposer.GetByName(itemName);
+        var def = World.EntityManager.DefinitionComposer.ResolveInventoryDefinition(itemName);
         var scriptCls = def?.ScriptClass ?? Program.FindClass(itemName);
 
         // CustomInventory executes its Pickup state immediately on the recipient
@@ -1474,6 +1505,116 @@ public sealed class ZScriptWorldRuntime
             m_secPlaneWrappers[plane.Id] = obj;
         }
         return obj;
+    }
+
+    public ZScriptObject? WrapSector3D(Sector3D sector3D)
+    {
+        if (m_f3dFloorClass == null) return null;
+        if (!m_f3dFloorWrappers.TryGetValue(sector3D, out var obj))
+        {
+            obj = m_f3dFloorClass.CreateInstance(0, sector3D);
+            m_f3dFloorWrappers[sector3D] = obj;
+        }
+        return obj;
+    }
+
+    public ZScriptObject? GetCanvas(string name)
+    {
+        if (m_canvasClass == null || string.IsNullOrEmpty(name))
+            return null;
+        if (m_canvasWrappers.TryGetValue(name, out var cached))
+            return cached;
+
+        var canvasTextures = World.ArchiveCollection.Definitions.Animdefs.CanvasTextures;
+        for (int i = 0; i < canvasTextures.Count; i++)
+        {
+            var ct = canvasTextures[i];
+            if (ct.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                var obj = m_canvasClass.CreateInstance(0, new ZScriptCanvas(ct.Name, ct.Width, ct.Height));
+                m_canvasWrappers[name] = obj;
+                return obj;
+            }
+        }
+
+        return null;
+    }
+
+    public bool TryGetCanvasClearRedChannel(string? name, out byte red)
+    {
+        red = 0;
+        if (string.IsNullOrEmpty(name))
+            return false;
+        if (!m_canvasWrappers.TryGetValue(name, out var obj) ||
+            obj.NativeHost is not ZScriptCanvas canvas ||
+            !canvas.HasBeenCleared)
+            return false;
+
+        red = (byte)((canvas.LastClearColor >> 16) & 0xFF);
+        return true;
+    }
+
+    public IReadOnlyList<Entry> GetAllArchiveEntries()
+    {
+        if (m_allArchiveEntries != null)
+            return m_allArchiveEntries;
+
+        var list = new List<Entry>();
+        foreach (var archive in World.ArchiveCollection.AllArchives)
+        {
+            for (int i = 0; i < archive.Entries.Count; i++)
+                list.Add(archive.Entries[i]);
+        }
+        m_allArchiveEntries = list;
+        return list;
+    }
+
+    public int FindWadLumpCached(string name, int startLump, int ns, Func<ResourceNamespace, int, bool> matchesNs)
+    {
+        var cache = m_findLumpCache ??= new Dictionary<(string, int, int), int>();
+        var key = (name.ToUpperInvariant(), startLump, ns);
+        if (cache.TryGetValue(key, out int cached))
+            return cached;
+
+        var entries = GetAllArchiveEntries();
+        int found = -1;
+        for (int i = startLump; i < entries.Count; i++)
+        {
+            var e = entries[i];
+            if (!matchesNs(e.Namespace, ns))
+                continue;
+            if (e.Path.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+                e.Path.FullPath.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                found = i;
+                break;
+            }
+        }
+        cache[key] = found;
+        return found;
+    }
+
+    public int FindWadLumpFullNameCached(string normalizedName, int startLump, bool noExt)
+    {
+        var cache = m_findLumpFullNameCache ??= new Dictionary<(string, int, bool), int>();
+        var key = (normalizedName.ToUpperInvariant(), startLump, noExt);
+        if (cache.TryGetValue(key, out int cached))
+            return cached;
+
+        var entries = GetAllArchiveEntries();
+        int found = -1;
+        for (int i = startLump; i < entries.Count; i++)
+        {
+            string full = entries[i].Path.FullPath.Replace('\\', '/');
+            if (full.Equals(normalizedName, StringComparison.OrdinalIgnoreCase) ||
+                (noExt && entries[i].Path.Name.Equals(normalizedName, StringComparison.OrdinalIgnoreCase)))
+            {
+                found = i;
+                break;
+            }
+        }
+        cache[key] = found;
+        return found;
     }
 
     public ZScriptObject? WrapVertex(int index, Vec2D pos)

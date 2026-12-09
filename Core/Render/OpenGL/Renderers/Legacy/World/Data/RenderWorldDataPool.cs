@@ -10,16 +10,18 @@ namespace Helion.Render.OpenGL.Renderers.Legacy.World.Data;
 public class RenderWorldDataPool
 {
     private readonly IRenderProgramHandle m_program;
+    private readonly GLLegacyTexture? m_nullHeightmapTexture;
     private readonly DynamicArray<RenderWorldData> m_renderData;
     private bool m_disposed;
 
     public int PoolSize { get; set; }
     public int UseCount { get; set; }
 
-    public RenderWorldDataPool(IRenderProgramHandle program, int poolSize)
+    public RenderWorldDataPool(IRenderProgramHandle program, int poolSize, GLLegacyTexture? nullHeightmapTexture = null)
     {
         PoolSize = poolSize;
         m_program = program;
+        m_nullHeightmapTexture = nullHeightmapTexture;
         m_renderData = new(poolSize);
         RefillPool(PoolSize);
     }
@@ -39,7 +41,7 @@ public class RenderWorldDataPool
     {
         size = Math.Min(size, PoolSize);
         for (int i = m_renderData.Length; i < size; i++)
-            m_renderData.AddUnsafe(new RenderWorldData(m_program));
+            m_renderData.AddUnsafe(new RenderWorldData(m_program, m_nullHeightmapTexture));
     }
 
     public void Add(RenderWorldData renderData)
@@ -62,7 +64,7 @@ public class RenderWorldDataPool
 
         UseCount++;
         LogExhaustion();
-        return new RenderWorldData(texture, m_program, brightMapTexture);
+        return new RenderWorldData(texture, m_program, brightMapTexture, m_nullHeightmapTexture);
     }
 
     [Conditional("DEBUG")]

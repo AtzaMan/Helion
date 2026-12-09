@@ -60,7 +60,9 @@ public class ResourceTracker<T> where T : class
     public void Insert(string name, ResourceNamespace resourceNamespace, T value)
     {
         m_table.Insert(resourceNamespace, name, value);
-        if (resourceNamespace != ResourceNamespace.Brightmaps && (m_options & ResourceTrackerOptions.StoreByName) != 0)
+        if (resourceNamespace != ResourceNamespace.Brightmaps &&
+            resourceNamespace != ResourceNamespace.Materials &&
+            (m_options & ResourceTrackerOptions.StoreByName) != 0)
             m_tableByName[name] = value;
     }
 
@@ -73,7 +75,8 @@ public class ResourceTracker<T> where T : class
     public void Remove(string name, ResourceNamespace resourceNamespace)
     {
         m_table.Remove(resourceNamespace, name);
-        m_tableByName.Remove(name);
+        if (resourceNamespace != ResourceNamespace.Brightmaps && resourceNamespace != ResourceNamespace.Materials)
+            m_tableByName.Remove(name);
     }
 
     /// <summary>

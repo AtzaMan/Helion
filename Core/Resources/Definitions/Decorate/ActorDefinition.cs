@@ -13,6 +13,7 @@ public class ActorDefinition
     public readonly string? Parent;
     public readonly string? Replaces;
     public readonly int? EditorNumber;
+    public bool IsFromAssets;
     public readonly ActorFlags Flags = new ActorFlags();
     public readonly ActorProperties Properties = new ActorProperties();
     public readonly ActorFlagProperty FlagProperties = new ActorFlagProperty();

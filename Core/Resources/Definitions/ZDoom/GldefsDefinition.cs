@@ -37,6 +37,7 @@ public class GldefsDefinition
     public readonly Dictionary<string, ParallaxMaterialDefinition> ParallaxFlatMaterials = new(StringComparer.OrdinalIgnoreCase);
     public readonly Dictionary<string, ParallaxMaterialDefinition> ParallaxAnyMaterials = new(StringComparer.OrdinalIgnoreCase);
     public bool HasParallaxMaterials => ParallaxAnyMaterials.Count > 0;
+    public string? ParallaxToggleCanvasPath { get; private set; }
     // TODO: implement rendering
     public readonly Dictionary<string, SkyboxDefinition> Skyboxes = new(StringComparer.OrdinalIgnoreCase);
 
@@ -216,6 +217,11 @@ public class GldefsDefinition
                     slotName.EqualsIgnoreCase("heightmap"))
                 {
                     heightPath = texPath;
+                }
+                else if (slotName.EqualsIgnoreCase("fParallaxEnabled") ||
+                         texPath.EndsWith(".canvastexture", StringComparison.OrdinalIgnoreCase))
+                {
+                    ParallaxToggleCanvasPath ??= texPath;
                 }
             }
             else if (depth == 1 && tok.EqualsIgnoreCase("displacement"))

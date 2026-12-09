@@ -103,6 +103,7 @@ public static class ZScriptNativeRegistry
         var gameInfoCls = EnsureClass(program, "GameInfoStruct", null, ZScriptScope.Data, isStruct: true);
         var sectorCls = EnsureClass(program, "Sector", null, ZScriptScope.Play, isStruct: true);
         var secPlaneCls = EnsureClass(program, "SecPlane", null, ZScriptScope.Play, isStruct: true);
+        var f3dFloorCls = EnsureClass(program, "F3DFloor", null, ZScriptScope.Play, isStruct: true);
         var lineCls = EnsureClass(program, "Line", null, ZScriptScope.Play, isStruct: true);
         var sideCls = EnsureClass(program, "Side", null, ZScriptScope.Play, isStruct: true);
         var vertexCls = EnsureClass(program, "Vertex", null, ZScriptScope.Play, isStruct: true);
@@ -123,6 +124,8 @@ public static class ZScriptNativeRegistry
         var quatCls = EnsureClass(program, "Quat", null, ZScriptScope.Data, isStruct: true);
         var texIdCls = EnsureClass(program, "TextureId", null, ZScriptScope.Data, isStruct: true);
         var texManCls = EnsureClass(program, "TexMan", null, ZScriptScope.Data, isStruct: true);
+        var canvasCls = EnsureClass(program, "Canvas", "Object", ZScriptScope.Ui, isStruct: false);
+        var wadsCls = EnsureClass(program, "Wads", null, ZScriptScope.Data, isStruct: true);
         var fontCls = EnsureClass(program, "Font", "Object", ZScriptScope.Data, isStruct: false);
         var shape2DTransformCls = EnsureClass(program, "Shape2DTransform", "Object", ZScriptScope.Data, isStruct: false);
         var shape2DCls = EnsureClass(program, "Shape2D", "Object", ZScriptScope.Data, isStruct: false);
@@ -160,14 +163,14 @@ public static class ZScriptNativeRegistry
         RegisterActorBindings(actorCls, invCls, weaponCls, playerPawnCls, sectorCls, lineCls, texIdCls, playerInfoCls, lineTraceDataCls, spotLightCls);
         RegisterInventoryBindings(invCls, ammoCls, powerupCls, actorCls);
         RegisterPlayerBindings(playerInfoCls, userCmdCls, pSpriteCls, actorCls, weaponCls, playerPawnCls);
-        RegisterLevelAndGeometryBindings(levelCls, gameInfoCls, sectorCls, secPlaneCls, lineCls, sideCls, vertexCls, actorCls, texIdCls, particleParamsCls, sectorTagIterCls, lineIdIterCls);
+        RegisterLevelAndGeometryBindings(levelCls, gameInfoCls, sectorCls, secPlaneCls, f3dFloorCls, lineCls, sideCls, vertexCls, actorCls, texIdCls, particleParamsCls, sectorTagIterCls, lineIdIterCls);
         RegisterIteratorBindings(thinkerIterCls, actorIterCls, blockIterCls, blockLinesIterCls, lineTracerCls, traceResultsCls, actorCls, thinkerCls, lineCls, sectorCls, texIdCls);
-        RegisterSystemBindings(cvarCls, consoleCls, quatCls, texIdCls, texManCls, fontCls, shape2DCls, shape2DTransformCls, stringTableCls);
+        RegisterSystemBindings(cvarCls, consoleCls, quatCls, texIdCls, texManCls, canvasCls, wadsCls, fontCls, shape2DCls, shape2DTransformCls, stringTableCls);
         RegisterEventAndUiBindings(worldEventCls, renderEventCls, playerEventCls, consoleEventCls,
             replaceEventCls, replacedEventCls, inputEventCls, uiEventCls, staticHandlerCls, handlerCls,
             screenCls, statusBarCls, fontCls, texIdCls, shape2DCls, actorCls, lineCls, sectorCls, playerInfoCls);
         RegisterMenuBindings(menuCls, optMenuCls, menuDescCls, optMenuDescCls, optMenuItemCls,
-            optMenuItemOptCls, optMenuItemSliderCls, optMenuItemCtrlCls, optMenuItemCmdCls, optMenuSettingsCls, cvarCls);
+            optMenuItemOptCls, optMenuItemSliderCls, optMenuItemCtrlCls, optMenuItemCmdCls, optMenuSettingsCls, cvarCls, fontCls);
 
         _ = dynLightCls;
         _ = pointLightCls;
@@ -197,7 +200,7 @@ public static class ZScriptNativeRegistry
         g["RF_INVISIBLE"] = ZScriptValue.FromInt((int)ZScriptRenderFlags.Invisible);
 
         // RenderStyle
-        g["STYLE_None"] = ZScriptValue.FromInt((int)RenderStyle.Normal);
+        g["STYLE_None"] = ZScriptValue.FromInt((int)RenderStyle.None);
         g["STYLE_Normal"] = ZScriptValue.FromInt((int)RenderStyle.Normal);
         g["STYLE_Fuzzy"] = ZScriptValue.FromInt((int)RenderStyle.Fuzzy);
         g["STYLE_SoulTrans"] = ZScriptValue.FromInt((int)RenderStyle.Translucent);
@@ -516,7 +519,17 @@ public static class ZScriptNativeRegistry
         g["MAXPLAYERS"] = ZScriptValue.FromInt(8);
         g["M_PI"] = ZScriptValue.FromFloat(Math.PI);
         g["DI_NODIR"] = ZScriptValue.FromInt(8);
-        g["CHF_NODIRECTIONTURN"] = ZScriptValue.FromInt(16);
+        g["CHF_FASTCHASE"] = ZScriptValue.FromInt(1);
+        g["CHF_NOPLAYACTIVE"] = ZScriptValue.FromInt(2);
+        g["CHF_NIGHTMAREFAST"] = ZScriptValue.FromInt(4);
+        g["CHF_RESURRECT"] = ZScriptValue.FromInt(8);
+        g["CHF_DONTMOVE"] = ZScriptValue.FromInt(16);
+        g["CHF_NORANDOMTURN"] = ZScriptValue.FromInt(32);
+        g["CHF_NODIRECTIONTURN"] = ZScriptValue.FromInt(64);
+        g["CHF_NOPOSTATTACKTURN"] = ZScriptValue.FromInt(128);
+        g["CHF_STOPIFBLOCKED"] = ZScriptValue.FromInt(256);
+        g["CHF_DONTIDLE"] = ZScriptValue.FromInt(512);
+        g["CHF_DONTTURN"] = ZScriptValue.FromInt(1024);
     }
 
     public static void RegisterCVarInfoGlobals(ZScriptCompiledProgram program, CVarInfoDefinition cvarInfo)
@@ -834,6 +847,18 @@ public static class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromFloat(lo + (hi - lo) * t);
                 rc = 1;
             }, ("min", ZScriptType.Double, ZScriptValue.FromFloat(0)), ("max", ZScriptType.Double, ZScriptValue.FromFloat(1)));
+
+        AddMethod(objCls, "ThrowAbortException", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.Static | ZScriptModifiers.VarArg,
+            (_, _, args, _, out rc) =>
+            {
+                rc = 0;
+                string msg = args.Length == 0
+                    ? "Script aborted"
+                    : args.Length == 1
+                        ? args[0].AsString()
+                        : ZScriptVm.FormatZScriptString(args[0].AsString(), args[1..]);
+                throw new ZScriptVmAbortException(msg, ["ThrowAbortException"]);
+            }, ("fmt", ZScriptType.String, null));
     }
 
     private static void RegisterThinkerBindings(ZScriptClass thinkerCls)
@@ -931,6 +956,10 @@ public static class ZScriptNativeRegistry
 
         AddField(actorCls, "viewheight", ZScriptType.Double, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromFloat(GetEntity(self) is Player p ? p.ViewHeight : (GetEntity(self)?.Height ?? 41.0) * 0.75),
+            (_, self, val) => { if (GetEntity(self) is Player p) p.ViewHeight = val.AsDouble(); });
+
+        AddField(actorCls, "CameraHeight", ZScriptType.Double, ZScriptScope.Play,
+            (_, self) => ZScriptValue.FromFloat(GetEntity(self) is Player p ? p.ViewHeight : (GetEntity(self)?.Height ?? 41.0) * 0.5),
             (_, self, val) => { if (GetEntity(self) is Player p) p.ViewHeight = val.AsDouble(); });
 
         AddField(actorCls, "speed", ZScriptType.Double, ZScriptScope.Play,
@@ -1594,7 +1623,34 @@ public static class ZScriptNativeRegistry
             (_, self, _, _, out rc) => { rc = 0; if (GetEntity(self) is Entity e) EntityActionFunctions.A_Look(e); });
 
         AddMethod(actorCls, "A_Chase", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
-            (_, self, _, _, out rc) => { rc = 0; if (GetEntity(self) is Entity e) EntityActionFunctions.A_Chase(e); });
+            (vm, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self) is not Entity e) return;
+                if (args.Length == 0)
+                {
+                    EntityActionFunctions.A_Chase(e);
+                    return;
+                }
+
+                string? meleeArg = ResolveStateLabelArg(vm, args[0]);
+                string? missileArg = args.Length > 1 ? ResolveStateLabelArg(vm, args[1]) : "_a_chase_default";
+                int flags = args.Length > 2 ? args[2].AsInt() : 0;
+                EntityActionFunctions.A_Chase(e, meleeArg, missileArg, flags);
+            },
+            ("melee", ZScriptType.Null, ZScriptValue.FromString("_a_chase_default")),
+            ("missile", ZScriptType.Null, ZScriptValue.FromString("_a_chase_default")),
+            ("flags", ZScriptType.Int, ZScriptValue.FromInt(0)));
+
+        AddMethod(actorCls, "A_Wander", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
+            (_, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self) is not Entity e) return;
+                int flags = args.Length > 0 ? args[0].AsInt() : 0;
+                EntityActionFunctions.A_Wander(e, flags);
+            },
+            ("flags", ZScriptType.Int, ZScriptValue.FromInt(0)));
 
         AddMethod(actorCls, "A_FaceTarget", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
             (_, self, args, _, out rc) =>
@@ -1696,6 +1752,63 @@ public static class ZScriptNativeRegistry
                 if (args.Length > 0) e.Alpha = (float)args[0].AsDouble();
                 if (args.Length > 1) e.RenderStyle = (RenderStyle)args[1].AsInt();
             }, ("alpha", ZScriptType.Double, null), ("style", ZScriptType.Int, null));
+
+        AddMethod(actorCls, "GetRenderStyle", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.None,
+            (_, self, _, res, out rc) =>
+            {
+                rc = 1;
+                res[0] = ZScriptValue.FromInt(GetEntity(self) is Entity e ? (int)e.RenderStyle : (int)RenderStyle.Normal);
+            });
+
+        AddMethod(actorCls, "CheckLocalView", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
+            (vm, self, _, res, out rc) =>
+            {
+                rc = 1;
+                var rt = GetRuntime(vm);
+                var e = GetEntity(self);
+                bool isLocal = e != null && rt != null &&
+                    (ReferenceEquals(e, rt.World.GetCameraPlayer()) || ReferenceEquals(e, rt.World.Player));
+                res[0] = ZScriptValue.FromBool(isLocal);
+            }, ("consoleplayer", ZScriptType.Int, ZScriptValue.FromInt(-1)));
+
+        AddMethod(actorCls, "Vec2Offset", ZScriptType.Vector2, ZScriptScope.Data, ZScriptModifiers.None,
+            (_, self, args, res, out rc) =>
+            {
+                rc = 1;
+                var e = GetEntity(self);
+                double dx = args.Length > 0 ? args[0].AsDouble() : 0.0;
+                double dy = args.Length > 1 ? args[1].AsDouble() : 0.0;
+                res[0] = ZScriptValue.FromRef(e != null ? new ZScriptVec2(e.Position.X + dx, e.Position.Y + dy) : new ZScriptVec2(dx, dy));
+            }, ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null), ("absolute", ZScriptType.Bool, ZScriptValue.FromBool(false)));
+
+        AddMethod(actorCls, "Vec3Offset", ZScriptType.Vector3, ZScriptScope.Data, ZScriptModifiers.None,
+            (_, self, args, res, out rc) =>
+            {
+                rc = 1;
+                var e = GetEntity(self);
+                double dx = args.Length > 0 ? args[0].AsDouble() : 0.0;
+                double dy = args.Length > 1 ? args[1].AsDouble() : 0.0;
+                double dz = args.Length > 2 ? args[2].AsDouble() : 0.0;
+                res[0] = ZScriptValue.FromRef(e != null
+                    ? new ZScriptVec3(e.Position.X + dx, e.Position.Y + dy, e.Position.Z + dz)
+                    : new ZScriptVec3(dx, dy, dz));
+            }, ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null), ("z", ZScriptType.Double, null), ("absolute", ZScriptType.Bool, ZScriptValue.FromBool(false)));
+
+        AddMethod(actorCls, "Vec3Angle", ZScriptType.Vector3, ZScriptScope.Data, ZScriptModifiers.None,
+            (_, self, args, res, out rc) =>
+            {
+                rc = 1;
+                var e = GetEntity(self);
+                double length = args.Length > 0 ? args[0].AsDouble() : 0.0;
+                double angleDeg = args.Length > 1 ? args[1].AsDouble() : 0.0;
+                double dz = args.Length > 2 ? args[2].AsDouble() : 0.0;
+                double rad = angleDeg * ZScriptMath.DegToRad;
+                double ox = Math.Cos(rad) * length;
+                double oy = Math.Sin(rad) * length;
+                res[0] = ZScriptValue.FromRef(e != null
+                    ? new ZScriptVec3(e.Position.X + ox, e.Position.Y + oy, e.Position.Z + dz)
+                    : new ZScriptVec3(ox, oy, dz));
+            }, ("length", ZScriptType.Double, null), ("angle", ZScriptType.Double, null), ("z", ZScriptType.Double, ZScriptValue.FromFloat(0.0)), ("absolute", ZScriptType.Bool, ZScriptValue.FromBool(false)));
 
         AddMethod(actorCls, "A_SetTranslucent", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
             (_, self, args, _, out rc) =>
@@ -3131,6 +3244,19 @@ public static class ZScriptNativeRegistry
         return tMin <= tMax;
     }
 
+    private static string? ResolveStateLabelArg(ZScriptVm vm, in ZScriptValue arg)
+    {
+        return arg.Kind switch
+        {
+            ZScriptRegKind.String => arg.StringVal,
+            ZScriptRegKind.Int when arg.IntVal >= ZScriptNameTable.NameIdBase &&
+                vm.Program.Names.TryGetName((int)arg.IntVal, out string nameStr) => nameStr,
+            ZScriptRegKind.Int when arg.IntVal == ZScriptNameTable.NoneId => null,
+            ZScriptRegKind.Ref when arg.RefVal == null => null,
+            _ => arg.AsString()
+        };
+    }
+
     private static EntityFrame? ResolveJumpTarget(ZScriptVm vm, ZScriptObject? self, in ZScriptValue arg)
     {
         var def = ResolveStateOwnerDef(vm, self);
@@ -3686,8 +3812,9 @@ public static class ZScriptNativeRegistry
 
     private static void RegisterLevelAndGeometryBindings(
         ZScriptClass levelCls, ZScriptClass gameInfoCls, ZScriptClass sectorCls, ZScriptClass secPlaneCls,
-        ZScriptClass lineCls, ZScriptClass sideCls, ZScriptClass vertexCls, ZScriptClass actorCls,
-        ZScriptClass texIdCls, ZScriptClass particleParamsCls, ZScriptClass sectorTagIterCls, ZScriptClass lineIdIterCls)
+        ZScriptClass f3dFloorCls, ZScriptClass lineCls, ZScriptClass sideCls, ZScriptClass vertexCls,
+        ZScriptClass actorCls, ZScriptClass texIdCls, ZScriptClass particleParamsCls,
+        ZScriptClass sectorTagIterCls, ZScriptClass lineIdIterCls)
     {
         // FSpawnParticleParams struct fields
         AddScriptStructField(particleParamsCls, "color1", ZScriptType.Color);
@@ -3785,6 +3912,37 @@ public static class ZScriptNativeRegistry
                 else
                     res[0] = ZScriptValue.FromRef(new ZScriptVec3());
             }, ("pos", ZScriptType.Vector3, null), ("dir", ZScriptType.Vector3, null), ("absolute", ZScriptType.Bool, ZScriptValue.FromBool(false)));
+
+        AddMethod(levelCls, "SphericalCoords", ZScriptType.Vector3, ZScriptScope.Data, ZScriptModifiers.Static,
+            (_, _, args, res, out rc) =>
+            {
+                rc = 1;
+                if (args.Length >= 2 && args[0].RefVal is ZScriptVec3 viewpoint && args[1].RefVal is ZScriptVec3 targetPos)
+                {
+                    double dx = targetPos.X - viewpoint.X;
+                    double dy = targetPos.Y - viewpoint.Y;
+                    double dz = targetPos.Z - viewpoint.Z;
+                    double horiz = Math.Sqrt(dx * dx + dy * dy);
+                    double dist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                    double targetYaw = Math.Atan2(dy, dx) * ZScriptMath.RadToDeg;
+                    double targetPitch = -Math.Atan2(dz, horiz) * ZScriptMath.RadToDeg;
+                    double viewYaw = 0.0;
+                    double viewPitch = 0.0;
+                    if (args.Length > 2 && args[2].RefVal is ZScriptVec2 viewAngles)
+                    {
+                        viewYaw = viewAngles.X;
+                        viewPitch = viewAngles.Y;
+                    }
+                    double yaw = ZScriptMath.DeltaAngle(targetYaw, viewYaw);
+                    double pitch = ZScriptMath.DeltaAngle(targetPitch, viewPitch);
+                    res[0] = ZScriptValue.FromRef(new ZScriptVec3(yaw, pitch, dist));
+                }
+                else
+                {
+                    res[0] = ZScriptValue.FromRef(new ZScriptVec3());
+                }
+            }, ("viewpoint", ZScriptType.Vector3, null), ("targetPos", ZScriptType.Vector3, null),
+               ("viewAngles", ZScriptType.Vector2, ZScriptValue.Null), ("absolute", ZScriptType.Bool, ZScriptValue.FromBool(false)));
 
         AddMethod(levelCls, "PointInSector", ZScriptType.ForClass(sectorCls), ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
@@ -4038,6 +4196,83 @@ public static class ZScriptNativeRegistry
         AddMethod(sectorCls, "CeilingZAt", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromFloat(self?.NativeHost is Sector s ? s.Ceiling.Z : 0.0); },
             ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null));
+
+        AddMultiReturnMethod(sectorCls, "NextLowestFloorAt",
+            [ZScriptType.Double, ZScriptType.ForClass(sectorCls), ZScriptType.ForClass(f3dFloorCls)],
+            ZScriptScope.Play, ZScriptModifiers.None,
+            (vm, self, args, res, out rc) =>
+            {
+                rc = 3;
+                if (self?.NativeHost is not Sector s)
+                {
+                    res[0] = ZScriptValue.FromFloat(0.0);
+                    res[1] = ZScriptValue.Null;
+                    res[2] = ZScriptValue.Null;
+                    return;
+                }
+
+                double z = args.Length > 2 ? args[2].AsDouble() : s.Floor.Z;
+                double steph = args.Length > 4 ? args[4].AsDouble() : 0.0;
+                double bestZ = s.Floor.Z;
+                Sector3D? best3D = null;
+                var sectors3D = s.Sectors3D;
+                for (int i = 0; i < sectors3D.Length; i++)
+                {
+                    var s3d = sectors3D[i];
+                    if (!s3d.IsSolid)
+                        continue;
+                    double topZ = s3d.ControlTop.Z;
+                    if (topZ <= z + steph && topZ > bestZ)
+                    {
+                        bestZ = topZ;
+                        best3D = s3d;
+                    }
+                }
+
+                var rt = GetRuntime(vm);
+                res[0] = ZScriptValue.FromFloat(bestZ);
+                res[1] = ZScriptValue.FromRef(best3D != null ? rt?.WrapSector(best3D.ControlSector) : self);
+                res[2] = ZScriptValue.FromRef(best3D != null ? rt?.WrapSector3D(best3D) : null);
+            }, ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null), ("z", ZScriptType.Double, null),
+               ("flags", ZScriptType.Int, ZScriptValue.Zero), ("steph", ZScriptType.Double, ZScriptValue.FromFloat(0.0)));
+
+        AddMultiReturnMethod(sectorCls, "NextHighestCeilingAt",
+            [ZScriptType.Double, ZScriptType.ForClass(sectorCls), ZScriptType.ForClass(f3dFloorCls)],
+            ZScriptScope.Play, ZScriptModifiers.None,
+            (vm, self, args, res, out rc) =>
+            {
+                rc = 3;
+                if (self?.NativeHost is not Sector s)
+                {
+                    res[0] = ZScriptValue.FromFloat(0.0);
+                    res[1] = ZScriptValue.Null;
+                    res[2] = ZScriptValue.Null;
+                    return;
+                }
+
+                double ztop = args.Length > 3 ? args[3].AsDouble() : (args.Length > 2 ? args[2].AsDouble() : s.Ceiling.Z);
+                double bestZ = s.Ceiling.Z;
+                Sector3D? best3D = null;
+                var sectors3D = s.Sectors3D;
+                for (int i = 0; i < sectors3D.Length; i++)
+                {
+                    var s3d = sectors3D[i];
+                    if (!s3d.IsSolid)
+                        continue;
+                    double bottomZ = s3d.ControlBottom.Z;
+                    if (bottomZ >= ztop && bottomZ < bestZ)
+                    {
+                        bestZ = bottomZ;
+                        best3D = s3d;
+                    }
+                }
+
+                var rt = GetRuntime(vm);
+                res[0] = ZScriptValue.FromFloat(bestZ);
+                res[1] = ZScriptValue.FromRef(best3D != null ? rt?.WrapSector(best3D.ControlSector) : self);
+                res[2] = ZScriptValue.FromRef(best3D != null ? rt?.WrapSector3D(best3D) : null);
+            }, ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null), ("z", ZScriptType.Double, null),
+               ("ztop", ZScriptType.Double, ZScriptValue.FromFloat(0.0)), ("flags", ZScriptType.Int, ZScriptValue.Zero));
         AddMethod(sectorCls, "GetTexture", ZScriptType.ForClass(texIdCls), ZScriptScope.Data, ZScriptModifiers.None,
             (vm, self, args, res, out rc) =>
             {
@@ -4592,8 +4827,8 @@ public static class ZScriptNativeRegistry
 
     private static void RegisterSystemBindings(
         ZScriptClass cvarCls, ZScriptClass consoleCls, ZScriptClass quatCls,
-        ZScriptClass texIdCls, ZScriptClass texManCls, ZScriptClass fontCls,
-        ZScriptClass shape2DCls, ZScriptClass shape2DTransformCls, ZScriptClass stringTableCls)
+        ZScriptClass texIdCls, ZScriptClass texManCls, ZScriptClass canvasCls, ZScriptClass wadsCls,
+        ZScriptClass fontCls, ZScriptClass shape2DCls, ZScriptClass shape2DTransformCls, ZScriptClass stringTableCls)
     {
         AddMethod(cvarCls, "FindCVar", ZScriptType.ForClass(cvarCls), ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
@@ -4759,6 +4994,193 @@ public static class ZScriptNativeRegistry
                 }
                 res[0] = ZScriptValue.FromRef(new ZScriptVec2(w, h));
             }, ("tex", ZScriptType.Null, null));
+
+        AddMethod(texManCls, "GetCanvas", ZScriptType.ForClass(canvasCls), ZScriptScope.Ui, ZScriptModifiers.Static,
+            (vm, _, args, res, out rc) =>
+            {
+                rc = 1;
+                string name = args.Length > 0 ? args[0].AsString() : string.Empty;
+                res[0] = ZScriptValue.FromRef(GetRuntime(vm)?.GetCanvas(name));
+            }, ("texture", ZScriptType.String, null));
+
+        // Canvas bindings (ANIMDEFS CanvasTexture)
+        AddMethod(canvasCls, "GetWidth", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.None,
+            (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromInt((self?.NativeHost as ZScriptCanvas)?.Width ?? 0); });
+        AddMethod(canvasCls, "GetHeight", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.None,
+            (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromInt((self?.NativeHost as ZScriptCanvas)?.Height ?? 0); });
+        AddMethod(canvasCls, "Clear", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.None,
+            (_, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (self?.NativeHost is ZScriptCanvas canvas && args.Length >= 5)
+                {
+                    canvas.LastClearColor = unchecked((uint)args[4].AsInt());
+                    canvas.HasBeenCleared = true;
+                }
+            }, ("x", ZScriptType.Int, null), ("y", ZScriptType.Int, null), ("w", ZScriptType.Int, null),
+               ("h", ZScriptType.Int, null), ("color", ZScriptType.Color, null), ("palcolor", ZScriptType.Int, ZScriptValue.FromInt(-1)));
+        AddMethod(canvasCls, "Dim", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.None,
+            (_, _, _, _, out rc) => { rc = 0; },
+            ("col", ZScriptType.Color, null), ("amount", ZScriptType.Double, null),
+            ("x", ZScriptType.Int, null), ("y", ZScriptType.Int, null), ("w", ZScriptType.Int, null), ("h", ZScriptType.Int, null));
+        AddMethod(canvasCls, "DrawLine", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.None,
+            (_, _, _, _, out rc) => { rc = 0; },
+            ("x0", ZScriptType.Int, null), ("y0", ZScriptType.Int, null), ("x1", ZScriptType.Int, null),
+            ("y1", ZScriptType.Int, null), ("color", ZScriptType.Color, null), ("alpha", ZScriptType.Int, ZScriptValue.FromInt(255)));
+        AddMethod(canvasCls, "DrawTexture", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.VarArg,
+            (_, _, _, _, out rc) => { rc = 0; },
+            ("tex", ZScriptType.Null, null), ("animate", ZScriptType.Bool, null), ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null));
+        AddMethod(canvasCls, "DrawText", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.VarArg,
+            (_, _, _, _, out rc) => { rc = 0; },
+            ("font", ZScriptType.Null, null), ("normalcolor", ZScriptType.Int, null),
+            ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null), ("text", ZScriptType.String, null));
+
+        // Wads lump-query static class (clearscope)
+        wadsCls.Constants["AnyNamespace"] = ZScriptValue.FromInt(-1);
+        wadsCls.Constants["GlobalNamespace"] = ZScriptValue.FromInt(0);
+        wadsCls.Constants["SpriteNamespace"] = ZScriptValue.FromInt(1);
+        wadsCls.Constants["FlatNamespace"] = ZScriptValue.FromInt(2);
+        wadsCls.Constants["ColorMapNamespace"] = ZScriptValue.FromInt(3);
+        wadsCls.Constants["ACSNamespace"] = ZScriptValue.FromInt(4);
+        wadsCls.Constants["NewTextureNamespace"] = ZScriptValue.FromInt(5);
+        wadsCls.Constants["StrifeVoicesNamespace"] = ZScriptValue.FromInt(6);
+        wadsCls.Constants["HiResNamespace"] = ZScriptValue.FromInt(7);
+        wadsCls.Constants["VoxelsNamespace"] = ZScriptValue.FromInt(8);
+        wadsCls.Constants["ns_any"] = ZScriptValue.FromInt(-1);
+        wadsCls.Constants["ns_global"] = ZScriptValue.FromInt(0);
+        wadsCls.Constants["ns_sprites"] = ZScriptValue.FromInt(1);
+        wadsCls.Constants["ns_flats"] = ZScriptValue.FromInt(2);
+        wadsCls.Constants["ns_colormaps"] = ZScriptValue.FromInt(3);
+        wadsCls.Constants["ns_acslibrary"] = ZScriptValue.FromInt(4);
+        wadsCls.Constants["ns_newtextures"] = ZScriptValue.FromInt(5);
+        wadsCls.Constants["ns_strifevoices"] = ZScriptValue.FromInt(6);
+        wadsCls.Constants["ns_hires"] = ZScriptValue.FromInt(7);
+        wadsCls.Constants["ns_voxels"] = ZScriptValue.FromInt(8);
+
+        AddMethod(wadsCls, "FindLump", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static,
+            (vm, _, args, res, out rc) =>
+            {
+                rc = 1;
+                res[0] = ZScriptValue.FromInt(-1);
+                var rt = GetRuntime(vm);
+                if (rt == null || args.Length == 0) return;
+                string name = ReadStringOrName(vm, args[0]);
+                if (string.IsNullOrEmpty(name)) return;
+                int startLump = args.Length > 1 ? Math.Max(0, args[1].AsInt()) : 0;
+                int ns = args.Length > 2 ? args[2].AsInt() : 0;
+                res[0] = ZScriptValue.FromInt(rt.FindWadLumpCached(name, startLump, ns, MatchesWadNamespace));
+            }, ("name", ZScriptType.Null, null), ("startlump", ZScriptType.Int, ZScriptValue.Zero), ("ns", ZScriptType.Int, ZScriptValue.Zero));
+
+        AddMethod(wadsCls, "FindLumpFullName", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static,
+            (vm, _, args, res, out rc) =>
+            {
+                rc = 1;
+                res[0] = ZScriptValue.FromInt(-1);
+                var rt = GetRuntime(vm);
+                if (rt == null || args.Length == 0) return;
+                string name = ReadStringOrName(vm, args[0]).Replace('\\', '/');
+                int startLump = args.Length > 1 ? Math.Max(0, args[1].AsInt()) : 0;
+                bool noExt = args.Length > 2 && args[2].AsBool();
+                res[0] = ZScriptValue.FromInt(rt.FindWadLumpFullNameCached(name, startLump, noExt));
+            }, ("name", ZScriptType.Null, null), ("startlump", ZScriptType.Int, ZScriptValue.Zero), ("noext", ZScriptType.Bool, ZScriptValue.FromBool(false)));
+
+        AddMethod(wadsCls, "CheckNumForName", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static,
+            (vm, _, args, res, out rc) =>
+            {
+                rc = 1;
+                res[0] = ZScriptValue.FromInt(-1);
+                var rt = GetRuntime(vm);
+                if (rt == null || args.Length == 0) return;
+                string name = ReadStringOrName(vm, args[0]);
+                int ns = args.Length > 1 ? args[1].AsInt() : 0;
+                var entries = rt.GetAllArchiveEntries();
+                for (int i = entries.Count - 1; i >= 0; i--)
+                {
+                    var e = entries[i];
+                    if (!MatchesWadNamespace(e.Namespace, ns))
+                        continue;
+                    if (e.Path.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        res[0] = ZScriptValue.FromInt(i);
+                        return;
+                    }
+                }
+            }, ("name", ZScriptType.Null, null), ("ns", ZScriptType.Int, ZScriptValue.Zero),
+               ("wadnum", ZScriptType.Int, ZScriptValue.FromInt(-1)), ("exact", ZScriptType.Bool, ZScriptValue.FromBool(false)));
+
+        AddMethod(wadsCls, "CheckNumForFullName", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static,
+            (vm, _, args, res, out rc) =>
+            {
+                rc = 1;
+                res[0] = ZScriptValue.FromInt(-1);
+                var rt = GetRuntime(vm);
+                if (rt == null || args.Length == 0) return;
+                string name = ReadStringOrName(vm, args[0]).Replace('\\', '/');
+                var entries = rt.GetAllArchiveEntries();
+                for (int i = entries.Count - 1; i >= 0; i--)
+                {
+                    if (entries[i].Path.FullPath.Replace('\\', '/').Equals(name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        res[0] = ZScriptValue.FromInt(i);
+                        return;
+                    }
+                }
+            }, ("name", ZScriptType.Null, null));
+
+        AddMethod(wadsCls, "ReadLump", ZScriptType.String, ZScriptScope.Data, ZScriptModifiers.Static,
+            (vm, _, args, res, out rc) =>
+            {
+                rc = 1;
+                var rt = GetRuntime(vm);
+                int idx = args.Length > 0 ? args[0].AsInt() : -1;
+                var entries = rt?.GetAllArchiveEntries();
+                res[0] = ZScriptValue.FromString(entries != null && (uint)idx < (uint)entries.Count
+                    ? entries[idx].ReadDataAsString()
+                    : string.Empty);
+            }, ("lump", ZScriptType.Int, null));
+
+        AddMethod(wadsCls, "GetLumpName", ZScriptType.String, ZScriptScope.Data, ZScriptModifiers.Static,
+            (vm, _, args, res, out rc) =>
+            {
+                rc = 1;
+                var rt = GetRuntime(vm);
+                int idx = args.Length > 0 ? args[0].AsInt() : -1;
+                var entries = rt?.GetAllArchiveEntries();
+                res[0] = ZScriptValue.FromString(entries != null && (uint)idx < (uint)entries.Count
+                    ? entries[idx].Path.Name
+                    : string.Empty);
+            }, ("lump", ZScriptType.Int, null));
+
+        AddMethod(wadsCls, "GetLumpFullName", ZScriptType.String, ZScriptScope.Data, ZScriptModifiers.Static,
+            (vm, _, args, res, out rc) =>
+            {
+                rc = 1;
+                var rt = GetRuntime(vm);
+                int idx = args.Length > 0 ? args[0].AsInt() : -1;
+                var entries = rt?.GetAllArchiveEntries();
+                res[0] = ZScriptValue.FromString(entries != null && (uint)idx < (uint)entries.Count
+                    ? entries[idx].Path.FullPath
+                    : string.Empty);
+            }, ("lump", ZScriptType.Int, null));
+
+        AddMethod(wadsCls, "GetLumpLength", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static,
+            (vm, _, args, res, out rc) =>
+            {
+                rc = 1;
+                var rt = GetRuntime(vm);
+                int idx = args.Length > 0 ? args[0].AsInt() : -1;
+                var entries = rt?.GetAllArchiveEntries();
+                res[0] = ZScriptValue.FromInt(entries != null && (uint)idx < (uint)entries.Count
+                    ? entries[idx].ReadData().Length
+                    : 0);
+            }, ("lump", ZScriptType.Int, null));
+
+        AddMethod(wadsCls, "GetNumLumps", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static,
+            (vm, _, _, res, out rc) =>
+            {
+                rc = 1;
+                res[0] = ZScriptValue.FromInt(GetRuntime(vm)?.GetAllArchiveEntries().Count ?? 0);
+            });
 
         // Font constants & metrics (clearscope)
         string[] crNames =
@@ -5005,6 +5427,7 @@ public static class ZScriptNativeRegistry
         AddMethod(staticHandlerCls, "WorldLinePreActivated", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(worldEventCls), null));
         AddMethod(staticHandlerCls, "WorldLineActivated", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(worldEventCls), null));
         AddMethod(staticHandlerCls, "PlayerEntered", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(playerEventCls), null));
+        AddMethod(staticHandlerCls, "PlayerSpawned", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(playerEventCls), null));
         AddMethod(staticHandlerCls, "PlayerRespawned", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(playerEventCls), null));
         AddMethod(staticHandlerCls, "PlayerDied", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(playerEventCls), null));
         AddMethod(staticHandlerCls, "CheckReplacement", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(replaceEventCls), null));
@@ -5075,6 +5498,29 @@ public static class ZScriptNativeRegistry
                 if (vm.UiContext is IZScriptScreenDrawer drawer && args.Length >= 4)
                     drawer.SetClipRect(args[0].AsInt(), args[1].AsInt(), args[2].AsInt(), args[3].AsInt());
             }, ("x", ZScriptType.Int, null), ("y", ZScriptType.Int, null), ("w", ZScriptType.Int, null), ("h", ZScriptType.Int, null));
+
+        AddMultiReturnMethod(screenCls, "GetClipRect",
+            [ZScriptType.Int, ZScriptType.Int, ZScriptType.Int, ZScriptType.Int],
+            ZScriptScope.Data, ZScriptModifiers.Static,
+            (vm, _, _, res, out rc) =>
+            {
+                rc = 4;
+                if (vm.UiContext is IZScriptScreenDrawer drawer)
+                {
+                    drawer.GetClipRect(out int cx, out int cy, out int cw, out int ch);
+                    res[0] = ZScriptValue.FromInt(cx);
+                    res[1] = ZScriptValue.FromInt(cy);
+                    res[2] = ZScriptValue.FromInt(cw);
+                    res[3] = ZScriptValue.FromInt(ch);
+                }
+                else
+                {
+                    res[0] = ZScriptValue.Zero;
+                    res[1] = ZScriptValue.Zero;
+                    res[2] = ZScriptValue.FromInt(GetScreenWidth(vm));
+                    res[3] = ZScriptValue.FromInt(GetScreenHeight(vm));
+                }
+            });
 
         AddMethod(screenCls, "ClearClipRect", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Static,
             (vm, _, _, _, out rc) =>
@@ -5397,7 +5843,7 @@ public static class ZScriptNativeRegistry
         ZScriptClass optMenuDescCls, ZScriptClass optMenuItemCls,
         ZScriptClass optMenuItemOptCls, ZScriptClass optMenuItemSliderCls,
         ZScriptClass optMenuItemCtrlCls, ZScriptClass optMenuItemCmdCls,
-        ZScriptClass optMenuSettingsCls, ZScriptClass cvarCls)
+        ZScriptClass optMenuSettingsCls, ZScriptClass cvarCls, ZScriptClass fontCls)
     {
         AddMethod(menuCls, "SetMenu", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Static,
             (vm, _, args, _, out rc) =>
@@ -5424,6 +5870,22 @@ public static class ZScriptNativeRegistry
         AddMethod(menuCls, "Drawer", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual,
             (_, _, _, _, out rc) => { rc = 0; });
 
+        AddMethod(menuCls, "Ticker", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual,
+            (_, _, _, _, out rc) => { rc = 0; });
+
+        AddMethod(optMenuCls, "Init", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual,
+            (_, _, _, _, out rc) => { rc = 0; },
+            ("parent", ZScriptType.ForClass(menuCls), ZScriptValue.Null),
+            ("desc", ZScriptType.ForClass(optMenuDescCls), ZScriptValue.Null));
+
+        AddMethod(optMenuCls, "OptionFont", ZScriptType.ForClass(fontCls), ZScriptScope.Ui, ZScriptModifiers.Static,
+            (vm, _, _, res, out rc) =>
+            {
+                rc = 1;
+                var rt = GetRuntime(vm);
+                res[0] = ZScriptValue.FromRef(rt?.SmallFontObject ?? rt?.CreateFont(Constants.Fonts.Small));
+            });
+
         AddField(optMenuCls, "mDesc", ZScriptType.ForClass(optMenuDescCls), ZScriptScope.Ui,
             (vm, self) =>
             {
@@ -5440,6 +5902,7 @@ public static class ZScriptNativeRegistry
             }, ("name", ZScriptType.Null, null));
 
         AddScriptStructField(optMenuDescCls, "mSelectedItem", ZScriptType.Int);
+        AddScriptStructField(optMenuDescCls, "mPosition", ZScriptType.Int);
         AddScriptStructField(optMenuDescCls, "mItems", ZScriptType.ForArray(ZScriptType.ForClass(optMenuItemCls)));
 
         AddScriptStructField(optMenuItemCls, "mLabel", ZScriptType.String);
@@ -5467,7 +5930,8 @@ public static class ZScriptNativeRegistry
             },
             ("label", ZScriptType.String, null), ("command", ZScriptType.Null, null),
             ("min", ZScriptType.Double, ZScriptValue.FromFloat(0)), ("max", ZScriptType.Double, ZScriptValue.FromFloat(1)),
-            ("step", ZScriptType.Double, ZScriptValue.FromFloat(0.1)), ("showval", ZScriptType.Int, ZScriptValue.FromInt(1)));
+            ("step", ZScriptType.Double, ZScriptValue.FromFloat(0.1)), ("showval", ZScriptType.Int, ZScriptValue.FromInt(1)),
+            ("graycheck", ZScriptType.ForClass(cvarCls), ZScriptValue.Null));
 
         AddMethod(optMenuItemCtrlCls, "Init", ZScriptType.ForClass(optMenuItemCtrlCls), ZScriptScope.Ui, ZScriptModifiers.None,
             (vm, self, args, res, out rc) =>
@@ -5505,6 +5969,21 @@ public static class ZScriptNativeRegistry
         AddField(optMenuSettingsCls, "mFontColorSelection", ZScriptType.Int, ZScriptScope.Data, (_, _) => ZScriptValue.FromInt(6), readOnly: true); // CR_RED
         AddField(optMenuSettingsCls, "mLinespacing", ZScriptType.Int, ZScriptScope.Data, (_, _) => ZScriptValue.FromInt(12), readOnly: true);
     }
+
+    private static bool MatchesWadNamespace(ResourceNamespace entryNs, int zdoomNs) => zdoomNs switch
+    {
+        -1 => true,
+        0 => entryNs is ResourceNamespace.Global or ResourceNamespace.Undefined or ResourceNamespace.Textures
+            or ResourceNamespace.Graphics or ResourceNamespace.Sounds or ResourceNamespace.Music or ResourceNamespace.Fonts,
+        1 => entryNs == ResourceNamespace.Sprites,
+        2 => entryNs == ResourceNamespace.Flats,
+        3 => entryNs == ResourceNamespace.Colormaps,
+        4 => entryNs == ResourceNamespace.ACS,
+        5 => entryNs == ResourceNamespace.Textures,
+        7 => entryNs is ResourceNamespace.Textures or ResourceNamespace.Graphics or ResourceNamespace.Sprites,
+        8 => entryNs == ResourceNamespace.Voxels,
+        _ => true
+    };
 
     private static int GetScreenWidth(ZScriptVm vm) =>
         vm.UiContext is IZScriptScreenDrawer d ? d.Width : (GetRuntime(vm)?.LastScreenWidth ?? 1920);
@@ -5666,6 +6145,13 @@ public interface IZScriptScreenDrawer
     void DrawThickLine(int x0, int y0, int x1, int y1, double thickness, uint color, int alpha = 255) =>
         DrawLine(x0, y0, x1, y1, color, alpha);
     void SetClipRect(int x, int y, int width, int height) { }
+    void GetClipRect(out int x, out int y, out int width, out int height)
+    {
+        x = 0;
+        y = 0;
+        width = Width;
+        height = Height;
+    }
     void ClearClipRect() { }
     void DrawText(string fontName, int translationColor, double x, double y, string text);
     void DrawText(string fontName, int translationColor, double x, double y, string text, in ZScriptDrawOptions options) =>

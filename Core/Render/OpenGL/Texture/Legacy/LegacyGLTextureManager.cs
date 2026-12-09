@@ -20,6 +20,7 @@ namespace Helion.Render.OpenGL.Texture.Legacy;
 public class LegacyGLTextureManager : GLTextureManager<GLLegacyTexture>
 {
     public override IImageDrawInfoProvider ImageDrawInfoProvider { get; }
+    public GLLegacyTexture NullHeightmapTexture { get; }
     private bool m_disposed;
 
     private readonly List<GLLegacyTexture> m_registeredTextures = [];
@@ -28,6 +29,7 @@ public class LegacyGLTextureManager : GLTextureManager<GLLegacyTexture>
         base(config, archiveCollection)
     {
         ImageDrawInfoProvider = new GLLegacyImageDrawInfoProvider(this);
+        NullHeightmapTexture = CreateHeightmapTextureArray([null], new Dimension(1, 1), "[NULL HEIGHTMAP]", TextureFlags.ClampX | TextureFlags.ClampY);
 
         Config.Render.Filter.Texture.OnChanged += HandleFilterChange;
         Config.Render.Anisotropy.OnChanged += HandleAnisotropyChange;
@@ -444,6 +446,7 @@ public class LegacyGLTextureManager : GLTextureManager<GLLegacyTexture>
 
         Config.Render.Filter.Texture.OnChanged -= HandleFilterChange;
         Config.Render.Anisotropy.OnChanged -= HandleAnisotropyChange;
+        NullHeightmapTexture.Dispose();
 
         m_disposed = true;
     }

@@ -78,7 +78,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
         m_entityRenderer = new(config, textureManager, archiveCollection, renderProfiler, m_programs);
         m_voxelRenderer = new(config, archiveCollection, renderProfiler, m_programs);
         m_voxelHudRenderer = new(archiveCollection, m_programs);
-        m_worldDataManager = new(m_programs.InterpolationProgram, OnDynamicDraw);
+        m_worldDataManager = new(m_programs.InterpolationProgram, OnDynamicDraw, textureManager.NullHeightmapTexture);
         m_geometryRenderer = new(config, archiveCollection, textureManager, m_programs, m_worldDataManager, m_viewClipper, m_viewClipperPrev, renderProfiler);
         m_archiveCollection = archiveCollection;
         m_textureManager = textureManager;
@@ -932,6 +932,26 @@ public partial class LegacyWorldRenderer : WorldRenderer
         m_primitiveRenderer.AddSegment(seg, color, alpha, type);
     }
 
+    private bool IsParallaxEnabled()
+    {
+        if (!m_config.Render.ParallaxMapping)
+            return false;
+
+        var gldefs = m_archiveCollection.Definitions.GldefsDefinition;
+        if (!gldefs.HasParallaxMaterials)
+            return false;
+
+        var toggleCanvas = gldefs.ParallaxToggleCanvasPath;
+        if (toggleCanvas != null &&
+            m_previousWorld?.ZScriptRuntime is { } zscript &&
+            zscript.TryGetCanvasClearRedChannel(toggleCanvas, out byte red))
+        {
+            return red > 0;
+        }
+
+        return true;
+    }
+
     private void SetInterpolationUniforms(InterpolationShader program, RenderInfo renderInfo)
     {
         program.Bind();
@@ -942,7 +962,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
         program.SectorFogTexture(BindTextures.SectorFog);
         program.BrightmapTexture(BindTextures.BrightmapTexture);
         program.HeightmapTexture(BindTextures.HeightmapTexture);
-        program.UseParallax(m_config.Render.ParallaxMapping && m_archiveCollection.Definitions.GldefsDefinition.HasParallaxMaterials);
+        program.UseParallax(IsParallaxEnabled());
         program.WorldViewPos(renderInfo.Camera.PositionInterpolated);
         program.PlaneClipTexture(BindTextures.PlaneClipTexture);
         program.WallClipTexture(BindTextures.WallClipTexture);
@@ -985,7 +1005,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
         program.SectorFogTexture(BindTextures.SectorFog);
         program.BrightmapTexture(BindTextures.BrightmapTexture);
         program.HeightmapTexture(BindTextures.HeightmapTexture);
-        program.UseParallax(m_config.Render.ParallaxMapping && m_archiveCollection.Definitions.GldefsDefinition.HasParallaxMaterials);
+        program.UseParallax(IsParallaxEnabled());
         program.WorldViewPos(renderInfo.Camera.PositionInterpolated);
         program.PlaneClipTexture(BindTextures.PlaneClipTexture);
         program.WallClipTexture(BindTextures.WallClipTexture);

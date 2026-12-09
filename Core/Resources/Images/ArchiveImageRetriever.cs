@@ -93,6 +93,11 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         if (targetNamespace != ResourceNamespace.Undefined && entry.Namespace != targetNamespace)
             return null;
 
+        // Material assets (e.g. heightmaps in materials/heightTex/walls/ vs flats/) may share basenames
+        // and must stay full-precision true color even in palette color mode without colliding in m_compiledImages.
+        if (entry.Namespace == ResourceNamespace.Materials)
+            return ImageFromEntry(entry, cacheEntry: false, forceTrueColor: true, applySpriteOffset: false);
+
         return ImageFromEntry(entry);
     }
 
@@ -217,6 +222,7 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
     private static bool AlwaysTrueColor(Entry entry) =>
         entry.Path.Name.StartsWith("helion", StringComparison.Ordinal) ||
         entry.Namespace == ResourceNamespace.Brightmaps ||
+        entry.Namespace == ResourceNamespace.Materials ||
         IsZDoomCrosshairLump(entry.Path.Name);
 
     private static void NormalizeCrosshairTintMask(Image image)

@@ -45,10 +45,11 @@ public class ArchiveCollectionEntries
     {
         ResourceNamespace ns = entry.Namespace;
         // If this entry has no namespace and was previously defined with one, use that
-        // e.g. RSKY1 in a PWAD (never inherit Brightmaps for non-brightmap global lumps).
+        // e.g. RSKY1 in a PWAD (never inherit Brightmaps or Materials for non-asset global lumps).
         if (ns == ResourceNamespace.Global &&
             m_nameToEntries.TryGetValue(entry.Path.Name, out var existingEntry) &&
-            existingEntry.Namespace != ResourceNamespace.Brightmaps)
+            existingEntry.Namespace != ResourceNamespace.Brightmaps &&
+            existingEntry.Namespace != ResourceNamespace.Materials)
         {
             ns = existingEntry.Namespace;
             entry.Namespace = existingEntry.Namespace;
@@ -56,7 +57,11 @@ public class ArchiveCollectionEntries
 
         string fullPath = entry.Path.FullPath;
         m_pathToEntry[fullPath] = entry;
-        if (ns != ResourceNamespace.Brightmaps || !m_nameToEntries.ContainsKey(entry.Path.Name))
+        // Material/shader/model assets (e.g. materials/heightTex/walls/BIGDOOR1.png) are always
+        // resolved by full path; never register them in the name fallback table so they cannot
+        // shadow TEXTURE1 wall definitions or Doom flats/sprites.
+        if (ns != ResourceNamespace.Materials &&
+            (ns != ResourceNamespace.Brightmaps || !m_nameToEntries.ContainsKey(entry.Path.Name)))
             m_nameToEntries[entry.Path.Name] = entry;
         m_namespaceEntries.Insert(entry.Path.Name, ns, entry);
     }

@@ -792,6 +792,12 @@ public static partial class EntityActionFunctions
         // TODO
     }
 
+    private const int ChfFastChase = 1;
+    private const int ChfNoPlayActive = 2;
+    private const int ChfDontMove = 16;
+    private const int ChfNoDirectionTurn = 64;
+    private const int ChfDontTurn = 1024;
+
     public static void A_Chase(Entity entity)
     {
         int? meleeState = entity.Definition.MeleeState;
@@ -810,10 +816,19 @@ public static partial class EntityActionFunctions
                 chaseFlags = args.EvalInt(2, entity, 0);
         }
 
-        const int ChfFastChase = 1;
-        const int ChfNoPlayActive = 2;
-        const int ChfDontMove = 16;
-        const int ChfNoDirectionTurn = 64;
+        A_ChaseCore(entity, meleeState, missileState, chaseFlags);
+    }
+
+    public static void A_Chase(Entity entity, string? meleeArg, string? missileArg, int chaseFlags)
+    {
+        int? meleeState = ResolveChaseStateArg(entity, meleeArg ?? string.Empty, entity.Definition.MeleeState);
+        int? missileState = ResolveChaseStateArg(entity, missileArg ?? string.Empty, entity.Definition.MissileState);
+        A_ChaseCore(entity, meleeState, missileState, chaseFlags);
+    }
+
+    private static void A_ChaseCore(Entity entity, int? meleeState, int? missileState, int chaseFlags)
+    {
+        bool allowDirectionTurn = (chaseFlags & (ChfNoDirectionTurn | ChfDontTurn)) == 0;
 
         entity.Flags.ClearAttacking();
         if (entity.ReactionTime > 0)
@@ -828,7 +843,7 @@ public static partial class EntityActionFunctions
                 entity.Threshold -= entity.SlowTickMultiplier;
         }
 
-        if (entity.SlowTickMultiplier <= 1 && (chaseFlags & ChfNoDirectionTurn) == 0)
+        if (entity.SlowTickMultiplier <= 1 && allowDirectionTurn)
             entity.TurnTowardsMovementDirection();
 
         if (target == null || target.IsDead())
@@ -894,7 +909,7 @@ public static partial class EntityActionFunctions
         {
             entity.SetNewChaseDirection();
             // Need to turn here if slow ticking, otherwise monsters will slide in directions they aren't facing.
-            if (entity.SlowTickMultiplier > 1)
+            if (entity.SlowTickMultiplier > 1 && allowDirectionTurn)
                 entity.SetToMovementDirection();
         }
     }
@@ -914,6 +929,11 @@ public static partial class EntityActionFunctions
 
         if (entity.Definition.States.Labels.TryGetValue(stateArg, out int labelIdx))
             return labelIdx;
+
+        if (stateArg.Equals("Melee", StringComparison.OrdinalIgnoreCase))
+            return entity.Definition.MeleeState;
+        if (stateArg.Equals("Missile", StringComparison.OrdinalIgnoreCase))
+            return entity.Definition.MissileState;
 
         return null;
     }
@@ -1597,7 +1617,7 @@ public static partial class EntityActionFunctions
         if (entity.FrameState.Frame.Args.Values.Count > 1)
             amount = entity.FrameState.Frame.Args.GetInt(1);
 
-        var def = WorldStatic.EntityManager.DefinitionComposer.GetByName(entity.FrameState.Frame.Args.GetString(0));
+        var def = WorldStatic.EntityManager.DefinitionComposer.ResolveInventoryDefinition(entity.FrameState.Frame.Args.GetString(0));
         if (def == null)
             return;
 
@@ -2128,6 +2148,8 @@ public static partial class EntityActionFunctions
     {
         // TODO
     }
+
+    public static bool IsWeaponRaiseOrLower(ActionFunction? fn) => fn == A_Raise || fn == A_Lower;
 
     private static void A_Lower(Entity entity)
     {
@@ -3208,9 +3230,25 @@ public static partial class EntityActionFunctions
         }
     }
 
-    private static void A_Wander(Entity entity)
+    public static void A_Wander(Entity entity, int flags = 0)
     {
-        // TODO
+        if (entity.IsFrozen() || entity.Flags.Dormant())
+            return;
+
+        bool allowDirectionTurn = (flags & (ChfNoDirectionTurn | ChfDontTurn)) == 0;
+        if (entity.SlowTickMultiplier <= 1 && allowDirectionTurn)
+            entity.TurnTowardsMovementDirection();
+
+        if ((flags & ChfDontMove) != 0)
+            return;
+
+        if (--entity.MoveCount < 0 || !entity.MoveEnemy(out _))
+        {
+            entity.SetMoveDirection((Entity.MoveDir)(WorldStatic.Random.NextByte() & 7));
+            entity.MoveCount = WorldStatic.Random.NextByte() & 15;
+            if (entity.SlowTickMultiplier > 1 && allowDirectionTurn)
+                entity.SetToMovementDirection();
+        }
     }
 
     private static void A_Warp(Entity entity)

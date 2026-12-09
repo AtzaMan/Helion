@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Helion.Graphics.Palettes;
+using Helion.Resources.Archives;
 using Helion.Resources.Archives.Collection;
 using Helion.Resources.Archives.Entries;
 using Helion.Resources.Definitions.Decorate.Parser;
@@ -39,6 +40,7 @@ public class DecorateDefinitions
         if (!m_parsedPaths.Add(normalizedPath))
             return;
 
+        bool isFromAssets = entry.Parent?.ArchiveType == ArchiveType.Assets;
         var parser = new DecorateParser(entry.Path.FullPath, MakeIncludeLocator(entry.Path.FullPath), GlobalConstants);
         if (parser.Parse(entry))
         {
@@ -46,7 +48,10 @@ public class DecorateDefinitions
                 GlobalConstants[kv.Key] = kv.Value;
 
             foreach (var def in parser.ActorDefinitions)
+            {
+                def.IsFromAssets = isFromAssets;
                 AddDefinition(def);
+            }
         }
 
         foreach (var color in parser.BloodColors)

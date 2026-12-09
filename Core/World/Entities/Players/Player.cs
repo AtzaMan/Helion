@@ -328,6 +328,7 @@ public class Player : Entity
         ScriptJumpZ = playerModel.ScriptJumpZ;
         if (playerModel.ScriptSpawnHealthOverride is > 0)
             ScriptSpawnHealthOverride = playerModel.ScriptSpawnHealthOverride.Value;
+        ScriptCheatsMask = playerModel.ScriptCheatsMask;
         ScriptViewHeight = null;
         ScriptAmmoCapacities = playerModel.ScriptAmmoCapacities is { Count: > 0 }
             ? new Dictionary<string, int>(playerModel.ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase)
@@ -454,6 +455,7 @@ public class Player : Entity
         playerModel.ScriptSpeedMultiplier = ScriptSpeedMultiplier != 1.0 ? ScriptSpeedMultiplier : null;
         playerModel.ScriptJumpZ = ScriptJumpZ;
         playerModel.ScriptSpawnHealthOverride = ScriptSpawnHealthOverride > 0 ? ScriptSpawnHealthOverride : null;
+        playerModel.ScriptCheatsMask = ScriptCheatsMask;
 
         Inventory.ToInventoryModel(playerModel.Inventory);
 
@@ -1513,7 +1515,7 @@ public class Player : Entity
             }
 
             if (weapon != null)
-                ChangeWeapon(weapon);
+                ChangeWeapon(weapon, allowInstantInterrupt: false);
         }
         else if (GetWeaponGroupCommand(TickCommand) != TickCommands.None)
         {
@@ -1580,7 +1582,7 @@ public class Player : Entity
         {
             var weapon = Inventory.Weapons.GetWeapon(slot.Slot, slot.SubSlot);
             if (weapon != null)
-                ChangeWeapon(weapon);
+                ChangeWeapon(weapon, allowInstantInterrupt: false);
         }
     }
 
@@ -1670,7 +1672,7 @@ public class Player : Entity
         }
         if (selectedWeapon != null)
         {
-            ChangeWeapon(selectedWeapon);
+            ChangeWeapon(selectedWeapon, allowInstantInterrupt: false);
             m_CurrentGroup = groupNumber;
             m_CurrentGroupIndex = resultingIndex;
         }
@@ -2022,7 +2024,7 @@ public class Player : Entity
                 if (!Inventory.Weapons.CanSelectWeapon(ammoWeapon))
                     return;
 
-                ChangeWeapon(ammoWeapon);
+                ChangeWeapon(ammoWeapon, allowInstantInterrupt: false);
             }
         }
     }
@@ -2042,7 +2044,7 @@ public class Player : Entity
         if (!ShouldSwitch(definition))
             return;
 
-        ChangeWeapon(newWeapon);
+        ChangeWeapon(newWeapon, allowInstantInterrupt: false);
     }
 
     private bool ShouldSwitch(EntityDefinition? definition)
@@ -2129,7 +2131,7 @@ public class Player : Entity
         return false;
     }
 
-    public bool ChangeWeapon(Weapon weapon)
+    public bool ChangeWeapon(Weapon weapon, bool allowInstantInterrupt = true)
     {
         if (!Inventory.Weapons.OwnsWeapon(weapon.Definition) || Weapon == weapon || AnimationWeapon == weapon || !Inventory.Weapons.CanSelectWeapon(weapon))
             return false;
@@ -2148,8 +2150,15 @@ public class Player : Entity
 
         PendingWeapon = weapon;
         bool instantSwitch = (ScriptCheatsMask & 1024) != 0; // CF_INSTANTWEAPSWITCH
+        bool currentReady = Weapon == null || Weapon.ReadyState ||
+            EntityActionFunctions.IsWeaponRaiseOrLower(Weapon.FrameState.Frame.ActionFunction) ||
+            Weapon.FrameState.IsState(Weapon.Definition, Constants.FrameStates.Select) ||
+            Weapon.FrameState.IsState(Weapon.Definition, Constants.FrameStates.Deselect);
         bool currentStopped = Weapon != null && Weapon.FrameState.Frame.BranchType == ActorStateBranch.Stop;
-        if (instantSwitch || currentStopped)
+        // Never abort an uninterruptible weapon animation (e.g. ArgentBlade / KickWeapon slash
+        // before A_TakeInventory("Kicking", 1)) on player input or pickup auto-switch; only scripted
+        // SetWeapon/A_SelectWeapon or already-ready/raising/lowering weapons may switch immediately under CF_INSTANTWEAPSWITCH.
+        if (currentStopped || (instantSwitch && (allowInstantInterrupt || currentReady)))
         {
             BringupWeapon();
             if (instantSwitch && AnimationWeapon != null &&

@@ -13,13 +13,15 @@ public sealed class RenderWorldDataManager : StyleRendererBase, IDisposable
     private readonly RenderWorldDataPool m_pool;
     private readonly GeometryTypeLookup<RenderWorldDataList> m_lookup;
     private readonly Action<int>? m_onDraw;
+    private readonly GLLegacyTexture? m_nullHeightmapTexture;
     private RenderWorldData? m_coverWalls;
 
     public bool BufferCoverWalls = true;
 
-    public RenderWorldDataManager(IRenderProgramHandle program, Action<int>? onDraw)
+    public RenderWorldDataManager(IRenderProgramHandle program, Action<int>? onDraw, GLLegacyTexture? nullHeightmapTexture = null)
     {
-        m_pool = new(program, 1024);
+        m_nullHeightmapTexture = nullHeightmapTexture;
+        m_pool = new(program, 1024, nullHeightmapTexture);
         m_onDraw = onDraw;
         m_lookup = new(AllocateDataList);
     }
@@ -43,7 +45,7 @@ public sealed class RenderWorldDataManager : StyleRendererBase, IDisposable
 
     public void InitCoverWallRenderData(GLLegacyTexture texture, IRenderProgramHandle program, GLLegacyTexture? brightmapTexture = null)
     {
-        m_coverWalls ??= new(texture, program, brightmapTexture);
+        m_coverWalls ??= new(texture, program, brightmapTexture, m_nullHeightmapTexture);
     }
 
     public RenderWorldData GetRenderData(GLLegacyTexture texture, GeometryType type, GLLegacyTexture? brightmapTexture = null)

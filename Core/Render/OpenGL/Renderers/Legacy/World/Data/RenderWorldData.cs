@@ -12,17 +12,20 @@ public class RenderWorldData : IDisposable
     public GLLegacyTexture? BrightmapTexture;
     public VertexPipeline<DynamicVertex> Pipeline;
     public int RenderCount;
+    private readonly GLLegacyTexture? m_nullHeightmapTexture;
 
-    public RenderWorldData(IRenderProgramHandle program)
+    public RenderWorldData(IRenderProgramHandle program, GLLegacyTexture? nullHeightmapTexture = null)
     {
         Pipeline = new(program, new DynamicVertexBuffer<DynamicVertex>("DynamicVertex"), "DynamicVertex");
         Texture = null!;
+        m_nullHeightmapTexture = nullHeightmapTexture;
     }
 
-    public RenderWorldData(GLLegacyTexture texture, IRenderProgramHandle program, GLLegacyTexture? brightmapTexture = null)
+    public RenderWorldData(GLLegacyTexture texture, IRenderProgramHandle program, GLLegacyTexture? brightmapTexture = null, GLLegacyTexture? nullHeightmapTexture = null)
     {
         Pipeline = new(program, new DynamicVertexBuffer<DynamicVertex>("DynamicVertex"), "DynamicVertex");
         Texture = null!;
+        m_nullHeightmapTexture = nullHeightmapTexture;
         Set(texture, brightmapTexture);
     }
 
@@ -59,7 +62,7 @@ public class RenderWorldData : IDisposable
         else
             GL.BindTexture(Texture.Target, 0);
 
-        var heightmapTexture = Texture.HeightmapArrayTexture ?? Texture.ParentArrayTexture?.HeightmapArrayTexture;
+        var heightmapTexture = Texture.HeightmapArrayTexture ?? Texture.ParentArrayTexture?.HeightmapArrayTexture ?? m_nullHeightmapTexture;
         GL.ActiveTexture(BindTextures.HeightmapTexture);
         if (heightmapTexture != null)
             heightmapTexture.Bind();

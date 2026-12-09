@@ -32,7 +32,10 @@ public abstract class Archive : IDisposable
         { "PATCHES", ResourceNamespace.Textures },
         { "COLORMAPS", ResourceNamespace.Colormaps },
         { "BRIGHTMAPS", ResourceNamespace.Brightmaps },
-        { "VOXELS", ResourceNamespace.Voxels }
+        { "VOXELS", ResourceNamespace.Voxels },
+        { "MATERIALS", ResourceNamespace.Materials },
+        { "MODELS", ResourceNamespace.Materials },
+        { "SHADERS", ResourceNamespace.Materials }
     };
 
     internal static ResourceNamespace NamespaceFromPath(ReadOnlySpan<char> path) => NamespaceFromEntryPath(path);
@@ -48,6 +51,12 @@ public abstract class Archive : IDisposable
         // never overwrite real sprites/textures sharing the same lump name.
         if (ContainsBrightmapsFolder(path))
             return ResourceNamespace.Brightmaps;
+
+        // GZDoom PK3 material/shader/model assets (e.g. materials/heightTex/flats/LAVA1.png,
+        // materials/heightTex/walls/BIGDOOR1.png, models/*, shaders/*) are referenced by full path
+        // from GLDEFS/MODELDEF and must never inherit or overwrite Doom flat/wall/sprite lumps.
+        if (ContainsMaterialAssetFolder(path))
+            return ResourceNamespace.Materials;
 
         var lookup = FolderToNamspace.GetAlternateLookup<ReadOnlySpan<char>>();
         if (lookup.TryGetValue(folder, out var ns))
@@ -68,6 +77,29 @@ public abstract class Archive : IDisposable
             int sep = dir.IndexOfAny('/', '\\');
             var segment = sep < 0 ? dir : dir[..sep];
             if (segment.Equals("BRIGHTMAPS", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (sep < 0)
+                break;
+            dir = dir[(sep + 1)..];
+        }
+
+        return false;
+    }
+
+    private static bool ContainsMaterialAssetFolder(ReadOnlySpan<char> path)
+    {
+        int lastSep = path.LastIndexOfAny('/', '\\');
+        if (lastSep <= 0)
+            return false;
+
+        var dir = path[..lastSep];
+        while (!dir.IsEmpty)
+        {
+            int sep = dir.IndexOfAny('/', '\\');
+            var segment = sep < 0 ? dir : dir[..sep];
+            if (segment.Equals("MATERIALS", StringComparison.OrdinalIgnoreCase) ||
+                segment.Equals("MODELS", StringComparison.OrdinalIgnoreCase) ||
+                segment.Equals("SHADERS", StringComparison.OrdinalIgnoreCase))
                 return true;
             if (sep < 0)
                 break;
