@@ -3064,6 +3064,26 @@ public sealed class PlaytestBot
                                 moveGoalDir = new Vec2D(toSteer.X / steerDist, toSteer.Y / steerDist);
                             }
                         }
+                        else if (nearbyPickup != null || (hasActiveWp && m_currentGoalType is "key" or "radsuit"))
+                        {
+                            // In Doom, pickups stacked on the player's exact (X, Y) (common on start tiles)
+                            // only trigger PhysicsManager Touch once the player moves. Emit a safe nudge so
+                            // the touch fires immediately (and if an item refuses pickup, moveGoalDir lets
+                            // the stuck detector defer it instead of deadlocking forever).
+                            double nudgeAngle = player.AngleRadians;
+                            for (int na = 0; na < 4; na++)
+                            {
+                                double candAng = player.AngleRadians + na * (Math.PI * 0.5);
+                                Vec2D probe = new(player.Position.X + Math.Cos(candAng) * 16.0,
+                                                  player.Position.Y + Math.Sin(candAng) * 16.0);
+                                if (!IsPointBlockedBySolidWall(world, player, probe, player.Position.Z, player.Radius - 2.0, navLockDefs))
+                                {
+                                    nudgeAngle = candAng;
+                                    break;
+                                }
+                            }
+                            moveGoalDir = new Vec2D(Math.Cos(nudgeAngle), Math.Sin(nudgeAngle));
+                        }
                         else
                         {
                             moveGoalDir = Vec2D.Zero;

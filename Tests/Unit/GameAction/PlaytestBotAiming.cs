@@ -504,4 +504,31 @@ public class PlaytestBotAiming
                 System.IO.Directory.Delete(tempAssistDir, recursive: true);
         }
     }
+
+    [Fact(DisplayName = "PlaytestBot nudges and collects pickups stacked on the exact player start tile instead of deadlocking at zero distance")]
+    public void ZeroDistanceStackedPickup_NudgesAndCollectsImmediately()
+    {
+        using var world = LoadLosWorld();
+        var player = world.Player;
+        var chaingunDef = world.EntityManager.DefinitionComposer.GetByName("Chaingun")!;
+        chaingunDef.Should().NotBeNull();
+
+        // Spawn a weapon pickup at the exact same (X, Y, Z) as the player (common slaughtermap start-tile stack)
+        var stackedWeapon = world.EntityManager.Create(chaingunDef, player.Position, 0.0, 0.0, 0, default)!;
+        stackedWeapon.Should().NotBeNull();
+        player.Inventory.Weapons.OwnsWeapon(chaingunDef).Should().BeFalse();
+
+        var bot = new PlaytestBot();
+        for (int t = 0; t < 10 && !stackedWeapon.IsDisposed; t++)
+        {
+            var cmd = new TickCommand();
+            bot.FillTickCommand(world, player, cmd);
+            world.SetTickCommand(player, cmd);
+            world.Tick();
+        }
+
+        stackedWeapon.IsDisposed.Should().BeTrue(
+            "PlaytestBot must nudge out of zero-distance overlap so PhysicsManager triggers Touch on start-tile pickups");
+        player.Inventory.Weapons.OwnsWeapon(chaingunDef).Should().BeTrue();
+    }
 }
