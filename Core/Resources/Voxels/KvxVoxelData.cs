@@ -60,6 +60,12 @@ public sealed class KvxVoxelData
     /// </summary>
     public VoxelMeshData? CachedMesh { get; internal set; }
 
+    /// <summary>
+    /// Pre-built half-resolution LOD1 indexed triangle mesh (from KVX mip 1 or 2x2x2 downsampled mip 0),
+    /// used at medium distances to reduce GPU vertex throughput on dense voxel scenes.
+    /// </summary>
+    public VoxelMeshData? CachedLodMesh { get; internal set; }
+
     public KvxMipLevel PrimaryMip => Mips[0] ?? throw new InvalidOperationException($"KVX '{Name}' has no mip level 0.");
     public bool HasCustomPalette => Palette != null && Palette.Length == 768;
 
@@ -82,7 +88,8 @@ public sealed class KvxVoxelData
         Array.Copy(Mips, copyMips, MaxMips);
         return new KvxVoxelData(Name, copyMips, overridePalette ? null : Palette)
         {
-            CachedMesh = CachedMesh
+            CachedMesh = CachedMesh,
+            CachedLodMesh = CachedLodMesh
         };
     }
 }

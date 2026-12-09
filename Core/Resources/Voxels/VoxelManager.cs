@@ -333,17 +333,23 @@ public sealed class VoxelManager
         if (groups.Count == 1)
         {
             var group = groups[0];
-            var mesh = VoxelMeshBuilder.Build(group[0]);
+            var mesh = VoxelMeshBuilder.BuildWithLod(group[0], out var lodMesh);
             for (int j = 0; j < group.Count; j++)
+            {
                 group[j].CachedMesh = mesh;
+                group[j].CachedLodMesh = lodMesh;
+            }
             return 1;
         }
 
         Parallel.ForEach(groups, static group =>
         {
-            var mesh = VoxelMeshBuilder.Build(group[0]);
+            var mesh = VoxelMeshBuilder.BuildWithLod(group[0], out var lodMesh);
             for (int j = 0; j < group.Count; j++)
+            {
                 group[j].CachedMesh = mesh;
+                group[j].CachedLodMesh = lodMesh;
+            }
         });
 
         return groups.Count;

@@ -141,6 +141,9 @@ public partial class LegacyWorldRenderer : WorldRenderer
         m_bspTimeWindow.Clear();
         m_aboveThresholdCount = 0;
         m_belowThresholdCount = 0;
+        m_hasStaticVisibility = false;
+        m_staticVisCheckCount = 0;
+        Array.Clear(m_visibleSectorCheck);
 
         m_stopwatch.Stop();
         Log.Info($"Completed level geometry {m_stopwatch.Elapsed}");
@@ -305,6 +308,9 @@ public partial class LegacyWorldRenderer : WorldRenderer
         if (entity.RenderDistanceSquared > m_renderData.MaxDistanceSquared)
             return;
 
+        if (m_hasStaticVisibility && IsEntityOccludedByStaticVisibility(entity))
+            return;
+
         entity.LastRenderGametick = world.Gametick;
         if (!m_voxelRenderer.TryRenderEntity(entity, m_lastTransferHeightsView))
             m_entityRenderer.RenderEntity(entity, m_renderData.ViewPosInterpolated, renderIndex);
@@ -353,14 +359,24 @@ public partial class LegacyWorldRenderer : WorldRenderer
             SetupRenderData(world, renderInfo);
 
             if (m_renderStatic)
+            {
+                if (m_voxelRenderer.IsEnabled || world.EntityManager.EntityCount > 512)
+                    BuildStaticVisibility(world, renderInfo);
+                else
+                    m_hasStaticVisibility = false;
+
                 IterateBlockmap(world);
+            }
             else
+            {
+                m_hasStaticVisibility = false;
                 TraverseBsp(world, renderInfo);
+            }
             m_renderProfiler.WorldTraversal.Stop();
         }
 
         PopulatePrimitives(world, renderInfo);
-        m_voxelRenderer.PrepareFrame(world, renderInfo);
+        m_voxelRenderer.PrepareFrame(world, renderInfo, renderTickChange);
 
         m_renderProfiler.WorldGeometry.Start();
         m_geometryRenderer.RenderSkies(renderInfo);

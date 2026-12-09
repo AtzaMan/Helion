@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using GlmSharp;
 using Helion.Geometry.Vectors;
+using Helion.Render.Common.Shared;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Data;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Entities;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Geometry.Static;
@@ -16,6 +18,7 @@ using Helion.World;
 using Helion.World.Entities;
 using Helion.World.Entities.Definition;
 using Helion.World.Geometry.Sectors;
+using Helion.ZScript.Runtime;
 using NLog;
 using OpenTK.Graphics.OpenGL;
 
@@ -29,7 +32,13 @@ namespace Helion.Render.OpenGL.Renderers.Legacy.World.Voxels;
 public sealed class VoxelRenderer : StyleRendererBase, IDisposable
 {
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
-    private const int StyleCount = 5; // Normal, Translucent, Add, ColorAdd, Fuzzy
+    private const int StyleCount = 6; // Normal, Translucent, Add, ColorAdd, Fuzzy, Subtract
+
+    // Beyond 900 units a 1-unit voxel is sub-pixel at standard resolutions -> switch complex meshes to half-res LOD1.
+    private const double Lod1DistanceSquared = 900.0 * 900.0;
+    // Beyond 2,400 units standard <=128u actors are ~12-16 px tall -> fall back seamlessly to crisp 2-triangle sprites.
+    private const double FarSpriteFallbackDistanceSquared = 2400.0 * 2400.0;
+    private const double FarSpriteFallbackMaxExtent = 128.0;
 
     private readonly struct VisibleVoxelEntity
     {
@@ -38,14 +47,28 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         public readonly RenderDataStyle Style;
         public readonly float SurfaceOptions;
         public readonly float RenderOptions;
+        public readonly float BoundCenterZ;
+        public readonly float BoundRadius;
+        public readonly bool UseLod1;
 
-        public VisibleVoxelEntity(Entity entity, VoxelDefinition def, RenderDataStyle style, float surfaceOptions, float renderOptions)
+        public VisibleVoxelEntity(
+            Entity entity,
+            VoxelDefinition def,
+            RenderDataStyle style,
+            float surfaceOptions,
+            float renderOptions,
+            float boundCenterZ,
+            float boundRadius,
+            bool useLod1)
         {
             Entity = entity;
             Def = def;
             Style = style;
             SurfaceOptions = surfaceOptions;
             RenderOptions = renderOptions;
+            BoundCenterZ = boundCenterZ;
+            BoundRadius = boundRadius;
+            UseLod1 = useLod1;
         }
     }
 
@@ -69,10 +92,20 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
     private readonly WorldRenderPrograms m_programs;
 
     private GLVoxelMesh?[] m_meshes = [];
+    private GLVoxelMesh?[] m_lodMeshes = [];
     private readonly Dictionary<KvxVoxelData, GLVoxelMesh> m_meshesByData = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<KvxVoxelData, GLVoxelMesh> m_lodMeshesByData = new(ReferenceEqualityComparer.Instance);
     private MeshStyleBatch?[,] m_batches = new MeshStyleBatch?[0, StyleCount];
+    private MeshStyleBatch?[,] m_lodBatches = new MeshStyleBatch?[0, StyleCount];
     private readonly List<int>[] m_activeMeshesByStyle = new List<int>[StyleCount];
+    private readonly List<int>[] m_activeLodMeshesByStyle = new List<int>[StyleCount];
     private readonly List<VisibleVoxelEntity> m_visibleEntities = new(128);
+
+    private FrustumPlanes m_frameFrustum;
+    private mat4 m_lastMvp;
+    private bool m_anyDynamicVoxel;
+    private bool m_batchesBuiltForCurrentTick;
+    private int m_batchGeneration;
 
     private bool m_renderVoxels;
     private bool m_spriteAlpha;
@@ -84,6 +117,7 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
     private bool m_loggedFirstDraw;
     private bool m_disposed;
 
+    public bool IsEnabled => m_config.Render.Voxels && m_archiveCollection.Voxels.HasAnyVoxels;
     public bool HasOpaque => m_hasOpaque;
     public bool HasAnyVisible => m_visibleEntities.Count > 0;
 
@@ -95,7 +129,10 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         m_programs = programs;
 
         for (int i = 0; i < StyleCount; i++)
+        {
             m_activeMeshesByStyle[i] = new List<int>(32);
+            m_activeLodMeshesByStyle[i] = new List<int>(32);
+        }
 
         m_renderVoxels = config.Render.Voxels;
         m_spriteAlpha = config.Render.SpriteTransparency;
@@ -105,6 +142,8 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
     {
         m_visibleEntities.Clear();
         ClearBatches();
+        m_anyDynamicVoxel = false;
+        m_batchesBuiltForCurrentTick = false;
         m_renderVoxels = m_config.Render.Voxels;
         m_spriteAlpha = m_config.Render.SpriteTransparency;
     }
@@ -130,7 +169,11 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         {
             var def = voxels[i];
             if (m_archiveCollection.Voxels.IsActiveVoxel(def))
+            {
                 GetOrCreateMesh(def);
+                if (def.Data.CachedLodMesh != null)
+                    GetOrCreateLodMesh(def);
+            }
         }
     }
 
@@ -155,6 +198,31 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         return mesh;
     }
 
+    private GLVoxelMesh? GetOrCreateLodMesh(VoxelDefinition def)
+    {
+        var lodData = def.Data.CachedLodMesh;
+        if (lodData == null)
+            return null;
+
+        EnsureCapacity(m_archiveCollection.Voxels.Voxels.Count);
+        int id = def.VoxelId;
+        if ((uint)id >= (uint)m_lodMeshes.Length)
+            EnsureCapacity(id + 1);
+
+        var mesh = m_lodMeshes[id];
+        if (mesh != null)
+            return mesh;
+
+        if (!m_lodMeshesByData.TryGetValue(def.Data, out mesh))
+        {
+            mesh = GLVoxelMesh.Create(def, lodData, m_archiveCollection.Palette, m_archiveCollection.PaletteColorLookup);
+            m_lodMeshesByData[def.Data] = mesh;
+        }
+
+        m_lodMeshes[id] = mesh;
+        return mesh;
+    }
+
     /// <summary>
     /// Checks if the entity's current sprite frame maps to a KVX voxel model and queues it for 3D rendering.
     /// Returns true if handled as a voxel (caller should skip 2D sprite rendering).
@@ -170,6 +238,50 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         var voxelDef = m_archiveCollection.Voxels.GetVoxel(spriteIndex, frameIndex);
         if (voxelDef == null)
             return false;
+
+        double actorScaleX = entity.Scale.X > 0 ? entity.Scale.X : 1.0;
+        double actorScaleY = entity.Scale.Y > 0 ? entity.Scale.Y : 1.0;
+        double maxScale = Math.Max(actorScaleX, actorScaleY) * voxelDef.Scale;
+
+        float bx, by, bz, boundCenterZ;
+        var cachedMesh = voxelDef.Data.CachedMesh;
+        if (cachedMesh != null && cachedMesh.Indices.Length > 0)
+        {
+            bx = cachedMesh.BoundsMax.X - cachedMesh.BoundsMin.X;
+            by = cachedMesh.BoundsMax.Y - cachedMesh.BoundsMin.Y;
+            bz = cachedMesh.BoundsMax.Z - cachedMesh.BoundsMin.Z;
+            boundCenterZ = (cachedMesh.BoundsMin.Z + cachedMesh.BoundsMax.Z) * 0.5f * (float)(actorScaleY * voxelDef.Scale) + (float)voxelDef.ZOffset;
+        }
+        else
+        {
+            var mip = voxelDef.Data.PrimaryMip;
+            bx = mip.SizeX;
+            by = mip.SizeY;
+            bz = mip.SizeZ;
+            boundCenterZ = (float)(mip.SizeZ * 0.5 * actorScaleY * voxelDef.Scale + voxelDef.ZOffset);
+        }
+
+        double maxExtent = Math.Max(bx, Math.Max(by, bz)) * maxScale;
+        if (entity.RenderDistanceSquared > FarSpriteFallbackDistanceSquared && maxExtent <= FarSpriteFallbackMaxExtent)
+            return false;
+
+        float boundRadius = (0.5f * MathF.Sqrt(bx * bx + by * by + bz * bz)
+            + MathF.Abs((float)voxelDef.XOffset)
+            + MathF.Abs((float)voxelDef.YOffset)
+            + MathF.Abs((float)voxelDef.ZOffset)) * (float)maxScale + 8.0f;
+        bool useLod1 = entity.RenderDistanceSquared > Lod1DistanceSquared && voxelDef.Data.CachedLodMesh != null;
+
+        int spin = entity.Flags.Dropped() ? voxelDef.DroppedSpin : voxelDef.PlacedSpin;
+        if (spin != 0 ||
+            voxelDef.PitchFromMomentum ||
+            (entity.RenderFlags & (int)ZScriptRenderFlags.InterpolateAngles) != 0 ||
+            entity.Position != entity.PrevPosition ||
+            entity.AngleRadians != entity.PrevAngleRadians ||
+            entity.PitchRadians != entity.PrevPitchRadians ||
+            entity.RollRadians != entity.PrevRollRadians)
+        {
+            m_anyDynamicVoxel = true;
+        }
 
         var shadow = entity.Flags.Shadow() || entity.RenderStyle == RenderStyle.Fuzzy;
         var colorMapIndex = entity.Properties.ColormapIndex ?? entity.GetTranslationColorMap();
@@ -230,21 +342,35 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         float renderOptions = VertexOptions.EntityPackRender(lightBufferIdx, 0);
 
         RenderDataStyle dataStyle = ToRenderDataStyle(renderStyle);
-        m_visibleEntities.Add(new VisibleVoxelEntity(entity, voxelDef, dataStyle, surfaceOptions, renderOptions));
+        m_visibleEntities.Add(new VisibleVoxelEntity(entity, voxelDef, dataStyle, surfaceOptions, renderOptions, boundCenterZ, boundRadius, useLod1));
         return true;
     }
 
     /// <summary>
     /// Updates per-instance orientation matrices using the live frame tickFraction so spinning pickups
     /// and RF_INTERPOLATEANGLES actors render smoothly at unlimited monitor refresh rates.
+    /// Applies live 3D frustum culling and caches static instance batches across non-tick frames.
     /// </summary>
-    public void PrepareFrame(IWorld world, RenderInfo renderInfo)
+    public void PrepareFrame(IWorld world, RenderInfo renderInfo, bool renderTickChange = true)
     {
-        ClearBatches();
         if (m_visibleEntities.Count == 0)
+        {
+            if (m_hasOpaque || HasAlphaToRender() || m_hasFuzz)
+                ClearBatches();
+            return;
+        }
+
+        if (!renderTickChange && !m_anyDynamicVoxel && m_batchesBuiltForCurrentTick && m_lastMvp == renderInfo.Uniforms.Mvp)
             return;
 
+        ClearBatches();
+        m_batchGeneration++;
+        m_lastMvp = renderInfo.Uniforms.Mvp;
+        m_batchesBuiltForCurrentTick = true;
+
         EnsureCapacity(m_archiveCollection.Voxels.Voxels.Count);
+        Frustum.SetFrustumPlanes(ref renderInfo.Uniforms.Mvp, ref m_frameFrustum);
+
         int gametick = world.Gametick;
         double tickFrac = renderInfo.TickFraction;
         bool paused = world.DrawPause;
@@ -256,8 +382,24 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
             if (entity.IsDisposed)
                 continue;
 
+            double cx = entity.PrevPosition.X + (entity.Position.X - entity.PrevPosition.X) * tickFrac + entity.WorldOffset.X;
+            double cy = entity.PrevPosition.Y + (entity.Position.Y - entity.PrevPosition.Y) * tickFrac + entity.WorldOffset.Y;
+            double cz = entity.PrevPosition.Z + (entity.Position.Z - entity.PrevPosition.Z) * tickFrac + entity.WorldOffset.Z + item.BoundCenterZ;
+            if (!m_frameFrustum.SphereInFrustum(new Vec3D(cx, cy, cz), item.BoundRadius))
+                continue;
+
             int voxelId = item.Def.VoxelId;
-            if ((uint)voxelId >= (uint)m_meshes.Length || m_meshes[voxelId] == null)
+            bool useLod = item.UseLod1;
+            if (useLod)
+            {
+                if ((uint)voxelId >= (uint)m_lodMeshes.Length || m_lodMeshes[voxelId] == null)
+                {
+                    if (GetOrCreateLodMesh(item.Def) == null)
+                        useLod = false;
+                }
+            }
+
+            if (!useLod && ((uint)voxelId >= (uint)m_meshes.Length || m_meshes[voxelId] == null))
                 GetOrCreateMesh(item.Def);
 
             var xform = VoxelTransform.Compute(entity, item.Def, gametick, tickFrac, paused);
@@ -284,15 +426,18 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
             };
 
             int slot = StyleToSlot(item.Style);
-            var batch = m_batches[voxelId, slot];
+            MeshStyleBatch?[,] targetBatches = useLod ? m_lodBatches : m_batches;
+            List<int> activeList = useLod ? m_activeLodMeshesByStyle[slot] : m_activeMeshesByStyle[slot];
+
+            var batch = targetBatches[voxelId, slot];
             if (batch == null)
             {
                 batch = new MeshStyleBatch();
-                m_batches[voxelId, slot] = batch;
+                targetBatches[voxelId, slot] = batch;
             }
 
             if (!batch.HasAny)
-                m_activeMeshesByStyle[slot].Add(voxelId);
+                activeList.Add(voxelId);
 
             if (xform.NegativeDeterminant)
                 batch.FlippedWinding.Add(inst);
@@ -387,17 +532,25 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
             return;
 
         var activeIds = m_activeMeshesByStyle[slot];
-        if (activeIds.Count == 0)
+        var activeLodIds = m_activeLodMeshesByStyle[slot];
+        if (activeIds.Count == 0 && activeLodIds.Count == 0)
             return;
 
         GL.Enable(EnableCap.CullFace);
         GL.CullFace(TriangleFace.Back);
 
+        DrawBatchList(activeIds, m_meshes, m_batches, slot);
+        DrawBatchList(activeLodIds, m_lodMeshes, m_lodBatches, slot);
+    }
+
+    private void DrawBatchList(List<int> activeIds, GLVoxelMesh?[] meshes, MeshStyleBatch?[,] batches, int slot)
+    {
+        int gen = m_batchGeneration;
         for (int i = 0; i < activeIds.Count; i++)
         {
             int id = activeIds[i];
-            var mesh = m_meshes[id];
-            var batch = m_batches[id, slot];
+            var mesh = meshes[id];
+            var batch = batches[id, slot];
             if (mesh == null || batch == null || !batch.HasAny)
                 continue;
 
@@ -405,14 +558,14 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
 
             if (batch.NormalWinding.Length > 0)
             {
-                mesh.DrawInstances(batch.NormalWinding.Data.AsSpan(0, batch.NormalWinding.Length));
+                mesh.DrawInstances(batch.NormalWinding.Data.AsSpan(0, batch.NormalWinding.Length), batch.NormalWinding, gen);
                 m_renderProfiler.DrawCounts.Sprites++;
             }
 
             if (batch.FlippedWinding.Length > 0)
             {
                 GL.CullFace(TriangleFace.Front);
-                mesh.DrawInstances(batch.FlippedWinding.Data.AsSpan(0, batch.FlippedWinding.Length));
+                mesh.DrawInstances(batch.FlippedWinding.Data.AsSpan(0, batch.FlippedWinding.Length), batch.FlippedWinding, gen);
                 GL.CullFace(TriangleFace.Back);
                 m_renderProfiler.DrawCounts.Sprites++;
             }
@@ -477,6 +630,11 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
             for (int i = 0; i < active.Count; i++)
                 m_batches[active[i], s]?.Clear();
             active.Clear();
+
+            var activeLod = m_activeLodMeshesByStyle[s];
+            for (int i = 0; i < activeLod.Count; i++)
+                m_lodBatches[activeLod[i], s]?.Clear();
+            activeLod.Clear();
         }
     }
 
@@ -487,13 +645,21 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
 
         int newLen = Math.Max(required, Math.Max(16, m_meshes.Length * 2));
         Array.Resize(ref m_meshes, newLen);
+        Array.Resize(ref m_lodMeshes, newLen);
 
         var newBatches = new MeshStyleBatch?[newLen, StyleCount];
+        var newLodBatches = new MeshStyleBatch?[newLen, StyleCount];
         int oldRows = m_batches.GetLength(0);
         for (int r = 0; r < oldRows; r++)
+        {
             for (int c = 0; c < StyleCount; c++)
+            {
                 newBatches[r, c] = m_batches[r, c];
+                newLodBatches[r, c] = m_lodBatches[r, c];
+            }
+        }
         m_batches = newBatches;
+        m_lodBatches = newLodBatches;
     }
 
     private static RenderDataStyle ToRenderDataStyle(RenderStyle style) => style switch
@@ -524,6 +690,12 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
             mesh.Dispose();
         m_meshesByData.Clear();
         Array.Clear(m_meshes);
+
+        foreach (var mesh in m_lodMeshesByData.Values)
+            mesh.Dispose();
+        m_lodMeshesByData.Clear();
+        Array.Clear(m_lodMeshes);
+
         m_visibleEntities.Clear();
         m_disposed = true;
         GC.SuppressFinalize(this);

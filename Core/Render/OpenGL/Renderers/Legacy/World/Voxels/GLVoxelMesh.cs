@@ -31,6 +31,9 @@ public sealed class GLVoxelMesh : IDisposable
 
     private readonly Image m_paletteImage;
     private bool m_lastPaletteMode;
+    private object? m_lastUploadTag;
+    private int m_lastUploadGeneration;
+    private int m_lastUploadCount;
     private bool m_disposed;
 
     public unsafe GLVoxelMesh(string name, VoxelMeshData mesh, Image paletteImage)
@@ -128,6 +131,11 @@ public sealed class GLVoxelMesh : IDisposable
     public static GLVoxelMesh Create(VoxelDefinition def, Palette doomPalette, PaletteColorLookup colorLookup)
     {
         var meshData = def.Data.CachedMesh ?? VoxelMeshBuilder.Build(def.Data);
+        return Create(def, meshData, doomPalette, colorLookup);
+    }
+
+    public static GLVoxelMesh Create(VoxelDefinition def, VoxelMeshData meshData, Palette doomPalette, PaletteColorLookup colorLookup)
+    {
         var palImg = VoxelMeshBuilder.BuildPaletteImage(def.Data, doomPalette, colorLookup);
         return new GLVoxelMesh(def.Data.Name, meshData, palImg);
     }
@@ -150,19 +158,31 @@ public sealed class GLVoxelMesh : IDisposable
         GL.BindTexture(TextureTarget.Texture2DArray, PaletteTextureId);
     }
 
-    public void DrawInstances(ReadOnlySpan<VoxelInstanceVertex> instances)
+    public void DrawInstances(ReadOnlySpan<VoxelInstanceVertex> instances, object? uploadTag = null, int uploadGeneration = 0)
     {
         if (IndexCount == 0 || instances.Length == 0)
             return;
 
-        InstanceVbo.Clear();
-        InstanceVbo.Data.EnsureCapacity(instances.Length);
-        instances.CopyTo(InstanceVbo.Data.Data.AsSpan(0, instances.Length));
-        InstanceVbo.Data.Length = instances.Length;
-        InstanceVbo.SetNotUploaded();
+        bool canReuse = uploadTag != null &&
+            ReferenceEquals(m_lastUploadTag, uploadTag) &&
+            m_lastUploadGeneration == uploadGeneration &&
+            m_lastUploadCount == instances.Length;
 
-        InstanceVbo.Bind();
-        InstanceVbo.Upload();
+        if (!canReuse)
+        {
+            InstanceVbo.Clear();
+            InstanceVbo.Data.EnsureCapacity(instances.Length);
+            instances.CopyTo(InstanceVbo.Data.Data.AsSpan(0, instances.Length));
+            InstanceVbo.Data.Length = instances.Length;
+            InstanceVbo.SetNotUploaded();
+
+            InstanceVbo.Bind();
+            InstanceVbo.Upload();
+
+            m_lastUploadTag = uploadTag;
+            m_lastUploadGeneration = uploadGeneration;
+            m_lastUploadCount = instances.Length;
+        }
 
         Vao.Bind();
         MeshIbo.DrawElementsInstanced(instances.Length);

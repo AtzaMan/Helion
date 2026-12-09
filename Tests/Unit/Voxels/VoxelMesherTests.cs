@@ -103,7 +103,7 @@ public class VoxelMesherTests
         twoMesh.Indices.Should().HaveCount(60);
     }
 
-    [Fact(DisplayName = "Solid 2x2x2 cube culls all interior faces and deduplicates shared vertices")]
+    [Fact(DisplayName = "Solid uniform 2x2x2 cube culls interior faces and greedy-merges each outer face into 1 quad")]
     public void InteriorFaceCullingAndVertexDedup()
     {
         var cube = new byte[2, 2, 2];
@@ -115,12 +115,114 @@ public class VoxelMesherTests
         var kvx = KvxParser.Parse(KvxAndVoxelDefTests.BuildSyntheticKvx(cube, 1.0, 1.0, 2.0), "cube2.kvx")!;
         var mesh = VoxelMeshBuilder.Build(kvx);
 
-        // Each of the 4 columns has:
-        // - Top exposed (1 quad), Bottom exposed (1 quad), 2 outer side faces (1 merged vertical quad each) = 4 quads/col
-        // 4 columns * 4 quads = 16 quads = 96 indices (zero interior faces!)
-        mesh.Indices.Should().HaveCount(96);
-        // Without deduplication 16 quads = 64 vertices; with dedup it's significantly fewer!
-        mesh.Vertices.Length.Should().BeLessThan(64);
+        // 2D greedy meshing collapses each 2x2 uniform outer face into a single quad:
+        // 6 faces * 2 triangles * 3 indices = 36 indices (zero interior faces!)
+        mesh.Indices.Should().HaveCount(36);
+        mesh.Vertices.Length.Should().BeLessThanOrEqualTo(24);
+        mesh.BoundsMin.X.Should().BeApproximately(-1.0f, 1e-5f);
+        mesh.BoundsMax.X.Should().BeApproximately(1.0f, 1e-5f);
+        mesh.BoundsMin.Y.Should().BeApproximately(-1.0f, 1e-5f);
+        mesh.BoundsMax.Y.Should().BeApproximately(1.0f, 1e-5f);
+        mesh.BoundsMin.Z.Should().BeApproximately(0.0f, 1e-5f);
+        mesh.BoundsMax.Z.Should().BeApproximately(2.0f, 1e-5f);
+
+        // Verify every merged triangle has exact outward CCW winding relative to cube center (0, 0, 1)
+        var center = new Vec3F(0f, 0f, 1f);
+        var normals = new HashSet<(int, int, int)>();
+        for (int i = 0; i < mesh.Indices.Length; i += 3)
+        {
+            var p0 = mesh.Vertices[mesh.Indices[i]].Pos;
+            var p1 = mesh.Vertices[mesh.Indices[i + 1]].Pos;
+            var p2 = mesh.Vertices[mesh.Indices[i + 2]].Pos;
+            var e1 = p1 - p0;
+            var e2 = p2 - p0;
+            var n = new Vec3F(
+                e1.Y * e2.Z - e1.Z * e2.Y,
+                e1.Z * e2.X - e1.X * e2.Z,
+                e1.X * e2.Y - e1.Y * e2.X);
+            var centroid = (p0 + p1 + p2) * (1f / 3f) - center;
+            (n.X * centroid.X + n.Y * centroid.Y + n.Z * centroid.Z).Should().BeGreaterThan(0f);
+            normals.Add((Math.Sign(n.X), Math.Sign(n.Y), Math.Sign(n.Z)));
+        }
+        normals.Should().HaveCount(6);
+    }
+
+    [Fact(DisplayName = "3D neighbor culling eliminates over-broad KVX slab cull faces and greedy meshing respects color boundaries")]
+    public void True3DNeighborCullingAndColorGreedyBoundaries()
+    {
+        // Two adjacent columns:
+        // (0,0) has voxels at z=0..3 (color 10)
+        // (1,0) has voxels at z=1..2 (color 10)
+        // KVX slab header on (0,0) must set CullRight=1 because z=0 and z=3 are exposed on +X,
+        // so naive slab-level culling would falsely emit +X faces at z=1..2 behind column (1,0).
+        // True 3D neighbor culling must emit ONLY z=0 and z=3 on +X of (0,0), zero hidden faces at z=1..2.
+        var grid = new byte[2, 1, 4];
+        grid[0, 0, 0] = 10;
+        grid[0, 0, 1] = 10;
+        grid[0, 0, 2] = 10;
+        grid[0, 0, 3] = 10;
+        grid[1, 0, 1] = 10;
+        grid[1, 0, 2] = 10;
+
+        var kvx = KvxParser.Parse(KvxAndVoxelDefTests.BuildSyntheticKvx(grid, 1.0, 0.5, 4.0), "step.kvx")!;
+        var mesh = VoxelMeshBuilder.Build(kvx);
+
+        // Verify no triangle lies on the occluded interface plane x = 1 (lx = 0) with z in [1, 2] (lz in [2, 3])
+        for (int i = 0; i < mesh.Indices.Length; i += 3)
+        {
+            var p0 = mesh.Vertices[mesh.Indices[i]].Pos;
+            var p1 = mesh.Vertices[mesh.Indices[i + 1]].Pos;
+            var p2 = mesh.Vertices[mesh.Indices[i + 2]].Pos;
+            bool onSharedPlane = MathF.Abs(p0.X) < 1e-4f && MathF.Abs(p1.X) < 1e-4f && MathF.Abs(p2.X) < 1e-4f;
+            if (onSharedPlane)
+            {
+                float cz = (p0.Z + p1.Z + p2.Z) / 3f;
+                // z=1..2 maps to lz = (-z + 4) in [2, 3]
+                (cz > 2.01f && cz < 2.99f).Should().BeFalse("hidden face between occupied neighbors must be culled");
+            }
+        }
+
+        // 2x2x1 checkerboard of 2 alternating colors on top/bottom cannot merge diagonally:
+        // Top=4 quads, Bottom=4 quads, 4 sides * 2 quads = 8 quads => 16 quads = 96 indices
+        var checker = new byte[2, 2, 1];
+        checker[0, 0, 0] = 10;
+        checker[1, 0, 0] = 20;
+        checker[0, 1, 0] = 20;
+        checker[1, 1, 0] = 10;
+        var checkerKvx = KvxParser.Parse(KvxAndVoxelDefTests.BuildSyntheticKvx(checker, 1.0, 1.0, 1.0), "check.kvx")!;
+        var checkerMesh = VoxelMeshBuilder.Build(checkerKvx);
+        checkerMesh.Indices.Should().HaveCount(96);
+    }
+
+    [Fact(DisplayName = "BuildWithLod synthesizes strictly smaller aligned LOD1 mesh for complex models without embedded mip1")]
+    public void BuildWithLodSynthesizesDownsampledLod1()
+    {
+        // Build a 24x24x24 checkerboard outer shell so LOD0 exceeds the LOD threshold (>= 3,600 indices)
+        const int n = 24;
+        var grid = new byte[n, n, n];
+        for (int x = 0; x < n; x++)
+        {
+            for (int y = 0; y < n; y++)
+            {
+                for (int z = 0; z < n; z++)
+                {
+                    bool onShell = x == 0 || x == n - 1 || y == 0 || y == n - 1 || z == 0 || z == n - 1;
+                    if (onShell)
+                        grid[x, y, z] = (byte)(((x + y + z) & 1) == 0 ? 40 : 80);
+                }
+            }
+        }
+
+        var kvx = KvxParser.Parse(KvxAndVoxelDefTests.BuildSyntheticKvx(grid, n * 0.5, n * 0.5, n), "complex.kvx")!;
+        var lod0 = VoxelMeshBuilder.BuildWithLod(kvx, out var lod1);
+
+        lod0.Indices.Length.Should().BeGreaterThanOrEqualTo(3600);
+        lod1.Should().NotBeNull("complex models without mip1 must receive a synthesized 2x2x2 LOD1 mesh");
+        lod1!.Indices.Length.Should().BeLessThan(lod0.Indices.Length / 2);
+        lod1.BoundsMin.X.Should().BeApproximately(lod0.BoundsMin.X, 1e-4f);
+        lod1.BoundsMax.X.Should().BeApproximately(lod0.BoundsMax.X, 1e-4f);
+        lod1.BoundsMin.Z.Should().BeApproximately(lod0.BoundsMin.Z, 1e-4f);
+        lod1.BoundsMax.Z.Should().BeApproximately(lod0.BoundsMax.Z, 1e-4f);
     }
 
     [Fact(DisplayName = "BuildPaletteImage creates valid 16x16 PaletteWithArgb texture for both custom KVX palette and PLAYPAL override")]

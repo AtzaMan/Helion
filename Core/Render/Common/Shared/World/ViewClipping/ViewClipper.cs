@@ -36,6 +36,8 @@ public class ViewClipper
     /// </summary>
     public Vec2D Center = Vec2D.Zero;
 
+    public bool IsAllClipped => m_spans.Length == 1 && m_spans.Data[0].StartAngle == 0 && m_spans.Data[0].EndAngle == uint.MaxValue;
+
     public IEnumerable<ClipSpan> Elements => m_spans.Data.Take(m_spans.Length);
 
     /// <summary>
@@ -293,7 +295,7 @@ public class ViewClipper
             return m_spans.Length - 1;
         }
 
-        // startAngle falls inside this span — no insertion needed
+        // startAngle falls inside this span Â— no insertion needed
         if (m_spans[index].Contains(startAngle))
             return index;
 

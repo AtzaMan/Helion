@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using Helion.Geometry;
 using Helion.Geometry.Vectors;
@@ -8,8 +9,9 @@ using Helion.Graphics.Palettes;
 namespace Helion.Resources.Voxels;
 
 /// <summary>
-/// Converts decoded KVX voxel slabs into a deduplicated indexed triangle mesh with merged vertical runs
-/// and builds the 16x16 palette lookup texture (ported from UZDoom models_voxel.cpp: FVoxelModel & FVoxelTexture).
+/// Converts decoded KVX voxel slabs into a deduplicated indexed triangle mesh with true 3D neighbor
+/// hidden-face culling, 2D greedy quad merging across all 6 face directions, and optional half-resolution
+/// LOD1 meshing, plus builds the 16x16 palette lookup texture (ported from UZDoom FVoxelModel & FVoxelTexture).
 /// </summary>
 public static class VoxelMeshBuilder
 {
@@ -19,30 +21,304 @@ public static class VoxelMeshBuilder
     public const float ShadeX = 0.92f;
     public const float ShadeY = 0.87f;
 
+    // Only build a separate LOD1 mesh for detailed voxel models (>= 1,200 triangles / 3,600 indices)
+    // and minimum extent >= 16 voxels so small pickups don't pay extra memory for negligible savings.
+    private const int MinLodSourceIndices = 3600;
+    private const int MinLodDimension = 16;
+
+    private const ushort OccupiedBit = 0x8000;
+
     public static VoxelMeshData Build(KvxVoxelData kvx, int mipLevel = 0)
     {
         var mip = (uint)mipLevel < (uint)kvx.Mips.Length && kvx.Mips[mipLevel] != null
             ? kvx.Mips[mipLevel]!
             : kvx.PrimaryMip;
 
-        var vertices = new List<VoxelMeshVertex>(1024);
-        var indices = new List<uint>(2048);
-        var dedup = new Dictionary<VoxelMeshVertex, uint>(1024);
+        float voxelScale = mipLevel > 0 ? (1 << mipLevel) : 1.0f;
+        return BuildFromMip(mip, voxelScale, (float)mip.PivotX, (float)mip.PivotY, (float)mip.PivotZ);
+    }
 
-        float pivotX = (float)mip.PivotX;
-        float pivotY = (float)mip.PivotY;
-        float pivotZ = (float)mip.PivotZ;
+    /// <summary>
+    /// Builds both the full-detail LOD0 mesh and (for complex models) a half-resolution LOD1 mesh
+    /// sharing the same pooled 3D occupancy grid to minimize load-time work and GC pressure.
+    /// </summary>
+    public static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh)
+    {
+        lodMesh = null;
+        var mip0 = kvx.PrimaryMip;
+        int sx = mip0.SizeX, sy = mip0.SizeY, sz = mip0.SizeZ;
+        if (sx <= 0 || sy <= 0 || sz <= 0)
+            return new VoxelMeshData([], [], Vec3F.Zero, Vec3F.Zero);
+
+        int gridLen = sx * sy * sz;
+        ushort[] grid = ArrayPool<ushort>.Shared.Rent(gridLen);
+        Array.Clear(grid, 0, gridLen);
+
+        try
+        {
+            if (!FillOccupancyGrid(mip0, grid, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ))
+                return new VoxelMeshData([], [], Vec3F.Zero, Vec3F.Zero);
+
+            var lod0 = BuildFromGrid(
+                grid, sx, sy, sz,
+                minX, maxX, minY, maxY, minZ, maxZ,
+                voxelScale: 1.0f,
+                (float)mip0.PivotX, (float)mip0.PivotY, (float)mip0.PivotZ);
+
+            int maxDim = Math.Max(sx, Math.Max(sy, sz));
+            if (lod0.Indices.Length >= MinLodSourceIndices && maxDim >= MinLodDimension)
+            {
+                VoxelMeshData candidate;
+                if (kvx.Mips.Length > 1 && kvx.Mips[1] != null)
+                {
+                    var mip1 = kvx.Mips[1]!;
+                    candidate = BuildFromMip(mip1, voxelScale: 2.0f, (float)mip1.PivotX, (float)mip1.PivotY, (float)mip1.PivotZ);
+                }
+                else
+                {
+                    candidate = BuildDownsampledLod1(grid, sx, sy, sz, minX, maxX, minY, maxY, minZ, maxZ, mip0);
+                }
+
+                if (candidate.Indices.Length > 0 && candidate.Indices.Length < lod0.Indices.Length)
+                    lodMesh = candidate;
+            }
+
+            return lod0;
+        }
+        finally
+        {
+            ArrayPool<ushort>.Shared.Return(grid);
+        }
+    }
+
+    private static VoxelMeshData BuildFromMip(KvxMipLevel mip, float voxelScale, float pivotX, float pivotY, float pivotZ)
+    {
+        int sx = mip.SizeX, sy = mip.SizeY, sz = mip.SizeZ;
+        if (sx <= 0 || sy <= 0 || sz <= 0)
+            return new VoxelMeshData([], [], Vec3F.Zero, Vec3F.Zero);
+
+        int gridLen = sx * sy * sz;
+        ushort[] grid = ArrayPool<ushort>.Shared.Rent(gridLen);
+        Array.Clear(grid, 0, gridLen);
+
+        try
+        {
+            if (!FillOccupancyGrid(mip, grid, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ))
+                return new VoxelMeshData([], [], Vec3F.Zero, Vec3F.Zero);
+
+            return BuildFromGrid(grid, sx, sy, sz, minX, maxX, minY, maxY, minZ, maxZ, voxelScale, pivotX, pivotY, pivotZ);
+        }
+        finally
+        {
+            ArrayPool<ushort>.Shared.Return(grid);
+        }
+    }
+
+    private static bool FillOccupancyGrid(
+        KvxMipLevel mip,
+        ushort[] grid,
+        out int minX, out int maxX,
+        out int minY, out int maxY,
+        out int minZ, out int maxZ)
+    {
+        int sx = mip.SizeX, sy = mip.SizeY, sz = mip.SizeZ;
+        minX = sx; maxX = -1;
+        minY = sy; maxY = -1;
+        minZ = sz; maxZ = -1;
+
+        for (int x = 0; x < sx; x++)
+        {
+            int xOff = x * sy;
+            for (int y = 0; y < sy; y++)
+            {
+                var slabs = mip.GetColumnSlabs(x, y);
+                if (slabs.Length < 3)
+                    continue;
+
+                int colBase = (xOff + y) * sz;
+                int pos = 0;
+                while (pos + 3 <= slabs.Length)
+                {
+                    int ztop = slabs[pos];
+                    int zleng = slabs[pos + 1];
+                    byte cull = slabs[pos + 2];
+                    int colStart = pos + 3;
+
+                    if (zleng == 0 || colStart + zleng > slabs.Length)
+                        break;
+
+                    int zEnd = Math.Min(ztop + zleng, sz);
+                    if (ztop < zEnd)
+                    {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                        if (ztop < minZ) minZ = ztop;
+                        if (zEnd - 1 > maxZ) maxZ = zEnd - 1;
+
+                        int lastOff = zEnd - 1 - ztop;
+                        for (int offset = 0; offset <= lastOff; offset++)
+                        {
+                            byte vc = cull;
+                            if (offset > 0)
+                                vc &= unchecked((byte)~KvxParser.CullTop);
+                            if (offset < lastOff)
+                                vc &= unchecked((byte)~KvxParser.CullBottom);
+
+                            byte color = slabs[colStart + offset];
+                            grid[colBase + ztop + offset] = (ushort)(OccupiedBit | (vc << 8) | color);
+                        }
+                    }
+
+                    pos = colStart + zleng;
+                }
+            }
+        }
+
+        return maxX >= minX;
+    }
+
+    private static VoxelMeshData BuildDownsampledLod1(
+        ushort[] srcGrid,
+        int sx, int sy, int sz,
+        int srcMinX, int srcMaxX,
+        int srcMinY, int srcMaxY,
+        int srcMinZ, int srcMaxZ,
+        KvxMipLevel mip0)
+    {
+        int hx = (sx + 1) >> 1;
+        int hy = (sy + 1) >> 1;
+        int hz = (sz + 1) >> 1;
+        int lodLen = hx * hy * hz;
+        ushort[] lodGrid = ArrayPool<ushort>.Shared.Rent(lodLen);
+        Array.Clear(lodGrid, 0, lodLen);
+
+        try
+        {
+            int lMinX = srcMinX >> 1, lMaxX = srcMaxX >> 1;
+            int lMinY = srcMinY >> 1, lMaxY = srcMaxY >> 1;
+            int lMinZ = srcMinZ >> 1, lMaxZ = srcMaxZ >> 1;
+
+            int srcStrideX = sy * sz;
+            Span<byte> colors = stackalloc byte[8];
+            for (int x = lMinX; x <= lMaxX; x++)
+            {
+                int x0 = x << 1;
+                int xEnd = Math.Min(x0 + 2, sx);
+                int dstXOff = x * hy;
+                for (int y = lMinY; y <= lMaxY; y++)
+                {
+                    int y0 = y << 1;
+                    int yEnd = Math.Min(y0 + 2, sy);
+                    int dstColBase = (dstXOff + y) * hz;
+                    for (int z = lMinZ; z <= lMaxZ; z++)
+                    {
+                        int z0 = z << 1;
+                        int zEnd = Math.Min(z0 + 2, sz);
+                        int count = 0;
+                        byte cullOr = 0;
+
+                        for (int ix = x0; ix < xEnd; ix++)
+                        {
+                            int ixOff = ix * srcStrideX;
+                            for (int iy = y0; iy < yEnd; iy++)
+                            {
+                                int srcColBase = ixOff + iy * sz;
+                                for (int iz = z0; iz < zEnd; iz++)
+                                {
+                                    int cellIdx = srcColBase + iz;
+                                    ushort cell = srcGrid[cellIdx];
+                                    if ((cell & OccupiedBit) == 0)
+                                        continue;
+
+                                    byte subCull = (byte)((cell >> 8) & 0x3F);
+                                    if (ix == x0 && (subCull & KvxParser.CullLeft) != 0 &&
+                                        (ix == 0 || (srcGrid[cellIdx - srcStrideX] & OccupiedBit) == 0))
+                                        cullOr |= KvxParser.CullLeft;
+                                    if (ix == xEnd - 1 && (subCull & KvxParser.CullRight) != 0 &&
+                                        (ix + 1 >= sx || (srcGrid[cellIdx + srcStrideX] & OccupiedBit) == 0))
+                                        cullOr |= KvxParser.CullRight;
+                                    if (iy == y0 && (subCull & KvxParser.CullFront) != 0 &&
+                                        (iy == 0 || (srcGrid[cellIdx - sz] & OccupiedBit) == 0))
+                                        cullOr |= KvxParser.CullFront;
+                                    if (iy == yEnd - 1 && (subCull & KvxParser.CullBack) != 0 &&
+                                        (iy + 1 >= sy || (srcGrid[cellIdx + sz] & OccupiedBit) == 0))
+                                        cullOr |= KvxParser.CullBack;
+                                    if (iz == z0 && (subCull & KvxParser.CullTop) != 0 &&
+                                        (iz == 0 || (srcGrid[cellIdx - 1] & OccupiedBit) == 0))
+                                        cullOr |= KvxParser.CullTop;
+                                    if (iz == zEnd - 1 && (subCull & KvxParser.CullBottom) != 0 &&
+                                        (iz + 1 >= sz || (srcGrid[cellIdx + 1] & OccupiedBit) == 0))
+                                        cullOr |= KvxParser.CullBottom;
+
+                                    colors[count++] = (byte)(cell & 0xFF);
+                                }
+                            }
+                        }
+
+                        if (count == 0)
+                            continue;
+
+                        // Pick the most frequent palette color within this 2x2x2 macro-voxel (ties -> first).
+                        byte bestCol = colors[0];
+                        int bestFreq = 1;
+                        for (int i = 0; i < count; i++)
+                        {
+                            byte c = colors[i];
+                            int freq = 1;
+                            for (int j = i + 1; j < count; j++)
+                            {
+                                if (colors[j] == c)
+                                    freq++;
+                            }
+                            if (freq > bestFreq)
+                            {
+                                bestFreq = freq;
+                                bestCol = c;
+                            }
+                        }
+
+                        lodGrid[dstColBase + z] = (ushort)(OccupiedBit | (cullOr << 8) | bestCol);
+                    }
+                }
+            }
+
+            return BuildFromGrid(
+                lodGrid, hx, hy, hz,
+                lMinX, lMaxX, lMinY, lMaxY, lMinZ, lMaxZ,
+                voxelScale: 2.0f,
+                (float)(mip0.PivotX * 0.5), (float)(mip0.PivotY * 0.5), (float)(mip0.PivotZ * 0.5));
+        }
+        finally
+        {
+            ArrayPool<ushort>.Shared.Return(lodGrid);
+        }
+    }
+
+    private static VoxelMeshData BuildFromGrid(
+        ushort[] grid,
+        int sx, int sy, int sz,
+        int minOccX, int maxOccX,
+        int minOccY, int maxOccY,
+        int minOccZ, int maxOccZ,
+        float voxelScale,
+        float pivotX, float pivotY, float pivotZ)
+    {
+        var vertices = new List<VoxelMeshVertex>(512);
+        var indices = new List<uint>(1024);
+        var dedup = new Dictionary<VoxelMeshVertex, uint>(512);
 
         float minX = float.PositiveInfinity, minY = float.PositiveInfinity, minZ = float.PositiveInfinity;
         float maxX = float.NegativeInfinity, maxY = float.NegativeInfinity, maxZ = float.NegativeInfinity;
 
-        uint AddVertex(float x, float y, float z, float u, float v, float shade)
+        uint AddVertex(int x, int y, int z, float u, float v, float shade)
         {
-            // Match UZDoom models_voxel.cpp (X = x - PivotX, Y = -y + PivotY, Z = -z + PivotZ)
+            // Match UZDoom models_voxel.cpp (X = (x - PivotX) * scale, Y = (-y + PivotY) * scale, Z = (-z + PivotZ) * scale)
             // so KVX +Y front faces along actor AngleRadians (with +90 deg default AngleOffset) and left/right are non-mirrored.
-            float lx = x - pivotX;
-            float ly = -y + pivotY;
-            float lz = -z + pivotZ;
+            float lx = (x - pivotX) * voxelScale;
+            float ly = (-y + pivotY) * voxelScale;
+            float lz = (-z + pivotZ) * voxelScale;
 
             if (lx < minX) minX = lx;
             if (ly < minY) minY = ly;
@@ -61,8 +337,7 @@ public static class VoxelMeshBuilder
             return idx;
         }
 
-        // Emits a CCW outward-facing quad (p1, p2, p4, p3) matching UZDoom FVoxelModel::AddFace
-        // in Helion's right-handed Z-up coordinate system (X_h = x - PivotX, Y_h = y - PivotY, Z_h = -z + PivotZ).
+        // Emits a CCW outward-facing quad (p1, p2, p4, p3) matching UZDoom FVoxelModel::AddFace.
         void AddFace(
             int x1, int y1, int z1,
             int x2, int y2, int z2,
@@ -88,107 +363,248 @@ public static class VoxelMeshBuilder
             indices.Add(i2);
         }
 
-        for (int x = 0; x < mip.SizeX; x++)
+        int spanX = maxOccX - minOccX + 1;
+        int spanY = maxOccY - minOccY + 1;
+        int spanZ = maxOccZ - minOccZ + 1;
+        int maxMaskSize = Math.Max(spanX * spanY, Math.Max(spanY * spanZ, spanX * spanZ));
+        ushort[] mask = ArrayPool<ushort>.Shared.Rent(maxMaskSize);
+
+        try
         {
-            for (int y = 0; y < mip.SizeY; y++)
+            int strideX = sy * sz;
+
+            // 1. Top (+Z_h outward, z = slice) and Bottom (-Z_h outward, z = slice + 1)
+            for (int z = minOccZ; z <= maxOccZ; z++)
             {
-                var slabs = mip.GetColumnSlabs(x, y);
-                int pos = 0;
-                while (pos + 3 <= slabs.Length)
+                // Top face (CullTop, neighbor z - 1)
+                bool anyTop = false;
+                for (int ix = 0; ix < spanX; ix++)
                 {
-                    int ztop = slabs[pos];
-                    int zleng = slabs[pos + 1];
-                    byte cull = slabs[pos + 2];
-                    int colStart = pos + 3;
-
-                    if (zleng == 0 || colStart + zleng > slabs.Length)
-                        break;
-
-                    // Top face (+Z_h outward, z = ztop)
-                    if ((cull & KvxParser.CullTop) != 0)
+                    int x = minOccX + ix;
+                    int xBase = x * strideX;
+                    int rowBase = ix * spanY;
+                    for (int iy = 0; iy < spanY; iy++)
                     {
-                        AddFace(
-                            x, y, ztop,
-                            x + 1, y, ztop,
-                            x, y + 1, ztop,
-                            x + 1, y + 1, ztop,
-                            slabs[colStart], ShadeTop);
+                        int y = minOccY + iy;
+                        int cellIdx = xBase + y * sz + z;
+                        ushort cell = grid[cellIdx];
+                        if ((cell & OccupiedBit) != 0 &&
+                            ((cell >> 8) & KvxParser.CullTop) != 0 &&
+                            (z == 0 || (grid[cellIdx - 1] & OccupiedBit) == 0))
+                        {
+                            mask[rowBase + iy] = (ushort)((cell & 0xFF) + 1);
+                            anyTop = true;
+                        }
+                        else
+                        {
+                            mask[rowBase + iy] = 0;
+                        }
                     }
-
-                    // Side faces: merge vertically contiguous runs of identical color
-                    int offset = 0;
-                    while (offset < zleng)
+                }
+                if (anyTop)
+                {
+                    GreedyEmit(mask, spanX, spanY, (u0, v0, u1, v1, col) =>
                     {
-                        byte col = slabs[colStart + offset];
-                        int run = 1;
-                        while (offset + run < zleng && slabs[colStart + offset + run] == col)
-                            run++;
+                        int gx0 = minOccX + u0, gx1 = minOccX + u1;
+                        int gy0 = minOccY + v0, gy1 = minOccY + v1;
+                        AddFace(gx0, gy0, z, gx1, gy0, z, gx0, gy1, z, gx1, gy1, z, col, ShadeTop);
+                    });
+                }
 
-                        int z = ztop + offset;
-                        int zEnd = z + run;
-
-                        // -X face
-                        if ((cull & KvxParser.CullLeft) != 0)
-                        {
-                            AddFace(
-                                x, y, z,
-                                x, y + 1, z,
-                                x, y, zEnd,
-                                x, y + 1, zEnd,
-                                col, ShadeX);
-                        }
-
-                        // +X face
-                        if ((cull & KvxParser.CullRight) != 0)
-                        {
-                            AddFace(
-                                x + 1, y + 1, z,
-                                x + 1, y, z,
-                                x + 1, y + 1, zEnd,
-                                x + 1, y, zEnd,
-                                col, ShadeX);
-                        }
-
-                        // -Y face
-                        if ((cull & KvxParser.CullFront) != 0)
-                        {
-                            AddFace(
-                                x + 1, y, z,
-                                x, y, z,
-                                x + 1, y, zEnd,
-                                x, y, zEnd,
-                                col, ShadeY);
-                        }
-
-                        // +Y face
-                        if ((cull & KvxParser.CullBack) != 0)
-                        {
-                            AddFace(
-                                x, y + 1, z,
-                                x + 1, y + 1, z,
-                                x, y + 1, zEnd,
-                                x + 1, y + 1, zEnd,
-                                col, ShadeY);
-                        }
-
-                        offset += run;
-                    }
-
-                    // Bottom face (-Z_h outward, z = ztop + zleng)
-                    if ((cull & KvxParser.CullBottom) != 0)
+                // Bottom face (CullBottom, neighbor z + 1)
+                bool anyBottom = false;
+                for (int ix = 0; ix < spanX; ix++)
+                {
+                    int x = minOccX + ix;
+                    int xBase = x * strideX;
+                    int rowBase = ix * spanY;
+                    for (int iy = 0; iy < spanY; iy++)
                     {
-                        int zBottom = ztop + zleng;
-                        AddFace(
-                            x + 1, y, zBottom,
-                            x, y, zBottom,
-                            x + 1, y + 1, zBottom,
-                            x, y + 1, zBottom,
-                            slabs[colStart + zleng - 1], ShadeBottom);
+                        int y = minOccY + iy;
+                        int cellIdx = xBase + y * sz + z;
+                        ushort cell = grid[cellIdx];
+                        if ((cell & OccupiedBit) != 0 &&
+                            ((cell >> 8) & KvxParser.CullBottom) != 0 &&
+                            (z + 1 >= sz || (grid[cellIdx + 1] & OccupiedBit) == 0))
+                        {
+                            mask[rowBase + iy] = (ushort)((cell & 0xFF) + 1);
+                            anyBottom = true;
+                        }
+                        else
+                        {
+                            mask[rowBase + iy] = 0;
+                        }
                     }
-
-                    pos = colStart + zleng;
+                }
+                if (anyBottom)
+                {
+                    int zb = z + 1;
+                    GreedyEmit(mask, spanX, spanY, (u0, v0, u1, v1, col) =>
+                    {
+                        int gx0 = minOccX + u0, gx1 = minOccX + u1;
+                        int gy0 = minOccY + v0, gy1 = minOccY + v1;
+                        AddFace(gx1, gy0, zb, gx0, gy0, zb, gx1, gy1, zb, gx0, gy1, zb, col, ShadeBottom);
+                    });
                 }
             }
+
+            // 2. Left (-X outward, x = slice) and Right (+X outward, x = slice + 1)
+            for (int x = minOccX; x <= maxOccX; x++)
+            {
+                int xBase = x * strideX;
+
+                // -X face (CullLeft, neighbor x - 1)
+                bool anyLeft = false;
+                for (int iy = 0; iy < spanY; iy++)
+                {
+                    int y = minOccY + iy;
+                    int colBase = xBase + y * sz;
+                    int rowBase = iy * spanZ;
+                    for (int iz = 0; iz < spanZ; iz++)
+                    {
+                        int z = minOccZ + iz;
+                        int cellIdx = colBase + z;
+                        ushort cell = grid[cellIdx];
+                        if ((cell & OccupiedBit) != 0 &&
+                            ((cell >> 8) & KvxParser.CullLeft) != 0 &&
+                            (x == 0 || (grid[cellIdx - strideX] & OccupiedBit) == 0))
+                        {
+                            mask[rowBase + iz] = (ushort)((cell & 0xFF) + 1);
+                            anyLeft = true;
+                        }
+                        else
+                        {
+                            mask[rowBase + iz] = 0;
+                        }
+                    }
+                }
+                if (anyLeft)
+                {
+                    GreedyEmit(mask, spanY, spanZ, (u0, v0, u1, v1, col) =>
+                    {
+                        int gy0 = minOccY + u0, gy1 = minOccY + u1;
+                        int gz0 = minOccZ + v0, gz1 = minOccZ + v1;
+                        AddFace(x, gy0, gz0, x, gy1, gz0, x, gy0, gz1, x, gy1, gz1, col, ShadeX);
+                    });
+                }
+
+                // +X face (CullRight, neighbor x + 1)
+                bool anyRight = false;
+                for (int iy = 0; iy < spanY; iy++)
+                {
+                    int y = minOccY + iy;
+                    int colBase = xBase + y * sz;
+                    int rowBase = iy * spanZ;
+                    for (int iz = 0; iz < spanZ; iz++)
+                    {
+                        int z = minOccZ + iz;
+                        int cellIdx = colBase + z;
+                        ushort cell = grid[cellIdx];
+                        if ((cell & OccupiedBit) != 0 &&
+                            ((cell >> 8) & KvxParser.CullRight) != 0 &&
+                            (x + 1 >= sx || (grid[cellIdx + strideX] & OccupiedBit) == 0))
+                        {
+                            mask[rowBase + iz] = (ushort)((cell & 0xFF) + 1);
+                            anyRight = true;
+                        }
+                        else
+                        {
+                            mask[rowBase + iz] = 0;
+                        }
+                    }
+                }
+                if (anyRight)
+                {
+                    int xr = x + 1;
+                    GreedyEmit(mask, spanY, spanZ, (u0, v0, u1, v1, col) =>
+                    {
+                        int gy0 = minOccY + u0, gy1 = minOccY + u1;
+                        int gz0 = minOccZ + v0, gz1 = minOccZ + v1;
+                        AddFace(xr, gy1, gz0, xr, gy0, gz0, xr, gy1, gz1, xr, gy0, gz1, col, ShadeX);
+                    });
+                }
+            }
+
+            // 3. Front (-Y outward, y = slice) and Back (+Y outward, y = slice + 1)
+            for (int y = minOccY; y <= maxOccY; y++)
+            {
+                int yOff = y * sz;
+
+                // -Y face (CullFront, neighbor y - 1)
+                bool anyFront = false;
+                for (int ix = 0; ix < spanX; ix++)
+                {
+                    int x = minOccX + ix;
+                    int colBase = x * strideX + yOff;
+                    int rowBase = ix * spanZ;
+                    for (int iz = 0; iz < spanZ; iz++)
+                    {
+                        int z = minOccZ + iz;
+                        int cellIdx = colBase + z;
+                        ushort cell = grid[cellIdx];
+                        if ((cell & OccupiedBit) != 0 &&
+                            ((cell >> 8) & KvxParser.CullFront) != 0 &&
+                            (y == 0 || (grid[cellIdx - sz] & OccupiedBit) == 0))
+                        {
+                            mask[rowBase + iz] = (ushort)((cell & 0xFF) + 1);
+                            anyFront = true;
+                        }
+                        else
+                        {
+                            mask[rowBase + iz] = 0;
+                        }
+                    }
+                }
+                if (anyFront)
+                {
+                    GreedyEmit(mask, spanX, spanZ, (u0, v0, u1, v1, col) =>
+                    {
+                        int gx0 = minOccX + u0, gx1 = minOccX + u1;
+                        int gz0 = minOccZ + v0, gz1 = minOccZ + v1;
+                        AddFace(gx1, y, gz0, gx0, y, gz0, gx1, y, gz1, gx0, y, gz1, col, ShadeY);
+                    });
+                }
+
+                // +Y face (CullBack, neighbor y + 1)
+                bool anyBack = false;
+                for (int ix = 0; ix < spanX; ix++)
+                {
+                    int x = minOccX + ix;
+                    int colBase = x * strideX + yOff;
+                    int rowBase = ix * spanZ;
+                    for (int iz = 0; iz < spanZ; iz++)
+                    {
+                        int z = minOccZ + iz;
+                        int cellIdx = colBase + z;
+                        ushort cell = grid[cellIdx];
+                        if ((cell & OccupiedBit) != 0 &&
+                            ((cell >> 8) & KvxParser.CullBack) != 0 &&
+                            (y + 1 >= sy || (grid[cellIdx + sz] & OccupiedBit) == 0))
+                        {
+                            mask[rowBase + iz] = (ushort)((cell & 0xFF) + 1);
+                            anyBack = true;
+                        }
+                        else
+                        {
+                            mask[rowBase + iz] = 0;
+                        }
+                    }
+                }
+                if (anyBack)
+                {
+                    int yb = y + 1;
+                    GreedyEmit(mask, spanX, spanZ, (u0, v0, u1, v1, col) =>
+                    {
+                        int gx0 = minOccX + u0, gx1 = minOccX + u1;
+                        int gz0 = minOccZ + v0, gz1 = minOccZ + v1;
+                        AddFace(gx0, yb, gz0, gx1, yb, gz0, gx0, yb, gz1, gx1, yb, gz1, col, ShadeY);
+                    });
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<ushort>.Shared.Return(mask);
         }
 
         if (vertices.Count == 0)
@@ -199,6 +615,58 @@ public static class VoxelMeshBuilder
             indices.ToArray(),
             new Vec3F(minX, minY, minZ),
             new Vec3F(maxX, maxY, maxZ));
+    }
+
+    private static void GreedyEmit(ushort[] mask, int uDim, int vDim, Action<int, int, int, int, byte> emitQuad)
+    {
+        for (int u = 0; u < uDim; u++)
+        {
+            int rowBase = u * vDim;
+            for (int v = 0; v < vDim; )
+            {
+                ushort val = mask[rowBase + v];
+                if (val == 0)
+                {
+                    v++;
+                    continue;
+                }
+
+                // Extend maximal run along V (contiguous in memory)
+                int vSpan = 1;
+                while (v + vSpan < vDim && mask[rowBase + v + vSpan] == val)
+                    vSpan++;
+
+                // Extend maximal height along U where every cell in [v .. v + vSpan) matches val
+                int uSpan = 1;
+                while (u + uSpan < uDim)
+                {
+                    int nextRow = (u + uSpan) * vDim;
+                    bool fullMatch = true;
+                    for (int k = 0; k < vSpan; k++)
+                    {
+                        if (mask[nextRow + v + k] != val)
+                        {
+                            fullMatch = false;
+                            break;
+                        }
+                    }
+                    if (!fullMatch)
+                        break;
+                    uSpan++;
+                }
+
+                // Clear consumed cells
+                for (int du = 0; du < uSpan; du++)
+                {
+                    int clearRow = (u + du) * vDim + v;
+                    for (int dv = 0; dv < vSpan; dv++)
+                        mask[clearRow + dv] = 0;
+                }
+
+                emitQuad(u, v, u + uSpan, v + vSpan, (byte)(val - 1));
+                v += vSpan;
+            }
+        }
     }
 
     /// <summary>
