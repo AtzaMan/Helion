@@ -71,14 +71,46 @@ public static class VertexOptions
         return *(float*)&packed;
     }
 
+    public const int EntityShadeModeNone = 0;
+    public const int EntityShadeModeFreezeTint = 1;
+    public const int EntityShadeModeStencil = 2;
+    public const int EntityShadeModeShaded = 3;
+
+    public const int EntityOrientYBillboard = 0;
+    public const int EntityOrientXYBillboard = 1;
+    public const int EntityOrientFlatSprite = 2;
+    public const int EntityOrientWallSprite = 3;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static unsafe float EntityPackShadeColor(uint shadeColor)
+    public static unsafe float EntityPackShadeColor(uint shadeColor, int mode = EntityShadeModeFreezeTint)
     {
-        if (shadeColor == 0)
+        if (mode == EntityShadeModeNone || (mode == EntityShadeModeFreezeTint && shadeColor == 0))
             return 0f;
 
-        // Bit 24 marks shaded sprites and guarantees IEEE-754 exponent 2..3 (normal finite float, never denormal/NaN/Inf).
-        int packed = (1 << 24) | (int)(shadeColor & 0x00FFFFFFu);
+        // Bits 24..25 encode shade mode (1=luma freeze tint, 2=TM_STENCIL, 3=TM_ALPHATEXTURE/Shaded).
+        // Non-zero bits 24..25 guarantee IEEE-754 exponent 2..7 (normal finite float, never denormal/NaN/Inf),
+        // including when shadeColor is pure black (0x000000).
+        int packed = ((mode & 0x3) << 24) | (int)(shadeColor & 0x00FFFFFFu);
+        return *(float*)&packed;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe float EntityPackOrientation(int orientMode, bool flipV, double angleRadians)
+    {
+        if (orientMode == EntityOrientYBillboard && !flipV)
+            return 0f;
+
+        const double TwoPi = Math.PI * 2.0;
+        double normalized = angleRadians % TwoPi;
+        if (normalized < 0.0)
+            normalized += TwoPi;
+        int angle16 = (int)(normalized * (65536.0 / TwoPi)) & 0xFFFF;
+
+        // Bit 24 marks non-default orientation and guarantees IEEE-754 exponent 2..3 (normal finite float).
+        // Bits 0..1: orientMode (0=YBillboard, 1=XYBillboard, 2=FlatSprite, 3=WallSprite)
+        // Bit 2: flipV
+        // Bits 8..23: 16-bit angle in [0, 2*PI)
+        int packed = (1 << 24) | (angle16 << 8) | ((flipV ? 1 : 0) << 2) | (orientMode & 0x3);
         return *(float*)&packed;
     }
 }

@@ -9,6 +9,7 @@ public class EntityProgram : RenderProgramBase
 {
     private readonly int m_fuzzFracLocation;
     private readonly int m_viewRightNormalLocation;
+    private readonly int m_viewUpLocation;
     private readonly int m_fuzzDivLocation;
     private readonly int m_maxDistanceLocation;
     private readonly int m_fadeDistanceLocation;
@@ -26,6 +27,7 @@ public class EntityProgram : RenderProgramBase
     {
         m_fuzzFracLocation = Uniforms.GetLocation("fuzzFrac");
         m_viewRightNormalLocation = Uniforms.GetLocation("viewRightNormal");
+        m_viewUpLocation = Uniforms.GetLocation("viewUp");
         m_fuzzDivLocation = Uniforms.GetLocation("fuzzDiv");
         m_maxDistanceLocation = Uniforms.GetLocation("maxDistanceSquared");
         m_fadeDistanceLocation = Uniforms.GetLocation("fadeDistance");
@@ -46,6 +48,7 @@ public class EntityProgram : RenderProgramBase
     public void LineHeightsTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_lineHeightsTextureLocation);
     public void FuzzFrac(float frac) => ProgramUniforms.Set(frac, m_fuzzFracLocation);
     public void ViewRightNormal(Vec2F viewRightNormal) => ProgramUniforms.Set(viewRightNormal, m_viewRightNormalLocation);
+    public void ViewUp(Vec3F viewUp) => ProgramUniforms.Set(viewUp, m_viewUpLocation);
     public void FuzzDiv(float div) => ProgramUniforms.Set(div, m_fuzzDivLocation);
     public void MaxDistanceSquared(float value) => ProgramUniforms.Set(value, m_maxDistanceLocation);
     public void FadeDistance(float value) => ProgramUniforms.Set(value, m_fadeDistanceLocation);
@@ -78,6 +81,7 @@ public class EntityProgram : RenderProgramBase
         layout(location = 6) in float arrayIndex;
         layout(location = 7) in vec2 scale;
         layout(location = 8) in float shadeColor;
+        layout(location = 9) in float orientation;
 
         flat out float lightLevelFrag;
         flat out float alphaFrag;
@@ -103,6 +107,7 @@ public class EntityProgram : RenderProgramBase
         uniform mat4 mvp;
         uniform mat4 mvpNoPitch;
         uniform vec2 viewRightNormal;
+        uniform vec3 viewUp;
         uniform vec3 viewPos;
         uniform float timeFrac;
         uniform int useSectorFog;
@@ -146,34 +151,49 @@ public class EntityProgram : RenderProgramBase
                 float((shadeInt >> 16) & 0xFF) / 255.0,
                 float((shadeInt >> 8) & 0xFF) / 255.0,
                 float(shadeInt & 0xFF) / 255.0,
-                float((shadeInt >> 24) & 1)
+                float((shadeInt >> 24) & 3)
             );
-            
+
+            int orientInt = floatBitsToInt(orientation);
+            int orientMode = orientInt & 3;
+            int flipV = (orientInt >> 2) & 1;
+            float orientAngle = float((orientInt >> 8) & 0xFFFF) * 0.00009587379924285257;
+
             ${SectorColorMapVertexFunction}
 
-            vec3 posMoveDir = vec3(viewRightNormal, 0);
-            vec3 offsetXY = vec3(posMoveDir.xy * offsetXYOption, 0);
+            vec3 rightAxis = vec3(viewRightNormal, 0.0);
+            vec3 upAxis = vec3(0.0, 0.0, 1.0);
+            if (orientMode == 1) {
+                upAxis = viewUp;
+            } else if (orientMode == 2) {
+                float s = sin(orientAngle);
+                float c = cos(orientAngle);
+                rightAxis = vec3(s, -c, 0.0);
+                upAxis = vec3(c, s, 0.0);
+            } else if (orientMode == 3) {
+                float s = sin(orientAngle);
+                float c = cos(orientAngle);
+                rightAxis = vec3(s, -c, 0.0);
+            }
+
             vec3 interpolatedPos = mix(prevPos, pos, timeFrac);
-
-            ${MinMaxPos}
-
-            centerPosFrag = interpolatedPos;
 
             // This is called 4 times per vertex with DrawArraysInstanced. gl_VertexID is used to determine what corners to generate.
             // Attrib divisor is set to advance the vertex once per instance instead of each invocation.
             float xSelect = float(gl_VertexID & 1);     // 0,1,0,1
             float ySelect = float(gl_VertexID >> 1);    // 0,0,1,1
 
-            float x = mix(minPos.x, maxPos.x, xSelect);
-            float y = mix(minPos.y, maxPos.y, xSelect);
-            float z = mix(minPos.z, maxPos.z, ySelect);
+            ${MinMaxPos}
 
-            vec3 cornerPos = vec3(x, y, z);
+            centerPosFrag = interpolatedPos;
+
             float leftU  = mix(0.0, calcU, float(flipU));
             float rightU = mix(calcU, 0.0, float(flipU));
+            float bottomV = mix(calcV, 0.0, float(flipV));
+            float topV    = mix(0.0, calcV, float(flipV));
 
             float u = mix(leftU, rightU, xSelect);
-            float v = mix(calcV, 0.0, ySelect);
+            float v = mix(bottomV, topV, ySelect);
 
             uvFrag = vec2(u, v);
             worldPosFrag = cornerPos;
@@ -207,11 +227,10 @@ public class EntityProgram : RenderProgramBase
                 float calcU = 1;
                 float calcV = 1;
                 zPosFrag = interpolatedPos.z;
-                interpolatedPos.z += offsetZ;
-                vec3 minPos = interpolatedPos;
-                vec3 maxPos = interpolatedPos;
-                minPos -= (posMoveDir * HalfBoxWidth) + (vec3(0, 0, 1) * 2) + (posMoveDir * colorMapTranslationFrag);
-                maxPos += (posMoveDir * HalfBoxWidth) + (vec3(0, 0, 1) * 2) + (posMoveDir * colorMapTranslationFrag);";
+                vec3 barCenter = interpolatedPos + vec3(0.0, 0.0, offsetZ);
+                vec3 minPos = barCenter - (rightAxis * HalfBoxWidth) - (vec3(0.0, 0.0, 1.0) * 2.0) - (rightAxis * colorMapTranslationFrag);
+                vec3 maxPos = barCenter + (rightAxis * HalfBoxWidth) + (vec3(0.0, 0.0, 1.0) * 2.0) + (rightAxis * colorMapTranslationFrag);
+                vec3 cornerPos = vec3(mix(minPos.x, maxPos.x, xSelect), mix(minPos.y, maxPos.y, xSelect), mix(minPos.z, maxPos.z, ySelect));";
         }
 
         return @"
@@ -222,9 +241,10 @@ public class EntityProgram : RenderProgramBase
             float worldWidth  = calcU * boundTextureSize.x * scale.x;
             float worldHeight = calcV * boundTextureSize.y * scale.y;
             zPosFrag = interpolatedPos.z;
-            interpolatedPos.z += offsetZ;
-            vec3 minPos = interpolatedPos - offsetXY;
-            vec3 maxPos = interpolatedPos + (posMoveDir * worldWidth) + (vec3(0, 0, 1) * worldHeight) - offsetXY;";
+            vec3 originPos = interpolatedPos - (rightAxis * offsetXYOption) + (upAxis * offsetZ);
+            vec3 minPos = originPos;
+            vec3 maxPos = originPos + (rightAxis * worldWidth) + (upAxis * worldHeight);
+            vec3 cornerPos = originPos + (rightAxis * (worldWidth * xSelect)) + (upAxis * (worldHeight * ySelect));";
     }
 
     private static string AdjustSpriteVertexClip()
@@ -313,7 +333,10 @@ public class EntityProgram : RenderProgramBase
     .Replace("${LightLevelFragFunction}", LightLevel.SpotlightFragFunction)
     .Replace("${SpotlightFragVariables}", LightLevel.SpotlightFragVariables)
     .Replace("${FuzzFunction}", FragFunction.FuzzFunction)
-    .Replace("${FragColorFunction}", FragFunction.FragColorFunction(FragColorFunctionOptions.Fuzz | FragColorFunctionOptions.Alpha | FragColorFunctionOptions.Colormap | FragColorFunctionOptions.Brightmaps, ColorMapFetchContext.Entity, GetOitOptions(), GetPostProcess() + LightLevel.SpotlightPostProcess))
+    .Replace("${FragColorFunction}", FragFunction.FragColorFunction(
+        FragColorFunctionOptions.Fuzz | FragColorFunctionOptions.Alpha | FragColorFunctionOptions.Colormap | FragColorFunctionOptions.Brightmaps |
+        (this is EntityHealthBarProgram ? FragColorFunctionOptions.None : FragColorFunctionOptions.EntityShade),
+        ColorMapFetchContext.Entity, GetOitOptions(), GetPostProcess() + GetSpotlightPostProcess()))
     .Replace("${SectorColorMapFragVariables}", SectorColorMap.FragVariables)
     .Replace("${SectorColorMapFragFunction}", SectorColorMap.FragFunction)
     .Replace("${OitVariables}", FragFunction.OitFragVariables(GetOitOptions()))
@@ -419,6 +442,17 @@ public class EntityProgram : RenderProgramBase
                 discard;";
     }
 
+    private string GetSpotlightPostProcess()
+    {
+        if (GetOitOptions() == OitOptions.DirectBlend)
+            return "\nfragColor.rgb *= (vec3(1.0) + spotlightColor * (spotlightAmount * 0.25));";
+        if (this is EntityHealthBarProgram)
+            return LightLevel.SpotlightPostProcess;
+        // Stencil and Shaded sprites already receive full spotlight sector illumination via lightLevel;
+        // skip flat additive sheen so black decals remain black and light-grey smoke does not wash out to white.
+        return "\nif (shadeColorFrag.a < 1.5) fragColor.rgb += spotlightColor * (spotlightAmount * 0.25);";
+    }
+
     private string GetPostProcess() 
     {
         string clearAlpha = @"
@@ -429,9 +463,9 @@ public class EntityProgram : RenderProgramBase
         if (GetOitOptions() != OitOptions.None)
             clearAlpha = string.Empty;
 
-        string shadeTint = (this is not EntityHealthBarProgram && GetOitOptions() is OitOptions.None or OitOptions.OitTransparentPass)
+        string shadeTint = (this is not EntityHealthBarProgram && GetOitOptions() is OitOptions.None or OitOptions.OitTransparentPass or OitOptions.DirectBlend)
             ? @"
-        if (shadeColorFrag.a > 0.5) {
+        if (shadeColorFrag.a > 0.5 && shadeColorFrag.a < 1.5) {
             float shadeLuma = dot(fragColor.rgb, vec3(0.299, 0.587, 0.114));
             fragColor.rgb = shadeColorFrag.rgb * clamp(shadeLuma * 1.15 + 0.30, 0.0, 1.0);
         }"
@@ -480,6 +514,8 @@ public class EntityProgram : RenderProgramBase
             return OitOptions.OitCompositePass;
         if (this is EntityFuzzRefractionProgram)
             return OitOptions.OitFuzzRefractionPass;
+        if (this is EntityDirectBlendProgram)
+            return OitOptions.DirectBlend;
         return OitOptions.None;
     }
 

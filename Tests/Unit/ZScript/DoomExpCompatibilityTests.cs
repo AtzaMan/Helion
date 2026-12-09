@@ -12139,7 +12139,7 @@ actor Wave2Child : Wave2Base {
         shadedEntity.ScriptSpriteIndex.Should().BeGreaterThanOrEqualTo(0, "ShadedActor.Tick must copy act.sprite into ScriptSpriteIndex");
         shadedEntity.ScriptSpriteIndex.Should().NotBe(invisibleSpriteIndex);
         shadedEntity.ScriptFrame.Should().BeGreaterThanOrEqualTo(0);
-        shadedEntity.RenderStyle.Should().Be(Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Add);
+        shadedEntity.RenderStyle.Should().Be(Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.AddShaded);
         shadedEntity.Alpha.Should().BeApproximately(1.0f, 1e-4f);
         (shadedEntity.ScriptShadeColor & 0x00FFFFFFu).Should().Be(0x00FF8000u, "ShadedActor.BeginPlay sets Color(255, 128, 0) orange glory shade");
 

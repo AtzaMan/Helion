@@ -15,6 +15,7 @@ using Helion.World;
 using Helion.World.Entities;
 using Helion.World.Entities.Definition;
 using Helion.World.Geometry.Sectors;
+using Helion.ZScript.Runtime;
 using OpenTK.Graphics.OpenGL;
 using System;
 using System.Collections.Generic;
@@ -85,6 +86,13 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
 
     public bool HasDataToRenderByStyle(RenderDataStyle style) => m_dataManager.HasDataToRenderByStyle(style);
 
+    public bool HasOitAlphaToRender() => m_dataManager.HasDataToRenderByStyle(RenderDataStyle.Translucent);
+
+    public bool HasDirectBlendToRender() =>
+        m_dataManager.HasDataToRenderByStyle(RenderDataStyle.Add) ||
+        m_dataManager.HasDataToRenderByStyle(RenderDataStyle.ColorAdd) ||
+        m_dataManager.HasDataToRenderByStyle(RenderDataStyle.Subtract);
+
     public override bool HasStyleToRender(RenderDataStyle style)
     {
         return m_dataManager.HasDataToRenderByStyle(style);
@@ -92,7 +100,9 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
 
     public override void Render(RenderDataStyle style)
     {
+        GL.Disable(EnableCap.CullFace);
         m_dataManager.RenderByRenderStyle(style);
+        GL.Enable(EnableCap.CullFace);
     }
 
     public void UpdateTo(IWorld world)
@@ -137,10 +147,10 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         return unchecked((viewAngle - entityAngle + SpriteFrameRotationAngle) >> 29);
     }
 
-    private int GetOffsetZ(Entity entity, GLLegacyTexture texture)
+    private int GetOffsetZ(Entity entity, GLLegacyTexture texture, bool isFlatSprite)
     {
         int offsetAmount = texture.Offset.Y - texture.Height;
-        if (m_vanillaRender)
+        if (isFlatSprite || m_vanillaRender)
             return offsetAmount;
 
         if (offsetAmount >= 0 || entity.Definition.Flags.Missile() || entity.Definition.Flags.NoGravity())
@@ -230,8 +240,17 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
             }
         }
 
-        var shouldMirror = entity.Flags.Mirror();
-        if (shouldMirror)
+        int renderFlags = entity.RenderFlags;
+        bool isFlatSprite = (renderFlags & (int)ZScriptRenderFlags.FlatSprite) != 0;
+        bool isWallSprite = !isFlatSprite && (renderFlags & (int)ZScriptRenderFlags.WallSprite) != 0;
+        bool isForceXY = !isFlatSprite && !isWallSprite &&
+            (renderFlags & (int)ZScriptRenderFlags.ForceXyBillboard) != 0 &&
+            (renderFlags & (int)ZScriptRenderFlags.ForceYBillboard) == 0;
+        bool flipX = (renderFlags & (int)ZScriptRenderFlags.XFlip) != 0;
+        bool flipY = (renderFlags & (int)ZScriptRenderFlags.YFlip) != 0;
+
+        var mirrorRotation = entity.Flags.Mirror();
+        if (mirrorRotation)
             rotation = SpriteDefinition.MaxRotationIndex - rotation;
 
         int spriteFrame = entity.ScriptFrame >= 0 ? entity.ScriptFrame : entity.FrameState.Frame.Frame;
@@ -242,7 +261,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
 
         int flipU;
         int offsetX = texture.Offset.X;
-        if (shouldMirror)
+        if (mirrorRotation ^ flipX)
         {
             flipU = spriteRotation.FlipU ^ 1;
             offsetX = texture.Width - offsetX;
@@ -253,8 +272,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         }
 
         var disableFullbright = spriteRotation.BrightmapNoFullbright;
-        var isFullBright = (entity.Flags.Bright() || entity.FrameState.Frame.Properties.Bright || entity.ScriptShadeColor != 0) && !disableFullbright;
-        var offsetZ = GetOffsetZ(entity, texture);
+        var offsetZ = GetOffsetZ(entity, texture, isFlatSprite);
 
         int fuzz;
         RenderStyle renderStyle;
@@ -263,16 +281,49 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
             renderStyle = RenderStyle.Fuzzy;
             fuzz = 1;
         }
-        else if (entity.ScriptShadeColor != 0 && entity.RenderStyle == RenderStyle.Add)
+        else if (!m_spriteAlpha)
         {
-            renderStyle = RenderStyle.Add;
+            renderStyle = entity.RenderStyle switch
+            {
+                RenderStyle.Stencil => RenderStyle.Stencil,
+                RenderStyle.AddStencil => RenderStyle.AddStencil,
+                RenderStyle.Shaded => RenderStyle.Shaded,
+                RenderStyle.AddShaded => RenderStyle.AddShaded,
+                RenderStyle.Add when entity.ScriptShadeColor != 0 && (entity.IsIceCorpse || !entity.HasStencilColor) => RenderStyle.Add,
+                _ => RenderStyle.Normal
+            };
             fuzz = 0;
         }
         else
         {
-            renderStyle = m_spriteAlpha ? entity.RenderStyle : RenderStyle.Normal;
+            renderStyle = entity.RenderStyle;
             fuzz = 0;
         }
+
+        int shadeMode;
+        uint shadeColor;
+        if (renderStyle is RenderStyle.Stencil or RenderStyle.AddStencil)
+        {
+            shadeMode = VertexOptions.EntityShadeModeStencil;
+            shadeColor = entity.HasStencilColor ? entity.ScriptShadeColor : 0u;
+        }
+        else if (renderStyle is RenderStyle.Shaded or RenderStyle.AddShaded)
+        {
+            shadeMode = VertexOptions.EntityShadeModeShaded;
+            shadeColor = entity.HasStencilColor ? entity.ScriptShadeColor : 0u;
+        }
+        else if (entity.ScriptShadeColor != 0 && (entity.IsIceCorpse || !entity.HasStencilColor))
+        {
+            shadeMode = VertexOptions.EntityShadeModeFreezeTint;
+            shadeColor = entity.ScriptShadeColor;
+        }
+        else
+        {
+            shadeMode = VertexOptions.EntityShadeModeNone;
+            shadeColor = 0u;
+        }
+
+        var isFullBright = (entity.Flags.Bright() || entity.FrameState.Frame.Properties.Bright || shadeMode == VertexOptions.EntityShadeModeFreezeTint) && !disableFullbright;
 
         // If fullbright and modified through dehacked then change render style to ColorAdd for better color rendering.
         var entityAlpha = entity.Alpha;
@@ -283,7 +334,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
             else if (entity.RenderStyle == RenderStyle.ColorAddExplosion)
                 renderStyle = entity.Flags.Missile() ? RenderStyle.Normal : RenderStyle.ColorAdd;
 
-            if (renderStyle == RenderStyle.Translucent && entityAlpha >= 1)
+            if (renderStyle == RenderStyle.Translucent && entityAlpha >= 1 && !texture.HasPartialAlpha)
                 renderStyle = RenderStyle.Normal;
         }
 
@@ -292,7 +343,9 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
 
         var arrayTexture = texture.ParentArrayTexture ?? texture;
         var renderData = m_dataManager.GetByRenderStyle(renderStyle, arrayTexture, brightmapTexture);
-        var alpha = m_spriteAlpha && renderStyle != RenderStyle.Normal ? entityAlpha : 1.0f;
+        var alpha = (m_spriteAlpha || renderStyle is RenderStyle.Stencil or RenderStyle.AddStencil or RenderStyle.Shaded or RenderStyle.AddShaded) && renderStyle != RenderStyle.Normal
+            ? entityAlpha
+            : 1.0f;
 
         var arrayData = renderData.ArrayData;
         int length = arrayData.Length;
@@ -301,15 +354,33 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
 
         int lightLevel = isFullBright ? 255 : ((sector.TransferFloorLightSector.LightLevel + sector.TransferCeilingLightSector.LightLevel) / 2);
 
+        float posZ = (float)entity.Position.Z;
+        float prevPosZ = (float)entity.PrevPosition.Z;
+        if (isFlatSprite)
+        {
+            // Tiny Z separation prevents coplanar z-fighting against floor/ceiling planes and stacked decals.
+            float decalBias = 0.15f + (renderIndex & 0x3F) * 0.004f;
+            if (entity.Position.Z <= entity.HighestFloorZ + 1.0)
+            {
+                posZ += decalBias;
+                prevPosZ += decalBias;
+            }
+            else if (entity.Position.Z >= entity.LowestCeilingZ - 1.0)
+            {
+                posZ -= decalBias;
+                prevPosZ -= decalBias;
+            }
+        }
+
         ref var vertex = ref arrayData.Data[length];
         // Multiply the X offset by the rightNormal X/Y to move the sprite according to the player's view
         // Doom graphics are drawn left to right and not centered
         vertex.Pos.X = (float)entity.Position.X;
         vertex.Pos.Y = (float)entity.Position.Y;
-        vertex.Pos.Z = (float)entity.Position.Z;
+        vertex.Pos.Z = posZ;
         vertex.PrevPos.X = (float)entity.PrevPosition.X;
         vertex.PrevPos.Y = (float)entity.PrevPosition.Y;
-        vertex.PrevPos.Z = (float)entity.PrevPosition.Z;
+        vertex.PrevPos.Z = prevPosZ;
         vertex.SurfaceOptions = VertexOptions.EntityPackSurface(alpha, fuzz, flipU, colorMapIndex, lightLevel);
         vertex.RenderOptions = VertexOptions.EntityPackRender(
             Renderer.GetLightBufferIndex(sector, WorldStatic.Sector3D && sector.Sectors3D.Length > 0 ? LightBufferType.Wall : LightBufferType.Floor), renderIndex);
@@ -319,7 +390,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         vertex.ArrayIndex = texture.ArrayIndex;
         vertex.Scale = new Vec2F(scaleX, scaleY);
 
-        if (entity.Definition.Flags.SpawnCeiling() && m_vanillaRender)
+        if (entity.Definition.Flags.SpawnCeiling() && m_vanillaRender && !isFlatSprite)
         {
             // Set position and offset from ceiling to not clip to floors
             var ceilingZ = (float)entity.Sector.Ceiling.Z;
@@ -329,8 +400,18 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
             vertex.PrevPos.Z = entity.PrevPosition.Z != entity.Position.Z ? (float)entity.Sector.Ceiling.PrevZ : ceilingZ;
         }
 
+        int orientMode = isFlatSprite
+            ? VertexOptions.EntityOrientFlatSprite
+            : isWallSprite
+                ? VertexOptions.EntityOrientWallSprite
+                : isForceXY
+                    ? VertexOptions.EntityOrientXYBillboard
+                    : VertexOptions.EntityOrientYBillboard;
+        double orientAngle = isFlatSprite ? (entity.AngleRadians - entity.RollRadians) : entity.AngleRadians;
+
         vertex.OffsetXYZ = VertexOptions.EntityPackXYZ(offsetX, offsetZ);
-        vertex.ShadeColor = VertexOptions.EntityPackShadeColor(entity.ScriptShadeColor);
+        vertex.ShadeColor = VertexOptions.EntityPackShadeColor(shadeColor, shadeMode);
+        vertex.Orientation = VertexOptions.EntityPackOrientation(orientMode, flipY, orientAngle);
         arrayData.Length = length + 1;
 
         if (m_healthBars && entity.Flags.Shootable() && (m_healthBarLimit <= 0 || m_healthBarLimit <= entity.Properties.Health))
@@ -366,6 +447,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         vertex.ArrayIndex = 0;
         vertex.Scale = Vec2F.One;
         vertex.ShadeColor = 0f;
+        vertex.Orientation = 0f;
 
         array.SetLength(array.Length + 1);
     }
@@ -390,7 +472,15 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         program.FuzzFrac(renderInfo.Uniforms.TimeFrac);
         program.TimeFrac(renderInfo.TickFraction);
         if (!m_config.Developer.Render.Lock.Value)
-            program.ViewRightNormal(renderInfo.Camera.Direction.XY.RotateRight90().Unit());
+        {
+            var viewRight = renderInfo.Camera.Direction.XY.RotateRight90().Unit();
+            program.ViewRightNormal(viewRight);
+            var dir = renderInfo.Camera.Direction;
+            program.ViewUp(new Vec3F(
+                viewRight.Y * dir.Z,
+                -viewRight.X * dir.Z,
+                viewRight.X * dir.Y - viewRight.Y * dir.X));
+        }
         program.DistanceOffset(Renderer.GetDistanceOffset(renderInfo));
         program.ColorMix(renderInfo.Uniforms.ColorMix.Global);
         program.FuzzDiv(renderInfo.Uniforms.FuzzDiv);
@@ -436,6 +526,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         m_programs.EntityProgram.Program.Bind();
         GL.ActiveTexture(BindTextures.BoundTexture);
         SetUniforms(m_programs.EntityProgram.Program, renderInfo);
+        GL.Disable(EnableCap.CullFace);
         m_dataManager.RenderByRenderStyle(RenderDataStyle.Normal);
 
         if (m_healthBars)
@@ -444,6 +535,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
             SetUniforms(m_programs.EntityHealthBarProgram.Program, renderInfo);
             m_dataManager.RenderHealthBars();
         }
+        GL.Enable(EnableCap.CullFace);
     }
 
     public void RenderOitTransparentPass(RenderInfo renderInfo)
@@ -452,11 +544,10 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         m_programs.EntityTransparentProgram.Program.RenderFuzz(false);
         GL.ActiveTexture(BindTextures.BoundTexture);
         SetUniforms(m_programs.EntityTransparentProgram.Program, renderInfo);
+        GL.Disable(EnableCap.CullFace);
         m_dataManager.RenderByRenderStyle(RenderDataStyle.Translucent);
-        m_dataManager.RenderByRenderStyle(RenderDataStyle.Add);
         m_dataManager.RenderByRenderStyle(RenderDataStyle.Fuzzy);
-        m_programs.EntityTransparentProgram.Program.ColorClamp(0.9f);
-        m_dataManager.RenderByRenderStyle(RenderDataStyle.ColorAdd);
+        GL.Enable(EnableCap.CullFace);
         m_programs.EntityTransparentProgram.Program.Unbind();
     }
 
@@ -466,7 +557,9 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         m_programs.EntityTransparentProgram.Program.RenderFuzz(true);
         GL.ActiveTexture(BindTextures.BoundTexture);
         SetUniforms(m_programs.EntityTransparentProgram.Program, renderInfo);
+        GL.Disable(EnableCap.CullFace);
         m_dataManager.RenderByRenderStyle(RenderDataStyle.Fuzzy);
+        GL.Enable(EnableCap.CullFace);
         m_programs.EntityTransparentProgram.Program.Unbind();
     }
 
@@ -483,8 +576,42 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         GL.ActiveTexture(BindTextures.BoundTexture);
         m_programs.EntityFuzzRefractionProgram.Program.RenderFuzzRefractionColor(renderColor);
         SetUniforms(m_programs.EntityFuzzRefractionProgram.Program, renderInfo);
+        GL.Disable(EnableCap.CullFace);
         m_dataManager.RenderByRenderStyle(RenderDataStyle.Fuzzy);
+        GL.Enable(EnableCap.CullFace);
         m_programs.EntityFuzzRefractionProgram.Program.Unbind();
+    }
+
+    public void RenderDirectBlendPass(RenderInfo renderInfo)
+    {
+        var program = m_programs.EntityDirectBlendProgram.Program;
+        program.Bind();
+        GL.ActiveTexture(BindTextures.BoundTexture);
+        SetUniforms(program, renderInfo);
+        GL.Disable(EnableCap.CullFace);
+
+        if (m_dataManager.HasDataToRenderByStyle(RenderDataStyle.Add))
+        {
+            LegacyWorldRenderer.SetBlendEquation(RenderDataStyle.Add);
+            m_dataManager.RenderByRenderStyle(RenderDataStyle.Add);
+        }
+
+        if (m_dataManager.HasDataToRenderByStyle(RenderDataStyle.ColorAdd))
+        {
+            LegacyWorldRenderer.SetBlendEquation(RenderDataStyle.ColorAdd);
+            program.ColorClamp(0.9f);
+            m_dataManager.RenderByRenderStyle(RenderDataStyle.ColorAdd);
+            program.ColorClamp(1f);
+        }
+
+        if (m_dataManager.HasDataToRenderByStyle(RenderDataStyle.Subtract))
+        {
+            LegacyWorldRenderer.SetBlendEquation(RenderDataStyle.Subtract);
+            m_dataManager.RenderByRenderStyle(RenderDataStyle.Subtract);
+        }
+
+        GL.Enable(EnableCap.CullFace);
+        program.Unbind();
     }
 
     public void ResetInterpolation(IWorld world)

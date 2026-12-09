@@ -34,4 +34,7 @@ public struct EntityVertex
 
     [VertexAttribute(divisor: 1)]
     public float ShadeColor;
+
+    [VertexAttribute(divisor: 1)]
+    public float Orientation;
 }

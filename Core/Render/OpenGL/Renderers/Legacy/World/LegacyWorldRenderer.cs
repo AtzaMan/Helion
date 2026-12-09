@@ -454,7 +454,8 @@ public partial class LegacyWorldRenderer : WorldRenderer
 
         GL.Clear(ClearBufferMask.DepthBufferBit);
 
-        if (m_primitiveRenderer.HasOpaque || m_voxelRenderer.HasOpaque)
+        bool needsDepthRestore = m_entityRenderer.HasDataToRenderByStyle(RenderDataStyle.Normal) || HasAnyTransparentToRender();
+        if (needsDepthRestore && (m_primitiveRenderer.HasOpaque || m_voxelRenderer.HasOpaque))
         {
             GL.ColorMask(false, false, false, false);
             if (m_primitiveRenderer.HasOpaque)
@@ -638,133 +639,170 @@ public partial class LegacyWorldRenderer : WorldRenderer
         ResetBlendEquations();
     }
 
+    private bool HasAnyTransparentToRender() =>
+        m_entityRenderer.HasDataToRenderByStyle(RenderDataStyle.Fuzzy) ||
+        m_entityRenderer.HasOitAlphaToRender() ||
+        m_entityRenderer.HasDirectBlendToRender() ||
+        m_voxelRenderer.HasDataToRenderByStyle(RenderDataStyle.Fuzzy) ||
+        m_voxelRenderer.HasOitAlphaToRender() ||
+        m_voxelRenderer.HasDirectBlendToRender() ||
+        m_worldDataManager.HasAlphaToRender() ||
+        (m_renderStatic && m_geometryRenderer.StaticRenderer.HasAlphaToRender());
+
     private void RenderTransparent(RenderInfo renderInfo, GLFramebuffer framebuffer)
     {
         var hasEntityFuzzData = m_entityRenderer.HasDataToRenderByStyle(RenderDataStyle.Fuzzy);
-        var hasEntityAlphaData = m_entityRenderer.HasAlphaToRender();
+        var hasEntityOitAlpha = m_entityRenderer.HasOitAlphaToRender();
+        var hasEntityDirectBlend = m_entityRenderer.HasDirectBlendToRender();
         var hasVoxelFuzzData = m_voxelRenderer.HasDataToRenderByStyle(RenderDataStyle.Fuzzy);
-        var hasVoxelAlphaData = m_voxelRenderer.HasAlphaToRender();
+        var hasVoxelOitAlpha = m_voxelRenderer.HasOitAlphaToRender();
+        var hasVoxelDirectBlend = m_voxelRenderer.HasDirectBlendToRender();
         var hasDynamicAlphaGeometry = m_worldDataManager.HasAlphaToRender();
         var hasStaticAlphaGeometry = m_renderStatic && m_geometryRenderer.StaticRenderer.HasAlphaToRender();
-        if (!hasEntityFuzzData && !hasEntityAlphaData && !hasVoxelFuzzData && !hasVoxelAlphaData && !hasDynamicAlphaGeometry && !hasStaticAlphaGeometry)
+
+        var hasAnyOit = hasEntityFuzzData || hasEntityOitAlpha || hasVoxelFuzzData || hasVoxelOitAlpha || hasDynamicAlphaGeometry || hasStaticAlphaGeometry;
+        if (!hasAnyOit && !hasEntityDirectBlend && !hasVoxelDirectBlend)
             return;
 
         m_renderProfiler.WorldTransparent.Start();
         SetPolygonOffsetFloodFill();
-        m_oitFrameBuffer.StartRender();
         GL.DepthMask(false);
 
-        if (hasEntityAlphaData || hasEntityFuzzData)
-            m_entityRenderer.RenderOitTransparentPass(renderInfo);
-
-        if (hasVoxelAlphaData || hasVoxelFuzzData)
-            m_voxelRenderer.RenderOitTransparentPass(renderInfo);
-
-        m_oitFrameBuffer.BindTextures(BindTextures.AccumTexture, BindTextures.AccumCountTexture, BindTextures.FuzzTexture, BindTextures.OpaqueTexture, framebuffer);
-
-        if (hasEntityFuzzData || hasVoxelFuzzData)
+        if (hasAnyOit)
         {
-            if (m_postProcessingEffects)
-            {
-                if (GLInfo.MemoryBarrierSupported)
-                    GL.MemoryBarrier(MemoryBarrierFlags.FramebufferBarrierBit);
+            m_oitFrameBuffer.StartRender();
 
-                ResetBlendEquations();
-                framebuffer.Bind();
-                // Refract pixels in the opaque framebuffer
+            if (hasEntityOitAlpha || hasEntityFuzzData)
+                m_entityRenderer.RenderOitTransparentPass(renderInfo);
+
+            if (hasVoxelOitAlpha || hasVoxelFuzzData)
+                m_voxelRenderer.RenderOitTransparentPass(renderInfo);
+
+            m_oitFrameBuffer.BindTextures(BindTextures.AccumTexture, BindTextures.AccumCountTexture, BindTextures.FuzzTexture, BindTextures.OpaqueTexture, framebuffer);
+
+            if (hasEntityFuzzData || hasVoxelFuzzData)
+            {
+                if (m_postProcessingEffects)
+                {
+                    if (GLInfo.MemoryBarrierSupported)
+                        GL.MemoryBarrier(MemoryBarrierFlags.FramebufferBarrierBit);
+
+                    ResetBlendEquations();
+                    framebuffer.Bind();
+                    // Refract pixels in the opaque framebuffer
+                    if (hasEntityFuzzData)
+                        m_entityRenderer.RenderOitFuzzRefractionPass(renderInfo, false);
+                    if (hasVoxelFuzzData)
+                        m_voxelRenderer.RenderOitFuzzRefractionPass(renderInfo, false);
+                }
+
+                OitFrameBuffer.SetBlendEquations();
+                m_oitFrameBuffer.BindFrameBuffer();
+
                 if (hasEntityFuzzData)
-                    m_entityRenderer.RenderOitFuzzRefractionPass(renderInfo, false);
+                    m_entityRenderer.RenderOitTransparentFuzzPass(renderInfo);
                 if (hasVoxelFuzzData)
-                    m_voxelRenderer.RenderOitFuzzRefractionPass(renderInfo, false);
+                    m_voxelRenderer.RenderOitTransparentFuzzPass(renderInfo);
             }
 
-            OitFrameBuffer.SetBlendEquations();
-            m_oitFrameBuffer.BindFrameBuffer();
+            if (hasDynamicAlphaGeometry)
+            {
+                m_programs.InterpolationTransparentProgram.Program.Bind();
+                // Alpha walls are the exception to pixel gap correction. Only required for opaque walls.
+                m_programs.InterpolationTransparentProgram.Program.VertexGapClampUV(false);
+                SetInterpolationUniforms(m_programs.InterpolationTransparentProgram.Program, renderInfo);
+                GL.ActiveTexture(BindTextures.BoundTexture);
+                m_worldDataManager.RenderAllAlpha();
+
+                if (m_worldDataManager.HasStyleToRender(RenderDataStyle.FogBarrier))
+                {
+                    m_programs.InterpolationTransparentProgram.Program.FogBarrier(true);
+                    GL.Enable(EnableCap.PolygonOffsetFill);
+                    m_worldDataManager.Render(RenderDataStyle.FogBarrier);
+                    GL.Disable(EnableCap.PolygonOffsetFill);
+                }
+            }
+
+            if (hasStaticAlphaGeometry)
+            {
+                m_programs.StaticTransparentProgram.Program.Bind();
+                m_programs.StaticTransparentProgram.Program.VertexGapClampUV(false);
+                SetStaticUniforms(m_programs.StaticTransparentProgram.Program, renderInfo);
+                GL.ActiveTexture(BindTextures.BoundTexture);
+                m_geometryRenderer.StaticRenderer.RenderAllAlpha();
+
+                if (m_geometryRenderer.StaticRenderer.HasStyleToRender(RenderDataStyle.FogBarrier))
+                {
+                    m_programs.StaticTransparentProgram.Program.FogBarrier(true);
+                    GL.Enable(EnableCap.PolygonOffsetFill);
+                    m_geometryRenderer.StaticRenderer.Render(RenderDataStyle.FogBarrier);
+                    GL.Disable(EnableCap.PolygonOffsetFill);
+                }
+            }
+
+            ResetBlendEquations();
+            framebuffer.Bind();
+
+            if (hasEntityOitAlpha)
+            {
+                m_entityRenderer.StartRenderOitCompositePass(renderInfo);
+                m_entityRenderer.Render(RenderDataStyle.Translucent);
+            }
+
+            if (hasVoxelOitAlpha)
+            {
+                SetBlendEquation(RenderDataStyle.Normal);
+                m_voxelRenderer.StartRenderOitCompositePass(renderInfo);
+                m_voxelRenderer.Render(RenderDataStyle.Translucent);
+            }
+
+            SetBlendEquation(RenderDataStyle.Normal);
+
+            if (hasDynamicAlphaGeometry)
+            {
+                m_programs.InterpolationCompositeProgram.Program.Bind();
+                m_programs.InterpolationCompositeProgram.Program.VertexGapClampUV(false);
+                SetInterpolationUniforms(m_programs.InterpolationCompositeProgram.Program, renderInfo);
+                GL.ActiveTexture(BindTextures.BoundTexture);
+                RenderCompositeStyles(m_worldDataManager);
+                SetBlendEquation(RenderDataStyle.Normal);
+            }
+
+            if (hasStaticAlphaGeometry)
+            {
+                m_programs.StaticCompositeProgram.Program.Bind();
+                m_programs.StaticCompositeProgram.Program.VertexGapClampUV(false);
+                SetStaticUniforms(m_programs.StaticCompositeProgram.Program, renderInfo);
+                GL.ActiveTexture(BindTextures.BoundTexture);
+                RenderCompositeStyles(m_geometryRenderer.StaticRenderer);
+                SetBlendEquation(RenderDataStyle.Normal);
+            }
 
             if (hasEntityFuzzData)
-                m_entityRenderer.RenderOitTransparentFuzzPass(renderInfo);
+                m_entityRenderer.RenderOitFuzzRefractionPass(renderInfo, true);
+
             if (hasVoxelFuzzData)
-                m_voxelRenderer.RenderOitTransparentFuzzPass(renderInfo);
+                m_voxelRenderer.RenderOitFuzzRefractionPass(renderInfo, true);
         }
 
-        if (hasDynamicAlphaGeometry)
+        // Additive, ColorAdd, and Subtract sprites/voxels bypass Weighted-Blended OIT and blend directly
+        // onto the scene framebuffer with true hardware blend modes (order-independent, zero cross-style bleed).
+        if (hasEntityDirectBlend || hasVoxelDirectBlend)
         {
-            m_programs.InterpolationTransparentProgram.Program.Bind();
-            // Alpha walls are the exception to pixel gap correction. Only required for opaque walls.
-            m_programs.InterpolationTransparentProgram.Program.VertexGapClampUV(false);
-            SetInterpolationUniforms(m_programs.InterpolationTransparentProgram.Program, renderInfo);
-            GL.ActiveTexture(BindTextures.BoundTexture);
-            m_worldDataManager.RenderAllAlpha();
-
-            if (m_worldDataManager.HasStyleToRender(RenderDataStyle.FogBarrier))
+            if (!hasAnyOit)
             {
-                m_programs.InterpolationTransparentProgram.Program.FogBarrier(true);
-                GL.Enable(EnableCap.PolygonOffsetFill);
-                m_worldDataManager.Render(RenderDataStyle.FogBarrier);
-                GL.Disable(EnableCap.PolygonOffsetFill);
+                ResetBlendEquations();
+                framebuffer.Bind();
             }
+
+            if (hasEntityDirectBlend)
+                m_entityRenderer.RenderDirectBlendPass(renderInfo);
+
+            if (hasVoxelDirectBlend)
+                m_voxelRenderer.RenderDirectBlendPass(renderInfo);
+
+            ResetBlendEquations();
         }
-
-        if (hasStaticAlphaGeometry)
-        {
-            m_programs.StaticTransparentProgram.Program.Bind();
-            m_programs.StaticTransparentProgram.Program.VertexGapClampUV(false);
-            SetStaticUniforms(m_programs.StaticTransparentProgram.Program, renderInfo);
-            GL.ActiveTexture(BindTextures.BoundTexture);
-            m_geometryRenderer.StaticRenderer.RenderAllAlpha();
-
-            if (m_geometryRenderer.StaticRenderer.HasStyleToRender(RenderDataStyle.FogBarrier))
-            {
-                m_programs.StaticTransparentProgram.Program.FogBarrier(true);
-                GL.Enable(EnableCap.PolygonOffsetFill);
-                m_geometryRenderer.StaticRenderer.Render(RenderDataStyle.FogBarrier);
-                GL.Disable(EnableCap.PolygonOffsetFill);
-            }
-        }
-
-        ResetBlendEquations();
-        framebuffer.Bind();
-
-        if (hasEntityAlphaData || hasEntityFuzzData)
-        {
-            m_entityRenderer.StartRenderOitCompositePass(renderInfo);
-            RenderCompositeStyles(m_entityRenderer);
-        }
-
-        if (hasVoxelAlphaData || hasVoxelFuzzData)
-        {
-            SetBlendEquation(RenderDataStyle.Normal);
-            m_voxelRenderer.StartRenderOitCompositePass(renderInfo);
-            RenderCompositeStyles(m_voxelRenderer);
-        }
-
-        SetBlendEquation(RenderDataStyle.Normal);
-
-        if (hasDynamicAlphaGeometry)
-        {
-            m_programs.InterpolationCompositeProgram.Program.Bind();
-            m_programs.InterpolationCompositeProgram.Program.VertexGapClampUV(false);
-            SetInterpolationUniforms(m_programs.InterpolationCompositeProgram.Program, renderInfo);
-            GL.ActiveTexture(BindTextures.BoundTexture);
-            RenderCompositeStyles(m_worldDataManager);
-            SetBlendEquation(RenderDataStyle.Normal);
-        }
-
-        if (hasStaticAlphaGeometry)
-        {
-            m_programs.StaticCompositeProgram.Program.Bind();
-            m_programs.StaticCompositeProgram.Program.VertexGapClampUV(false);
-            SetStaticUniforms(m_programs.StaticCompositeProgram.Program, renderInfo);
-            GL.ActiveTexture(BindTextures.BoundTexture);
-            RenderCompositeStyles(m_geometryRenderer.StaticRenderer);
-            SetBlendEquation(RenderDataStyle.Normal);
-        }
-
-        if (hasEntityFuzzData)
-            m_entityRenderer.RenderOitFuzzRefractionPass(renderInfo, true);
-
-        if (hasVoxelFuzzData)
-            m_voxelRenderer.RenderOitFuzzRefractionPass(renderInfo, true);
 
         GL.DepthMask(true);
         m_renderProfiler.WorldTransparent.Stop();
@@ -797,15 +835,22 @@ public partial class LegacyWorldRenderer : WorldRenderer
 
     public static void SetBlendEquation(RenderDataStyle style)
     {
-        switch(style)
+        switch (style)
         {
             case RenderDataStyle.Add:
+                GL.BlendEquation(BlendEquationMode.FuncAdd);
                 GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.One);
                 break;
             case RenderDataStyle.ColorAdd:
+                GL.BlendEquation(BlendEquationMode.FuncAdd);
                 GL.BlendFunc(BlendingFactor.SrcColor, BlendingFactor.One);
                 break;
+            case RenderDataStyle.Subtract:
+                GL.BlendEquation(BlendEquationMode.FuncReverseSubtract);
+                GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.One);
+                break;
             default:
+                GL.BlendEquation(BlendEquationMode.FuncAdd);
                 GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
                 break;
         }

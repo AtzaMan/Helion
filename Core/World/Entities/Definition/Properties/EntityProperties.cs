@@ -90,7 +90,7 @@ public class EntityProperties
     public DecorateSpecialActivationType Activation = DecorateSpecialActivationType.Default;
     public string? MissileType;
     public int MissileHeight;
-    public int StencilColor;
+    public int? StencilColor;
     public double VSpeed;
     public double FloatBobStrength = 1.0;
     public int FloatBobPhase = -1;

@@ -491,11 +491,19 @@ public partial class DecorateParser
             return RenderStyle.Normal;
         else if (style.EqualsIgnoreCase("FUZZY") || style.EqualsIgnoreCase("OPTFUZZY") || style.EqualsIgnoreCase("SHADOW"))
             return RenderStyle.Fuzzy;
-        else if (style.EqualsIgnoreCase("TRANSLUCENT") || style.EqualsIgnoreCase("SOULTRANS") ||
-                 style.EqualsIgnoreCase("SHADED") || style.EqualsIgnoreCase("STENCIL") ||
-                 style.EqualsIgnoreCase("TRANSLUCENTSTENCIL") || style.EqualsIgnoreCase("SUBTRACT"))
+        else if (style.EqualsIgnoreCase("TRANSLUCENT") || style.EqualsIgnoreCase("SOULTRANS"))
             return RenderStyle.Translucent;
-        else if (style.EqualsIgnoreCase("ADD") || style.EqualsIgnoreCase("ADDSTENCIL") || style.EqualsIgnoreCase("ADDSHADED"))
+        else if (style.EqualsIgnoreCase("STENCIL") || style.EqualsIgnoreCase("TRANSLUCENTSTENCIL"))
+            return RenderStyle.Stencil;
+        else if (style.EqualsIgnoreCase("ADDSTENCIL"))
+            return RenderStyle.AddStencil;
+        else if (style.EqualsIgnoreCase("SHADED"))
+            return RenderStyle.Shaded;
+        else if (style.EqualsIgnoreCase("ADDSHADED"))
+            return RenderStyle.AddShaded;
+        else if (style.EqualsIgnoreCase("SUBTRACT"))
+            return RenderStyle.Subtract;
+        else if (style.EqualsIgnoreCase("ADD"))
             return RenderStyle.Add;
         else if (style.EqualsIgnoreCase("COLORADD"))
             return RenderStyle.ColorAdd;

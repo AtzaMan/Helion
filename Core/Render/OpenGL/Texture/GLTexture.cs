@@ -33,6 +33,7 @@ public abstract class GLTexture : IRenderableTextureHandle, IDisposable
     public readonly ResourceNamespace Namespace;
     public readonly TextureTarget Target;
     public readonly int TransparentPixelCount;
+    public readonly bool HasPartialAlpha;
     public readonly TextureContext Context;
     private readonly bool m_ownsTexture;
     private bool m_disposed;
@@ -84,7 +85,7 @@ public abstract class GLTexture : IRenderableTextureHandle, IDisposable
     }
 
     protected GLTexture(int textureId, string name, Dimension dimension, Vec2I offset, ResourceNamespace ns, TextureTarget target, 
-        int transparentPixelCount, int blankRowsFromTop, int blankRowsFromBottom, bool ownsTexture = true, TextureContext textureContext = TextureContext.Default)
+        int transparentPixelCount, int blankRowsFromTop, int blankRowsFromBottom, bool ownsTexture = true, TextureContext textureContext = TextureContext.Default, bool hasPartialAlpha = false)
     {
         TextureId = textureId;
         Name = name;
@@ -94,6 +95,7 @@ public abstract class GLTexture : IRenderableTextureHandle, IDisposable
         UVInverse = Vec2F.One / dimension.Vector.Float;
         Target = target;
         TransparentPixelCount = transparentPixelCount;
+        HasPartialAlpha = hasPartialAlpha;
         BlankRowsFromTop = blankRowsFromTop;
         BlankRowsFromBottom = blankRowsFromBottom;
         m_ownsTexture = ownsTexture;

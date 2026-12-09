@@ -8,5 +8,6 @@ public enum RenderDataStyle
     Add,
     ColorAdd,
     FogBarrier,
+    Subtract,
     Count
 }

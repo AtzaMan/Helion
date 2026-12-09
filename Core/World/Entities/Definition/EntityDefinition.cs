@@ -29,6 +29,7 @@ public class EntityDefinition
     public string Name;
     public EntityFlags Flags;
     public ZDoomEntityFlags ZDoomFlags;
+    public int RenderFlags;
     public EntityProperties Properties;
     public readonly EntityStates States;
     public readonly IList<string> ParentClassNames;

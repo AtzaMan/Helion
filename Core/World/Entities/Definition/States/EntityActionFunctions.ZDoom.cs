@@ -1526,7 +1526,10 @@ public static partial class EntityActionFunctions
             if (transferAlpha)
                 spawned.Alpha = entity.Alpha;
             if (transferStencil)
+            {
                 spawned.ScriptShadeColor = entity.ScriptShadeColor;
+                spawned.HasStencilColor = entity.HasStencilColor;
+            }
             if (transferSpecial)
             {
                 spawned.Special = entity.Special;
@@ -1728,6 +1731,16 @@ public static partial class EntityActionFunctions
             case "FLOORCLIP": SetZDFlag(entity, ZDoomEntityFlags.FloorClip, set); break;
             case "ICEDAMAGE": SetZDFlag(entity, ZDoomEntityFlags.IceDamage, set); break;
             case "NOTIMEFREEZE": SetZDFlag(entity, ZDoomEntityFlags.NoTimeFreeze, set); break;
+            case "FLATSPRITE": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.FlatSprite, set); break;
+            case "WALLSPRITE": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.WallSprite, set); break;
+            case "ROLLSPRITE": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.RollSprite, set); break;
+            case "ROLLCENTER": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.RollCenter, set); break;
+            case "FORCEXYBILLBOARD": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.ForceXyBillboard, set); break;
+            case "FORCEYBILLBOARD": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.ForceYBillboard, set); break;
+            case "INTERPOLATEANGLES": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.InterpolateAngles, set); break;
+            case "SPRITEFLIP":
+            case "XFLIP": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.XFlip, set); break;
+            case "YFLIP": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.YFlip, set); break;
             case "SEEKERMISSILE": SetZDFlag(entity, ZDoomEntityFlags.SeekerMissile, set); break;
             case "LOWGRAVITY": SetZDFlag(entity, ZDoomEntityFlags.LowGravity, set); entity.Gravity = set ? 0.125 : 1.0; break;
             case "QUARTERGRAVITY": SetZDFlag(entity, ZDoomEntityFlags.QuarterGravity, set); entity.Gravity = set ? 0.25 : 1.0; break;
@@ -1772,12 +1785,21 @@ public static partial class EntityActionFunctions
         entity.Health = Math.Max(0, args.EvalInt(0, entity, entity.Health));
     }
 
+    private static void SetRenderFlag(Entity entity, Helion.ZScript.Runtime.ZScriptRenderFlags flag, bool set)
+    {
+        if (set)
+            entity.RenderFlags |= (int)flag;
+        else
+            entity.RenderFlags &= ~(int)flag;
+    }
+
     private static void ZD_FadeOut(Entity entity)
     {
         var args = GetActionArgs(entity);
         float step = args.Count > 0 ? (float)args.EvalDouble(0, entity, 0.1) : 0.1f;
         int flags = args.Count > 1 ? args.EvalInt(1, entity, 1) : 1; // FTF_REMOVE default
-        entity.Alpha = Math.Max(0f, entity.Alpha - Math.Max(0.01f, step));
+        if (step > 0f)
+            entity.Alpha = Math.Max(0f, entity.Alpha - step);
         if (entity.RenderStyle == Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Normal && entity.Alpha < 1f)
             entity.RenderStyle = Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Translucent;
         if (entity.Alpha <= 0f && (flags & 1) != 0)
@@ -2290,9 +2312,14 @@ public static partial class EntityActionFunctions
             entity.RenderStyle = style switch
             {
                 0 => RenderStyle.None,
-                2 or 4 => RenderStyle.Fuzzy,
-                64 => RenderStyle.Translucent,
+                2 or 4 or 68 => RenderStyle.Fuzzy,
+                5 or 67 => RenderStyle.Stencil,
+                64 or 3 => RenderStyle.Translucent,
                 65 => RenderStyle.Add,
+                66 => RenderStyle.Shaded,
+                69 => RenderStyle.Subtract,
+                70 => RenderStyle.AddStencil,
+                71 => RenderStyle.AddShaded,
                 _ => RenderStyle.Normal
             };
         }
@@ -2323,7 +2350,8 @@ public static partial class EntityActionFunctions
     {
         var args = GetActionArgs(entity);
         float step = args.Count > 0 ? (float)args.EvalDouble(0, entity, 0.1) : 0.1f;
-        entity.Alpha = Math.Min(1f, entity.Alpha + Math.Max(0.01f, step));
+        if (step > 0f)
+            entity.Alpha = Math.Min(1f, entity.Alpha + step);
         if (entity.RenderStyle == RenderStyle.Normal && entity.Alpha < 1f)
             entity.RenderStyle = RenderStyle.Translucent;
     }
@@ -2793,23 +2821,13 @@ public static partial class EntityActionFunctions
         var args = GetActionArgs(entity);
         if (args.Count < 3)
             return;
-        string colorStr = args.GetString(0).Trim().Trim('#');
+        string colorStr = args.GetString(0).Trim();
         float alpha = (float)Math.Clamp(args.EvalDouble(1, entity, 0.5), 0.0, 1.0);
         int tics = Math.Max(1, args.EvalInt(2, entity, 10));
-        byte r = 255, g = 255, b = 255;
-        if (colorStr.Equals("Red", StringComparison.OrdinalIgnoreCase)) { r = 255; g = 0; b = 0; }
-        else if (colorStr.Equals("Green", StringComparison.OrdinalIgnoreCase)) { r = 0; g = 255; b = 0; }
-        else if (colorStr.Equals("Blue", StringComparison.OrdinalIgnoreCase)) { r = 0; g = 0; b = 255; }
-        else if (colorStr.Equals("Black", StringComparison.OrdinalIgnoreCase)) { r = 0; g = 0; b = 0; }
-        else if (colorStr.Equals("Yellow", StringComparison.OrdinalIgnoreCase)) { r = 255; g = 255; b = 0; }
-        else if (colorStr.Equals("Orange", StringComparison.OrdinalIgnoreCase)) { r = 255; g = 140; b = 0; }
-        else if (colorStr.Equals("Cyan", StringComparison.OrdinalIgnoreCase)) { r = 0; g = 255; b = 255; }
-        else if (colorStr.Length == 6 && uint.TryParse(colorStr, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint rgb))
-        {
-            r = (byte)((rgb >> 16) & 0xFF);
-            g = (byte)((rgb >> 8) & 0xFF);
-            b = (byte)(rgb & 0xFF);
-        }
+        uint argb = Helion.ZScript.Runtime.ZScriptColor.Parse(colorStr);
+        byte r = (byte)((argb >> 16) & 0xFF);
+        byte g = (byte)((argb >> 8) & 0xFF);
+        byte b = (byte)(argb & 0xFF);
         WorldStatic.World.AcsExecutor.Hud.SetFade(r, g, b, alpha, 0f, tics / (double)Constants.TicksPerSecond);
     }
 

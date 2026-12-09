@@ -13,7 +13,8 @@ public enum FragColorFunctionOptions
     Colormap = 8,
     VertexGapClampUV = 16,
     Brightmaps = 32,
-    Parallax = 64
+    Parallax = 64,
+    EntityShade = 128
 }
 
 public enum ColorMapFetchContext { Default, Hud, Entity }
@@ -23,7 +24,8 @@ public enum OitOptions
     None,
     OitTransparentPass,
     OitCompositePass,
-    OitFuzzRefractionPass
+    OitFuzzRefractionPass,
+    DirectBlend
 }
 
 public enum FuzzRefractionOptions
@@ -285,6 +287,7 @@ public class FragFunction
             fragColor +
             ((options & FragColorFunctionOptions.Colormap) != 0 ? ColorMapFetch(true, ctx) : "")
             + AlphaFlag(true) +
+            GetEntityStencilShade(options) +
             GetBrightMapBlend(options) +
             ((options & FragColorFunctionOptions.AddAlpha) != 0 ?
                 @"fragColor.w = clamp(fragColor.w * alphaFrag + addAlphaFrag, 0.0, 1.0);"
@@ -303,9 +306,23 @@ public class FragFunction
 "
             + GetSectorColor(ctx, oitOptions)
             + InvulnerabilityFragColor
-            + GammaCorrection()
+            + (oitOptions == OitOptions.DirectBlend ? "" : GammaCorrection())
             + postProcess
             + Oit(oitOptions, options);
+    }
+
+    private static string GetEntityStencilShade(FragColorFunctionOptions options)
+    {
+        if ((options & FragColorFunctionOptions.EntityShade) == 0)
+            return "";
+
+        return @"
+            if (shadeColorFrag.a > 2.5) {
+                fragColor.w *= dot(fragColor.rgb, vec3(0.299, 0.587, 0.114));
+                fragColor.rgb = shadeColorFrag.rgb;
+            } else if (shadeColorFrag.a > 1.5) {
+                fragColor.rgb = shadeColorFrag.rgb;
+            }";
     }
 
     private static string GetSectorColor(ColorMapFetchContext ctx, OitOptions oitOptions)
@@ -314,10 +331,15 @@ public class FragFunction
         // This is to support Sector_SetColor to have true color mixes when still using palette color mode.
         var colorMapFrag = "fragColor.rgb *= mix(vec3(1), min(sectorColorMapIndexFrag, 1), float(sectorColorMapIndexFrag.b >= 0));";
 
+        // Direct additive/subtractive sprites fade toward black in fog rather than mixing fog color onto black backgrounds.
+        var fogBlend = oitOptions == OitOptions.DirectBlend
+            ? "fragColor.rgb *= (1.0 - fogFactor);"
+            : "fragColor.rgb = mix(fragColor.rgb, sectorFogColorFrag.rgb, fogFactor);";
+
         var fogFrag =
             $@" 
                 float fogFactor = clamp(mix(1.0 - exp(-sectorFogColorFrag.a * dist3D), 0.5, float(useSectorFog == {ShaderUniforms.ViewBlendFog})), 0.0, 1.0);
-                fragColor.rgb = mix(fragColor.rgb, sectorFogColorFrag.rgb, fogFactor);
+                {fogBlend}
             "
             // Fog barriers need to ignore texture color and just apply fog color + factor directly. Only relevant to the OIT transparent pass for level geometry.
             + ((oitOptions != OitOptions.OitTransparentPass || ctx == ColorMapFetchContext.Entity) ? "" : "fragColor.rgba = mix(fragColor.rgba, vec4(sectorFogColorFrag.rgb, fogFactor), fogBarrier);");
@@ -336,10 +358,27 @@ public class FragFunction
     private static string GetBrightMapBlend(FragColorFunctionOptions options)
     {
         if (ShaderVars.PaletteColorMode)
+        {
+            if ((options & FragColorFunctionOptions.EntityShade) != 0)
+            {
+                return @"
+            if (shadeColorFrag.a > 1.5)
+                fragColor.rgb *= clamp(float(colorMaps - lightColorIndex) / float(colorMaps), 0.0, 1.0);";
+            }
             return "\n";
+        }
 
         if ((options & FragColorFunctionOptions.Brightmaps) == 0)
             return "fragColor.rgb *= lightLevel;";
+
+        if ((options & FragColorFunctionOptions.EntityShade) != 0)
+        {
+            return @"
+            if (useBrightmaps == 1 && shadeColorFrag.a < 1.5)
+                fragColor.rgb *= min(vec3(1.0), texture(brightmapTexture, vec3(texUV, boundTextureIndex)).rgb + vec3(lightLevel));
+            else
+                fragColor.rgb *= lightLevel;";
+        }
 
         return @"
             if (useBrightmaps == 1)
@@ -452,6 +491,9 @@ public class FragFunction
     {
         if (options == OitOptions.None)
             return @"";
+
+        if (options == OitOptions.DirectBlend)
+            return "\nfragColor.rgb = min(fragColor.rgb, vec3(colorClamp));";
 
         if (options == OitOptions.OitTransparentPass)
             return // Capping to 0.16 = ~2600 map units. Prevents far objects from being completely dominated by near objects.                

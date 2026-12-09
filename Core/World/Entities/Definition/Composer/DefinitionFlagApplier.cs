@@ -2,6 +2,7 @@ using Helion.Resources.Definitions.Decorate.Flags;
 using Helion.Resources.Definitions.Decorate.Properties;
 using Helion.Resources.Definitions.Decorate.Properties.Enums;
 using Helion.World.Entities.Definition.Flags;
+using Helion.ZScript.Runtime;
 
 namespace Helion.World.Entities.Definition.Composer;
 
@@ -13,6 +14,7 @@ public static class DefinitionFlagApplier
         {
             definition.Flags.ClearAll();
             definition.ZDoomFlags = ZDoomEntityFlags.None;
+            definition.RenderFlags = 0;
         }
         if (flagProperties.DefaultAlpha == true)
             definition.Properties.Alpha = 0.25;
@@ -301,6 +303,25 @@ public static class DefinitionFlagApplier
         {
             definition.Properties.BounceType = DecorateBounceType.Doom;
         }
+
+        ApplyRenderFlag(definition, flags.FlatSprite, ZScriptRenderFlags.FlatSprite);
+        ApplyRenderFlag(definition, flags.WallSprite, ZScriptRenderFlags.WallSprite);
+        ApplyRenderFlag(definition, flags.RollSprite, ZScriptRenderFlags.RollSprite);
+        ApplyRenderFlag(definition, flags.RollCenter, ZScriptRenderFlags.RollCenter);
+        ApplyRenderFlag(definition, flags.ForceXYBillboard, ZScriptRenderFlags.ForceXyBillboard);
+        ApplyRenderFlag(definition, flags.ForceYBillboard, ZScriptRenderFlags.ForceYBillboard);
+        ApplyRenderFlag(definition, flags.InterpolateAngles, ZScriptRenderFlags.InterpolateAngles);
+        ApplyRenderFlag(definition, flags.SpriteFlip, ZScriptRenderFlags.XFlip);
+    }
+
+    private static void ApplyRenderFlag(EntityDefinition definition, bool? value, ZScriptRenderFlags flag)
+    {
+        if (!value.HasValue)
+            return;
+        if (value.Value)
+            definition.RenderFlags |= (int)flag;
+        else
+            definition.RenderFlags &= ~(int)flag;
     }
 
     private static void ApplyZDoomFlag(EntityDefinition definition, bool? value, ZDoomEntityFlags flag)

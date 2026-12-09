@@ -214,10 +214,14 @@ public class VoxelProgram : RenderProgramBase
                 discard;
             ";
 
+        string spotlightPost = GetOitOptions() == OitOptions.DirectBlend
+            ? "\nfragColor.rgb *= (vec3(1.0) + spotlightColor * (spotlightAmount * 0.25));"
+            : LightLevel.SpotlightPostProcess;
+
         return faceShadeCode + clearAlpha + @"
             float fade = (maxDistanceSquared - renderDistSquared) / fadeDistance;
             fragColor.a = mix(fragColor.a, fragColor.a * fade, float(renderDistSquared > maxDistanceSquared - fadeDistance));
-        " + LightLevel.SpotlightPostProcess;
+        " + spotlightPost;
     }
 
     private OitOptions GetOitOptions()
@@ -228,6 +232,8 @@ public class VoxelProgram : RenderProgramBase
             return OitOptions.OitCompositePass;
         if (this is VoxelFuzzRefractionProgram)
             return OitOptions.OitFuzzRefractionPass;
+        if (this is VoxelDirectBlendProgram)
+            return OitOptions.DirectBlend;
         return OitOptions.None;
     }
 
@@ -265,5 +271,16 @@ sealed class VoxelFuzzRefractionProgram : VoxelProgram
     {
         Dispose();
         return new VoxelFuzzRefractionProgram();
+    }
+}
+
+sealed class VoxelDirectBlendProgram : VoxelProgram
+{
+    public VoxelDirectBlendProgram() : base("Direct Blend") { }
+
+    public override RenderProgram Recreate()
+    {
+        Dispose();
+        return new VoxelDirectBlendProgram();
     }
 }

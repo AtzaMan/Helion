@@ -69,6 +69,7 @@ public static class ZScriptEntityBridge
 
             if (parentDef != null)
                 CopyBaseDefinition(parentDef, def);
+            def.IgnoreVanillaSpriteLookup = true;
 
             if (cls.IsDescendantOf("FastProjectile"))
             {
@@ -148,6 +149,7 @@ public static class ZScriptEntityBridge
     {
         dst.Flags = src.Flags;
         dst.ZDoomFlags = src.ZDoomFlags;
+        dst.RenderFlags = src.RenderFlags;
         dst.Properties = CloneProperties(src.Properties);
         dst.SpawnState = src.SpawnState;
         dst.SeeState = src.SeeState;
@@ -676,9 +678,18 @@ public static class ZScriptEntityBridge
                         break;
                     }
                     case "renderstyle":
-                        if (Enum.TryParse<RenderStyle>(v0.AsString(), ignoreCase: true, out var rs))
+                    {
+                        string rsStr = v0.AsString();
+                        if (Enum.TryParse<RenderStyle>(rsStr, ignoreCase: true, out var rs))
                             def.Properties.RenderStyle = rs;
+                        else if (rsStr.Equals("TranslucentStencil", StringComparison.OrdinalIgnoreCase))
+                            def.Properties.RenderStyle = RenderStyle.Stencil;
+                        else if (rsStr.Equals("SoulTrans", StringComparison.OrdinalIgnoreCase))
+                            def.Properties.RenderStyle = RenderStyle.Translucent;
+                        else if (rsStr.Equals("OptFuzzy", StringComparison.OrdinalIgnoreCase) || rsStr.Equals("Shadow", StringComparison.OrdinalIgnoreCase))
+                            def.Properties.RenderStyle = RenderStyle.Fuzzy;
                         break;
+                    }
                     case "dropitem":
                     {
                         string dropClass = v0.AsString();
@@ -711,6 +722,12 @@ public static class ZScriptEntityBridge
     {
         if (set) def.ZDoomFlags |= flag;
         else def.ZDoomFlags &= ~flag;
+    }
+
+    private static void SetRenderFlag(EntityDefinition def, ZScriptRenderFlags flag, bool set)
+    {
+        if (set) def.RenderFlags |= (int)flag;
+        else def.RenderFlags &= ~(int)flag;
     }
 
     private static void ApplyFlag(EntityDefinition def, string flagName, bool set)
@@ -842,6 +859,16 @@ public static class ZScriptEntityBridge
                 flags.SetForceRadiusDmg(set);
                 SetZDoomFlag(def, ZDoomEntityFlags.ForceRadiusDmg, set);
                 break;
+            case "flatsprite": SetRenderFlag(def, ZScriptRenderFlags.FlatSprite, set); break;
+            case "wallsprite": SetRenderFlag(def, ZScriptRenderFlags.WallSprite, set); break;
+            case "rollsprite": SetRenderFlag(def, ZScriptRenderFlags.RollSprite, set); break;
+            case "rollcenter": SetRenderFlag(def, ZScriptRenderFlags.RollCenter, set); break;
+            case "forcexybillboard": SetRenderFlag(def, ZScriptRenderFlags.ForceXyBillboard, set); break;
+            case "forceybillboard": SetRenderFlag(def, ZScriptRenderFlags.ForceYBillboard, set); break;
+            case "interpolateangles": SetRenderFlag(def, ZScriptRenderFlags.InterpolateAngles, set); break;
+            case "spriteflip":
+            case "xflip": SetRenderFlag(def, ZScriptRenderFlags.XFlip, set); break;
+            case "yflip": SetRenderFlag(def, ZScriptRenderFlags.YFlip, set); break;
             case "causepain": SetZDoomFlag(def, ZDoomEntityFlags.CausePain, set); break;
             case "dontsplash": SetZDoomFlag(def, ZDoomEntityFlags.DontSplash, set); break;
             case "notautoaimed": SetZDoomFlag(def, ZDoomEntityFlags.NotAutoaimed, set); break;

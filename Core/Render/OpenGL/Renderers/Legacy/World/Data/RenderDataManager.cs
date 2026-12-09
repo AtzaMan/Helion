@@ -11,14 +11,19 @@ public class RenderDataManager<[DynamicallyAccessedMembers(DynamicallyAccessedMe
 {
     private static readonly RenderDataStyle[] RenderStyleLookup =
     [
-        RenderDataStyle.Normal,
-        RenderDataStyle.Normal,
-        RenderDataStyle.Fuzzy,
-        RenderDataStyle.Translucent,
-        RenderDataStyle.Add,
-        RenderDataStyle.ColorAdd,
-        RenderDataStyle.ColorAdd,
-        RenderDataStyle.ColorAdd
+        RenderDataStyle.Normal,      // Normal
+        RenderDataStyle.Normal,      // None
+        RenderDataStyle.Fuzzy,       // Fuzzy
+        RenderDataStyle.Translucent, // Translucent
+        RenderDataStyle.Add,         // Add
+        RenderDataStyle.ColorAdd,    // ColorAdd
+        RenderDataStyle.ColorAdd,    // ColorAddFullBright
+        RenderDataStyle.ColorAdd,    // ColorAddExplosion
+        RenderDataStyle.Translucent, // Stencil
+        RenderDataStyle.Add,         // AddStencil
+        RenderDataStyle.Translucent, // Shaded
+        RenderDataStyle.Add,         // AddShaded
+        RenderDataStyle.Subtract     // Subtract
     ];
 
     private readonly RenderDataCollection<TVertex>[][] m_renderData;

@@ -111,7 +111,8 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
     private bool m_spriteAlpha;
     private bool m_hasOpaque;
     private bool m_hasFuzz;
-    private bool m_hasAlpha;
+    private bool m_hasOitAlpha;
+    private bool m_hasDirectBlend;
     private bool m_voxelsPreloaded;
     private readonly bool[] m_hasStyle = new bool[StyleCount];
     private bool m_loggedFirstDraw;
@@ -155,7 +156,9 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
 
     public override bool HasStyleToRender(RenderDataStyle style) => HasDataToRenderByStyle(style);
 
-    public new bool HasAlphaToRender() => m_hasAlpha;
+    public new bool HasAlphaToRender() => m_hasOitAlpha || m_hasDirectBlend;
+    public bool HasOitAlphaToRender() => m_hasOitAlpha;
+    public bool HasDirectBlendToRender() => m_hasDirectBlend;
 
     public void PreloadAllMeshes()
     {
@@ -449,8 +452,10 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
                 m_hasOpaque = true;
             else if (item.Style == RenderDataStyle.Fuzzy)
                 m_hasFuzz = true;
+            else if (item.Style == RenderDataStyle.Translucent)
+                m_hasOitAlpha = true;
             else
-                m_hasAlpha = true;
+                m_hasDirectBlend = true;
         }
     }
 
@@ -475,7 +480,7 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
 
     public void RenderOitTransparentPass(RenderInfo renderInfo)
     {
-        if (!m_hasAlpha && !m_hasFuzz)
+        if (!m_hasOitAlpha && !m_hasFuzz)
             return;
 
         m_programs.VoxelTransparentProgram.Program.Bind();
@@ -483,11 +488,41 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         GL.ActiveTexture(BindTextures.BoundTexture);
         SetUniforms(m_programs.VoxelTransparentProgram.Program, renderInfo);
         RenderStyleBatches(RenderDataStyle.Translucent);
-        RenderStyleBatches(RenderDataStyle.Add);
         RenderStyleBatches(RenderDataStyle.Fuzzy);
-        m_programs.VoxelTransparentProgram.Program.ColorClamp(0.9f);
-        RenderStyleBatches(RenderDataStyle.ColorAdd);
         m_programs.VoxelTransparentProgram.Program.Unbind();
+    }
+
+    public void RenderDirectBlendPass(RenderInfo renderInfo)
+    {
+        if (!m_hasDirectBlend)
+            return;
+
+        var program = m_programs.VoxelDirectBlendProgram.Program;
+        program.Bind();
+        GL.ActiveTexture(BindTextures.BoundTexture);
+        SetUniforms(program, renderInfo);
+
+        if (HasDataToRenderByStyle(RenderDataStyle.Add))
+        {
+            LegacyWorldRenderer.SetBlendEquation(RenderDataStyle.Add);
+            RenderStyleBatches(RenderDataStyle.Add);
+        }
+
+        if (HasDataToRenderByStyle(RenderDataStyle.ColorAdd))
+        {
+            LegacyWorldRenderer.SetBlendEquation(RenderDataStyle.ColorAdd);
+            program.ColorClamp(0.9f);
+            RenderStyleBatches(RenderDataStyle.ColorAdd);
+            program.ColorClamp(1f);
+        }
+
+        if (HasDataToRenderByStyle(RenderDataStyle.Subtract))
+        {
+            LegacyWorldRenderer.SetBlendEquation(RenderDataStyle.Subtract);
+            RenderStyleBatches(RenderDataStyle.Subtract);
+        }
+
+        program.Unbind();
     }
 
     public void RenderOitTransparentFuzzPass(RenderInfo renderInfo)
@@ -622,7 +657,8 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
     {
         m_hasOpaque = false;
         m_hasFuzz = false;
-        m_hasAlpha = false;
+        m_hasOitAlpha = false;
+        m_hasDirectBlend = false;
         for (int s = 0; s < StyleCount; s++)
         {
             m_hasStyle[s] = false;
@@ -665,8 +701,15 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
     private static RenderDataStyle ToRenderDataStyle(RenderStyle style) => style switch
     {
         RenderStyle.Translucent => RenderDataStyle.Translucent,
+        RenderStyle.Stencil => RenderDataStyle.Translucent,
+        RenderStyle.Shaded => RenderDataStyle.Translucent,
         RenderStyle.Add => RenderDataStyle.Add,
+        RenderStyle.AddStencil => RenderDataStyle.Add,
+        RenderStyle.AddShaded => RenderDataStyle.Add,
         RenderStyle.ColorAdd => RenderDataStyle.ColorAdd,
+        RenderStyle.ColorAddFullBright => RenderDataStyle.ColorAdd,
+        RenderStyle.ColorAddExplosion => RenderDataStyle.ColorAdd,
+        RenderStyle.Subtract => RenderDataStyle.Subtract,
         RenderStyle.Fuzzy => RenderDataStyle.Fuzzy,
         _ => RenderDataStyle.Normal
     };
@@ -678,6 +721,7 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         RenderDataStyle.Add => 2,
         RenderDataStyle.ColorAdd => 3,
         RenderDataStyle.Fuzzy => 4,
+        RenderDataStyle.Subtract => 5,
         _ => 0
     };
 

@@ -142,6 +142,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         arr[index] = value;
     }
     public uint ScriptShadeColor;
+    public bool HasStencilColor;
     public bool ScriptNoDamage;
     public bool ScriptNoPain;
     public bool ScriptFrightened;
@@ -521,7 +522,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         Scale = new Vec2D(definition.Properties.ScaleX ?? definition.Properties.Scale, definition.Properties.ScaleY ?? definition.Properties.Scale);
         SpriteOffset = Vec2D.Zero;
         WorldOffset = Vec3D.Zero;
-        RenderFlags = 0;
+        RenderFlags = definition.RenderFlags;
         ScriptSpriteIndex = -1;
         ScriptFrame = -1;
         if (ScriptInventory != null && ScriptInventory.Count > 0)
@@ -560,7 +561,10 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         WeaveIndexXY = 0;
         WeaveIndexZ = 0;
         FloatBobPhase = (int)definition.Properties.FloatBobPhase;
-        ScriptShadeColor = 0;
+        HasStencilColor = definition.Properties.StencilColor.HasValue;
+        ScriptShadeColor = definition.Properties.StencilColor.HasValue
+            ? unchecked((uint)definition.Properties.StencilColor.Value)
+            : 0u;
         ScriptNoDamage = (definition.ZDoomFlags & ZDoomEntityFlags.NoDamage) != 0;
         ScriptNoPain = (definition.ZDoomFlags & ZDoomEntityFlags.NoPain) != 0;
         ScriptFrightened = (definition.ZDoomFlags & ZDoomEntityFlags.Frightened) != 0;
@@ -613,8 +617,11 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         if (definition.Properties.VSpeed != 0.0)
             Velocity.Z = definition.Properties.VSpeed;
-        if (definition.Properties.StencilColor != 0)
-            ScriptShadeColor = unchecked((uint)definition.Properties.StencilColor);
+        if (definition.Properties.StencilColor.HasValue)
+        {
+            ScriptShadeColor = unchecked((uint)definition.Properties.StencilColor.Value);
+            HasStencilColor = true;
+        }
 
         FrameState = new(FrameStateOptions.DestroyOnStop);
         Args = args;
@@ -701,7 +708,10 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         WeaveIndexXY = 0;
         WeaveIndexZ = 0;
         FloatBobPhase = (int)definition.Properties.FloatBobPhase;
-        ScriptShadeColor = 0;
+        HasStencilColor = definition.Properties.StencilColor.HasValue;
+        ScriptShadeColor = definition.Properties.StencilColor.HasValue
+            ? unchecked((uint)definition.Properties.StencilColor.Value)
+            : 0u;
         ScriptNoDamage = (definition.ZDoomFlags & ZDoomEntityFlags.NoDamage) != 0;
         ScriptNoPain = (definition.ZDoomFlags & ZDoomEntityFlags.NoPain) != 0;
         ScriptFrightened = (definition.ZDoomFlags & ZDoomEntityFlags.Frightened) != 0;
@@ -895,15 +905,6 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void SetTarget(Entity? entity)
-    {
-        m_target = entity;
-        m_targetId = entity == null ? 0 : entity.Id;
-        if (entity != null && (Flags.Float() || IsInIdleLookSleep))
-            WakeForTick();
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int GetEffectiveCurrentTick()
     {
         if (TickWheelSlot >= 0 && World != null)
@@ -948,6 +949,15 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             else
                 em.AddToActiveTickList(this);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetTarget(Entity? entity)
+    {
+        m_target = entity;
+        m_targetId = entity == null ? 0 : entity.Id;
+        if (entity != null && (Flags.Float() || IsInIdleLookSleep))
+            WakeForTick();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2243,6 +2253,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         WeaveIndexZ = 0;
         FloatBobPhase = 0;
         ScriptShadeColor = 0;
+        HasStencilColor = false;
         ScriptNoDamage = false;
         ScriptNoPain = false;
         ScriptFrightened = false;

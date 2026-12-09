@@ -205,15 +205,15 @@ public static class ZScriptNativeRegistry
         g["STYLE_Fuzzy"] = ZScriptValue.FromInt((int)RenderStyle.Fuzzy);
         g["STYLE_SoulTrans"] = ZScriptValue.FromInt((int)RenderStyle.Translucent);
         g["STYLE_OptFuzzy"] = ZScriptValue.FromInt((int)RenderStyle.Fuzzy);
-        g["STYLE_Stencil"] = ZScriptValue.FromInt((int)RenderStyle.Translucent);
+        g["STYLE_Stencil"] = ZScriptValue.FromInt((int)RenderStyle.Stencil);
         g["STYLE_Translucent"] = ZScriptValue.FromInt((int)RenderStyle.Translucent);
         g["STYLE_Add"] = ZScriptValue.FromInt((int)RenderStyle.Add);
-        g["STYLE_Shaded"] = ZScriptValue.FromInt((int)RenderStyle.Translucent);
-        g["STYLE_TranslucentStencil"] = ZScriptValue.FromInt((int)RenderStyle.Translucent);
+        g["STYLE_Shaded"] = ZScriptValue.FromInt((int)RenderStyle.Shaded);
+        g["STYLE_TranslucentStencil"] = ZScriptValue.FromInt((int)RenderStyle.Stencil);
         g["STYLE_Shadow"] = ZScriptValue.FromInt((int)RenderStyle.Fuzzy);
-        g["STYLE_Subtract"] = ZScriptValue.FromInt((int)RenderStyle.Translucent);
-        g["STYLE_AddStencil"] = ZScriptValue.FromInt((int)RenderStyle.Add);
-        g["STYLE_AddShaded"] = ZScriptValue.FromInt((int)RenderStyle.Add);
+        g["STYLE_Subtract"] = ZScriptValue.FromInt((int)RenderStyle.Subtract);
+        g["STYLE_AddStencil"] = ZScriptValue.FromInt((int)RenderStyle.AddStencil);
+        g["STYLE_AddShaded"] = ZScriptValue.FromInt((int)RenderStyle.AddShaded);
         g["STYLE_ColorAdd"] = ZScriptValue.FromInt((int)RenderStyle.ColorAdd);
 
         // Game types
@@ -1286,7 +1286,10 @@ public static class ZScriptNativeRegistry
             {
                 rc = 0;
                 if (GetEntity(self) is Entity e && args.Length > 0)
+                {
                     e.ScriptShadeColor = unchecked((uint)args[0].AsInt());
+                    e.HasStencilColor = true;
+                }
             }, ("col", ZScriptType.Color, null));
 
         AddMethod(actorCls, "GoAwayAndDie", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual,

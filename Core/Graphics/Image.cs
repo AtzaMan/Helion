@@ -48,6 +48,7 @@ public class Image
     public int BlankRowsFromTop;
 
     private int m_transparentPixelCount = -1;
+    private int m_hasPartialAlpha = -1;
 
     public Image(Dimension dimension, ImageType imageType, Vec2I offset = default, ResourceNamespace ns = ResourceNamespace.Global) :
         this(new uint[dimension.Area], dimension, imageType, offset, ns)
@@ -109,6 +110,8 @@ public class Image
         Precondition(pixels.Length >= dimension.Area, "Image size mismatch");
         Dimension = dimension;
         m_pixels = pixels;
+        m_transparentPixelCount = -1;
+        m_hasPartialAlpha = -1;
     }
 
     public void DisableIndexedUpload()
@@ -344,11 +347,15 @@ public class Image
                     image.m_pixels[targetOffset] = BlendPixels(image.m_pixels[targetOffset], pixel);
             }
         }
+        image.m_transparentPixelCount = -1;
+        image.m_hasPartialAlpha = -1;
     }
 
     public void Fill(Color color)
     {
         m_pixels.Fill(color.Uint);
+        m_transparentPixelCount = -1;
+        m_hasPartialAlpha = -1;
     }
 
     public void FillIndices(byte index)
@@ -364,6 +371,8 @@ public class Image
         uint argb = color.Uint;
         for (int i = offsetStart; i < offsetEnd; i++)
             m_pixels[i] = argb;
+        m_transparentPixelCount = -1;
+        m_hasPartialAlpha = -1;
     }
 
     public void FillRows(byte index, int startY, int endY)
@@ -385,6 +394,25 @@ public class Image
         for (int i = 0; i < m_pixels.Length; i++)
             m_transparentPixelCount += (int)(((m_pixels[i] & 0xFF000000u) - 1) >> 31);
         return m_transparentPixelCount;
+    }
+
+    public bool HasPartialAlpha()
+    {
+        if (m_hasPartialAlpha != -1)
+            return m_hasPartialAlpha != 0;
+
+        for (int i = 0; i < m_pixels.Length; i++)
+        {
+            uint alpha = m_pixels[i] >> 24;
+            if (alpha > 0 && alpha < 255 && alpha != AlphaFlag)
+            {
+                m_hasPartialAlpha = 1;
+                return true;
+            }
+        }
+
+        m_hasPartialAlpha = 0;
+        return false;
     }
 
     public Color GetPixel(int x, int y)
@@ -409,14 +437,22 @@ public class Image
     {
         int offset = (y * Dimension.Width) + x;
         if (offset >= 0 && offset < m_pixels.Length)
+        {
             m_pixels[offset] = color.Uint;
+            m_transparentPixelCount = -1;
+            m_hasPartialAlpha = -1;
+        }
     }
 
     public void SetPixelUint(int x, int y, uint pixel)
     {
         int offset = (y * Dimension.Width) + x;
         if (offset >= 0 && offset < m_pixels.Length)
+        {
             m_pixels[offset] = pixel;
+            m_transparentPixelCount = -1;
+            m_hasPartialAlpha = -1;
+        }
     }
 
     public void SetIndex(int x, int y, byte index)
@@ -438,6 +474,8 @@ public class Image
             if (ImageType == ImageType.PaletteWithArgb)
                 m_indices[offset] = index;
             m_pixels[offset] = color.Uint;
+            m_transparentPixelCount = -1;
+            m_hasPartialAlpha = -1;
         }
     }
 
@@ -451,6 +489,7 @@ public class Image
         int srcIndex;
         int dstIndex;
         m_transparentPixelCount = 0;
+        m_hasPartialAlpha = 0;
         for (int y = 0; y < height; y++)
         {
             srcIndex = y * image.Dimension.Width;
@@ -460,6 +499,9 @@ public class Image
                 var pixel = image.m_pixels[srcIndex];
                 m_pixels[dstIndex] = pixel;
                 m_transparentPixelCount += (int)(((pixel & 0xFF000000u) - 1) >> 31);
+                uint alpha = pixel >> 24;
+                if (alpha > 0 && alpha < 255 && alpha != AlphaFlag)
+                    m_hasPartialAlpha = 1;
 
                 if (palette)
                     m_indices[dstIndex] = image.m_indices[srcIndex];
@@ -475,6 +517,8 @@ public class Image
         m_pixels.ZeroArray();
         if (ImageType == ImageType.PaletteWithArgb)
             m_indices.ZeroArray();
+        m_transparentPixelCount = -1;
+        m_hasPartialAlpha = -1;
     }
 
     public void ConvertToGrayscale(bool normalize)

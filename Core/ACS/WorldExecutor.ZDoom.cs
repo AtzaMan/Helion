@@ -1335,9 +1335,14 @@ public partial class WorldExecutor
                 ent.RenderStyle = val switch
                 {
                     0 => Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.None,
-                    2 or 4 => Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Fuzzy,
-                    64 => Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Translucent,
+                    2 or 4 or 68 => Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Fuzzy,
+                    5 or 67 => Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Stencil,
+                    64 or 3 => Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Translucent,
                     65 => Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Add,
+                    66 => Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Shaded,
+                    69 => Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Subtract,
+                    70 => Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.AddStencil,
+                    71 => Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.AddShaded,
                     _ => Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Normal
                 };
                 break;
@@ -1376,7 +1381,10 @@ public partial class WorldExecutor
                     ent.PlayerObj.DeltaViewHeight = 0;
                 }
                 break;
-            case 41: ent.ScriptShadeColor = unchecked((uint)val); break; // APROP_StencilColor
+            case 41: // APROP_StencilColor
+                ent.ScriptShadeColor = unchecked((uint)val);
+                ent.HasStencilColor = true;
+                break;
         }
     }
 
@@ -1433,8 +1441,13 @@ public partial class WorldExecutor
             {
                 Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.None => 0,
                 Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Fuzzy => 2,
+                Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Stencil => 5,
                 Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Translucent => 64,
                 Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Add => 65,
+                Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Shaded => 66,
+                Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Subtract => 69,
+                Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.AddStencil => 70,
+                Helion.Resources.Definitions.Decorate.Properties.Enums.RenderStyle.AddShaded => 71,
                 _ => 1
             },
             11 => (ent.ScriptNoDamage || ent.Flags.Invulnerable()) ? 1 : 0,

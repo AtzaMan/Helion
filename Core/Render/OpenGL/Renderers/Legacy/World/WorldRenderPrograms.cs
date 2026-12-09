@@ -33,11 +33,13 @@ public sealed class WorldRenderPrograms
     internal RenderProgramHandle<EntityTransparentProgram> EntityTransparentProgram = new(new EntityTransparentProgram());
     internal RenderProgramHandle<EntityCompositeProgram> EntityCompositeProgram = new(new EntityCompositeProgram());
     internal RenderProgramHandle<EntityFuzzRefractionProgram> EntityFuzzRefractionProgram = new(new EntityFuzzRefractionProgram());
+    internal RenderProgramHandle<EntityDirectBlendProgram> EntityDirectBlendProgram = new(new EntityDirectBlendProgram());
 
     internal RenderProgramHandle<VoxelProgram> VoxelProgram = new(new VoxelProgram("Main"));
     internal RenderProgramHandle<VoxelTransparentProgram> VoxelTransparentProgram = new(new VoxelTransparentProgram());
     internal RenderProgramHandle<VoxelCompositeProgram> VoxelCompositeProgram = new(new VoxelCompositeProgram());
     internal RenderProgramHandle<VoxelFuzzRefractionProgram> VoxelFuzzRefractionProgram = new(new VoxelFuzzRefractionProgram());
+    internal RenderProgramHandle<VoxelDirectBlendProgram> VoxelDirectBlendProgram = new(new VoxelDirectBlendProgram());
 
     internal RenderProgramHandle<SkySphereGeometryShader> SkyGeometryProgram = new(new SkySphereGeometryShader());
     internal RenderProgramHandle<SkySphereForegroundShader> SkyForegroundProgram = new(new SkySphereForegroundShader());
@@ -70,10 +72,12 @@ public sealed class WorldRenderPrograms
         EntityTransparentProgram.Dispose();
         EntityCompositeProgram.Dispose();
         EntityFuzzRefractionProgram.Dispose();
+        EntityDirectBlendProgram.Dispose();
         VoxelProgram.Dispose();
         VoxelTransparentProgram.Dispose();
         VoxelCompositeProgram.Dispose();
         VoxelFuzzRefractionProgram.Dispose();
+        VoxelDirectBlendProgram.Dispose();
         FloodFillProgram.Dispose();
         FloodFillWallClipProgram.Dispose();
         SkyGeometryProgram.Dispose();
@@ -105,11 +109,13 @@ public sealed class WorldRenderPrograms
         EntityTransparentProgram.Recreate();
         EntityCompositeProgram.Recreate();
         EntityFuzzRefractionProgram.Recreate();
+        EntityDirectBlendProgram.Recreate();
 
         VoxelProgram.Recreate();
         VoxelTransparentProgram.Recreate();
         VoxelCompositeProgram.Recreate();
         VoxelFuzzRefractionProgram.Recreate();
+        VoxelDirectBlendProgram.Recreate();
 
         FloodFillProgram.Recreate();
         FloodFillWallClipProgram.Recreate();
