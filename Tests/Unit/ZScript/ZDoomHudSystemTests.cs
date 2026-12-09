@@ -1356,4 +1356,255 @@ public class ZDoomHudSystemTests
         fullFace.Box.Min.X.Should().Be((143 + 5) * 3, "fullscreen mugshot must apply scaled Doom X offset");
         fullFace.Box.Min.Y.Should().Be(1080 - 34 * 3 + 2 * 3, "fullscreen mugshot must apply scaled Doom Y offset");
     }
+
+    [Fact(DisplayName = "All SBARDEF and SBARINFO HUD layouts render 4- and 5-digit health, armor, and ammo without truncation or overlap")]
+    public void AllHudLayoutsRenderFourAndFiveDigitAmountsWithoutTruncationOrOverlap()
+    {
+        var config = WorldAllocator.CreateConfig();
+        config.Hud.Scale.Set(3.0);
+        config.Hud.AspectScale.Set(false);
+        config.Hud.Width.Set(0.0);
+        var world = WorldAllocator.LoadMap(
+            "Resources/box.zip", "box.WAD", "MAP01",
+            nameof(AllHudLayoutsRenderFourAndFiveDigitAmountsWithoutTruncationOrOverlap),
+            _ => { }, IWadType.Doom2, config: config, cacheWorld: false);
+
+        var player = world.Player;
+        var composer = world.EntityManager.DefinitionComposer;
+        var clipDef = composer.GetByName("Clip")!;
+        var armorDef = composer.GetByName("GreenArmor")!;
+
+        static CapturingHudContextProxy CreateHud(ArchiveCollection archives, Helion.World.Entities.Players.Player p)
+        {
+            var hud = new CapturingHudContextProxy(archives, 1920, 1080, synthesizeMissingTextures: true);
+            for (int d = 0; d <= 9; d++)
+            {
+                hud.SetTextureOverride($"STTNUM{d}", (14, 16), (0, 0));
+                hud.SetTextureOverride($"STT{d}", (14, 16), (0, 0));
+                hud.SetTextureOverride($"STYSNUM{d}", (4, 6), (0, 0));
+                hud.SetTextureOverride($"STYS{d}", (4, 6), (0, 0));
+                hud.SetTextureOverride($"STGNUM{d}", (4, 6), (0, 0));
+                hud.SetTextureOverride($"STG{d}", (4, 6), (0, 0));
+            }
+            hud.SetTextureOverride("STTMINUS", (14, 16), (0, 0));
+            hud.SetTextureOverride("STTPRCNT", (14, 16), (0, 0));
+            hud.SetTextureOverride("STBAR", (320, 32), (0, 0));
+            hud.SetTextureOverride("STARMS", (40, 32), (0, 0));
+            hud.SetTextureOverride("STFST01", (24, 29), (-5, -2));
+            string activeFace = p.StatusBar.GetFacePatch();
+            if (!string.IsNullOrEmpty(activeFace))
+                hud.SetTextureOverride(activeFace, (24, 29), (-5, -2));
+            hud.SetTextureOverride("CLIPA0", (10, 11), (0, 0));
+            hud.SetTextureOverride("MEDIA0", (28, 19), (0, 0));
+            hud.SetTextureOverride("ARM1A0", (28, 17), (0, 0));
+            hud.SetTextureOverride("HEICA0", (18, 18), (0, 0));
+            return hud;
+        }
+
+        static bool IsDigitPatch(string image, string stemPrefix)
+        {
+            if (!image.StartsWith(stemPrefix, StringComparison.OrdinalIgnoreCase))
+                return false;
+            // Distinguish "STT" (Classic Status Bar) from "STYS"/"STG" and exclude "STKEYS*"
+            if (image.StartsWith("STKEYS", StringComparison.OrdinalIgnoreCase))
+                return false;
+            string suffix = image[stemPrefix.Length..];
+            if (suffix.StartsWith("NUM", StringComparison.OrdinalIgnoreCase))
+                suffix = suffix[3..];
+            return suffix.Length == 1 && suffix[0] is >= '0' and <= '9';
+        }
+
+        static string ExtractDigits(List<(string Image, HudBox Box, Color? Color, float Alpha)> draws, string stemPrefix)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var d in draws)
+            {
+                if (IsDigitPatch(d.Image, stemPrefix))
+                    sb.Append(d.Image[^1]);
+            }
+            return sb.ToString();
+        }
+
+        var sbarDef = world.ArchiveCollection.Definitions.StatusBarDefinition;
+        var renderer = new Helion.Layer.Worlds.StatusBar.StatusBarRenderer(world.ArchiveCollection);
+
+        var fullLayout = sbarDef.StatusBars.Find(s => s.Name.Equals("Full", StringComparison.OrdinalIgnoreCase))!;
+        var fullNoBgLayout = sbarDef.StatusBars.Find(s => s.Name.Equals("FullNoBackground", StringComparison.OrdinalIgnoreCase))!;
+        var minimalLayout = sbarDef.StatusBars.Find(s => s.Name.Equals("Minimal", StringComparison.OrdinalIgnoreCase))!;
+        sbarDef.TryGetLayoutByProtectedName(
+            Helion.Resources.Definitions.StatusBar.StatusBarDefinition.DetailedLayoutName, out var detailedLayout).Should().BeTrue();
+        fullLayout.Should().NotBeNull();
+        fullNoBgLayout.Should().NotBeNull();
+        minimalLayout.Should().NotBeNull();
+        detailedLayout.Should().NotBeNull();
+
+        foreach (var (health, armor, clip, maxClip) in new[]
+        {
+            (1575, 1234, 4321, 5432),
+            (12575, 10234, 14321, 25432),
+        })
+        {
+            string hStr = health.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string aStr = armor.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string cStr = clip.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string mStr = maxClip.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            player.ScriptSpawnHealthOverride = health;
+            player.Health = health;
+            player.ArmorDefinition = armorDef;
+            player.Armor = armor;
+            player.ScriptAmmoCapacities ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            player.ScriptAmmoCapacities["Clip"] = maxClip;
+            player.Inventory.SetOrAddExact(clipDef, clip);
+
+            // 1. Full & FullNoBackground layouts: all 4/5 digits rendered and auto-fitted inside classic 320px boxes
+            foreach (var layout in new[] { fullLayout, fullNoBgLayout })
+            {
+                var hud = CreateHud(world.ArchiveCollection, player);
+                var ctx = new Helion.World.StatusBar.StatusBarContext(
+                    world, player, world.MapInfo, layout, false, true, false, 60, null, false, true);
+                renderer.Draw(hud, layout, ctx, hudNativePaddingX: 0);
+
+                string bigDigits = ExtractDigits(hud.ImageDraws, "STT");
+                string smallDigits = ExtractDigits(hud.ImageDraws, "STYS");
+                bigDigits.Should().Contain(hStr, $"{layout.Name} must render full {hStr.Length}-digit health");
+                bigDigits.Should().Contain(aStr, $"{layout.Name} must render full {aStr.Length}-digit armor");
+                bigDigits.Should().Contain(cStr, $"{layout.Name} must render full {cStr.Length}-digit selected ammo");
+                smallDigits.Should().Contain(cStr, $"{layout.Name} must render full {cStr.Length}-digit small ammo");
+                smallDigits.Should().Contain(mStr, $"{layout.Name} must render full {mStr.Length}-digit small max ammo");
+
+                // Big numbers must fit inside their respective STBAR boxes without overlapping STTPRCNT or clipping left
+                var percents = hud.ImageDraws.FindAll(d => d.Image.Equals("STTPRCNT", StringComparison.OrdinalIgnoreCase));
+                percents.Should().HaveCount(2);
+                int healthPctLeft = percents[0].Box.Min.X;
+                int armorPctLeft = percents[1].Box.Min.X;
+
+                var bigNumDraws = hud.ImageDraws.FindAll(d => IsDigitPatch(d.Image, "STT"));
+                int healthStartIdx = bigDigits.IndexOf(hStr, StringComparison.Ordinal);
+                int ammoStartIdx = bigDigits.IndexOf(cStr, StringComparison.Ordinal);
+                int armorStartIdx = bigDigits.IndexOf(aStr, StringComparison.Ordinal);
+
+                var ammoDraws = bigNumDraws.GetRange(ammoStartIdx, cStr.Length);
+                var healthDraws = bigNumDraws.GetRange(healthStartIdx, hStr.Length);
+                var armorDraws = bigNumDraws.GetRange(armorStartIdx, aStr.Length);
+
+                ammoDraws[0].Box.Min.X.Should().BeGreaterThanOrEqualTo(0, $"{layout.Name} ammo must not clip off left edge");
+                ammoDraws[^1].Box.Max.X.Should().BeLessThanOrEqualTo(healthDraws[0].Box.Min.X + 1, $"{layout.Name} ammo must not overlap health");
+                healthDraws[^1].Box.Max.X.Should().BeLessThanOrEqualTo(healthPctLeft + 1, $"{layout.Name} health must not overlap '%'");
+                armorDraws[^1].Box.Max.X.Should().BeLessThanOrEqualTo(armorPctLeft + 1, $"{layout.Name} armor must not overlap '%'");
+            }
+
+            // 2. Minimal SBARDEF layout: full-size health/armor growing rightward + auto-fitted ammo clear of CLIPA0 icon
+            {
+                var hud = CreateHud(world.ArchiveCollection, player);
+                var ctx = new Helion.World.StatusBar.StatusBarContext(
+                    world, player, world.MapInfo, minimalLayout, false, true, false, 60, null, false, true);
+                renderer.Draw(hud, minimalLayout, ctx, hudNativePaddingX: 0);
+
+                string bigDigits = ExtractDigits(hud.ImageDraws, "STT");
+                bigDigits.Should().Contain(hStr, $"Minimal must render full {hStr.Length}-digit health");
+                bigDigits.Should().Contain(aStr, $"Minimal must render full {aStr.Length}-digit armor");
+                bigDigits.Should().Contain(cStr, $"Minimal must render full {cStr.Length}-digit ammo");
+
+                var clipIcon = hud.ImageDraws.Find(d => d.Image.Equals("CLIPA0", StringComparison.OrdinalIgnoreCase));
+                var bigNumDraws = hud.ImageDraws.FindAll(d => IsDigitPatch(d.Image, "STT"));
+                int ammoIdx = bigDigits.IndexOf(cStr, StringComparison.Ordinal);
+                int healthIdx = bigDigits.IndexOf(hStr, StringComparison.Ordinal);
+                var ammoDraws = bigNumDraws.GetRange(ammoIdx, cStr.Length);
+                var healthDraws = bigNumDraws.GetRange(healthIdx, hStr.Length);
+
+                healthDraws[0].Box.Width.Should().Be(42, "Minimal health has maxlength 0 and keeps full unscaled digit width (14 * 3)");
+                ammoDraws[0].Box.Min.X.Should().BeGreaterThanOrEqualTo(clipIcon.Box.Max.X,
+                    "Minimal right-aligned multi-digit ammo must auto-fit cleanly to the right of the ammo icon");
+            }
+
+            // 3. Detailed SBARDEF layout: all vitals, active weapon ammo/max, and bottom-right ammo table fit with zero overlap
+            {
+                var hud = CreateHud(world.ArchiveCollection, player);
+                var ctx = new Helion.World.StatusBar.StatusBarContext(
+                    world, player, world.MapInfo, detailedLayout, false, true, false, 60, null, false, true);
+                renderer.Draw(hud, detailedLayout, ctx, hudNativePaddingX: 0);
+
+                string vitalDigits = string.Concat(hud.ImageDraws.FindAll(d => d.Image.StartsWith("ETL", StringComparison.OrdinalIgnoreCase) && char.IsDigit(d.Image[^1])).ConvertAll(d => d.Image[^1]));
+                string activeAmmoDigits = ExtractDigits(hud.ImageDraws, "ETM6");
+                string tableDigits = string.Concat(hud.ImageDraws.FindAll(d => d.Image.StartsWith("DGT", StringComparison.OrdinalIgnoreCase) && char.IsDigit(d.Image[^1])).ConvertAll(d => d.Image[^1]));
+
+                vitalDigits.Should().Contain(hStr, $"Detailed must render full {hStr.Length}-digit health");
+                vitalDigits.Should().Contain(aStr, $"Detailed must render full {aStr.Length}-digit armor");
+                activeAmmoDigits.Should().Contain(cStr, $"Detailed active ammo must render full {cStr.Length}-digit ammo");
+                activeAmmoDigits.Should().Contain(mStr, $"Detailed active max ammo must render full {mStr.Length}-digit max ammo");
+                tableDigits.Should().Contain(cStr, $"Detailed ammo table must render full {cStr.Length}-digit Clip count");
+                tableDigits.Should().Contain(mStr, $"Detailed ammo table must render full {mStr.Length}-digit Clip max");
+
+                // Health/armor digits must stay strictly right of the Detailed mugshot
+                var face = hud.ImageDraws.Find(d => d.Image.StartsWith("STF", StringComparison.OrdinalIgnoreCase));
+                var vitalDraws = hud.ImageDraws.FindAll(d => d.Image.StartsWith("ETL", StringComparison.OrdinalIgnoreCase));
+                foreach (var vd in vitalDraws)
+                    vd.Box.Min.X.Should().BeGreaterThanOrEqualTo(face.Box.Max.X, "Detailed vitals must not overlap mugshot");
+
+                // Active ammo slash (ETM6PRCN) must stay strictly left of active max ammo digits
+                var slash = hud.ImageDraws.Find(d => d.Image.Equals("ETM6PRCN", StringComparison.OrdinalIgnoreCase));
+                var activeDraws = hud.ImageDraws.FindAll(d => IsDigitPatch(d.Image, "ETM6"));
+                int maxStartIdx = activeAmmoDigits.IndexOf(mStr, cStr.Length, StringComparison.Ordinal);
+                var maxActiveDraws = activeDraws.GetRange(maxStartIdx, mStr.Length);
+                slash.Box.Max.X.Should().BeLessThanOrEqualTo(maxActiveDraws[0].Box.Min.X + 1,
+                    "Detailed active ammo + '/' must not overlap active max ammo");
+            }
+
+            // 4. SBARINFO normal (classic STBAR) & fullscreen layouts (matching Doom EXP SBARINFO)
+            const string doomExpStyleSbar = """
+                height 32;
+                statusbar fullscreen, fullscreenoffsets
+                {
+                    drawimage "HEICA0", 17, -2, centerbottom, 18, 18, forcescale;
+                    drawnumber 4, CBIGFONT, White, health, drawshadow, 82, -20;
+                    drawimage armoricon, 17, -24, centerbottom;
+                    drawnumber 3, CBIGFONT, White, armor, drawshadow, whennotzero, 82, -39;
+                    drawimage ammoicon1, -14, -4, centerbottom;
+                    drawnumber 4, CBIGFONT, White, ammo1, drawshadow, -25, -20;
+                }
+                statusbar normal
+                {
+                    drawimage "STBAR", 0, 168;
+                    drawnumber 3, HUDFONT_DOOM, Untranslated, ammo1, 44, 171;
+                    drawnumber 3, HUDFONT_DOOM, Untranslated, health, 90, 171;
+                    drawnumber 3, HUDFONT_DOOM, Untranslated, armor, 221, 171;
+                    drawnumber 3, INDEXFONT, gold, ammo Clip, 288, 173;
+                    drawnumber 3, INDEXFONT, gold, ammocapacity Clip, 314, 173;
+                }
+                """;
+            var sbarInfo = new SBarInfoDefinition();
+            sbarInfo.Parse(doomExpStyleSbar);
+
+            var normalHud = CreateHud(world.ArchiveCollection, player);
+            sbarInfo.RenderNormal(normalHud, world, player);
+            var nAmmo = normalHud.TextDraws.Find(t => t.Text == cStr && t.Origin.X < 60);
+            var nHealth = normalHud.TextDraws.Find(t => t.Text == hStr);
+            var nArmor = normalHud.TextDraws.Find(t => t.Text == aStr);
+            var nSmallClip = normalHud.TextDraws.Find(t => t.Text == cStr && t.Origin.X > 200);
+            var nSmallMax = normalHud.TextDraws.Find(t => t.Text == mStr && t.Origin.X > 280);
+
+            nAmmo.Text.Should().Be(cStr);
+            nAmmo.Origin.X.Should().BeGreaterThanOrEqualTo(0, "SBARINFO normal big ammo must auto-fit inside X=0..44");
+            nHealth.Text.Should().Be(hStr);
+            nHealth.Origin.X.Should().BeGreaterThanOrEqualTo(44, "SBARINFO normal health must stay right of ammo at X=44");
+            nArmor.Text.Should().Be(aStr);
+            nArmor.Origin.X.Should().BeGreaterThanOrEqualTo(175, "SBARINFO normal armor must stay right of mugshot at X=175");
+            nSmallClip.Text.Should().Be(cStr);
+            nSmallMax.Text.Should().Be(mStr);
+
+            var fsHud = CreateHud(world.ArchiveCollection, player);
+            sbarInfo.RenderFullscreen(fsHud, world, player, 3.0);
+            var fsHealthIcon = fsHud.ImageDraws.Find(d => d.Image.Equals("HEICA0", StringComparison.OrdinalIgnoreCase));
+            var fsHealth = fsHud.TextDraws.Find(t => t.Text == hStr && !t.Color.Equals(Color.Black));
+            var fsArmor = fsHud.TextDraws.Find(t => t.Text == aStr && !t.Color.Equals(Color.Black));
+            var fsAmmo = fsHud.TextDraws.Find(t => t.Text == cStr && !t.Color.Equals(Color.Black));
+
+            fsHealth.Text.Should().Be(hStr);
+            fsArmor.Text.Should().Be(aStr);
+            fsAmmo.Text.Should().Be(cStr);
+            fsHealth.Origin.X.Should().BeGreaterThanOrEqualTo(fsHealthIcon.Box.Max.X,
+                "SBARINFO fullscreen 5-digit health must auto-fit cleanly to the right of HEICA0 icon");
+        }
+    }
 }

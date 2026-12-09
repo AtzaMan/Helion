@@ -177,7 +177,7 @@
               "font": "Classic Status Bar",
               "type": 4,
               "param": 0,
-              "maxlength": 0
+              "maxlength": 3
             }
           },
           {
@@ -831,7 +831,7 @@
                     "font": "Classic Yellow",
                     "type": 3,
                     "param": 0,
-                    "maxlength": 0
+                    "maxlength": 5
                   }
                 },
                 {
@@ -847,7 +847,7 @@
                     "font": "Classic Yellow",
                     "type": 3,
                     "param": 1,
-                    "maxlength": 0
+                    "maxlength": 5
                   }
                 },
                 {
@@ -863,7 +863,7 @@
                     "font": "Classic Yellow",
                     "type": 3,
                     "param": 3,
-                    "maxlength": 0
+                    "maxlength": 5
                   }
                 },
                 {
@@ -879,7 +879,7 @@
                     "font": "Classic Yellow",
                     "type": 3,
                     "param": 2,
-                    "maxlength": 0
+                    "maxlength": 5
                   }
                 }
               ]
@@ -909,7 +909,7 @@
                     "font": "Classic Yellow",
                     "type": 5,
                     "param": 0,
-                    "maxlength": 0
+                    "maxlength": 5
                   }
                 },
                 {
@@ -925,7 +925,7 @@
                     "font": "Classic Yellow",
                     "type": 5,
                     "param": 1,
-                    "maxlength": 0
+                    "maxlength": 5
                   }
                 },
                 {
@@ -941,7 +941,7 @@
                     "font": "Classic Yellow",
                     "type": 5,
                     "param": 3,
-                    "maxlength": 0
+                    "maxlength": 5
                   }
                 },
                 {
@@ -957,7 +957,7 @@
                     "font": "Classic Yellow",
                     "type": 5,
                     "param": 2,
-                    "maxlength": 0
+                    "maxlength": 5
                   }
                 }
               ]
@@ -1048,7 +1048,7 @@
                     "font": "Classic Status Bar",
                     "type": 4,
                     "param": 0,
-                    "maxlength": 0
+                    "maxlength": 3
                   }
                 },
                 {
@@ -1619,7 +1619,7 @@
                           "font": "Classic Yellow",
                           "type": 3,
                           "param": 0,
-                          "maxlength": 0
+                          "maxlength": 5
                         }
                       },
                       {
@@ -1635,7 +1635,7 @@
                           "font": "Classic Yellow",
                           "type": 3,
                           "param": 1,
-                          "maxlength": 0
+                          "maxlength": 5
                         }
                       },
                       {
@@ -1651,7 +1651,7 @@
                           "font": "Classic Yellow",
                           "type": 3,
                           "param": 3,
-                          "maxlength": 0
+                          "maxlength": 5
                         }
                       },
                       {
@@ -1667,7 +1667,7 @@
                           "font": "Classic Yellow",
                           "type": 3,
                           "param": 2,
-                          "maxlength": 0
+                          "maxlength": 5
                         }
                       }
                     ]
@@ -1697,7 +1697,7 @@
                           "font": "Classic Yellow",
                           "type": 5,
                           "param": 0,
-                          "maxlength": 0
+                          "maxlength": 5
                         }
                       },
                       {
@@ -1713,7 +1713,7 @@
                           "font": "Classic Yellow",
                           "type": 5,
                           "param": 1,
-                          "maxlength": 0
+                          "maxlength": 5
                         }
                       },
                       {
@@ -1729,7 +1729,7 @@
                           "font": "Classic Yellow",
                           "type": 5,
                           "param": 3,
-                          "maxlength": 0
+                          "maxlength": 5
                         }
                       },
                       {
@@ -1745,7 +1745,7 @@
                           "font": "Classic Yellow",
                           "type": 5,
                           "param": 2,
-                          "maxlength": 0
+                          "maxlength": 5
                         }
                       }
                     ]
@@ -1955,7 +1955,7 @@
                           "font": "Classic Status Bar",
                           "type": 1,
                           "param": 0,
-                          "maxlength": 3
+                          "maxlength": 0
                         }
                       },
                       {
@@ -1971,7 +1971,7 @@
                           "font": "Classic Status Bar",
                           "type": 0,
                           "param": 0,
-                          "maxlength": 3
+                          "maxlength": 0
                         }
                       }
                     ]

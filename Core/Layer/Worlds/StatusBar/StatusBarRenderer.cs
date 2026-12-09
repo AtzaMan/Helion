@@ -1309,7 +1309,8 @@ public class StatusBarRenderer
         StatusBarAlignment sbarAlign,
         string? translation = null,
         float alpha = 1.0f,
-        StatusBarCropDef? cropDef = null)
+        StatusBarCropDef? cropDef = null,
+        float scaleMultiplier = 1.0f)
     {
         string pName = handle == null ? ResolvePatchName(patch) : patch;
         if (handle == null && !hud.Textures.TryGet(pName, out handle) &&
@@ -1320,12 +1321,15 @@ public class StatusBarRenderer
         int baseWidth = cropArea?.Width ?? handle.Dimension.Width;
         int baseHeight = cropArea?.Height ?? handle.Dimension.Height;
 
-        int w = (int)(baseWidth * m_scale.X);
-        int h = (int)(baseHeight * m_scale.Y);
+        float sx = m_scale.X * scaleMultiplier;
+        float sy = m_scale.Y * scaleMultiplier;
+
+        int w = scaleMultiplier == 1.0f ? (int)(baseWidth * m_scale.X) : Math.Max(1, (int)Math.Round(baseWidth * sx));
+        int h = scaleMultiplier == 1.0f ? (int)(baseHeight * m_scale.Y) : Math.Max(1, (int)Math.Round(baseHeight * sy));
 
         Vec2I translatedOffset = RenderDimensions.TranslateDoomOffset(handle.Offset);
-        int offsetX = (sbarAlign & StatusBarAlignment.IgnoreLeftOffset) == 0 ? (int)(translatedOffset.X * m_scale.X) : 0;
-        int offsetY = (sbarAlign & StatusBarAlignment.IgnoreTopOffset) == 0 ? (int)(translatedOffset.Y * m_scale.Y) : 0;
+        int offsetX = (sbarAlign & StatusBarAlignment.IgnoreLeftOffset) == 0 ? (int)(translatedOffset.X * sx) : 0;
+        int offsetY = (sbarAlign & StatusBarAlignment.IgnoreTopOffset) == 0 ? (int)(translatedOffset.Y * sy) : 0;
 
         Vec2I pivotOffset = align.AnchorDelta((w, h));
 
@@ -1376,13 +1380,21 @@ public class StatusBarRenderer
 
         m_glyphCache.Clear();
 
+        // Always format all digits (never truncate high digits on 4+ digit upgraded health/ammo values);
+        // when the full number exceeds the slot's declared MaxLength width, proportionally auto-fit inside the slot.
         m_fmtSpan.Clear();
-        m_fmtSpan.Append(value, maxLength: number.MaxLength);
+        m_fmtSpan.Append(value);
         if (isPercent)
             m_fmtSpan.Append('%');
         var text = m_fmtSpan.AsSpan();
 
         m_glyphCache.EnsureCapacity(text.Length);
+        int glyphCount = 0;
+        int maxBaseHeight = 0;
+        int digitGlyphCount = 0;
+        int digitBaseWidthSum = 0;
+        int percentBaseWidth = 0;
+        int totalBaseWidth = 0;
 
         for (int i = 0; i < text.Length; i++)
         {
@@ -1392,19 +1404,46 @@ public class StatusBarRenderer
             int xOffset = 0;
 
             if (hud.Textures.TryGet(patch, out var handle) || hud.Textures.TryGet(patch, out handle, ResourceNamespace.Sprites))
+            {
                 width = handle.Dimension.Width;
+                if (handle.Dimension.Height > maxBaseHeight)
+                    maxBaseHeight = handle.Dimension.Height;
+            }
             else
                 continue;
 
             if ((fontDef.Type is FontType.MonoSpacedZero or FontType.MonoSpacedWidest) && monoWidth > 0)
                 width = monoWidth;
 
+            if (c == '%')
+                percentBaseWidth += width;
+            else
+            {
+                digitGlyphCount++;
+                digitBaseWidthSum += width;
+            }
+
+            totalBaseWidth += width;
             int scaledWidth = (int)(width * m_scale.X);
-            m_glyphCache.Data[i] = new RenderGlyph(patch, scaledWidth, (int)(xOffset * m_scale.X), handle);
+            m_glyphCache.Data[glyphCount++] = new RenderGlyph(patch, scaledWidth, (int)(xOffset * m_scale.X), handle, width);
             totalWidth += scaledWidth;
         }
 
-        m_glyphCache.Length = text.Length;
+        m_glyphCache.Length = glyphCount;
+
+        float fitScale = 1.0f;
+        if (number.MaxLength > 0 && digitGlyphCount > number.MaxLength && totalBaseWidth > 0)
+        {
+            double slotDigitBaseWidth = monoWidth > 0
+                ? monoWidth
+                : (digitGlyphCount > 0 ? (double)digitBaseWidthSum / digitGlyphCount : 0.0);
+            double maxSlotBaseWidth = number.MaxLength * slotDigitBaseWidth + percentBaseWidth;
+            if (maxSlotBaseWidth > 0 && totalBaseWidth > maxSlotBaseWidth)
+            {
+                fitScale = (float)(maxSlotBaseWidth / totalBaseWidth);
+                totalWidth = Math.Max(1, (int)Math.Round(totalBaseWidth * m_scale.X * fitScale));
+            }
+        }
 
         int drawX = pos.X;
         int drawY = pos.Y;
@@ -1420,13 +1459,34 @@ public class StatusBarRenderer
         else if ((number.Alignment & StatusBarAlignment.VCenter) != 0) 
             yAnchor = Align.MiddleLeft;
 
+        if (fitScale < 1.0f && maxBaseHeight > 0)
+        {
+            int origHeight = (int)(maxBaseHeight * m_scale.Y);
+            int scaledHeight = Math.Max(1, (int)Math.Round(maxBaseHeight * m_scale.Y * fitScale));
+            int deltaY = (origHeight - scaledHeight) / 2;
+            if (yAnchor == Align.TopLeft)
+                drawY += deltaY;
+            else if (yAnchor == Align.BottomLeft)
+                drawY -= deltaY;
+        }
+
         Vec2I drawPos = new(0, drawY);
+        float curX = drawX;
         for (int i = 0; i < m_glyphCache.Length; i++)
         {
             ref var g = ref m_glyphCache.Data[i];
-            drawPos.X = drawX + g.Offset;
-            DrawSBarTexture(hud, g.Patch, g.Handle, drawPos, yAnchor, number.Alignment, number.Translation, alpha);
-            drawX += g.Width;
+            if (fitScale == 1.0f)
+            {
+                drawPos.X = drawX + g.Offset;
+                DrawSBarTexture(hud, g.Patch, g.Handle, drawPos, yAnchor, number.Alignment, number.Translation, alpha);
+                drawX += g.Width;
+            }
+            else
+            {
+                drawPos.X = (int)Math.Round(curX) + (int)Math.Round(g.Offset * fitScale);
+                DrawSBarTexture(hud, g.Patch, g.Handle, drawPos, yAnchor, number.Alignment, number.Translation, alpha, scaleMultiplier: fitScale);
+                curX += g.BaseWidth * m_scale.X * fitScale;
+            }
         }
 
         DrawChildren(hud, number, pos, containerHeight, 0, (0, 0));
@@ -1737,10 +1797,15 @@ public class StatusBarRenderer
         m_fmtSpan.Append(ResolveNumberValue(m_ctx.Player, def.Type, def.Param));
         if (isPercent) m_fmtSpan.Append('%');
 
+        var span = m_fmtSpan.AsSpan();
         Vec2F oldScale = m_scale;
         m_scale = (sX, sY);
-        int width = MeasureSpan(hud, m_fmtSpan.AsSpan(), null, null, 1.0f);
+        int width = MeasureSpan(hud, span, null, null, 1.0f);
         m_scale = oldScale;
+
+        int digitChars = span.Length - (isPercent ? 1 : 0);
+        if (def.MaxLength > 0 && digitChars > def.MaxLength && span.Length > 0)
+            width = Math.Max(1, (int)Math.Round(width * ((def.MaxLength + (isPercent ? 1 : 0)) / (double)span.Length)));
 
         int height = (int)((def.ResolvedHeight > 0 ? def.ResolvedHeight : 8) * sY);
 
@@ -2213,7 +2278,7 @@ public class StatusBarRenderer
         return new ImageBox2I(cx, cy, cx + cw, cy + ch);
     }
 
-    private readonly record struct RenderGlyph(string Patch, int Width, int Offset, IRenderableTextureHandle? Handle = null);
+    private readonly record struct RenderGlyph(string Patch, int Width, int Offset, IRenderableTextureHandle? Handle = null, int BaseWidth = 0);
 
     private readonly record struct CoordData(string Label, int Value, int LabelWidth, int ValWidth);
 }

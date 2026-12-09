@@ -1788,6 +1788,41 @@ public sealed class SBarInfoDefinition
         return raw;
     }
 
+    private static int FitNumberFontSize(
+        IHudRenderContext hud,
+        string text,
+        string fontName,
+        int baseFontSize,
+        int minFontSize,
+        int maxSlotWidth,
+        out Helion.Geometry.Dimension origDim,
+        out Helion.Geometry.Dimension fitDim)
+    {
+        origDim = hud.MeasureText(text, fontName, baseFontSize);
+        fitDim = origDim;
+        if (maxSlotWidth <= 0 || origDim.Width <= maxSlotWidth || baseFontSize <= minFontSize)
+            return baseFontSize;
+
+        int fontSize = Math.Max(minFontSize, (int)Math.Floor(baseFontSize * (maxSlotWidth / (double)origDim.Width)));
+        fitDim = hud.MeasureText(text, fontName, fontSize);
+        while (fontSize > minFontSize && fitDim.Width > maxSlotWidth)
+        {
+            fontSize--;
+            fitDim = hud.MeasureText(text, fontName, fontSize);
+        }
+        return fontSize;
+    }
+
+    private static int MeasureDigitSlotWidth(IHudRenderContext hud, string fontName, int fontSize, int digits)
+    {
+        if (digits <= 0)
+            return 0;
+        int len = Math.Min(digits, 16);
+        Span<char> sample = stackalloc char[len];
+        sample.Fill('0');
+        return hud.MeasureText(sample, fontName, fontSize).Width;
+    }
+
     private void RenderNumberFullscreen(IHudRenderContext hud, IWorld world, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale)
     {
         if (!TryEvaluateNumberValue(world, player, cmd.ImageOrValue, cmd.SecondaryImageOrValue, out int value, out _))
@@ -1798,17 +1833,27 @@ public sealed class SBarInfoDefinition
         string text = FormatSBarNumber(value, cmd);
         string colorName = ResolveNumberColorName(cmd, value);
         var (fontName, baseH, suppressTint) = ResolveSBarFont(hud, cmd.FontName, colorName);
-        int fontSize = Math.Max(7, (int)Math.Round(baseH * scale));
-        var dim = hud.MeasureText(text, fontName, fontSize);
-
+        int baseFontSize = Math.Max(7, (int)Math.Round(baseH * scale));
         int anchorX = cmd.X < 0 ? screenW + (int)Math.Round(cmd.X * scale) : (int)Math.Round(cmd.X * scale);
+
+        int maxSlotWidth = 0;
+        if (cmd.Digits > 0 && text.Length > cmd.Digits && cmd.X > 0 && cmd.Alignment == SBarAlign.Right)
+        {
+            int digitSlotW = MeasureDigitSlotWidth(hud, fontName, baseFontSize, cmd.Digits);
+            int leftClearanceW = (int)Math.Round(anchorX * 0.68);
+            maxSlotWidth = Math.Max(digitSlotW, leftClearanceW);
+        }
+
+        int fontSize = FitNumberFontSize(hud, text, fontName, baseFontSize, 7, maxSlotWidth, out var origDim, out var dim);
+
         int px = cmd.Alignment switch
         {
             SBarAlign.Left => anchorX,
             SBarAlign.Center => anchorX - dim.Width / 2,
             _ => anchorX - dim.Width // SBARINFO drawnumber defaults to right-aligned at X
         };
-        int py = cmd.Y < 0 ? screenH + (int)Math.Round(cmd.Y * scale) : (int)Math.Round(cmd.Y * scale);
+        int basePy = cmd.Y < 0 ? screenH + (int)Math.Round(cmd.Y * scale) : (int)Math.Round(cmd.Y * scale);
+        int py = basePy + (origDim.Height - dim.Height) / 2;
         px = Math.Clamp(px, 4, Math.Max(4, screenW - dim.Width - 4));
         py = Math.Clamp(py, 4, Math.Max(4, screenH - dim.Height - 4));
 
@@ -1832,8 +1877,19 @@ public sealed class SBarInfoDefinition
         string text = FormatSBarNumber(value, cmd);
         string colorName = ResolveNumberColorName(cmd, value);
         var (fontName, baseH, suppressTint) = ResolveSBarFont(hud, cmd.FontName, colorName);
-        int fontSize = Math.Max(4, baseH);
-        var dim = hud.MeasureText(text, fontName, fontSize);
+        int baseFontSize = Math.Max(4, baseH);
+
+        int maxSlotWidth = 0;
+        if (cmd.Digits > 0)
+        {
+            // Small INDEXFONT columns on classic 320px STBAR already fit up to 5 digits (20px at 4px/digit);
+            // large HUDFONT_DOOM boxes fit their declared digit count and auto-fit cleanly on 4+ digits.
+            int effectiveSlotDigits = baseFontSize < 10 ? Math.Max(cmd.Digits, 5) : cmd.Digits;
+            if (text.Length > effectiveSlotDigits)
+                maxSlotWidth = MeasureDigitSlotWidth(hud, fontName, baseFontSize, effectiveSlotDigits);
+        }
+
+        int fontSize = FitNumberFontSize(hud, text, fontName, baseFontSize, 4, maxSlotWidth, out var origDim, out var dim);
 
         int px = cmd.Alignment switch
         {
@@ -1841,7 +1897,7 @@ public sealed class SBarInfoDefinition
             SBarAlign.Center => cmd.X - dim.Width / 2,
             _ => cmd.X - dim.Width
         };
-        int py = cmd.Y;
+        int py = cmd.Y + (origDim.Height - dim.Height) / 2;
 
         Color color = suppressTint ? Color.White : MapColor(colorName);
         if (cmd.DrawShadow)
