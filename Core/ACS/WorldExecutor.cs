@@ -772,54 +772,43 @@ public partial class WorldExecutor : Executor
 
     public void CF_PrintName(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
-        var stackValue = (int)thread.GetStack(1);
-        string? print = null;
+        string? print = ResolvePrintName((int)thread.GetStack(1));
+        if (!string.IsNullOrEmpty(print))
+            thread.AppendToPrintBuf(print);
+    }
 
+    private string? ResolvePrintName(int stackValue)
+    {
         if (stackValue >= 0)
         {
             if (stackValue == 0)
-            {
-                print = m_world.GetCameraPlayer().Info.Name;
-            }
-            else
-            {
-                var player = m_world.EntityManager.GetRealPlayer(stackValue);
-                if (player != null)
-                    print = player.Info.Name;
-            }
-        }
-        else
-        {
-            switch ((PrintName)stackValue)
-            {
-                case PrintName.LevelName:
-                    print = m_world.MapInfo.GetNiceNameOrLookup(m_world.ArchiveCollection.Language);
-                    break;
-                case PrintName.Level:
-                    print = m_world.MapName;
-                    break;
-                case PrintName.Skill:
-                    print = m_world.ArchiveCollection.Language.GetMessage(m_world.SkillDefinition.Name);
-                    break;
-                case PrintName.NextLevel:
-                    {
-                        var result = m_world.ArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GetNextMap(m_world.MapInfo);
-                        if (result.MapInfo != null)
-                            print = result.MapName;
-                    }
-                    break;
-                case PrintName.NextSecret:
-                    {
-                        var result = m_world.ArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GetNextSecretMap(m_world.MapInfo);
-                        if (result.MapInfo != null)
-                            print = result.MapName;
-                    }
-                    break;
-            }
+                return m_world.GetCameraPlayer().Info.Name;
+
+            var player = m_world.EntityManager.GetRealPlayer(stackValue);
+            return player?.Info.Name;
         }
 
-        if (print != null && print.Length > 0)
-            thread.AppendToPrintBuf(print);
+        switch ((PrintName)stackValue)
+        {
+            case PrintName.LevelName:
+                return m_world.MapInfo.GetNiceNameOrLookup(m_world.ArchiveCollection.Language);
+            case PrintName.Level:
+                return m_world.MapName;
+            case PrintName.Skill:
+                return m_world.ArchiveCollection.Language.GetMessage(m_world.SkillDefinition.Name);
+            case PrintName.NextLevel:
+            {
+                var result = m_world.ArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GetNextMap(m_world.MapInfo);
+                return result.MapInfo != null ? result.MapName : null;
+            }
+            case PrintName.NextSecret:
+            {
+                var result = m_world.ArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GetNextSecretMap(m_world.MapInfo);
+                return result.MapInfo != null ? result.MapName : null;
+            }
+            default:
+                return null;
+        }
     }
 
     public void CF_SetMusic(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -1185,7 +1174,7 @@ public partial class WorldExecutor : Executor
 
         var className = args.GetStringSpan(thread, 0);
         var amount = args.Get(1);
-        var def = m_world.EntityManager.DefinitionComposer.GetByName(className);
+        var def = m_world.EntityManager.DefinitionComposer.ResolveInventoryDefinition(className);
         if (activator.PlayerObj != null)
         {
             m_world.GiveInventory(activator.PlayerObj, className, amount);
@@ -1529,13 +1518,15 @@ public partial class WorldExecutor : Executor
 
     private void DoPrint(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
-        var activator = thread.GetActivator(m_world);
-        var printBuf = thread.GetPrintBuf();
+        DoPrintText(thread, GetThreadHud(thread), thread.GetPrintBuf());
+    }
 
+    private void DoPrintText(ThreadHandle thread, ThreadHudContext ctx, string printBuf)
+    {
+        var activator = thread.GetActivator(m_world);
         if (activator != null && activator.PlayerObj == null)
             return;
 
-        var ctx = GetThreadHud(thread);
         bool useAcsHud = AcsHudState.HasZDoomFormatting(printBuf) || !string.IsNullOrEmpty(ctx.CurrentFont);
         if (useAcsHud)
             Hud.ShowCenterPrint(printBuf, ctx.CurrentFont);

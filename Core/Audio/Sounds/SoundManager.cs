@@ -65,6 +65,9 @@ public class SoundManager : IDisposable
 
     private static IAudioSource? FindBySource(object source, SoundList audioSources)
     {
+        if (!audioSources.ContainsSource(source))
+            return null;
+
         var node = audioSources.Head;
         while (node != null)
         {
@@ -168,6 +171,9 @@ public class SoundManager : IDisposable
 
     private void StopSoundsBySourceAndChannel(ISoundSource source, SoundChannel channel, string sound, SoundList audioSources)
     {
+        if (!audioSources.ContainsSource(source))
+            return;
+
         var node = audioSources.Head;
         while (node != null)
         {
@@ -186,18 +192,32 @@ public class SoundManager : IDisposable
 
     private void StopWaitingSoundsBySourceAndChannel(ISoundSource source, SoundChannel channel, string sound, WaitingSoundList waitingSounds)
     {
-        LinkedListNode<WaitingSound>? node = waitingSounds.First;
-        while (node != null)
+        if (!waitingSounds.TryGetNodes(source, out var single, out var list))
+            return;
+
+        if (single != null)
         {
-            var nextNode = node.Next;
-            ref readonly var waiting = ref node.ValueRef;
-            if (ReferenceEquals(source, waiting.SoundSource) &&
-                waiting.SoundParams.Channel == channel &&
+            ref readonly var waiting = ref single.ValueRef;
+            if (waiting.SoundParams.Channel == channel &&
                 (string.IsNullOrEmpty(sound) || waiting.SoundInfo.Name.Equals(sound, StringComparison.OrdinalIgnoreCase)))
             {
-                waitingSounds.Free(node, ArchiveCollection.DataCache);
+                waitingSounds.Free(single, ArchiveCollection.DataCache);
             }
-            node = nextNode;
+            return;
+        }
+
+        if (list != null)
+        {
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                var node = list[i];
+                ref readonly var waiting = ref node.ValueRef;
+                if (waiting.SoundParams.Channel == channel &&
+                    (string.IsNullOrEmpty(sound) || waiting.SoundInfo.Name.Equals(sound, StringComparison.OrdinalIgnoreCase)))
+                {
+                    waitingSounds.Free(node, ArchiveCollection.DataCache);
+                }
+            }
         }
     }
 
@@ -226,6 +246,9 @@ public class SoundManager : IDisposable
 
     private bool HasMatchingSound(ISoundSource source, SoundChannel channel, string? sound, SoundList audioSources, bool checkFinished)
     {
+        if (!audioSources.ContainsSource(source))
+            return false;
+
         var soundDef = ArchiveCollection.Definitions.SoundInfo;
         var node = audioSources.Head;
         while (node != null)
@@ -247,18 +270,28 @@ public class SoundManager : IDisposable
 
     private bool HasMatchingWaitingSound(ISoundSource source, SoundChannel channel, string? sound, WaitingSoundList waitingSounds)
     {
+        if (!waitingSounds.TryGetNodes(source, out var single, out var list))
+            return false;
+
         var soundDef = ArchiveCollection.Definitions.SoundInfo;
-        LinkedListNode<WaitingSound>? node = waitingSounds.First;
-        while (node != null)
+        if (single != null)
         {
-            ref readonly var waiting = ref node.ValueRef;
-            if (ReferenceEquals(waiting.SoundSource, source) &&
-                waiting.SoundParams.Channel == channel &&
-                (string.IsNullOrEmpty(sound) || soundDef.MatchesSound(sound, waiting.SoundInfo.Name)))
+            ref readonly var waiting = ref single.ValueRef;
+            return waiting.SoundParams.Channel == channel &&
+                   (string.IsNullOrEmpty(sound) || soundDef.MatchesSound(sound, waiting.SoundInfo.Name));
+        }
+
+        if (list != null)
+        {
+            for (int i = 0; i < list.Count; i++)
             {
-                return true;
+                ref readonly var waiting = ref list[i].ValueRef;
+                if (waiting.SoundParams.Channel == channel &&
+                    (string.IsNullOrEmpty(sound) || soundDef.MatchesSound(sound, waiting.SoundInfo.Name)))
+                {
+                    return true;
+                }
             }
-            node = node.Next;
         }
         return false;
     }
@@ -276,6 +309,9 @@ public class SoundManager : IDisposable
 
     private void StopLoopingSoundsInList(ISoundSource source, SoundList audioSources)
     {
+        if (!audioSources.ContainsSource(source))
+            return;
+
         var node = audioSources.Head;
         while (node != null)
         {
@@ -293,6 +329,9 @@ public class SoundManager : IDisposable
 
     private void StopSoundsBySourceList(ISoundSource source, SoundList audioSources)
     {
+        if (!audioSources.ContainsSource(source))
+            return;
+
         var node = audioSources.Head;
         while (node != null)
         {
@@ -367,15 +406,19 @@ public class SoundManager : IDisposable
 
     protected void StopSound(ISoundSource soundSource, WaitingSoundList waitingSounds)
     {
-        LinkedListNode<WaitingSound>? node = waitingSounds.First;
-        LinkedListNode<WaitingSound>? nextNode;
-        while (node != null)
-        {
-            nextNode = node.Next;
-            if (ReferenceEquals(soundSource, node.Value.SoundSource))
-                waitingSounds.Free(node, ArchiveCollection.DataCache);
+        if (!waitingSounds.TryGetNodes(soundSource, out var single, out var list))
+            return;
 
-            node = nextNode;
+        if (single != null)
+        {
+            waitingSounds.Free(single, ArchiveCollection.DataCache);
+            return;
+        }
+
+        if (list != null)
+        {
+            for (int i = list.Count - 1; i >= 0; i--)
+                waitingSounds.Free(list[i], ArchiveCollection.DataCache);
         }
     }
 
@@ -445,6 +488,7 @@ public class SoundManager : IDisposable
             node = node.Next;
             m_waitingLoopSounds.Free(freeNode, ArchiveCollection.DataCache);
         }
+        m_waitingLoopSounds.ClearSourceIndex();
     }
 
     private void ClearSounds(SoundList audioSources)
@@ -561,28 +605,39 @@ public class SoundManager : IDisposable
 
     private bool StopSound(ISoundSource source, SoundInfo soundInfo, in SoundParams soundParams, WaitingSoundList waitingSounds, string? sound = null)
     {
-        bool soundStopped = false;
-        int priority = GetPriority(source, soundInfo, soundParams);
-        LinkedListNode<WaitingSound>? node = waitingSounds.First;
-        LinkedListNode<WaitingSound>? nextNode;
-        while (node != null)
-        {
-            nextNode = node.Next;
-            int otherPriority = GetPriority(node.Value.SoundSource, node.Value.SoundInfo, node.Value.SoundParams);
-            if (!ShouldStopSound(source, priority, soundParams.Channel, sound,
-                node.Value.SoundSource, node.Value.SoundParams.Channel, node.Value.SoundInfo.Name, otherPriority, StopSoundOption.BySource))
-            {
-                node = nextNode;
-                continue;
-            }
+        if (!waitingSounds.TryGetNodes(source, out var single, out var list))
+            return false;
 
-            waitingSounds.Remove(node);
-            ArchiveCollection.DataCache.FreeWaitingSoundNode(node);
-            soundStopped = true;
-            break;
+        int priority = GetPriority(source, soundInfo, soundParams);
+        if (single != null)
+        {
+            ref readonly var waiting = ref single.ValueRef;
+            int otherPriority = GetPriority(waiting.SoundSource, waiting.SoundInfo, waiting.SoundParams);
+            if (!ShouldStopSound(source, priority, soundParams.Channel, sound,
+                waiting.SoundSource, waiting.SoundParams.Channel, waiting.SoundInfo.Name, otherPriority, StopSoundOption.BySource))
+                return false;
+
+            waitingSounds.Free(single, ArchiveCollection.DataCache);
+            return true;
         }
 
-        return soundStopped;
+        if (list != null)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                var node = list[i];
+                ref readonly var waiting = ref node.ValueRef;
+                int otherPriority = GetPriority(waiting.SoundSource, waiting.SoundInfo, waiting.SoundParams);
+                if (!ShouldStopSound(source, priority, soundParams.Channel, sound,
+                    waiting.SoundSource, waiting.SoundParams.Channel, waiting.SoundInfo.Name, otherPriority, StopSoundOption.BySource))
+                    continue;
+
+                waitingSounds.Free(node, ArchiveCollection.DataCache);
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool ShouldStopSound(ISoundSource source, int priority, SoundChannel channel, string? sound, 
@@ -684,7 +739,7 @@ public class SoundManager : IDisposable
         int priority, float offset, int gameTick, in SoundParams soundParams)
     {
         var loopSound = new WaitingSound(source, pos, velocity, soundInfo, priority, offset, gameTick, soundParams);
-        m_waitingLoopSounds.AddLast(ArchiveCollection.DataCache.GetWaitingSoundNode(loopSound));
+        m_waitingLoopSounds.AddTracked(ArchiveCollection.DataCache.GetWaitingSoundNode(loopSound));
         source.SoundCreated(soundInfo, null, soundParams.Channel);
     }
 

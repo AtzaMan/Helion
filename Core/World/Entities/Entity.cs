@@ -53,6 +53,21 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public IWorld World;
     public Entity? Next;
     public Entity? Previous;
+    internal Entity? ActiveTickNext;
+    internal Entity? ActiveTickPrevious;
+    public bool IsTickActive;
+    internal byte StaticSleepTicks;
+    internal Entity? TickWheelNext;
+    internal Entity? TickWheelPrevious;
+    internal int TickWheelSlot = -1;
+    internal int ScheduledWakeTick;
+    public bool IsInTickWheel => TickWheelSlot >= 0;
+    internal Entity? IdleLookNext;
+    internal Entity? IdleLookPrevious;
+    public bool IsInIdleLookSleep;
+    internal double CachedLookAngle = double.NaN;
+    internal double CachedLookCos;
+    internal double CachedLookSin;
     public Line? MidTexLine;
     public Sector3D? Sector3D;
 
@@ -242,6 +257,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             return false;
 
         ActorInventory[key] = next;
+        if (IsInIdleLookSleep)
+            WakeForTick();
         return true;
     }
 
@@ -393,6 +410,14 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public double RenderDistanceSquared = double.MaxValue;
     public short SlowTickMultiplier = 1;
     public short ChaseFailureSkipCount;
+    public int LastSightBlockerLineIndex = -1;
+    internal int LastFailedSightTargetId = -1;
+    internal int LastFailedSightGeometryVersion;
+    internal int LastFailedSightGametick = int.MinValue;
+    internal Vec3D LastFailedSightFromPos;
+    internal Vec3D LastFailedSightToPos;
+    internal double LastFailedSightFromHeight;
+    internal double LastFailedSightToHeight;
     public double ClosetChaseSpeed = DefaultClosetChaseSpeed;
     public virtual SoundChannel WeaponSoundChannel => SoundChannel.Default;
     public virtual int ProjectileKickBack => Properties.ProjectileKickBack;
@@ -462,6 +487,18 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         Sector sector, IWorld world, in SpecialArgs args)
     {
         IsDisposed = false;
+        ActiveTickNext = null;
+        ActiveTickPrevious = null;
+        IsTickActive = false;
+        StaticSleepTicks = 0;
+        TickWheelNext = null;
+        TickWheelPrevious = null;
+        TickWheelSlot = -1;
+        ScheduledWakeTick = 0;
+        IdleLookNext = null;
+        IdleLookPrevious = null;
+        IsInIdleLookSleep = false;
+        CachedLookAngle = double.NaN;
         Health = definition.Properties.Health;
 
         World = world;
@@ -581,6 +618,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         FrameState = new(FrameStateOptions.DestroyOnStop);
         Args = args;
+        LastSightBlockerLineIndex = -1;
+        LastFailedSightTargetId = -1;
     }
 
     public void Set(int index, EntityModel entityModel, EntityDefinition definition, IWorld world)
@@ -588,6 +627,18 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         World = world;
         Index = index;
         IsDisposed = false;
+        ActiveTickNext = null;
+        ActiveTickPrevious = null;
+        IsTickActive = false;
+        StaticSleepTicks = 0;
+        TickWheelNext = null;
+        TickWheelPrevious = null;
+        TickWheelSlot = -1;
+        ScheduledWakeTick = 0;
+        IdleLookNext = null;
+        IdleLookPrevious = null;
+        IsInIdleLookSleep = false;
+        CachedLookAngle = double.NaN;
         Id = entityModel.Id;
         world.EntityManager.SetThingId(this, entityModel.ThingId);
         Definition = definition;
@@ -611,7 +662,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             entityModel.ScaleY ?? definition.Properties.ScaleY ?? definition.Properties.Scale);
         SpriteOffset = Vec2D.Zero;
         WorldOffset = Vec3D.Zero;
-        RenderFlags = entityModel.RenderFlags ?? 0;
+        RenderFlags = entityModel.RenderFlags ?? definition.RenderFlags;
         ScriptSpriteIndex = -1;
         ScriptFrame = -1;
         if (ScriptInventory != null && ScriptInventory.Count > 0)
@@ -699,6 +750,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         HighestFloorObject = Sector;
         LowestCeilingObject = Sector;
         LightSector3D = null;
+        LastSightBlockerLineIndex = -1;
+        LastFailedSightTargetId = -1;
 
         MonsterMovementSpeed = Properties.MonsterMovementSpeed;
 
@@ -776,7 +829,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         entityModel.BlockFloat = Flags.InFloat();
 
         entityModel.Frame.FrameIndex = FrameState.FrameIndex;
-        entityModel.Frame.Tics = FrameState.CurrentTick;
+        entityModel.Frame.Tics = GetEffectiveCurrentTick();
         entityModel.Frame.Destroy = (FrameState.Options & FrameStateOptions.DestroyOnStop) != 0;
         entityModel.Frame.PlayerSprite = (FrameState.Options & FrameStateOptions.PlayerSprite) != 0;
 
@@ -846,6 +899,55 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     {
         m_target = entity;
         m_targetId = entity == null ? 0 : entity.Id;
+        if (entity != null && (Flags.Float() || IsInIdleLookSleep))
+            WakeForTick();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int GetEffectiveCurrentTick()
+    {
+        if (TickWheelSlot >= 0 && World != null)
+        {
+            int rem = ScheduledWakeTick - World.EntityManager.WheelTick;
+            return rem > 0 ? rem : 1;
+        }
+        if (IsInIdleLookSleep)
+            return 1;
+        return FrameState.CurrentTick;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool CanSkipStationaryPhysics() =>
+        Velocity.X == 0 && Velocity.Y == 0 && Velocity.Z == 0 &&
+        OnGround &&
+        BlockingBlockLineIndex == -1 &&
+        BlockingEntity == null &&
+        BlockingSectorPlane == null &&
+        BlockingSector3D == null &&
+        !m_bouncedThisHit &&
+        !Flags.Skullfly() &&
+        !Flags.Missile() &&
+        !Flags.IgnoreDropOff() &&
+        OnEntity() == null &&
+        !HasPendingCorpseCrash() &&
+        !CanEnemyFloatMove();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WakeForTick()
+    {
+        StaticSleepTicks = 0;
+        if (!IsTickActive && !IsDisposed && World != null)
+        {
+            var em = World.EntityManager;
+            if (ReferenceEquals(em.CurrentTickingWheelEntity, this))
+                return;
+            if (IsInIdleLookSleep)
+                em.WakeFromIdleLookSleep(this);
+            else if (TickWheelSlot >= 0)
+                em.WakeFromTickWheel(this);
+            else
+                em.AddToActiveTickList(this);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -861,6 +963,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         HadOnEntity = HadOnEntity || OnEntity() != null;
         m_onEntity = entity;
         m_onEntityId = entity == null ? 0 : entity.Id;
+        if (entity != null || HadOnEntity)
+            WakeForTick();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -929,6 +1033,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public virtual void ResetInterpolation()
     {
         PrevPosition = Position;
+        WakeForTick();
     }
 
     /// <summary>
@@ -2081,6 +2186,11 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         Id = int.MinValue;
         IsDisposed = true;
+        World?.EntityManager.RemoveFromActiveTickList(this);
+        World?.EntityManager.RemoveFromTickWheel(this);
+        World?.EntityManager.RemoveFromIdleLookSleep(this);
+        StaticSleepTicks = 0;
+        CachedLookAngle = double.NaN;
         ThingId = EntityManager.NoTid;
         UnlinkFromWorld();
         Unlink();
@@ -2192,6 +2302,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         LowestCeilingSector = Sector.Default;
         SlowTickMultiplier = 1;
         ChaseFailureSkipCount = 0;
+        LastSightBlockerLineIndex = -1;
+        LastFailedSightTargetId = -1;
         ClosetChaseSpeed = DefaultClosetChaseSpeed;
         Special = ZDoomLineSpecialType.None;
         WaterSubmersionLevel = SubmersionLevel.None;
@@ -2228,6 +2340,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     protected virtual void SetDeath(Entity? source, DamageType damageType, bool gibbed)
     {
+        WakeForTick();
         if (Flags.Missile())
         {
             PlayDeathSound();

@@ -80,10 +80,26 @@ public static partial class EntityActionFunctions
         if (string.IsNullOrEmpty(itemName))
             return 0;
         var player = ResolveActionPlayer(entity);
-        int count = player != null ? player.Inventory.CheckInventory(itemName) : entity.GetActorInventoryCount(itemName);
-        if (count > 0)
-            return count;
-        return ZScriptWorldRuntime.CountScriptInventory(player ?? entity, itemName);
+        if (player != null)
+        {
+            int count = player.Inventory.CheckInventory(itemName);
+            if (count > 0)
+                return count;
+            return player.ScriptInventory != null && player.ScriptInventory.Count > 0
+                ? ZScriptWorldRuntime.CountScriptInventory(player, itemName)
+                : 0;
+        }
+
+        if (entity.ActorInventory != null && entity.ActorInventory.Count > 0)
+        {
+            int count = entity.GetActorInventoryCount(itemName);
+            if (count > 0)
+                return count;
+        }
+
+        return entity.ScriptInventory != null && entity.ScriptInventory.Count > 0
+            ? ZScriptWorldRuntime.CountScriptInventory(entity, itemName)
+            : 0;
     }
 
     private static void GiveActorInventory(Entity entity, string itemName, int amount)
@@ -1070,6 +1086,145 @@ public static partial class EntityActionFunctions
         }
     }
 
+    internal static bool IsClosetSafeConditionalJump(EntityFrame frame)
+    {
+        var func = frame.ActionFunction;
+        var args = frame.Args;
+        if (func == ZD_JumpIfInventory)
+        {
+            return args.Count == 3 &&
+                ((args.Values[1] is int reqInt && reqInt > 0) ||
+                 (args.Values[1] is double reqDbl && reqDbl > 0));
+        }
+
+        if (func == ZD_JumpIf)
+        {
+            if (args.Count < 2)
+                return false;
+
+            object cond = args.Values[0];
+            if (cond is int iv)
+                return iv == 0;
+            if (cond is double dv)
+                return dv == 0.0;
+            if (cond is string expr)
+                return IsArgsOnlyZeroFalseExpression(expr, args);
+        }
+
+        return false;
+    }
+
+    private static bool IsArgsOnlyZeroFalseExpression(string expr, FrameArgs args)
+    {
+        if (string.IsNullOrWhiteSpace(expr))
+            return true;
+
+        int i = 0;
+        int len = expr.Length;
+        while (i < len)
+        {
+            char c = expr[i];
+            if (char.IsWhiteSpace(c) || (c >= '0' && c <= '9') || c == '.' ||
+                c == '[' || c == ']' || c == '(' || c == ')' ||
+                c == '=' || c == '!' || c == '<' || c == '>' ||
+                c == '&' || c == '|' || c == '+' || c == '-' || c == '*' || c == '/' || c == '%')
+            {
+                i++;
+                continue;
+            }
+
+            if (char.IsLetter(c) || c == '_')
+            {
+                int start = i;
+                while (i < len && (char.IsLetterOrDigit(expr[i]) || expr[i] == '_'))
+                    i++;
+                var ident = expr.AsSpan(start, i - start);
+                if (!ident.Equals("args", StringComparison.OrdinalIgnoreCase) &&
+                    !ident.Equals("true", StringComparison.OrdinalIgnoreCase) &&
+                    !ident.Equals("false", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                continue;
+            }
+
+            return false;
+        }
+
+        return !args.EvalBool(0, null, true);
+    }
+
+    internal static FastActionKind ClassifyFastAction(ActionFunction? func)
+    {
+        if (func == null)
+            return FastActionKind.General;
+        if (func == A_Look)
+            return FastActionKind.Look;
+        if (func == A_ClosetLook)
+            return FastActionKind.ClosetLook;
+        if (func == ZD_JumpIf)
+            return FastActionKind.JumpIf;
+        if (func == ZD_JumpIfInventory)
+            return FastActionKind.JumpIfInventory;
+        return FastActionKind.General;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static bool TryFastJumpIf(Entity entity, EntityFrame frame, EntityDefinition actionDefinition, out int jumpIndex)
+    {
+        var args = frame.Args;
+        if (args.Count < 2 || !args.EvalBool(0, entity, false))
+        {
+            jumpIndex = -1;
+            return false;
+        }
+
+        return ResolveFastJumpTarget(entity, frame, actionDefinition, args, 1, out jumpIndex);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static bool ResolveFastJumpTarget(Entity entity, EntityFrame frame, EntityDefinition actionDefinition, FrameArgs args, int stateArgIndex, out int jumpIndex)
+    {
+        var prevFrame = FrameState.CurrentActionFrame;
+        var prevDef = FrameState.CurrentActionDefinition;
+        int prevJump = FrameState.PendingJumpFrameIndex;
+        FrameState.CurrentActionFrame = frame;
+        FrameState.CurrentActionDefinition = actionDefinition;
+        FrameState.PendingJumpFrameIndex = -1;
+        try
+        {
+            bool jumped = RequestStateJump(entity, args, stateArgIndex);
+            jumpIndex = FrameState.PendingJumpFrameIndex;
+            return jumped && jumpIndex >= 0;
+        }
+        finally
+        {
+            FrameState.CurrentActionFrame = prevFrame;
+            FrameState.CurrentActionDefinition = prevDef;
+            FrameState.PendingJumpFrameIndex = prevJump;
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static bool FastJumpIfInventoryNeedsGeneral(Entity entity, EntityFrame frame)
+    {
+        var args = frame.Args;
+        if (args.Count < 3)
+            return false;
+
+        if (args.Count == 3 &&
+            entity.PlayerObj == null &&
+            (entity.ActorInventory == null || entity.ActorInventory.Count == 0) &&
+            (entity.ScriptInventory == null || entity.ScriptInventory.Count == 0) &&
+            !WorldStatic.World.HasActivePickupPlayers &&
+            args.Values[1] is int reqInt && reqInt > 0)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
     private static void ZD_JumpIf(Entity entity)
     {
         var args = GetActionArgs(entity);
@@ -1086,9 +1241,25 @@ public static partial class EntityActionFunctions
         if (args.Count < 3)
             return;
 
-        Entity? target = args.Count > 3 ? ResolveDecoratePointer(entity, args.EvalInt(3, entity, 0)) : entity;
-        if (target == null || target.IsDisposed)
-            return;
+        Entity? target;
+        if (args.Count == 3)
+        {
+            target = entity;
+            if (target.PlayerObj == null &&
+                (target.ActorInventory == null || target.ActorInventory.Count == 0) &&
+                (target.ScriptInventory == null || target.ScriptInventory.Count == 0) &&
+                !WorldStatic.World.HasActivePickupPlayers)
+            {
+                if (args.EvalInt(1, entity, 1) > 0)
+                    return;
+            }
+        }
+        else
+        {
+            target = ResolveDecoratePointer(entity, args.EvalInt(3, entity, 0));
+            if (target == null || target.IsDisposed)
+                return;
+        }
 
         string itemName = args.GetString(0);
         int reqAmount = args.EvalInt(1, entity, 1);

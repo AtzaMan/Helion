@@ -15,6 +15,7 @@ internal struct SightTraverseData
     public bool InitSet;
     public bool OnLine;
     public bool CrossLined;
+    public int ClosedBlockerLineIndex;
 
     public void Init(in Vec3D sightPos, in Vec3D endSightPos, double segLength, Entity from, Entity to, bool normalSolid)
     {
@@ -28,5 +29,6 @@ internal struct SightTraverseData
         InitSet = true;
         OnLine = false;
         CrossLined = false;
+        ClosedBlockerLineIndex = -1;
     }
 }

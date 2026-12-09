@@ -21,6 +21,24 @@ public static class AcsHudBytecodeRewriter
     public const byte OpGameTypeSoloNet = 111;     // LOADACS GameType() in Solo-Net cooperative single player
     public const byte OpSinglePlayerSoloNet = 112; // LOADACS SinglePlayer() in Solo-Net cooperative single player
 
+    // Zero-leak C# print buffer opcodes (same byte width as originals in both ACSe and ACSE).
+    // Replaces non-StrParam Print/PrintBold/HudMessage/Log blocks so HelionACS's native PrintBuf
+    // (which lacks printBuf.drop() on EndPrint/HudMessage/Log) never leaks unbounded memory.
+    public const int OpCsBeginPrint = 113;   // replaces PCD_BEGINPRINT (85), 1-byte ACSe
+    public const int OpCsPrintString = 114;  // replaces PCD_PRINTSTRING (87), 1-byte ACSe
+    public const int OpCsPrintNumber = 115;  // replaces PCD_PRINTNUMBER (88), 1-byte ACSe
+    public const int OpCsPrintChar = 116;    // replaces PCD_PRINTCHARACTER (89), 1-byte ACSe
+    public const int OpCsPrintFixed = 117;   // replaces PCD_PRINTFIXED (157), 1-byte ACSe
+    public const int OpCsPrintName = 118;    // replaces PCD_PRINTNAME (131), 1-byte ACSe
+    public const int OpCsPrintLocale = 123;  // replaces PCD_PRINTLOCALIZED (158), 1-byte ACSe
+    public const int OpCsEndPrint = 163;     // replaces PCD_ENDPRINT (86), 1-byte ACSe
+    public const int OpCsEndPrintBold = 164; // replaces PCD_ENDPRINTBOLD (101), 1-byte ACSe
+    public const int OpCsPrintHudMore = 218; // replaces PCD_MOREHUDMESSAGE (159), 1-byte ACSe
+    public const int OpCsPrintBinary = 277;  // replaces PCD_PRINTBINARY (349), 2-byte ACSe
+    public const int OpCsPrintHex = 278;     // replaces PCD_PRINTHEX (350), 2-byte ACSe
+    public const int OpCsPrintBind = 279;    // replaces PCD_PRINTBIND (333), 2-byte ACSe
+    public const int OpCsEndLog = 383;       // replaces PCD_ENDLOG (270), 2-byte ACSe
+
     public static byte[] Rewrite(byte[] data, out int rewrittenCount, out int unrewrittenCount, List<string>? scriptNames = null, bool disableDeathOverlayScripts = false, bool soloNetGameTypeCompat = false)
     {
         rewrittenCount = 0;
@@ -144,6 +162,8 @@ public static class AcsHudBytecodeRewriter
             }
         }
 
+        RewritePrintBlocks(data, little, codeStart, codeEnd, entryPoints, ref copy);
+
         if (disableDeathOverlayScripts && deathEntryPoints != null)
         {
             for (int i = 0; i < deathEntryPoints.Count; i++)
@@ -170,6 +190,260 @@ public static class AcsHudBytecodeRewriter
         }
 
         return copy ?? data;
+    }
+
+    private sealed class PrintBlock(int beginPc)
+    {
+        public readonly int BeginPc = beginPc;
+        public bool Tainted;
+        public readonly List<(int Pc, int Pcd)> ContentOps = [];
+        public readonly List<(int Pc, int Pcd)> Terminators = [];
+    }
+
+    private static void WriteOpcode(byte[] copy, int instrPc, int codeEnd, bool little, int replacement)
+    {
+        if (little)
+        {
+            if (replacement < 240)
+            {
+                copy[instrPc] = (byte)replacement;
+            }
+            else if (instrPc + 1 < codeEnd)
+            {
+                int adj = replacement - 240;
+                copy[instrPc] = (byte)(240 + (adj >> 8));
+                copy[instrPc + 1] = (byte)(adj & 0xFF);
+            }
+        }
+        else if (instrPc + 4 <= codeEnd)
+        {
+            copy[instrPc] = (byte)(replacement & 0xFF);
+            copy[instrPc + 1] = (byte)((replacement >> 8) & 0xFF);
+            copy[instrPc + 2] = (byte)((replacement >> 16) & 0xFF);
+            copy[instrPc + 3] = (byte)((replacement >> 24) & 0xFF);
+        }
+    }
+
+    private static void RewritePrintBlocks(byte[] data, bool little, int codeStart, int codeEnd, List<int> entryPoints, ref byte[]? copy)
+    {
+        var blocksByBeginPc = new Dictionary<int, PrintBlock>();
+        var opOwner = new Dictionary<int, PrintBlock>();
+        var visitedDepth = new int[codeEnd];
+        Array.Fill(visitedDepth, -1);
+        var visitedTop = new PrintBlock?[codeEnd];
+        var worklist = new Stack<(int Pc, PrintBlock[] Stack)>();
+        var switchTargets = new List<int>();
+
+        for (int i = 0; i < entryPoints.Count; i++)
+        {
+            int ep = entryPoints[i];
+            if (ep >= codeStart && ep < codeEnd)
+                worklist.Push((ep, Array.Empty<PrintBlock>()));
+        }
+
+        static void TaintStack(PrintBlock[] stack)
+        {
+            for (int i = 0; i < stack.Length; i++)
+                stack[i].Tainted = true;
+        }
+
+        void PushTarget(int target, PrintBlock[] stack)
+        {
+            if (target < codeStart || target >= codeEnd)
+                return;
+
+            int prevDepth = visitedDepth[target];
+            if (prevDepth == -1)
+            {
+                worklist.Push((target, stack));
+            }
+            else if (prevDepth != stack.Length || (stack.Length > 0 && visitedTop[target] != stack[^1]))
+            {
+                if (visitedTop[target] is { } prevBlock)
+                    prevBlock.Tainted = true;
+                TaintStack(stack);
+            }
+        }
+
+        while (worklist.Count > 0)
+        {
+            var (pc, stack) = worklist.Pop();
+
+            while (pc >= codeStart && pc < codeEnd)
+            {
+                int prevDepth = visitedDepth[pc];
+                if (prevDepth != -1)
+                {
+                    if (prevDepth != stack.Length || (stack.Length > 0 && visitedTop[pc] != stack[^1]))
+                    {
+                        if (visitedTop[pc] is { } prevBlock)
+                            prevBlock.Tainted = true;
+                        TaintStack(stack);
+                    }
+                    break;
+                }
+
+                int instrPc = pc;
+                visitedDepth[instrPc] = stack.Length;
+                visitedTop[instrPc] = stack.Length > 0 ? stack[^1] : null;
+
+                if (!ReadOpcode(data, codeEnd, little, ref pc, out int pcd))
+                {
+                    TaintStack(stack);
+                    break;
+                }
+
+                if (pcd == 85) // PCD_BEGINPRINT
+                {
+                    if (!blocksByBeginPc.TryGetValue(instrPc, out var block))
+                    {
+                        block = new PrintBlock(instrPc);
+                        blocksByBeginPc[instrPc] = block;
+                    }
+                    var next = new PrintBlock[stack.Length + 1];
+                    if (stack.Length > 0)
+                        Array.Copy(stack, next, stack.Length);
+                    next[^1] = block;
+                    stack = next;
+                    continue;
+                }
+
+                if (pcd is 87 or 88 or 89 or 131 or 157 or 158 or 333 or 349 or 350)
+                {
+                    if (stack.Length > 0)
+                    {
+                        var top = stack[^1];
+                        if (opOwner.TryGetValue(instrPc, out var prev))
+                        {
+                            if (prev != top)
+                            {
+                                prev.Tainted = true;
+                                top.Tainted = true;
+                            }
+                        }
+                        else
+                        {
+                            opOwner[instrPc] = top;
+                            top.ContentOps.Add((instrPc, pcd));
+                        }
+                    }
+                    continue;
+                }
+
+                // Char-array print opcodes stay on native ACSVM PrintBuf
+                if (pcd is 273 or 274 or 275 or 353 or 354 or 355 or 378 or 379)
+                {
+                    if (stack.Length > 0)
+                        stack[^1].Tainted = true;
+                    continue;
+                }
+
+                if (pcd == 352) // PCD_SAVESTRING (StrParam) — natively drops PrintBuf, keep native
+                {
+                    if (stack.Length > 0)
+                    {
+                        stack[^1].Tainted = true;
+                        stack = stack.Length == 1 ? Array.Empty<PrintBlock>() : stack[..^1];
+                    }
+                    continue;
+                }
+
+                if (pcd is 86 or 101 or 159 or 270) // EndPrint / EndPrintBold / MoreHudMessage / EndLog
+                {
+                    if (stack.Length > 0)
+                    {
+                        var top = stack[^1];
+                        if (opOwner.TryGetValue(instrPc, out var prev))
+                        {
+                            if (prev != top)
+                            {
+                                prev.Tainted = true;
+                                top.Tainted = true;
+                            }
+                        }
+                        else
+                        {
+                            opOwner[instrPc] = top;
+                            top.Terminators.Add((instrPc, pcd));
+                        }
+                        stack = stack.Length == 1 ? Array.Empty<PrintBlock>() : stack[..^1];
+                    }
+                    else if (opOwner.TryGetValue(instrPc, out var prev))
+                    {
+                        prev.Tainted = true;
+                    }
+                    continue;
+                }
+
+                // Never rewrite a print block that can suspend, delay, wait, return, or terminate mid-print
+                if (stack.Length > 0 && pcd is 1 or 2 or 55 or 56 or 61 or 62 or 63 or 64 or 81 or 82 or 173 or 205 or 206 or 257 or 361 or 363)
+                    TaintStack(stack);
+
+                switchTargets.Clear();
+                if (!AdvanceOperands(data, codeEnd, little, pcd, ref pc, out _, out int branchTarget, out bool isTerminator, null, switchTargets))
+                {
+                    TaintStack(stack);
+                    break;
+                }
+
+                for (int i = 0; i < switchTargets.Count; i++)
+                    PushTarget(switchTargets[i], stack);
+
+                if (branchTarget >= codeStart && branchTarget < codeEnd)
+                    PushTarget(branchTarget, stack);
+
+                if (isTerminator)
+                {
+                    if (pcd != 52 && stack.Length > 0) // PCD_GOTO (52) continues at branchTarget
+                        TaintStack(stack);
+                    break;
+                }
+            }
+        }
+
+        foreach (var block in blocksByBeginPc.Values)
+        {
+            if (block.Tainted || block.Terminators.Count == 0)
+                continue;
+
+            copy ??= (byte[])data.Clone();
+            WriteOpcode(copy, block.BeginPc, codeEnd, little, OpCsBeginPrint);
+
+            for (int i = 0; i < block.ContentOps.Count; i++)
+            {
+                var (opPc, opPcd) = block.ContentOps[i];
+                int mapped = opPcd switch
+                {
+                    87 => OpCsPrintString,
+                    88 => OpCsPrintNumber,
+                    89 => OpCsPrintChar,
+                    157 => OpCsPrintFixed,
+                    131 => OpCsPrintName,
+                    158 => OpCsPrintLocale,
+                    349 => OpCsPrintBinary,
+                    350 => OpCsPrintHex,
+                    333 => OpCsPrintBind,
+                    _ => 0
+                };
+                if (mapped != 0)
+                    WriteOpcode(copy, opPc, codeEnd, little, mapped);
+            }
+
+            for (int i = 0; i < block.Terminators.Count; i++)
+            {
+                var (termPc, termPcd) = block.Terminators[i];
+                int mapped = termPcd switch
+                {
+                    86 => OpCsEndPrint,
+                    101 => OpCsEndPrintBold,
+                    159 => OpCsPrintHudMore,
+                    270 => OpCsEndLog,
+                    _ => 0
+                };
+                if (mapped != 0)
+                    WriteOpcode(copy, termPc, codeEnd, little, mapped);
+            }
+        }
     }
 
     private static bool IsDeathOverlayScript(byte[] data, bool little, int codeStart, int codeEnd, int entryPc)
@@ -520,7 +794,8 @@ public static class AcsHudBytecodeRewriter
         out int imm0,
         out int branchTarget,
         out bool isTerminator,
-        Stack<(int Pc, bool InHud, bool SawOpt, int OptDepth)> worklist)
+        Stack<(int Pc, bool InHud, bool SawOpt, int OptDepth)>? worklist,
+        List<int>? switchTargets = null)
     {
         imm0 = 0;
         branchTarget = -1;
@@ -534,7 +809,8 @@ public static class AcsHudBytecodeRewriter
             case 81:  // PCD_RESTART
             case 205: // PCD_RETURNVOID
             case 206: // PCD_RETURNVAL
-            case 257: // PCD_GOTOSTACK
+            case 257: // PCD_GOTOSTACK (legacy)
+            case 363: // PCD_GOTOSTACK
                 isTerminator = pcd != 2; // SUSPEND continues after resume
                 return true;
 
@@ -564,7 +840,10 @@ public static class AcsHudBytecodeRewriter
                 {
                     int target = BitConverter.ToInt32(data, pc + i * 8 + 4);
                     if (target >= 8 && target < codeEnd)
-                        worklist.Push((target, false, false, 0));
+                    {
+                        worklist?.Push((target, false, false, 0));
+                        switchTargets?.Add(target);
+                    }
                 }
                 pc += numCases * 8;
                 return true;

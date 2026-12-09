@@ -8,6 +8,7 @@ namespace Helion.World.Geometry.Sectors;
 public sealed class SectorPlane : SectorSoundSource
 {
     private static int StaticPlaneId;
+    internal static int GlobalZVersion;
 
     public SectorPlaneFace Facing;
     public PlaneD Plane;
@@ -81,8 +82,11 @@ public sealed class SectorPlane : SectorSoundSource
 
     public void SetZ(double z)
     {
+        if (Z == z)
+            return;
         Plane.MoveZ(z - Z);
         Z = z;
+        unchecked { GlobalZVersion++; }
     }
 
     public void SetSectorMoveChanged(int gametick) => LastRenderChangeGametick = gametick;

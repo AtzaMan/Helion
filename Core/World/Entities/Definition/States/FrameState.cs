@@ -36,15 +36,10 @@ public struct FrameState
     private static int SlowTickOffsetLook;
     private static int SlowTickOffsetTracer;
 
-    [ThreadStatic]
     internal static EntityFrame? CurrentActionFrame;
-    [ThreadStatic]
     internal static EntityDefinition? CurrentActionDefinition;
-    [ThreadStatic]
     internal static int PendingJumpFrameIndex;
-    [ThreadStatic]
     private static int s_setFrameRecursionDepth;
-    [ThreadStatic]
     private static bool s_setFrameRecursionAborted;
 
     public EntityFrame Frame;
@@ -174,8 +169,10 @@ public struct FrameState
     {
         FrameIndex = index;
         Frame = WorldStatic.Frames[FrameIndex];
+        if (entity != null && !entity.IsTickActive)
+            entity.WakeForTick();
 
-        if (entity.ClosetFlags == ClosetFlags.None)
+        if (entity == null || entity.ClosetFlags == ClosetFlags.None)
             return;
 
         if (Frame.MasterFrameIndex == WorldStatic.ClosetLookFrameIndex)
@@ -200,161 +197,274 @@ public struct FrameState
             s_setFrameRecursionAborted = false;
 
         s_setFrameRecursionDepth++;
+        int loopCount = 0;
+        while (true)
+        {
+            var prevFrame = Frame;
+            SetFrameIndexMember(entity, index);
+            var curFrame = Frame;
+
+            if (curFrame.KeepSprite && entity.ScriptSpriteIndex < 0 && !prevFrame.IsNullFrame && !prevFrame.KeepSprite)
+                entity.ScriptSpriteIndex = prevFrame.SpriteIndex;
+            else if (!curFrame.KeepSprite && entity.ScriptSpriteIndex >= 0 && entity.Definition.ScriptClass == null)
+                entity.ScriptSpriteIndex = -1;
+            if (curFrame.KeepFrame && entity.ScriptFrame < 0 && !prevFrame.IsNullFrame && !prevFrame.KeepFrame)
+                entity.ScriptFrame = prevFrame.Frame;
+            else if (!curFrame.KeepFrame && entity.ScriptFrame >= 0 && entity.Definition.ScriptClass == null)
+                entity.ScriptFrame = -1;
+
+            if (curFrame.RandomTicksMin >= 0 && curFrame.RandomTicksMax >= curFrame.RandomTicksMin)
+            {
+                int span = curFrame.RandomTicksMax - curFrame.RandomTicksMin + 1;
+                CurrentTick = span > 1 ? curFrame.RandomTicksMin + (WorldStatic.Random.NextByte() % span) : curFrame.RandomTicksMin;
+            }
+            else
+            {
+                CurrentTick = curFrame.Ticks;
+            }
+
+            if (WorldStatic.IsFastMonsters && curFrame.Properties.Fast)
+                CurrentTick /= 2;
+
+            if (WorldStatic.IsSlowMonsters && curFrame.Properties.Slow)
+                CurrentTick *= 2;
+
+            if (WorldStatic.SlowTickEnabled)
+                CheckSlowTickDistance(entity);
+
+            // Doom set the offsets only if misc1 wasn't zero; DECORATE Offset(x, y) applies on PlayerSprite frames.
+            if ((Options & FrameStateOptions.PlayerSprite) != 0 && entity.PlayerObj != null)
+            {
+                if (curFrame.DehackedMisc1 != 0)
+                {
+                    entity.PlayerObj.WeaponOffset.X = curFrame.DehackedMisc1;
+                    entity.PlayerObj.WeaponOffset.Y = curFrame.DehackedMisc2;
+                    entity.PlayerObj.PrevWeaponOffset.X = curFrame.DehackedMisc1;
+                    entity.PlayerObj.PrevWeaponOffset.Y = curFrame.DehackedMisc2;
+                }
+                else if (curFrame.Properties.Offset.X != 0 || curFrame.Properties.Offset.Y != 0)
+                {
+                    entity.PlayerObj.WeaponOffset.X = curFrame.Properties.Offset.X;
+                    entity.PlayerObj.WeaponOffset.Y = curFrame.Properties.Offset.Y;
+                }
+            }
+
+            if ((Options & FrameStateOptions.DestroyOnStop) != 0 && curFrame.IsNullFrame)
+            {
+                WorldStatic.EntityManager.Destroy(entity);
+                break;
+            }
+
+            loopCount++;
+            if (loopCount > InfiniteLoopLimit)
+            {
+                LogStackError(entity.Definition);
+                break;
+            }
+
+            var actionFunc = curFrame.ActionFunction;
+            if (actionFunc != null)
+            {
+                switch (curFrame.FastAction)
+                {
+                    case FastActionKind.Look:
+                    {
+                        int beforeLookIndex = FrameIndex;
+                        EntityActionFunctions.A_Look(entity);
+                        if (entity == null || entity.IsDisposed || s_setFrameRecursionAborted || FrameIndex != beforeLookIndex)
+                            goto Exit;
+                        break;
+                    }
+                    case FastActionKind.ClosetLook:
+                    {
+                        int beforeClosetIndex = FrameIndex;
+                        EntityActionFunctions.A_ClosetLook(entity);
+                        if (entity == null || entity.IsDisposed || s_setFrameRecursionAborted || FrameIndex != beforeClosetIndex)
+                            goto Exit;
+                        break;
+                    }
+                    case FastActionKind.JumpIf:
+                    {
+                        // Weapon/PSprite states resolve jump labels against the active weapon definition
+                        // and need weapon-transition guards, so route PlayerSprite frames through InvokeGeneralAction.
+                        if ((Options & FrameStateOptions.PlayerSprite) == 0)
+                        {
+                            if (EntityActionFunctions.TryFastJumpIf(entity, curFrame, entity.Definition, out int jumpIdx))
+                            {
+                                index = jumpIdx;
+                                continue;
+                            }
+                        }
+                        else
+                        {
+                            int res = InvokeGeneralAction(entity, curFrame, actionFunc, isOutermost, out int jumpIdx);
+                            if (res == 0)
+                                goto Exit;
+                            if (res == 2)
+                            {
+                                index = jumpIdx;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    case FastActionKind.JumpIfInventory:
+                    {
+                        if (EntityActionFunctions.FastJumpIfInventoryNeedsGeneral(entity, curFrame))
+                        {
+                            int res = InvokeGeneralAction(entity, curFrame, actionFunc, isOutermost, out int jumpIdx);
+                            if (res == 0)
+                                goto Exit;
+                            if (res == 2)
+                            {
+                                index = jumpIdx;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    default:
+                    {
+                        int res = InvokeGeneralAction(entity, curFrame, actionFunc, isOutermost, out int jumpIdx);
+                        if (res == 0)
+                            goto Exit;
+                        if (res == 2)
+                        {
+                            index = jumpIdx;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if (curFrame.ScriptAction != null && entity != null && !entity.IsDisposed)
+            {
+                int res = InvokeScriptAction(entity, curFrame, isOutermost, out int jumpIdx);
+                if (res == 0)
+                    goto Exit;
+                if (res == 2)
+                {
+                    index = jumpIdx;
+                    continue;
+                }
+            }
+
+            if (entity == null || FrameIndex == Constants.NullFrameIndex)
+                break;
+
+            if (curFrame.BranchType == ActorStateBranch.Stop && curFrame.Ticks >= 0)
+            {
+                if (curFrame.Ticks == 0 && (Options & FrameStateOptions.PlayerSprite) != 0)
+                    SetFrameIndexMember(entity, Constants.NullFrameIndex);
+                break;
+            }
+
+            if (curFrame.BranchType == ActorStateBranch.Wait && curFrame.Ticks == 0)
+                break;
+
+            if (curFrame.Ticks != 0)
+                break;
+
+            index = curFrame.NextFrameIndex;
+        }
+
+    Exit:
+        s_setFrameRecursionDepth--;
+        if (isOutermost)
+            s_setFrameRecursionAborted = false;
+    }
+
+    // Returns: 0 = return/abort, 1 = continue frame, 2 = jump to jumpIdx
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int InvokeGeneralAction(Entity entity, EntityFrame frame, EntityActionFunctions.ActionFunction actionFunc, bool isOutermost, out int jumpIdx)
+    {
+        jumpIdx = -1;
+        var prevActionFrame = CurrentActionFrame;
+        var prevActionDef = CurrentActionDefinition;
+        int prevJump = PendingJumpFrameIndex;
+        int beforeIndex = FrameIndex;
+        var beforeAnimWeapon = (Options & FrameStateOptions.PlayerSprite) != 0 ? entity.PlayerObj?.AnimationWeapon : null;
+
+        CurrentActionFrame = frame;
+        CurrentActionDefinition = (Options & FrameStateOptions.PlayerSprite) != 0
+            ? (entity.PlayerObj?.AnimationWeapon?.Definition ?? entity.PlayerObj?.Weapon?.Definition ?? entity.Definition)
+            : entity.Definition;
+        PendingJumpFrameIndex = -1;
+
         try
         {
-            int loopCount = 0;
-            while (true)
-            {
-                var prevFrame = Frame;
-                SetFrameIndexMember(entity, index);
-                if (Frame.KeepSprite && !prevFrame.IsNullFrame)
-                    entity.ScriptSpriteIndex = prevFrame.SpriteIndex;
-                else if (!Frame.KeepSprite && entity.ScriptSpriteIndex >= 0 && entity.Definition.ScriptClass == null)
-                    entity.ScriptSpriteIndex = -1;
-                if (Frame.KeepFrame && !prevFrame.IsNullFrame)
-                    entity.ScriptFrame = prevFrame.Frame;
-                else if (!Frame.KeepFrame && entity.ScriptFrame >= 0 && entity.Definition.ScriptClass == null)
-                    entity.ScriptFrame = -1;
-
-                if (Frame.RandomTicksMin >= 0 && Frame.RandomTicksMax >= Frame.RandomTicksMin)
-                {
-                    int span = Frame.RandomTicksMax - Frame.RandomTicksMin + 1;
-                    CurrentTick = span > 1 ? Frame.RandomTicksMin + (WorldStatic.Random.NextByte() % span) : Frame.RandomTicksMin;
-                }
-                else
-                {
-                    CurrentTick = Frame.Ticks;
-                }
-
-                if (WorldStatic.IsFastMonsters && Frame.Properties.Fast)
-                    CurrentTick /= 2;
-
-                if (WorldStatic.IsSlowMonsters && Frame.Properties.Slow)
-                    CurrentTick *= 2;
-
-                CheckSlowTickDistance(entity);
-                // Doom set the offsets only if misc1 wasn't zero; DECORATE Offset(x, y) applies on PlayerSprite frames.
-                if ((Options & FrameStateOptions.PlayerSprite) != 0 && entity.PlayerObj != null)
-                {
-                    if (Frame.DehackedMisc1 != 0)
-                    {
-                        entity.PlayerObj.WeaponOffset.X = Frame.DehackedMisc1;
-                        entity.PlayerObj.WeaponOffset.Y = Frame.DehackedMisc2;
-                        entity.PlayerObj.PrevWeaponOffset.X = Frame.DehackedMisc1;
-                        entity.PlayerObj.PrevWeaponOffset.Y = Frame.DehackedMisc2;
-                    }
-                    else if (Frame.Properties.Offset.X != 0 || Frame.Properties.Offset.Y != 0)
-                    {
-                        entity.PlayerObj.WeaponOffset.X = Frame.Properties.Offset.X;
-                        entity.PlayerObj.WeaponOffset.Y = Frame.Properties.Offset.Y;
-                    }
-                }
-
-                if ((Options & FrameStateOptions.DestroyOnStop) != 0 && Frame.IsNullFrame)
-                {
-                    WorldStatic.EntityManager.Destroy(entity);
-                    return;
-                }
-
-                loopCount++;
-                if (loopCount > InfiniteLoopLimit)
-                {
-                    LogStackError(entity.Definition);
-                    return;
-                }
-
-                if (Frame.ActionFunction != null)
-                {
-                    var prevActionFrame = CurrentActionFrame;
-                    var prevActionDef = CurrentActionDefinition;
-                    int prevJump = PendingJumpFrameIndex;
-                    int beforeIndex = FrameIndex;
-                    var beforeAnimWeapon = (Options & FrameStateOptions.PlayerSprite) != 0 ? entity.PlayerObj?.AnimationWeapon : null;
-
-                    CurrentActionFrame = Frame;
-                    CurrentActionDefinition = (Options & FrameStateOptions.PlayerSprite) != 0
-                        ? (entity.PlayerObj?.AnimationWeapon?.Definition ?? entity.Definition)
-                        : entity.Definition;
-                    PendingJumpFrameIndex = -1;
-
-                    int jumpIdx;
-                    try
-                    {
-                        Frame.ActionFunction.Invoke(entity);
-                        jumpIdx = PendingJumpFrameIndex;
-                    }
-                    finally
-                    {
-                        CurrentActionFrame = prevActionFrame;
-                        CurrentActionDefinition = prevActionDef;
-                        PendingJumpFrameIndex = prevJump;
-                    }
-
-                    if (entity == null || entity.IsDisposed || s_setFrameRecursionAborted)
-                        return;
-
-                    if (jumpIdx >= 0 && jumpIdx < WorldStatic.Frames.Count)
-                    {
-                        index = jumpIdx;
-                        continue;
-                    }
-
-                    // If the action function directly transitioned this FrameState (e.g. A_Raise -> SetReadyState,
-                    // A_Lower -> BringupWeapon, A_ReFire -> SetFireState) or switched the active AnimationWeapon,
-                    // do not overwrite the new state by continuing a 0-tic loop on the old frame.
-                    if (FrameIndex != beforeIndex ||
-                        ((Options & FrameStateOptions.PlayerSprite) != 0 && !ReferenceEquals(entity?.PlayerObj?.AnimationWeapon, beforeAnimWeapon)))
-                    {
-                        return;
-                    }
-                }
-                if (Frame.ScriptAction != null && entity != null && !entity.IsDisposed)
-                {
-                    int beforeScriptIndex = FrameIndex;
-                    Helion.ZScript.Runtime.ZScriptObject? invoker = null;
-                    if ((Options & FrameStateOptions.PlayerSprite) != 0 && entity.PlayerObj is { } plr)
-                    {
-                        var w = plr.AnimationWeapon ?? plr.Weapon;
-                        if (w != null)
-                            invoker = WorldStatic.World.ZScriptRuntime?.WrapWeapon(w);
-                    }
-
-                    var jumpTarget = WorldStatic.World.ZScriptRuntime?.ExecuteStateAction(entity, Frame.ScriptAction, invoker, stateFrameIndex: FrameIndex);
-                    if (entity.IsDisposed || s_setFrameRecursionAborted)
-                        return;
-                    if (FrameIndex != beforeScriptIndex)
-                        return;
-                    if (jumpTarget != null && !entity.IsDisposed)
-                    {
-                        index = jumpTarget.MasterFrameIndex;
-                        continue;
-                    }
-                }
-                if (entity == null || FrameIndex == Constants.NullFrameIndex)
-                    return;
-
-                if (Frame.BranchType == ActorStateBranch.Stop && Frame.Ticks >= 0)
-                {
-                    if (Frame.Ticks == 0 && (Options & FrameStateOptions.PlayerSprite) != 0)
-                        SetFrameIndexMember(entity, Constants.NullFrameIndex);
-                    break;
-                }
-
-                if (Frame.BranchType == ActorStateBranch.Wait && Frame.Ticks == 0)
-                    break;
-
-                if (Frame.Ticks != 0)
-                    break;
-
-                index = Frame.NextFrameIndex;
-            }
+            actionFunc.Invoke(entity);
+            jumpIdx = PendingJumpFrameIndex;
         }
-        finally
+        catch
         {
             s_setFrameRecursionDepth--;
             if (isOutermost)
                 s_setFrameRecursionAborted = false;
+            throw;
         }
+        finally
+        {
+            CurrentActionFrame = prevActionFrame;
+            CurrentActionDefinition = prevActionDef;
+            PendingJumpFrameIndex = prevJump;
+        }
+
+        if (entity == null || entity.IsDisposed || s_setFrameRecursionAborted)
+            return 0;
+
+        if (jumpIdx >= 0 && jumpIdx < WorldStatic.Frames.Count)
+            return 2;
+
+        // If the action function directly transitioned this FrameState (e.g. A_Raise -> SetReadyState,
+        // A_Lower -> BringupWeapon, A_ReFire -> SetFireState) or switched the active AnimationWeapon,
+        // do not overwrite the new state by continuing a 0-tic loop on the old frame.
+        if (FrameIndex != beforeIndex ||
+            ((Options & FrameStateOptions.PlayerSprite) != 0 && !ReferenceEquals(entity?.PlayerObj?.AnimationWeapon, beforeAnimWeapon)))
+        {
+            return 0;
+        }
+
+        return 1;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int InvokeScriptAction(Entity entity, EntityFrame frame, bool isOutermost, out int jumpIdx)
+    {
+        jumpIdx = -1;
+        int beforeScriptIndex = FrameIndex;
+        Helion.ZScript.Runtime.ZScriptObject? invoker = null;
+        if ((Options & FrameStateOptions.PlayerSprite) != 0 && entity.PlayerObj is { } plr)
+        {
+            var w = plr.AnimationWeapon ?? plr.Weapon;
+            if (w != null)
+                invoker = WorldStatic.World.ZScriptRuntime?.WrapWeapon(w);
+        }
+
+        EntityFrame? jumpTarget;
+        try
+        {
+            jumpTarget = WorldStatic.World.ZScriptRuntime?.ExecuteStateAction(entity, frame.ScriptAction!, invoker, stateFrameIndex: FrameIndex);
+        }
+        catch
+        {
+            s_setFrameRecursionDepth--;
+            if (isOutermost)
+                s_setFrameRecursionAborted = false;
+            throw;
+        }
+
+        if (entity.IsDisposed || s_setFrameRecursionAborted)
+            return 0;
+        if (FrameIndex != beforeScriptIndex)
+            return 0;
+        if (jumpTarget != null && !entity.IsDisposed)
+        {
+            jumpIdx = jumpTarget.MasterFrameIndex;
+            return 2;
+        }
+        return 1;
     }
 
     private void CheckSlowTickDistance(Entity entity)

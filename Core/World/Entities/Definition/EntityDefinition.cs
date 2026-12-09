@@ -56,6 +56,8 @@ public class EntityDefinition
     public bool DefinitionSet;
     public bool IgnoreVanillaSpriteLookup;
     public bool ValidForMonsterCloset;
+    public bool ValidForConditionalMonsterCloset;
+    public bool ValidForSingleFrameIdleLook;
     public bool ExplicitAllowRadiusDmg;
 
     public EntityFrame? HealFrame;

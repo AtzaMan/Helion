@@ -284,4 +284,65 @@ public class LineOfSight
 
         sector.Floor.Z = 256;
     }
+
+    [Fact(DisplayName = "Line of sight blocker and stationary caches remain exact across movement, door opens, and ledge moves")]
+    public void LineOfSightBlockerAndStationaryCacheParity()
+    {
+        // 1. One-sided wall blocker: stays blocked while player moves behind wall, immediately visible when stepping out
+        GameActions.SetEntityPosition(World, SightThing, new Vec2D(-416, -128));
+        GameActions.SetEntityPosition(World, Player, new Vec2D(-416, -320));
+        World.CheckLineOfSight(SightThing, Player).Should().BeFalse();
+        SightThing.LastSightBlockerLineIndex.Should().BeGreaterThanOrEqualTo(0);
+
+        GameActions.SetEntityPosition(World, Player, new Vec2D(-352, -320));
+        World.CheckLineOfSight(SightThing, Player).Should().BeFalse();
+
+        GameActions.SetEntityPosition(World, Player, new Vec2D(-319, -320));
+        World.CheckLineOfSight(SightThing, Player).Should().BeTrue();
+        SightThing.LastSightBlockerLineIndex.Should().Be(-1);
+
+        // 2. Closed 2-sided door blocker: caches closed door line, immediately invalidates when ceiling opens
+        var door = GameActions.GetSectorByTag(World, 3);
+        double origCeiling = door.Ceiling.Z;
+        try
+        {
+            door.Ceiling.SetZ(0);
+            GameActions.SetEntityPosition(World, SightThing, new Vec2D(-96, -128));
+            GameActions.SetEntityPosition(World, Player, new Vec2D(-96, -320));
+            World.CheckLineOfSight(SightThing, Player).Should().BeFalse();
+            SightThing.LastSightBlockerLineIndex.Should().BeGreaterThanOrEqualTo(0);
+
+            // Re-check on next tick (hits cached closed blocker)
+            World.Tick();
+            World.CheckLineOfSight(SightThing, Player).Should().BeFalse();
+
+            // Open door -> must immediately become visible
+            door.Ceiling.SetZ(64);
+            World.CheckLineOfSight(SightThing, Player).Should().BeTrue();
+            SightThing.LastSightBlockerLineIndex.Should().Be(-1);
+        }
+        finally
+        {
+            door.Ceiling.SetZ(origCeiling);
+        }
+
+        // 3. Stationary height-slope ledge occlusion: caches across ticks, immediately invalidates when player rises into view
+        GameActions.SetEntityPosition(World, SightThing, new Vec2D(384, -32));
+        GameActions.SetEntityPosition(World, Player, new Vec2D(384, -320));
+        World.CheckLineOfSight(SightThing, Player).Should().BeFalse();
+        World.Tick();
+        World.CheckLineOfSight(SightThing, Player).Should().BeFalse();
+
+        // Moving player Z / Height invalidates stationary cache immediately
+        double origHeight = Player.Height;
+        try
+        {
+            Player.Height = 256;
+            World.CheckLineOfSight(SightThing, Player).Should().BeTrue();
+        }
+        finally
+        {
+            Player.Height = origHeight;
+        }
+    }
 }

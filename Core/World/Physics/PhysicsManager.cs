@@ -129,6 +129,8 @@ public sealed partial class PhysicsManager
         if (entity.Id < 0)
             return;
 
+        entity.WakeForTick();
+
         if (!entity.Flags.NoBlockmap())
             m_blockmap.Link(entity, checkLastBlock);
 
@@ -276,6 +278,10 @@ public sealed partial class PhysicsManager
         m_sectorMoveEntities.Clear();
         m_sectorMoveEntitiesData.Clear();
         GetSectorMoveOrderedEntities(m_sectorMoveEntities, m_sectorMoveEntitiesNoBlockMap, sectorEntities);
+        for (int i = 0; i < m_sectorMoveEntities.Length; i++)
+            m_sectorMoveEntities[i].WakeForTick();
+        for (int i = 0; i < m_sectorMoveEntitiesNoBlockMap.Length; i++)
+            m_sectorMoveEntitiesNoBlockMap[i].WakeForTick();
 
         // Save the Z value because we are only checking if the dest is valid
         // If the move is invalid because of a blocking entity then it will not be set to destZ
@@ -2582,7 +2588,7 @@ doneLinkToSectors:
 
         var noVelocity = entity.Velocity.Z == 0;
         var shouldApplyGravity = entity.ShouldApplyGravity();
-        if (noVelocity && !shouldApplyGravity && (entity.Flags.Flags1 & EntityFlags.FloatFlag) == 0 && IgnoreOnEntityMoveZ(entity))
+        if (noVelocity && !shouldApplyGravity && !entity.CanEnemyFloatMove() && IgnoreOnEntityMoveZ(entity))
         {
             if (entity.OnGround)
             {

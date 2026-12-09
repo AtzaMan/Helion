@@ -450,6 +450,7 @@ public static class ActionSpecials
             }
             target.Velocity.X = nx;
             target.Velocity.Y = ny;
+            target.WakeForTick();
             success = true;
         }
 
@@ -470,6 +471,7 @@ public static class ActionSpecials
                 target.Velocity.Z = force;
             else
                 target.Velocity.Z += force;
+            target.WakeForTick();
             success = true;
         }
 

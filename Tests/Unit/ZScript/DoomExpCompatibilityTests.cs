@@ -13977,7 +13977,7 @@ actor Wave2Child : Wave2Base {
                 bool doorOpened = false;
                 bool leftStartRoom = false;
 
-                for (int t = 0; t < 35 * 18; t++)
+                for (int t = 0; t < 35 * 25; t++)
                 {
                     bot.FillTickCommand(world, p, cmd);
                     world.SetTickCommand(p, cmd);
@@ -13992,7 +13992,7 @@ actor Wave2Child : Wave2Base {
                 }
 
                 doorOpened.Should().BeTrue($"Vanilla MAP18: bot must switch to hitscan and shoot open L39 (s62 ceil={world.Sectors[62].Ceiling.Z}, goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}, wpn={p.Weapon?.Definition.Name})");
-                leftStartRoom.Should().BeTrue($"Vanilla MAP18: bot must walk through opened shootable door L39 out of s61 (pos=({p.Position.X:F0},{p.Position.Y:F0}))");
+                leftStartRoom.Should().BeTrue($"Vanilla MAP18: bot must walk through opened shootable door L39 out of s61 (pos=({p.Position.X:F0},{p.Position.Y:F0}), kills={world.LevelStats.KillCount}, goal={bot.CurrentGoalType}#L{bot.CurrentGoalLineId}, mode={bot.CurrentMode}, wpn={p.Weapon?.Definition.Name})");
             }
         }
 

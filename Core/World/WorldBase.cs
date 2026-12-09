@@ -368,7 +368,11 @@ public abstract partial class WorldBase : IWorld
             LevelStats.SecretCount = worldModel.SecretCount;
 
             if (worldModel.AcsState.Length > 0)
+            {
                 LoadAcsState(0, (uint)MapInfo.LevelNumber, worldModel.AcsState);
+                if (m_acsStateLoaded && worldModel.AcsState.Length > 1024 * 1024)
+                    worldModel.AcsState = ReadOnlyMemory<byte>.Empty;
+            }
 
             if (worldModel.AcsHudState.Length > 0)
                 AcsExecutor.LoadExtraState(worldModel.AcsHudState);
@@ -380,6 +384,17 @@ public abstract partial class WorldBase : IWorld
 
     private void LoadAcsState(uint hubId, uint mapId, ReadOnlyMemory<byte> acsState)
     {
+        if (acsState.Length > 256 * 1024 &&
+            AcsStateCompactor.TryStripLeakedPrintBuffers(acsState.Span, out byte[] compacted, out long strippedBytes))
+        {
+            m_acsStateLoaded = AcsExecutor.LoadStateFromBuffer(hubId, mapId, compacted);
+            if (m_acsStateLoaded)
+            {
+                HelionLog.Info($"Compacted leaked ACS print buffers on save load ({acsState.Length:N0} -> {compacted.Length:N0} bytes, stripped {strippedBytes:N0} bytes).");
+                return;
+            }
+        }
+
         m_acsStateLoaded = AcsExecutor.LoadStateFromBuffer(hubId, mapId, acsState);
         if (!m_acsStateLoaded)
             HelionLog.Error("Failed load ACS state.");
@@ -1330,6 +1345,7 @@ public abstract partial class WorldBase : IWorld
             if (accumulator.Count.Y != 0)
                 entity.Velocity.Y += accumulator.Speed.Y / accumulator.Count.Y;
 
+            entity.WakeForTick();
             accumulator = ScrollAccumulator.Zero;
         }
 
@@ -1378,62 +1394,159 @@ public abstract partial class WorldBase : IWorld
             player.StatusBar.Tick();
     }
 
+    private Vec3D m_lastIdleLookPlayerPos;
+    private double m_lastIdleLookPlayerHeight;
+    private bool m_lastIdleLookPlayerDead;
+    private bool m_lastIdleLookPlayerNoTarget;
+    private int m_lastIdleLookSoundCount = -1;
+    private int m_lastIdleLookGeometryVersion = -1;
+
     private void TickEntities()
     {
         Profiler.World.TickEntity.Start();
         bool globalFreeze = ZScriptRuntime?.GlobalFreeze == true || Player?.Inventory.IsPowerupActive(PowerupType.TimeFreezer) == true;
-        var entity = EntityManager.Head;
+        bool useActiveTickList = !PlayingDemo;
 
         try
         {
-            while (entity != null)
+            if (useActiveTickList)
             {
-                EntityManager.TickNextEntity = entity.Next;
-                entity.PrevPosition = entity.Position;
+                bool allowTickWheel = !globalFreeze && EntityManager.EntityCount >= EntityManager.TickWheelEntityThreshold;
+                bool allowIdleLookSleep = false;
+                int currentWheelTick = !globalFreeze ? EntityManager.AdvanceWheelTick() : EntityManager.WheelTick;
 
-                if (globalFreeze && !entity.IsPlayer && (entity.ZDoomFlags & ZDoomEntityFlags.NoTimeFreeze) == 0)
+                if (!globalFreeze)
                 {
-                    entity.PrevAngleRadians = entity.AngleRadians;
-                    entity.PrevPitchRadians = entity.PitchRadians;
-                    entity.PrevRollRadians = entity.RollRadians;
-                    entity = EntityManager.TickNextEntity;
-                    continue;
-                }
-
-                // Entities can be disposed after Tick() (rocket explosion, blood spatter etc.)
-                if (!entity.IsDisposed)
-                {
-                    PhysicsManager.Move(entity);
-
-                    if (entity.Respawn)
-                        HandleRespawn(entity);
-
-                    m_sectorDamageSpecials[entity.SectorId]?.Tick(entity, DamageTickOptions.CheckOnFloor);
-
-                    if (WorldStatic.Sector3D && entity.Sector.HasDamageSector3D)
-                        CheckDamageSector3D(entity);
-
-                    if (!WorldStatic.InfinitelyTallThings &&
-                        (entity.HadOnEntity || entity.OnEntity() != null) &&
-                        !entity.Flags.NoGravity() && !entity.Flags.NoBlockmap() &&
-                        entity.Velocity.Z == 0 && entity.Position.Z > entity.HighestFloorSector.Floor.Z)
+                    int geomVer = unchecked(SectorMoveVersion + SectorPlane.GlobalZVersion);
+                    if (EntityManager.Players.Count == 1 && Player != null && !Player.IsDead())
                     {
-                        m_fallCheckEntities.Add(entity);
+                        bool playerNoTarget = Player.Flags.NoTarget() || (Player.ScriptCheatsMask & 8) != 0;
+                        bool playerOrWorldChanged =
+                            m_lastIdleLookSoundCount != m_soundCount ||
+                            m_lastIdleLookGeometryVersion != geomVer ||
+                            m_lastIdleLookPlayerDead ||
+                            m_lastIdleLookPlayerNoTarget != playerNoTarget ||
+                            m_lastIdleLookPlayerPos != Player.Position ||
+                            m_lastIdleLookPlayerHeight != Player.Height;
+
+                        if (playerOrWorldChanged && EntityManager.IdleLookSleepCount > 0)
+                            EntityManager.WakeAllIdleLookSleep();
+
+                        m_lastIdleLookPlayerPos = Player.Position;
+                        m_lastIdleLookPlayerHeight = Player.Height;
+                        m_lastIdleLookPlayerDead = false;
+                        m_lastIdleLookPlayerNoTarget = playerNoTarget;
+                        m_lastIdleLookSoundCount = m_soundCount;
+                        m_lastIdleLookGeometryVersion = geomVer;
+                        allowIdleLookSleep = allowTickWheel;
+                    }
+                    else
+                    {
+                        if (EntityManager.IdleLookSleepCount > 0)
+                            EntityManager.WakeAllIdleLookSleep();
+                        m_lastIdleLookPlayerDead = true;
                     }
                 }
 
-                if (!entity.IsDisposed)
-                    entity.Tick();
+                // 1. Tick currently active entities
+                var entity = EntityManager.ActiveTickHead;
+                while (entity != null)
+                {
+                    EntityManager.ActiveTickNextEntity = entity.ActiveTickNext;
+                    if (!TickEntityStep(entity, globalFreeze))
+                        goto DoneTickEntities;
 
-                if (WorldState == WorldState.Exit)
-                    break;
+                    if (!globalFreeze && !entity.IsDisposed)
+                    {
+                        int curTick = entity.FrameState.CurrentTick;
+                        if (curTick == -1)
+                        {
+                            if (CanSleepForTick(entity))
+                            {
+                                if (entity.StaticSleepTicks >= 2)
+                                    EntityManager.RemoveFromActiveTickList(entity);
+                                else
+                                    entity.StaticSleepTicks++;
+                            }
+                            else
+                            {
+                                entity.StaticSleepTicks = 0;
+                            }
+                        }
+                        else if (allowTickWheel && curTick > 1 && CanScheduleInTickWheel(entity))
+                        {
+                            EntityManager.ScheduleInTickWheel(entity, curTick);
+                        }
+                        else if (allowIdleLookSleep && curTick == 1 && CanParkInIdleLookSleep(entity))
+                        {
+                            EntityManager.AddToIdleLookSleep(entity);
+                        }
+                        else
+                        {
+                            entity.StaticSleepTicks = 0;
+                        }
+                    }
 
-                entity = EntityManager.TickNextEntity;
+                    entity = EntityManager.ActiveTickNextEntity;
+                }
+
+                // 2. Single-pass L1-hot timing wheel bucket drain (never touches ActiveTickHead when re-parking!)
+                if (!globalFreeze)
+                {
+                    var wheelEnt = EntityManager.GetTickWheelBucketHead(currentWheelTick);
+                    while (wheelEnt != null)
+                    {
+                        EntityManager.TickWheelNextEntity = wheelEnt.TickWheelNext;
+                        if (wheelEnt.ScheduledWakeTick <= currentWheelTick)
+                        {
+                            EntityManager.RemoveFromTickWheel(wheelEnt);
+                            if (!wheelEnt.IsDisposed)
+                            {
+                                wheelEnt.FrameState.CurrentTick = 1;
+                                EntityManager.CurrentTickingWheelEntity = wheelEnt;
+                                bool keepGoing = TickEntityStep(wheelEnt, globalFreeze: false);
+                                EntityManager.CurrentTickingWheelEntity = null;
+
+                                if (!wheelEnt.IsDisposed)
+                                {
+                                    int curTick = wheelEnt.FrameState.CurrentTick;
+                                    if (allowTickWheel && curTick > 1 && CanScheduleInTickWheel(wheelEnt))
+                                        EntityManager.ScheduleInTickWheel(wheelEnt, curTick);
+                                    else if (allowIdleLookSleep && curTick == 1 && CanParkInIdleLookSleep(wheelEnt))
+                                        EntityManager.AddToIdleLookSleep(wheelEnt);
+                                    else if (!(curTick == -1 && CanSleepForTick(wheelEnt) && wheelEnt.StaticSleepTicks >= 2))
+                                        EntityManager.AddToActiveTickList(wheelEnt);
+                                }
+
+                                if (!keepGoing)
+                                    goto DoneTickEntities;
+                            }
+                        }
+
+                        wheelEnt = EntityManager.TickWheelNextEntity;
+                    }
+                }
             }
+            else
+            {
+                var entity = EntityManager.Head;
+                while (entity != null)
+                {
+                    EntityManager.TickNextEntity = entity.Next;
+                    if (!TickEntityStep(entity, globalFreeze))
+                        break;
+
+                    entity = EntityManager.TickNextEntity;
+                }
+            }
+        DoneTickEntities:;
         }
         finally
         {
             EntityManager.TickNextEntity = null;
+            EntityManager.ActiveTickNextEntity = null;
+            EntityManager.TickWheelNextEntity = null;
+            EntityManager.CurrentTickingWheelEntity = null;
         }
 
         // Check entities that are subject to falling and may have been on top of another entity that is no longer valid.
@@ -1441,6 +1554,132 @@ public abstract partial class WorldBase : IWorld
         PhysicsManager.EntityFallCheck(m_fallCheckEntities);
         m_fallCheckEntities.Clear();
         Profiler.World.TickEntity.Stop();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TickEntityStep(Entity entity, bool globalFreeze)
+    {
+        entity.PrevPosition = entity.Position;
+
+        if (globalFreeze && !entity.IsPlayer && (entity.ZDoomFlags & ZDoomEntityFlags.NoTimeFreeze) == 0)
+        {
+            entity.PrevAngleRadians = entity.AngleRadians;
+            entity.PrevPitchRadians = entity.PitchRadians;
+            entity.PrevRollRadians = entity.RollRadians;
+            return true;
+        }
+
+        // Entities can be disposed after Tick() (rocket explosion, blood spatter etc.)
+        if (!entity.IsDisposed)
+        {
+            if (!entity.CanSkipStationaryPhysics())
+                PhysicsManager.Move(entity);
+
+            if (entity.Respawn)
+                HandleRespawn(entity);
+
+            m_sectorDamageSpecials[entity.SectorId]?.Tick(entity, DamageTickOptions.CheckOnFloor);
+
+            if (WorldStatic.Sector3D && entity.Sector.HasDamageSector3D)
+                CheckDamageSector3D(entity);
+
+            if (!WorldStatic.InfinitelyTallThings &&
+                (entity.HadOnEntity || entity.OnEntity() != null) &&
+                !entity.Flags.NoGravity() && !entity.Flags.NoBlockmap() &&
+                entity.Velocity.Z == 0 && entity.Position.Z > entity.HighestFloorSector.Floor.Z)
+            {
+                m_fallCheckEntities.Add(entity);
+            }
+        }
+
+        if (!entity.IsDisposed)
+            entity.Tick();
+
+        return WorldState != WorldState.Exit;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CanParkBase(Entity entity)
+    {
+        if (entity.IsPlayer ||
+            entity is AmbientSound ||
+            entity.Velocity.X != 0 || entity.Velocity.Y != 0 || entity.Velocity.Z != 0 ||
+            (!entity.OnGround && !entity.Flags.NoGravity()) ||
+            entity.ShouldApplyGravity() ||
+            entity.OnEntity() != null ||
+            entity.HadOnEntity ||
+            entity.Respawn ||
+            entity.FrozenTics > 0 ||
+            entity.Flags.Skullfly() ||
+            entity.Flags.Stealth() ||
+            entity.Flags.BossSpawnShot() ||
+            entity.Flags.Teleported() ||
+            entity.HasPendingCorpseCrash() ||
+            entity.CanEnemyFloatMove() ||
+            entity.Definition.HasScriptTickOverride ||
+            (entity.ScriptInventory != null && entity.ScriptInventory.Count > 0))
+            return false;
+
+        if (WorldStatic.Sector3D && entity.Sector.HasDamageSector3D)
+            return false;
+
+        if (entity.PrevPosition != entity.Position ||
+            entity.PrevAngleRadians != entity.AngleRadians ||
+            entity.PrevPitchRadians != entity.PitchRadians ||
+            entity.PrevRollRadians != entity.RollRadians)
+            return false;
+
+        if (entity.Flags.CountKill() && entity.IsDeathStateFinished && !entity.Flags.NoRespawn() &&
+            (entity.Properties.RespawnTicks ?? WorldStatic.RespawnTicks) > 0)
+            return false;
+
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool CanSleepForTick(Entity entity)
+    {
+        if (entity.FrameState.CurrentTick != -1 ||
+            (entity.Flags.Missile() && entity.HasZDoomBounceAutoOff()) ||
+            !CanParkBase(entity))
+            return false;
+
+        var dmg = m_sectorDamageSpecials[entity.SectorId];
+        if (dmg != null && (dmg.InstantKillEffect & InstantKillEffect.KillMonsters) != 0 && !entity.IsDead())
+            return false;
+
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool CanScheduleInTickWheel(Entity entity)
+    {
+        if (entity.Flags.Missile() ||
+            entity.Flags.Dormant() ||
+            (entity.ZDoomFlags & ZDoomEntityFlags.NoTimeFreeze) != 0 ||
+            m_sectorDamageSpecials[entity.SectorId] != null ||
+            !CanParkBase(entity))
+            return false;
+
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool CanParkInIdleLookSleep(Entity entity)
+    {
+        if (!entity.Definition.ValidForSingleFrameIdleLook ||
+            entity.FrameState.Frame.FastAction != FastActionKind.Look ||
+            entity.Target() != null ||
+            entity.IsDead() ||
+            entity.Flags.Friendly() ||
+            entity.Flags.Dormant() ||
+            entity.Sector.SoundTarget.Get() != null ||
+            entity.Args.Arg0 != 0 || entity.Args.Arg1 != 0 || entity.Args.Arg2 != 0 || entity.Args.Arg3 != 0 || entity.Args.Arg4 != 0 ||
+            (entity.ActorInventory != null && entity.ActorInventory.Count > 0) ||
+            !CanScheduleInTickWheel(entity))
+            return false;
+
+        return true;
     }
 
     private static void CheckDamageSector3D(Entity entity)
@@ -2914,7 +3153,10 @@ public abstract partial class WorldBase : IWorld
         bool wasAlive = !target.IsDead();
         var success = target.Damage(source, damage, setPainState, damageType, options, customDamageType);
         if ((success || target.IsInvulnerable) && !target.IsDisposed)
+        {
             target.Velocity += thrustVelocity;
+            target.WakeForTick();
+        }
 
         if (success && source != null && damage > 0 && damage < Entity.KillDamage)
         {
@@ -2951,6 +3193,7 @@ public abstract partial class WorldBase : IWorld
     public virtual void ApplyVelocity(Entity entity, Vec3D velocity)
     {
         entity.Velocity = velocity;
+        entity.WakeForTick();
     }
 
     public virtual bool SetPosition(Entity entity, Vec3D pos, bool checkBlocking)
@@ -3551,8 +3794,46 @@ public abstract partial class WorldBase : IWorld
         if (start.X == end.X && start.Y == end.Y && WorldStatic.Sector3D)
             return CheckLineOfSightPlane3D(from, to, sightPos, endSightPos, ref normalSolid);
 
-        bool hitOneSidedLine;
         var seg = new Seg2D(start, end);
+        bool canCache = !PlayingDemo && from.Id > 0 && to.Id > 0;
+        int geomVersion = unchecked(SectorMoveVersion + SectorPlane.GlobalZVersion);
+        if (canCache)
+        {
+            // Fast-path 1: cached 1-sided / BlockSight wall or still-closed 2-sided blocker line.
+            // Reads live flags and sector plane heights directly, so it works even while moving
+            // and never returns stale results even if a plane Z is modified directly.
+            int blockerIdx = from.LastSightBlockerLineIndex;
+            if ((uint)blockerIdx < (uint)Blockmap.BlockLines.Length)
+            {
+                ref var blocker = ref Blockmap.BlockLines[blockerIdx];
+                bool isStillSolid = blocker.OneSided || blocker.BlockFlags.Sight ||
+                    (!WorldStatic.Sector3D &&
+                     (blocker.BlockFlags.Everything ||
+                      (blocker.BackSector != null &&
+                       Math.Min(blocker.FrontSector.Ceiling.Z, blocker.BackSector.Ceiling.Z) <=
+                       Math.Max(blocker.FrontSector.Floor.Z, blocker.BackSector.Floor.Z))));
+                if (isStillSolid &&
+                    seg.IntersectionInclusive(blocker.Segment.Start.X, blocker.Segment.Start.Y, blocker.Segment.End.X, blocker.Segment.End.Y, out _))
+                {
+                    return false;
+                }
+            }
+
+            // Fast-path 2: stationary exact-position cache across ticks (covers 2-sided height-slope & 3D-floor occlusion).
+            if (from.LastFailedSightTargetId == to.Id &&
+                from.LastFailedSightGametick != Gametick &&
+                from.LastFailedSightGeometryVersion == geomVersion &&
+                from.LastFailedSightFromPos == from.Position &&
+                from.LastFailedSightToPos == to.Position &&
+                from.LastFailedSightFromHeight == from.Height &&
+                from.LastFailedSightToHeight == to.Height)
+            {
+                return false;
+            }
+        }
+
+        bool hitOneSidedLine;
+        int hitBlockLineIndex;
         var intersections = WorldStatic.Intersections;
         intersections.Clear();
 
@@ -3560,18 +3841,40 @@ public abstract partial class WorldBase : IWorld
 
         if (WorldStatic.Sector3D)
         {
-            BlockmapTraverser.SightTraverse(seg, intersections, m_testSightBlockAction, out hitOneSidedLine);
+            BlockmapTraverser.SightTraverse(seg, intersections, m_testSightBlockAction, out hitOneSidedLine, out hitBlockLineIndex);
             if (hitOneSidedLine || !m_sightTraverse.Result)
+            {
+                if (canCache)
+                    RecordFailedLineOfSight(from, to, hitOneSidedLine ? hitBlockLineIndex : m_sightTraverse.ClosedBlockerLineIndex);
                 return false;
+            }
 
             if (!m_sightTraverse.OnLine && m_sightTraverse.CrossLined)
+            {
+                if (canCache)
+                    ClearFailedLineOfSight(from);
                 return true;
+            }
 
             if (!m_sightTraverse.CrossLined)
-                return CheckLineOfSightPlane3D(from, to, m_sightTraverse.SightPos, endSightPos, ref m_sightTraverse.NormalSolid);
+            {
+                bool planeVis = CheckLineOfSightPlane3D(from, to, m_sightTraverse.SightPos, endSightPos, ref m_sightTraverse.NormalSolid);
+                if (canCache)
+                {
+                    if (planeVis)
+                        ClearFailedLineOfSight(from);
+                    else
+                        RecordFailedLineOfSight(from, to, -1);
+                }
+                return planeVis;
+            }
 
             if (!m_sightTraverse.OnLine)
+            {
+                if (canCache)
+                    ClearFailedLineOfSight(from);
                 return true;
+            }
 
             // Entity on line can produce false positives and leak through blocking 3D sector planes.
             ref var segStart = ref seg.Start;
@@ -3585,23 +3888,61 @@ public abstract partial class WorldBase : IWorld
             var saveSector = from.Sector;
             from.Sector = ToSubsector(segStart.X, segStart.Y).Sector;
             m_sightTraverse.Result = true;
-            BlockmapTraverser.SightTraverse(seg, intersections, m_testSightBlockAction, out hitOneSidedLine);
+            BlockmapTraverser.SightTraverse(seg, intersections, m_testSightBlockAction, out hitOneSidedLine, out hitBlockLineIndex);
             from.Sector = saveSector;
 
-            return !hitOneSidedLine && m_sightTraverse.Result;
+            bool vis3D = !hitOneSidedLine && m_sightTraverse.Result;
+            if (canCache)
+            {
+                if (vis3D)
+                    ClearFailedLineOfSight(from);
+                else
+                    RecordFailedLineOfSight(from, to, -1);
+            }
+            return vis3D;
         }
 
-        BlockmapTraverser.SightTraverse(seg, intersections, m_testSightBlockAction, out hitOneSidedLine);
-        return !hitOneSidedLine && m_sightTraverse.Result;
+        BlockmapTraverser.SightTraverse(seg, intersections, m_testSightBlockAction, out hitOneSidedLine, out hitBlockLineIndex);
+        bool visible = !hitOneSidedLine && m_sightTraverse.Result;
+        if (canCache)
+        {
+            if (visible)
+                ClearFailedLineOfSight(from);
+            else
+                RecordFailedLineOfSight(from, to, hitOneSidedLine ? hitBlockLineIndex : m_sightTraverse.ClosedBlockerLineIndex);
+        }
+        return visible;
+    }
+
+    private void RecordFailedLineOfSight(Entity from, Entity to, int blockerLineIndex)
+    {
+        if (blockerLineIndex >= 0)
+            from.LastSightBlockerLineIndex = blockerLineIndex;
+
+        from.LastFailedSightTargetId = to.Id;
+        from.LastFailedSightGeometryVersion = unchecked(SectorMoveVersion + SectorPlane.GlobalZVersion);
+        from.LastFailedSightGametick = Gametick;
+        from.LastFailedSightFromPos = from.Position;
+        from.LastFailedSightToPos = to.Position;
+        from.LastFailedSightFromHeight = from.Height;
+        from.LastFailedSightToHeight = to.Height;
+    }
+
+    private static void ClearFailedLineOfSight(Entity from)
+    {
+        from.LastSightBlockerLineIndex = -1;
+        from.LastFailedSightTargetId = -1;
     }
 
     private bool TestSightBlock(DynamicArray<BlockmapIntersect> intersections)
     {
         m_sightTraverse.Result = GetBlockmapTraversalPitch(intersections, m_sightTraverse.SightPos, m_sightTraverse.From, m_sightTraverse.SegLength, m_sightTraverse.NormalSolid,
-            SolidContext.LineOfSight, m_sightTraverse.InitSet, ref m_sightTraverse.TopSlope, ref m_sightTraverse.BottomSlope, out _, out _, out var crossedLine, out var hitLine) != TraversalPitchStatus.Blocked;
+            SolidContext.LineOfSight, m_sightTraverse.InitSet, ref m_sightTraverse.TopSlope, ref m_sightTraverse.BottomSlope, out _, out _, out var crossedLine, out var hitLine, out var closedBlockerLineIndex) != TraversalPitchStatus.Blocked;
         m_sightTraverse.InitSet = false;
         m_sightTraverse.CrossLined |= crossedLine;
         m_sightTraverse.OnLine |= hitLine;
+        if (closedBlockerLineIndex >= 0)
+            m_sightTraverse.ClosedBlockerLineIndex = closedBlockerLineIndex;
         return m_sightTraverse.Result;
     }
 
@@ -3693,11 +4034,17 @@ public abstract partial class WorldBase : IWorld
 
     private static bool InFieldOfViewOrInMeleeDistance(Entity from, Entity to)
     {
-        Vec2D entityLookingVector = Vec2D.UnitCircle(from.AngleRadians);
-        Vec2D entityToTarget = new(to.Position.X - from.Position.X, to.Position.Y - from.Position.Y);
+        if (from.AngleRadians != from.CachedLookAngle)
+        {
+            from.CachedLookAngle = from.AngleRadians;
+            (from.CachedLookSin, from.CachedLookCos) = Math.SinCos(from.AngleRadians);
+        }
+
+        double dx = to.Position.X - from.Position.X;
+        double dy = to.Position.Y - from.Position.Y;
 
         // Not in front 180 FOV
-        if (entityToTarget.Dot(entityLookingVector) < 0 && from.Position.ApproximateDistance2D(to.Position) > Constants.EntityMeleeDistance)
+        if (dx * from.CachedLookCos + dy * from.CachedLookSin < 0 && from.Position.ApproximateDistance2D(to.Position) > Constants.EntityMeleeDistance)
             return false;
 
         return true;
@@ -4411,7 +4758,7 @@ public abstract partial class WorldBase : IWorld
 
             double max = MaxPitch;
             double min = MinPitch;
-            var status = GetBlockmapTraversalPitch(intersections, start, shooter, distance, shootNormal, SolidContext.HitScan, true, ref max, ref min, out pitch, out entity, out _, out _);
+            var status = GetBlockmapTraversalPitch(intersections, start, shooter, distance, shootNormal, SolidContext.HitScan, true, ref max, ref min, out pitch, out entity, out _, out _, out _);
             if (status == TraversalPitchStatus.PitchSet)
                 return true;
 
@@ -4467,12 +4814,13 @@ public abstract partial class WorldBase : IWorld
 
     private TraversalPitchStatus GetBlockmapTraversalPitch(DynamicArray<BlockmapIntersect> intersections, in Vec3D start, Entity startEntity, double segLength,
         bool normalSolid, SolidContext context, bool init,
-        ref double topSlope, ref double bottomSlope, out double pitch, out Entity? entity, out bool crossedLine, out bool onLine)
+        ref double topSlope, ref double bottomSlope, out double pitch, out Entity? entity, out bool crossedLine, out bool onLine, out int closedBlockerLineIndex)
     {
         pitch = 0.0;
         entity = null;
         crossedLine = false;
         onLine = false;
+        closedBlockerLineIndex = -1;
 
         var data = intersections.Data;
         int length = intersections.Length;
@@ -4496,7 +4844,10 @@ public abstract partial class WorldBase : IWorld
             {
                 ref var line = ref Blockmap.BlockLines[index];
                 if (line.BackSector == null || line.BlockFlags.Everything)
+                {
+                    closedBlockerLineIndex = index;
                     return TraversalPitchStatus.Blocked;
+                }
 
                 if (line.FrontSector == line.BackSector)
                     continue;
@@ -4551,6 +4902,7 @@ public abstract partial class WorldBase : IWorld
                 }
                 else
                 {
+                    closedBlockerLineIndex = index;
                     return TraversalPitchStatus.Blocked;
                 }
             }
@@ -5506,6 +5858,7 @@ public abstract partial class WorldBase : IWorld
     {
         line.Flags.Blocking = flags;
         line.DataChanges |= LineDataTypes.BlockFlags;
+        SectorMoveVersion++;
         var it = Blockmap.CreateBoxIteration(line.Segment.Box);
         for (int by = it.BlockStartY; by <= it.BlockEndY; by++)
         {
@@ -5875,6 +6228,11 @@ public abstract partial class WorldBase : IWorld
     {
         m_sectorDamageSpecials[sector.Id] = special;
         sector.SetDamageSpecial(special);
+        if (special != null && (special.InstantKillEffect & InstantKillEffect.KillMonsters) != 0)
+        {
+            for (var node = sector.Entities.Head; node != null; node = node.Next)
+                node.Value.WakeForTick();
+        }
     }
 
     public void SetSectorColorMap(Sector sector, Colormap? colormap)
@@ -5944,8 +6302,17 @@ public abstract partial class WorldBase : IWorld
 
     public virtual Player GetCameraPlayer() => Player;
 
-    public bool GetPickupPlayer(Entity entity, [NotNullWhen(true)] out Player? player) => 
-        m_itemPickupIndexToPlayers.TryGetValue(entity.Index, out player);
+    public bool HasActivePickupPlayers => m_itemPickupIndexToPlayers.Count > 0;
+
+    public bool GetPickupPlayer(Entity entity, [NotNullWhen(true)] out Player? player)
+    {
+        if (m_itemPickupIndexToPlayers.Count == 0)
+        {
+            player = null;
+            return false;
+        }
+        return m_itemPickupIndexToPlayers.TryGetValue(entity.Index, out player);
+    }
 
     public bool ShouldSpawn(IThing mapThing)
     {

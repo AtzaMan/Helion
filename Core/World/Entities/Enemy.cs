@@ -3,6 +3,7 @@ using Helion.Util.Assertion;
 using Helion.World.Entities.Definition.Flags;
 using Helion.World.Physics;
 using System;
+using System.Runtime.CompilerServices;
 
 namespace Helion.World.Entities;
 
@@ -454,6 +455,16 @@ public partial class Entity
         if (m_direction != MoveDir.None)
             AngleRadians = (int)m_direction * MathHelper.QuarterPi;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool CanEnemyFloatMove() =>
+        (Flags.Flags1 & EntityFlags.FloatFlag) != 0 &&
+        !IsDead() &&
+        !IsPlayer &&
+        !Flags.Skullfly() &&
+        !Flags.InFloat() &&
+        !(OnGround && OnEntity() == null) &&
+        Target() != null;
 
     public double GetEnemyFloatMove()
     {

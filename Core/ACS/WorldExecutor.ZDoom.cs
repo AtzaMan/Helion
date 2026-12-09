@@ -43,6 +43,51 @@ public partial class WorldExecutor
         public double X;
         public double Y;
         public double Hold;
+        public int CsPrintDepth;
+        public string? PendingCsHudText;
+        private StringBuilder? m_csPrintPrimary;
+        private List<StringBuilder>? m_csPrintNested;
+
+        public void BeginCsPrint()
+        {
+            int depth = CsPrintDepth++;
+            if (depth == 0)
+            {
+                m_csPrintPrimary ??= new StringBuilder(64);
+                m_csPrintPrimary.Clear();
+            }
+            else
+            {
+                m_csPrintNested ??= new List<StringBuilder>(2);
+                int idx = depth - 1;
+                while (m_csPrintNested.Count <= idx)
+                    m_csPrintNested.Add(new StringBuilder(64));
+                m_csPrintNested[idx].Clear();
+            }
+        }
+
+        public StringBuilder GetActiveCsPrintBuilder()
+        {
+            if (CsPrintDepth <= 1)
+            {
+                m_csPrintPrimary ??= new StringBuilder(64);
+                return m_csPrintPrimary;
+            }
+            return m_csPrintNested![CsPrintDepth - 2];
+        }
+
+        public string EndCsPrint()
+        {
+            if (CsPrintDepth <= 0)
+                return string.Empty;
+            var sb = GetActiveCsPrintBuilder();
+            string text = sb.Length == 0 ? string.Empty : sb.ToString();
+            sb.Clear();
+            if (sb.Capacity > 4096)
+                sb.Capacity = 256;
+            CsPrintDepth--;
+            return text;
+        }
 
         public void Reset(int invocationId)
         {
@@ -63,6 +108,14 @@ public partial class WorldExecutor
             X = 0;
             Y = 0;
             Hold = 0;
+            CsPrintDepth = 0;
+            PendingCsHudText = null;
+            m_csPrintPrimary?.Clear();
+            if (m_csPrintNested != null)
+            {
+                for (int i = 0; i < m_csPrintNested.Count; i++)
+                    m_csPrintNested[i].Clear();
+            }
         }
     }
 
@@ -245,6 +298,22 @@ public partial class WorldExecutor
         AddCodeDataACS0V(AcsHudBytecodeRewriter.OpHudEndOpt0, "", 0, CF_PrintHudEndWithOpt);
         AddCodeDataACS0I(AcsHudBytecodeRewriter.OpGameTypeSoloNet, "", 0, CF_GameTypeSoloNet);
         AddCodeDataACS0I(AcsHudBytecodeRewriter.OpSinglePlayerSoloNet, "", 0, CF_SinglePlayerSoloNet);
+
+        // Zero-leak C# print buffer opcodes rewritten by AcsHudBytecodeRewriter
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsBeginPrint, "", 0, CF_CsBeginPrint);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsPrintString, "", 1, CF_CsPrintString);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsPrintNumber, "", 1, CF_CsPrintNumber);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsPrintChar, "", 1, CF_CsPrintChar);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsPrintFixed, "", 1, CF_CsPrintFixed);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsPrintName, "", 1, CF_CsPrintName);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsPrintLocale, "", 1, CF_CsPrintLocale);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsEndPrint, "", 0, CF_CsEndPrint);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsEndPrintBold, "", 0, CF_CsEndPrintBold);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsPrintHudMore, "", 0, CF_CsPrintHudMore);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsPrintBinary, "", 1, CF_CsPrintBinary);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsPrintHex, "", 1, CF_CsPrintHex);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsPrintBind, "", 1, CF_CsPrintBind);
+        AddCodeDataACS0V(AcsHudBytecodeRewriter.OpCsEndLog, "", 0, CF_CsEndLog);
 
         // Player & game queries
         AddCodeDataACS0I(120, "", 0, CF_PlayerHealth);
@@ -644,21 +713,21 @@ public partial class WorldExecutor
     private static bool CF_NoOpBool(ThreadHandle thread, ReadOnlySpan<uint> args) => false;
     private static double CF_NoOpDouble(ThreadHandle thread, ReadOnlySpan<uint> args) => 0.0;
 
-    private void CF_PrintLocale(ThreadHandle thread, ReadOnlySpan<uint> args)
+    private string? ResolvePrintLocale(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
         string key = args.GetString(thread, 0);
         if (string.IsNullOrEmpty(key))
-            return;
+            return null;
         string lookup = key[0] == '$' ? key : "$" + key;
         string resolved = m_world.ArchiveCollection.Language.GetMessage(lookup);
-        thread.AppendToPrintBuf(string.IsNullOrEmpty(resolved) ? key : resolved);
+        return string.IsNullOrEmpty(resolved) ? key : resolved;
     }
 
-    private void CF_PrintBind(ThreadHandle thread, ReadOnlySpan<uint> args)
+    private string? ResolvePrintBind(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
         string cmd = args.GetString(thread, 0);
         if (string.IsNullOrEmpty(cmd))
-            return;
+            return null;
         string? bound = null;
         var keys = m_world.Config.Keys.GetKeyMapping();
         for (int i = 0; i < keys.Count; i++)
@@ -669,7 +738,170 @@ public partial class WorldExecutor
                 break;
             }
         }
-        thread.AppendToPrintBuf(bound ?? cmd);
+        return bound ?? cmd;
+    }
+
+    private void CF_PrintLocale(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        if (ResolvePrintLocale(thread, args) is { Length: > 0 } text)
+            thread.AppendToPrintBuf(text);
+    }
+
+    private void CF_PrintBind(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        if (ResolvePrintBind(thread, args) is { Length: > 0 } text)
+            thread.AppendToPrintBuf(text);
+    }
+
+    private void CF_CsBeginPrint(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        GetThreadHud(thread).BeginCsPrint();
+    }
+
+    private void CF_CsPrintString(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        var span = args.GetStringSpan(thread, 0);
+        if (span.Length > 0)
+            GetThreadHud(thread).GetActiveCsPrintBuilder().Append(span);
+    }
+
+    private void CF_CsPrintNumber(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        Span<char> buf = stackalloc char[16];
+        if (args.Get(0).TryFormat(buf, out int written, default, CultureInfo.InvariantCulture))
+            GetThreadHud(thread).GetActiveCsPrintBuilder().Append(buf[..written]);
+    }
+
+    private void CF_CsPrintChar(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        char c = (char)(args.GetU(0) & 0xFF);
+        if (c != '\0')
+            GetThreadHud(thread).GetActiveCsPrintBuilder().Append(c);
+    }
+
+    private void CF_CsPrintFixed(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        FormatAcsFixed(GetThreadHud(thread).GetActiveCsPrintBuilder(), args.Get(0));
+    }
+
+    internal static void FormatAcsFixed(StringBuilder sb, int raw)
+    {
+        // Matches ACSVM/ZDoom fixed-point printing (16.16 signed fixed formatted as decimal).
+        if (raw == 0)
+        {
+            sb.Append('0');
+            return;
+        }
+
+        uint mag;
+        if (raw < 0)
+        {
+            sb.Append('-');
+            mag = unchecked((uint)(-(long)raw));
+        }
+        else
+        {
+            mag = (uint)raw;
+        }
+
+        uint intPart = mag >> 16;
+        uint fracPart = mag & 0xFFFF;
+        Span<char> buf = stackalloc char[16];
+        if (intPart.TryFormat(buf, out int written, default, CultureInfo.InvariantCulture))
+            sb.Append(buf[..written]);
+
+        if (fracPart == 0)
+            return;
+
+        // Compute 5 rounded decimal fractional digits matching ACSVM PrintBuf::format("%g"/fixed)
+        uint scaled = (uint)(((ulong)fracPart * 100000 + 32768) >> 16);
+        if (scaled >= 100000)
+        {
+            // Carry into integer part
+            sb.Length -= written;
+            if ((intPart + 1).TryFormat(buf, out written, default, CultureInfo.InvariantCulture))
+                sb.Append(buf[..written]);
+            return;
+        }
+
+        if (scaled == 0)
+            return;
+
+        sb.Append('.');
+        Span<char> fracBuf = stackalloc char[5];
+        for (int i = 4; i >= 0; i--)
+        {
+            fracBuf[i] = (char)('0' + (scaled % 10));
+            scaled /= 10;
+        }
+        int end = 5;
+        while (end > 1 && fracBuf[end - 1] == '0')
+            end--;
+        sb.Append(fracBuf[..end]);
+    }
+
+    private void CF_CsPrintBinary(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        uint v = args.GetU(0);
+        Span<char> buf = stackalloc char[32];
+        int pos = 32;
+        do
+        {
+            buf[--pos] = (char)('0' + (v & 1));
+            v >>= 1;
+        } while (v != 0);
+        GetThreadHud(thread).GetActiveCsPrintBuilder().Append(buf[pos..]);
+    }
+
+    private void CF_CsPrintHex(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        Span<char> buf = stackalloc char[8];
+        if (args.GetU(0).TryFormat(buf, out int written, "X", CultureInfo.InvariantCulture))
+            GetThreadHud(thread).GetActiveCsPrintBuilder().Append(buf[..written]);
+    }
+
+    private void CF_CsPrintName(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        if (ResolvePrintName(args.Get(0)) is { Length: > 0 } print)
+            GetThreadHud(thread).GetActiveCsPrintBuilder().Append(print);
+    }
+
+    private void CF_CsPrintLocale(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        if (ResolvePrintLocale(thread, args) is { Length: > 0 } text)
+            GetThreadHud(thread).GetActiveCsPrintBuilder().Append(text);
+    }
+
+    private void CF_CsPrintBind(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        if (ResolvePrintBind(thread, args) is { Length: > 0 } text)
+            GetThreadHud(thread).GetActiveCsPrintBuilder().Append(text);
+    }
+
+    private void CF_CsEndPrint(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        var ctx = GetThreadHud(thread);
+        DoPrintText(thread, ctx, ctx.EndCsPrint());
+    }
+
+    private void CF_CsEndPrintBold(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        var ctx = GetThreadHud(thread);
+        DoPrintText(thread, ctx, ctx.EndCsPrint());
+    }
+
+    private void CF_CsPrintHudMore(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        var ctx = GetThreadHud(thread);
+        ctx.PendingCsHudText = ctx.EndCsPrint();
+        ctx.SawOpt = false;
+    }
+
+    private void CF_CsEndLog(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        string text = GetThreadHud(thread).EndCsPrint();
+        if (!string.IsNullOrEmpty(text))
+            Log.Info(text);
     }
 
     private double CF_GetThingViewHeight(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -714,7 +946,9 @@ public partial class WorldExecutor
 
     private void CF_PrintHudMore(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
-        GetThreadHud(thread).SawOpt = false;
+        var ctx = GetThreadHud(thread);
+        ctx.PendingCsHudText = null;
+        ctx.SawOpt = false;
     }
 
     private void CF_PrintHudOpt(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -750,7 +984,16 @@ public partial class WorldExecutor
 
     private void FinishHudMessage(ThreadHandle thread, ThreadHudContext ctx, ReadOnlySpan<uint> optArgs)
     {
-        string text = thread.GetPrintBuf();
+        string text;
+        if (ctx.PendingCsHudText != null)
+        {
+            text = ctx.PendingCsHudText;
+            ctx.PendingCsHudText = null;
+        }
+        else
+        {
+            text = thread.GetPrintBuf();
+        }
         int type = ctx.Type;
         int id = ctx.Id;
         int color = ctx.Color;
@@ -1149,14 +1392,20 @@ public partial class WorldExecutor
             for (var node = list.Head; node != null; node = node.Next)
             {
                 if (!node.Value.IsDisposed)
+                {
                     ApplyActorProperty(thread, node.Value, prop, val, args);
+                    node.Value.WakeForTick();
+                }
             }
             return;
         }
 
         var ent = thread.GetActivator(m_world) ?? m_world.Player;
         if (ent != null)
+        {
             ApplyActorProperty(thread, ent, prop, val, args);
+            ent.WakeForTick();
+        }
     }
 
     private int CF_GetActorProperty(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -1434,7 +1683,7 @@ public partial class WorldExecutor
     {
         int tid = args.Get(0);
         double rad = MathHelper.GetPositiveAngle(args.GetDouble(1) * 2.0 * Math.PI);
-        ForEachTidOrActivator(thread, tid, e => e.AngleRadians = rad);
+        ForEachTidOrActivator(thread, tid, e => { e.AngleRadians = rad; e.WakeForTick(); });
     }
 
     private void CF_SpawnProjectile(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -2531,7 +2780,10 @@ public partial class WorldExecutor
             for (var node = list.Head; node != null; node = node.Next)
             {
                 if (!node.Value.IsDisposed && ApplyEntityFlagByName(node.Value, flag, set))
+                {
+                    node.Value.WakeForTick();
                     count++;
+                }
             }
             return count > 0 ? 1 : 0;
         }
@@ -2539,7 +2791,12 @@ public partial class WorldExecutor
         var ent = thread.GetActivator(m_world);
         if (ent == null || ent.IsDisposed)
             return 0;
-        return ApplyEntityFlagByName(ent, flag, set) ? 1 : 0;
+        if (ApplyEntityFlagByName(ent, flag, set))
+        {
+            ent.WakeForTick();
+            return 1;
+        }
+        return 0;
     }
 
     private int CF_ScriptCall(ThreadHandle thread, ReadOnlySpan<uint> args)

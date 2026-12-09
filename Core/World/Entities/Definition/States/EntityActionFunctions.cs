@@ -1847,7 +1847,12 @@ public static partial class EntityActionFunctions
 
     public static void A_Look(Entity entity)
     {
-        if ((entity.ClosetFlags & ClosetFlags.MonsterCloset) != 0 && entity.Definition.ValidForMonsterCloset)
+        if ((entity.ClosetFlags & ClosetFlags.MonsterCloset) != 0 &&
+            (entity.Definition.ValidForMonsterCloset ||
+             (entity.Definition.ValidForConditionalMonsterCloset &&
+              entity.Args.Arg0 == 0 && entity.Args.Arg1 == 0 && entity.Args.Arg2 == 0 && entity.Args.Arg3 == 0 && entity.Args.Arg4 == 0 &&
+              (entity.ActorInventory == null || entity.ActorInventory.Count == 0) &&
+              (entity.ScriptInventory == null || entity.ScriptInventory.Count == 0))))
         {
             entity.SetClosetLook();
             return;

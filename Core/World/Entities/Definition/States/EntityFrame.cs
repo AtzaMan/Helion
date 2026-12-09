@@ -8,6 +8,15 @@ using static Helion.World.Entities.Definition.States.EntityActionFunctions;
 
 namespace Helion.World.Entities.Definition.States;
 
+public enum FastActionKind : byte
+{
+    General = 0,
+    Look = 1,
+    ClosetLook = 2,
+    JumpIf = 3,
+    JumpIfInventory = 4
+}
+
 public class EntityFrame
 {
     public string VanillaActorName;
@@ -22,7 +31,17 @@ public class EntityFrame
     public bool KeepFrame;
     public bool IsInvisible;
     public EntityFrameProperties Properties;
-    public ActionFunction? ActionFunction;
+    private ActionFunction? m_actionFunction;
+    public FastActionKind FastAction;
+    public ActionFunction? ActionFunction
+    {
+        get => m_actionFunction;
+        set
+        {
+            m_actionFunction = value;
+            FastAction = EntityActionFunctions.ClassifyFastAction(value);
+        }
+    }
     public VmFunction? ScriptAction;
     public int NextFrameIndex;
     public ActorStateBranch BranchType;

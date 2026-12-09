@@ -240,6 +240,7 @@ public interface IWorld : IDisposable
     void SetGravity(double gravity);
 
     Subsector ToSubsector(double x, double y);
+    bool HasActivePickupPlayers { get; }
     bool GetPickupPlayer(Entity entity, [NotNullWhen(true)] out Player? player);
     bool ShouldSpawn(IThing thing);
     bool ShouldItemStay(Entity entity);

@@ -867,27 +867,30 @@ public static class ZScriptNativeRegistry
         // Spatial & Orientation
         AddField(actorCls, "pos", ZScriptType.Vector3, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromRef(GetEntity(self) is Entity e ? ZScriptVec3.FromVec3D(e.Position) : new ZScriptVec3()),
-            (_, self, val) => { if (GetEntity(self) is Entity e && val.RefVal is ZScriptVec3 v) e.Position = v.ToVec3D(); });
+            (_, self, val) => { if (GetEntity(self) is Entity e && val.RefVal is ZScriptVec3 v) { e.Position = v.ToVec3D(); e.WakeForTick(); } });
 
         AddField(actorCls, "vel", ZScriptType.Vector3, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromRef(GetEntity(self) is Entity e ? ZScriptVec3.FromVec3D(e.Velocity) : new ZScriptVec3()),
-            (_, self, val) => { if (GetEntity(self) is Entity e && val.RefVal is ZScriptVec3 v) e.Velocity = v.ToVec3D(); });
+            (_, self, val) => { if (GetEntity(self) is Entity e && val.RefVal is ZScriptVec3 v) { e.Velocity = v.ToVec3D(); e.WakeForTick(); } });
 
         AddField(actorCls, "angle", ZScriptType.Double, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromFloat(GetEntity(self) is Entity e ? e.AngleRadians * ZScriptMath.RadToDeg : 0.0),
-            (_, self, val) => { if (GetEntity(self) is Entity e) e.AngleRadians = val.AsDouble() * ZScriptMath.DegToRad; });
+            (_, self, val) => { if (GetEntity(self) is Entity e) { e.AngleRadians = val.AsDouble() * ZScriptMath.DegToRad; e.WakeForTick(); } });
 
         AddField(actorCls, "pitch", ZScriptType.Double, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromFloat(GetEntity(self) is Entity e ? -e.PitchRadians * ZScriptMath.RadToDeg : 0.0),
             (_, self, val) =>
             {
                 if (GetEntity(self) is Entity e)
+                {
                     e.PitchRadians = -val.AsDouble() * ZScriptMath.DegToRad;
+                    e.WakeForTick();
+                }
             });
 
         AddField(actorCls, "roll", ZScriptType.Double, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromFloat(GetEntity(self) is Entity e ? e.RollRadians * ZScriptMath.RadToDeg : 0.0),
-            (_, self, val) => { if (GetEntity(self) is Entity e) e.RollRadians = val.AsDouble() * ZScriptMath.DegToRad; });
+            (_, self, val) => { if (GetEntity(self) is Entity e) { e.RollRadians = val.AsDouble() * ZScriptMath.DegToRad; e.WakeForTick(); } });
 
         AddField(actorCls, "spriteangle", ZScriptType.Double, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromFloat(GetEntity(self) is Entity e ? e.SpriteAngleRadians * ZScriptMath.RadToDeg : 0.0),
@@ -996,8 +999,8 @@ public static class ZScriptNativeRegistry
             (_, self, val) => { if (GetEntity(self) is Entity e) e.RenderStyle = (RenderStyle)val.AsInt(); });
 
         AddField(actorCls, "tics", ZScriptType.Int, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromInt(GetEntity(self)?.FrameState.CurrentTick ?? 0),
-            (_, self, val) => { if (GetEntity(self) is Entity e) e.FrameState.CurrentTick = val.AsInt(); });
+            (_, self) => ZScriptValue.FromInt(GetEntity(self)?.GetEffectiveCurrentTick() ?? 0),
+            (_, self, val) => { if (GetEntity(self) is Entity e) { e.WakeForTick(); e.FrameState.CurrentTick = val.AsInt(); } });
 
         AddField(actorCls, "frame", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(GetEntity(self) is Entity e ? (e.ScriptFrame >= 0 ? e.ScriptFrame : e.FrameState.Frame.Frame) : 0),
@@ -1510,6 +1513,7 @@ public static class ZScriptNativeRegistry
                 double angRad = args.Length > 1 ? args[1].AsDouble() * ZScriptMath.DegToRad : e.AngleRadians;
                 e.Velocity.X = Math.Cos(angRad) * spd;
                 e.Velocity.Y = Math.Sin(angRad) * spd;
+                e.WakeForTick();
             }, ("speed", ZScriptType.Double, ZScriptValue.FromFloat(0)), ("angle", ZScriptType.Double, ZScriptValue.FromFloat(0)));
 
         AddMethod(actorCls, "CheckSight", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.None,
@@ -1853,6 +1857,7 @@ public static class ZScriptNativeRegistry
                 }
                 if ((flags & 2) != 0) e.Velocity = new Vec3D(x, y, z);
                 else e.Velocity += new Vec3D(x, y, z);
+                e.WakeForTick();
             }, ("x", ZScriptType.Double, ZScriptValue.FromFloat(0)), ("y", ZScriptType.Double, ZScriptValue.FromFloat(0)),
                ("z", ZScriptType.Double, ZScriptValue.FromFloat(0)), ("flags", ZScriptType.Int, ZScriptValue.FromInt(0)));
 
@@ -1861,7 +1866,10 @@ public static class ZScriptNativeRegistry
             {
                 rc = 0;
                 if (GetEntity(self) is Entity e && args.Length > 0)
+                {
                     e.Velocity *= args[0].AsDouble();
+                    e.WakeForTick();
+                }
             }, ("scale", ZScriptType.Double, null));
 
         AddMethod(actorCls, "A_StartSound", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
@@ -1964,6 +1972,7 @@ public static class ZScriptNativeRegistry
                             other.Velocity.Y += (dy / d) * mag;
                             if ((flags & 8) != 0) // RTF_THRUSTZ
                                 other.Velocity.Z += Math.Min(16.0, mag * 0.5);
+                            other.WakeForTick();
                         }
                     }
                 }
@@ -3176,7 +3185,7 @@ public static class ZScriptNativeRegistry
     {
         AddField(actorCls, name, ZScriptType.Bool, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromBool(GetEntity(self) is Entity e && getter(e)),
-            (_, self, val) => { if (GetEntity(self) is Entity e) setter(e, val.AsBool()); });
+            (_, self, val) => { if (GetEntity(self) is Entity e) { setter(e, val.AsBool()); e.WakeForTick(); } });
     }
 
     // =========================================================================
@@ -3940,12 +3949,29 @@ public static class ZScriptNativeRegistry
                     res[0] = ZScriptValue.Zero;
             }, ("pos", ZScriptType.Vector3, null));
         AddMethod(secPlaneCls, "ChangeHeight", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
-            (_, self, args, _, out rc) =>
+            (vm, self, args, _, out rc) =>
             {
                 rc = 0;
                 if (self?.NativeHost is SectorPlane sp && args.Length > 0)
+                {
                     sp.SetZ(sp.Z + args[0].AsDouble());
+                    GetRuntime(vm)?.World.InvokeSectorMove(sp);
+                }
             }, ("diff", ZScriptType.Double, null));
+
+        // F3DFloor bindings
+        AddField(f3dFloorCls, "top", ZScriptType.ForClass(secPlaneCls), ZScriptScope.Play,
+            (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Sector3D s3d ? GetRuntime(vm)?.WrapSectorPlane(s3d.ControlTop) : null), readOnly: true);
+        AddField(f3dFloorCls, "bottom", ZScriptType.ForClass(secPlaneCls), ZScriptScope.Play,
+            (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Sector3D s3d ? GetRuntime(vm)?.WrapSectorPlane(s3d.ControlBottom) : null), readOnly: true);
+        AddField(f3dFloorCls, "model", ZScriptType.ForClass(sectorCls), ZScriptScope.Play,
+            (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Sector3D s3d ? GetRuntime(vm)?.WrapSector(s3d.ControlSector) : null), readOnly: true);
+        AddField(f3dFloorCls, "target", ZScriptType.ForClass(sectorCls), ZScriptScope.Play,
+            (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Sector3D s3d ? GetRuntime(vm)?.WrapSector(s3d.ParentSector) : null), readOnly: true);
+        AddField(f3dFloorCls, "flags", ZScriptType.Int, ZScriptScope.Play,
+            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Sector3D s3d ? (int)s3d.Flags : 0), readOnly: true);
+        AddField(f3dFloorCls, "alpha", ZScriptType.Int, ZScriptScope.Play,
+            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Sector3D s3d ? (int)Math.Clamp(s3d.Alpha * 255f, 0f, 255f) : 255), readOnly: true);
 
         // Sector bindings
         sectorCls.Constants["floor"] = ZScriptValue.FromInt(0);

@@ -97,6 +97,7 @@ public class PushSpecial : ISpecial
 
                 entity.Velocity.X += pushFactor.X * PushFactor;
                 entity.Velocity.Y += pushFactor.Y * PushFactor;
+                entity.WakeForTick();
             }
         }
 
@@ -164,6 +165,7 @@ public class PushSpecial : ISpecial
 
         entity.Velocity += Vec3D.UnitSphere(angle, 0) * speed;
         entity.Flags.SetIgnoreDropOff();
+        entity.WakeForTick();
         return GridIterationStatus.Continue;
     }
 

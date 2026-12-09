@@ -384,6 +384,7 @@ public class ScrollSpecial : ISpecial
                 {
                     entity.Velocity.X += x;
                     entity.Velocity.Y += y;
+                    entity.WakeForTick();
                 }
                 else
                 {

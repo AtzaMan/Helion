@@ -276,6 +276,9 @@ public sealed class ZScriptClass
 
     public void InitializeObjectFields(ZScriptObject obj)
     {
+        if (IntFieldCount == 0 && FloatFieldCount == 0 && StringFieldCount == 0 && RefFieldCount == 0)
+            return;
+
         // Initialize complex reference fields (Arrays, Maps, Vectors, Fixed arrays) to non-null defaults
         for (int i = 0; i < AllFields.Count; i++)
         {

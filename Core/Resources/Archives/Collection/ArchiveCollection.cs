@@ -296,6 +296,9 @@ public class ArchiveCollection : IResources, IPathResolver
             }
         }
 
+        if (Loaded)
+            m_fonts[name] = null;
+
         return null;
     }
 
@@ -386,6 +389,7 @@ public class ArchiveCollection : IResources, IPathResolver
         IWadType = GetIWadInfo().IWadBaseType;
         ApplyGameFilters(m_archives, IWadType);
         ProcessAndIndexEntries(m_archives.Where(x => x.ArchiveType != ArchiveType.Assets));
+        m_fonts.Clear();
 
         // Only apply assets when loading with IWAD/files.
         // This step needs to be skipped on the initial load since we are keeping the assets archive/entries.
@@ -418,6 +422,7 @@ public class ArchiveCollection : IResources, IPathResolver
         Data = new();
         Definitions = new(this, m_config.Compatibility);
         Voxels = new();
+        m_fonts.Clear();
     }
 
     private bool IsAssetsOnly() => m_archives.Count == 1 && m_archives[0].ArchiveType == ArchiveType.Assets;

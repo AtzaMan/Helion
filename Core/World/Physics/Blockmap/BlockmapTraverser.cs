@@ -54,10 +54,11 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
         }
     }
 
-    public void SightTraverse(in Seg2D seg, DynamicArray<BlockmapIntersect> intersections, BlockmapTraverseAction action, out bool hitOneSidedLine)
+    public void SightTraverse(in Seg2D seg, DynamicArray<BlockmapIntersect> intersections, BlockmapTraverseAction action, out bool hitOneSidedLine, out int hitBlockLineIndex)
     {
         int checkCounter = ++WorldStatic.CheckCounter;
         hitOneSidedLine = false;
+        hitBlockLineIndex = -1;
         int length = 0;
         var it = new BlockmapSegIterator(Blockmap, seg);
 
@@ -84,6 +85,7 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
                     if (line.OneSided || line.BlockFlags.Sight)
                     {
                         hitOneSidedLine = true;
+                        hitBlockLineIndex = i;
                         return;
                     }
 

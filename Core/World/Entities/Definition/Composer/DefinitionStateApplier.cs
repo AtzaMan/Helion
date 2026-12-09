@@ -127,29 +127,79 @@ public class DefinitionStateApplier
         }
 
         if (definition.SpawnState.HasValue)
-            ValidateSpawnStateForMonsterCloset(entityFrameTable.Frames[definition.SpawnState.Value], definition);
+            ValidateSpawnStateForMonsterCloset(entityFrameTable, entityFrameTable.Frames[definition.SpawnState.Value], definition);
 
         if (definition.HealState.HasValue && definition.HealState.Value < entityFrameTable.Frames.Count)
             definition.HealFrame = entityFrameTable.Frames[definition.HealState.Value];
     }
 
-    private static void ValidateSpawnStateForMonsterCloset(EntityFrame entityFrame, EntityDefinition definition)
+    private static void ValidateSpawnStateForMonsterCloset(EntityFrameTable entityFrameTable, EntityFrame entityFrame, EntityDefinition definition)
     {
-        // If the monster does anything other than A_Look then set invalid for using A_ClosetLook.
+        // If the monster does anything other than A_Look (or read-only conditional JumpIf wrappers around A_Look)
+        // then it cannot use A_ClosetLook.
+        Span<int> visited = stackalloc int[20];
         var frame = entityFrame;
         int count = 0;
-        while (count++ < 20)
+        bool hasLook = false;
+        bool hasConditionalJump = false;
+
+        while (count < visited.Length)
         {
-            if (frame.ActionFunction != null && frame.ActionFunction != A_Look)
+            if (frame.ScriptAction != null)
                 return;
 
+            if (frame.ActionFunction != null)
+            {
+                if (frame.ActionFunction == A_Look)
+                    hasLook = true;
+                else if (EntityActionFunctions.IsClosetSafeConditionalJump(frame))
+                    hasConditionalJump = true;
+                else
+                    return;
+            }
+
+            visited[count++] = frame.MasterFrameIndex;
             frame = frame.NextFrame;
             if (frame == entityFrame)
             {
-                definition.ValidForMonsterCloset = true;
+                if (!hasConditionalJump)
+                    definition.ValidForMonsterCloset = true;
+                else if (hasLook)
+                    definition.ValidForConditionalMonsterCloset = true;
+                if (hasLook && IsSingleVisualFrameCycle(entityFrameTable, visited, 0, count))
+                    definition.ValidForSingleFrameIdleLook = true;
                 return;
             }
+
+            int nextIdx = frame.MasterFrameIndex;
+            for (int i = 0; i < count; i++)
+            {
+                if (visited[i] == nextIdx)
+                {
+                    if (hasLook)
+                    {
+                        definition.ValidForConditionalMonsterCloset = true;
+                        if (IsSingleVisualFrameCycle(entityFrameTable, visited, i, count))
+                            definition.ValidForSingleFrameIdleLook = true;
+                    }
+                    return;
+                }
+            }
         }
+    }
+
+    private static bool IsSingleVisualFrameCycle(EntityFrameTable table, Span<int> visited, int cycleStart, int count)
+    {
+        int totalTicks = 0;
+        var first = table.Frames[visited[cycleStart]];
+        for (int i = cycleStart; i < count; i++)
+        {
+            var f = table.Frames[visited[i]];
+            if (f.SpriteIndex != first.SpriteIndex || f.Frame != first.Frame || f.Ticks < 0 || f.RandomTicksMin >= 0)
+                return false;
+            totalTicks += f.Ticks;
+        }
+        return totalTicks == 1;
     }
 
     private static void ApplyAllLabels(EntityFrameTable entityFrameTable, EntityDefinition definition, Dictionary<string, FrameLabel> masterLabelTable)

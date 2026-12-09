@@ -35,8 +35,24 @@ public class EntityManager : IDisposable
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
     public int EntityCount;
+    public int ActiveTickCount;
     public Entity? Head;
+    private const int TickWheelSize = 256;
+    private const int TickWheelMask = TickWheelSize - 1;
+    public int TickWheelEntityThreshold { get; set; } = 256;
+    private readonly Entity?[] m_tickWheelHeads = new Entity?[TickWheelSize];
+    internal Entity? TickWheelNextEntity;
+    internal Entity? CurrentTickingWheelEntity;
+    private int m_wheelTick;
+    public int WheelTick => m_wheelTick;
+    public int TickWheelCount { get; private set; }
+
+    internal Entity? IdleLookHead;
+    public int IdleLookSleepCount { get; private set; }
+
     internal Entity? TickNextEntity;
+    public Entity? ActiveTickHead;
+    internal Entity? ActiveTickNextEntity;
     public LinkedList<Entity> TeleportSpots = new();
     public SpawnLocations SpawnLocations;
     public IWorld World;    
@@ -50,7 +66,7 @@ public class EntityManager : IDisposable
     public List<Entity> Spotlights = [];
     public List<Entity> DynamicLights = [];
     private readonly LookupArray<Player?> RealPlayersByNumber = new();
-    private readonly LookupArray<Entity?> EntityLookup = new(1024);
+    private readonly Dictionary<int, Entity> EntityLookup = new(1024);
     private readonly Dictionary<int, LinkableList<Entity>> TidToEntity = [];
     private readonly Queue<(Entity Entity, int Id, int Seq)> m_corpseQueue = new(CorpseQueueLimit + 4);
     private readonly Dictionary<int, int> m_corpseQueueSeq = new(CorpseQueueLimit + 4);
@@ -85,6 +101,207 @@ public class EntityManager : IDisposable
         if (EntityLookup.TryGetValue(id, out var entity))
             return entity;
         return null;
+    }
+
+    public void AddToActiveTickList(Entity entity)
+    {
+        if (entity.IsTickActive || entity.IsDisposed)
+            return;
+
+        entity.IsTickActive = true;
+        entity.StaticSleepTicks = 0;
+        ActiveTickCount++;
+
+        if (ActiveTickHead == null)
+        {
+            ActiveTickHead = entity;
+            return;
+        }
+
+        entity.ActiveTickNext = ActiveTickHead;
+        ActiveTickHead.ActiveTickPrevious = entity;
+        ActiveTickHead = entity;
+    }
+
+    public void RemoveFromActiveTickList(Entity entity)
+    {
+        if (!entity.IsTickActive)
+            return;
+
+        if (ReferenceEquals(ActiveTickNextEntity, entity))
+            ActiveTickNextEntity = entity.ActiveTickNext;
+
+        if (ReferenceEquals(ActiveTickHead, entity))
+        {
+            ActiveTickHead = entity.ActiveTickNext;
+            if (ActiveTickHead != null)
+                ActiveTickHead.ActiveTickPrevious = null;
+        }
+        else
+        {
+            if (entity.ActiveTickPrevious != null)
+                entity.ActiveTickPrevious.ActiveTickNext = entity.ActiveTickNext;
+            if (entity.ActiveTickNext != null)
+                entity.ActiveTickNext.ActiveTickPrevious = entity.ActiveTickPrevious;
+        }
+
+        entity.ActiveTickNext = null;
+        entity.ActiveTickPrevious = null;
+        entity.IsTickActive = false;
+        ActiveTickCount--;
+    }
+
+    public void ScheduleInTickWheel(Entity entity, int delayTicks)
+    {
+        if (entity.IsDisposed || delayTicks < 2)
+            return;
+
+        if (entity.TickWheelSlot >= 0)
+            RemoveFromTickWheel(entity);
+        if (entity.IsTickActive)
+            RemoveFromActiveTickList(entity);
+
+        int wakeTick = m_wheelTick + delayTicks;
+        int slot = wakeTick & TickWheelMask;
+        entity.ScheduledWakeTick = wakeTick;
+        entity.TickWheelSlot = slot;
+        entity.TickWheelPrevious = null;
+        var head = m_tickWheelHeads[slot];
+        entity.TickWheelNext = head;
+        if (head != null)
+            head.TickWheelPrevious = entity;
+        m_tickWheelHeads[slot] = entity;
+        TickWheelCount++;
+    }
+
+    public void RemoveFromTickWheel(Entity entity)
+    {
+        int slot = entity.TickWheelSlot;
+        if (slot < 0)
+            return;
+
+        if (ReferenceEquals(TickWheelNextEntity, entity))
+            TickWheelNextEntity = entity.TickWheelNext;
+
+        if (ReferenceEquals(m_tickWheelHeads[slot], entity))
+        {
+            m_tickWheelHeads[slot] = entity.TickWheelNext;
+            if (m_tickWheelHeads[slot] != null)
+                m_tickWheelHeads[slot]!.TickWheelPrevious = null;
+        }
+        else
+        {
+            if (entity.TickWheelPrevious != null)
+                entity.TickWheelPrevious.TickWheelNext = entity.TickWheelNext;
+            if (entity.TickWheelNext != null)
+                entity.TickWheelNext.TickWheelPrevious = entity.TickWheelPrevious;
+        }
+
+        entity.TickWheelNext = null;
+        entity.TickWheelPrevious = null;
+        entity.TickWheelSlot = -1;
+        entity.ScheduledWakeTick = 0;
+        TickWheelCount--;
+    }
+
+    public void WakeFromTickWheel(Entity entity)
+    {
+        if (entity.TickWheelSlot < 0)
+        {
+            AddToActiveTickList(entity);
+            return;
+        }
+
+        int rem = entity.ScheduledWakeTick - m_wheelTick;
+        RemoveFromTickWheel(entity);
+        entity.FrameState.CurrentTick = rem > 0 ? rem : 1;
+        AddToActiveTickList(entity);
+    }
+
+    internal int AdvanceWheelTick() => ++m_wheelTick;
+
+    internal Entity? GetTickWheelBucketHead(int wheelTick)
+    {
+        if (TickWheelCount == 0)
+            return null;
+        return m_tickWheelHeads[wheelTick & TickWheelMask];
+    }
+
+    public void AddToIdleLookSleep(Entity entity)
+    {
+        if (entity.IsDisposed || entity.IsInIdleLookSleep)
+            return;
+
+        if (entity.TickWheelSlot >= 0)
+            RemoveFromTickWheel(entity);
+        if (entity.IsTickActive)
+            RemoveFromActiveTickList(entity);
+
+        entity.IsInIdleLookSleep = true;
+        entity.IdleLookPrevious = null;
+        entity.IdleLookNext = IdleLookHead;
+        if (IdleLookHead != null)
+            IdleLookHead.IdleLookPrevious = entity;
+        IdleLookHead = entity;
+        IdleLookSleepCount++;
+    }
+
+    public void RemoveFromIdleLookSleep(Entity entity)
+    {
+        if (!entity.IsInIdleLookSleep)
+            return;
+
+        if (ReferenceEquals(IdleLookHead, entity))
+        {
+            IdleLookHead = entity.IdleLookNext;
+            if (IdleLookHead != null)
+                IdleLookHead.IdleLookPrevious = null;
+        }
+        else
+        {
+            if (entity.IdleLookPrevious != null)
+                entity.IdleLookPrevious.IdleLookNext = entity.IdleLookNext;
+            if (entity.IdleLookNext != null)
+                entity.IdleLookNext.IdleLookPrevious = entity.IdleLookPrevious;
+        }
+
+        entity.IdleLookNext = null;
+        entity.IdleLookPrevious = null;
+        entity.IsInIdleLookSleep = false;
+        IdleLookSleepCount--;
+    }
+
+    public void WakeFromIdleLookSleep(Entity entity)
+    {
+        if (!entity.IsInIdleLookSleep)
+        {
+            AddToActiveTickList(entity);
+            return;
+        }
+
+        RemoveFromIdleLookSleep(entity);
+        entity.FrameState.CurrentTick = 1;
+        AddToActiveTickList(entity);
+    }
+
+    public void WakeAllIdleLookSleep()
+    {
+        var entity = IdleLookHead;
+        IdleLookHead = null;
+        IdleLookSleepCount = 0;
+        while (entity != null)
+        {
+            var next = entity.IdleLookNext;
+            entity.IdleLookNext = null;
+            entity.IdleLookPrevious = null;
+            entity.IsInIdleLookSleep = false;
+            if (!entity.IsDisposed)
+            {
+                entity.FrameState.CurrentTick = 1;
+                AddToActiveTickList(entity);
+            }
+            entity = next;
+        }
     }
 
     public Entity? Create(ReadOnlySpan<char> className, in Vec3D pos, bool initSpawn = false)
@@ -207,6 +424,12 @@ public class EntityManager : IDisposable
         if (ReferenceEquals(TickNextEntity, entity))
             TickNextEntity = entity.Next;
 
+        RemoveFromActiveTickList(entity);
+        if (entity.TickWheelSlot >= 0)
+            RemoveFromTickWheel(entity);
+        if (entity.IsInIdleLookSleep)
+            RemoveFromIdleLookSleep(entity);
+
         if (entity.LevelStatsCounted && !World.IsDisposed)
         {
             if (entity.Flags.CountItem() && World.LevelStats.TotalItems > 0)
@@ -237,7 +460,7 @@ public class EntityManager : IDisposable
         if (entity.PlayerObj != null)
             Players.Remove(entity.PlayerObj);
 
-        EntityLookup.Set(entity.Id, null);
+        EntityLookup.Remove(entity.Id);
 
         World.ZScriptRuntime?.OnEntityDestroyed(entity);
         entity.Dispose();
@@ -346,6 +569,7 @@ public class EntityManager : IDisposable
         List<Entity> relinkEntities = [];
         var things = map.GetThings();
         World.DataCache.SetEntitiesForMapLoad(things.Count);
+        EntityLookup.EnsureCapacity(things.Count);
 
         foreach (IThing mapThing in things)
         {
@@ -449,6 +673,7 @@ public class EntityManager : IDisposable
     {
         var maxEntityId = 0;
         World.DataCache.SetEntitiesForMapLoad(worldModel.Entities.Count + worldModel.Players.Count);
+        EntityLookup.EnsureCapacity(worldModel.Entities.Count + worldModel.Players.Count);
         List<Player> players = new(worldModel.Players.Count);
         Dictionary<int, EntityModelPair> entities = new(worldModel.Entities.Count + worldModel.Players.Count);
 
@@ -540,12 +765,15 @@ public class EntityManager : IDisposable
         if (Head == null)
         {
             Head = entity;
-            return;
+        }
+        else
+        {
+            entity.Next = Head;
+            Head.Previous = entity;
+            Head = entity;
         }
 
-        entity.Next = Head;
-        Head.Previous = entity;
-        Head = entity;
+        AddToActiveTickList(entity);
     }
 
     public void FinalizeFromWorldLoad(WorldModelPopulateResult result)
@@ -871,7 +1099,7 @@ public class EntityManager : IDisposable
         if (entity.Definition.IsDynamicLight && !DynamicLights.Contains(entity))
             DynamicLights.Add(entity);
 
-        EntityLookup.Set(entity.Id, entity);
+        EntityLookup[entity.Id] = entity;
     }
 
     private void AddToThingLookup(Entity entity, int thingId)
@@ -941,7 +1169,7 @@ public class EntityManager : IDisposable
         Spotlights.Clear();
         DynamicLights.Clear();
         RealPlayersByNumber.SetAll(null);
-        EntityLookup.SetAll(null);
+        EntityLookup.Clear();
         TeleportSpots.Clear();
     }
 
@@ -952,6 +1180,16 @@ public class EntityManager : IDisposable
         m_nextCorpseSeq = 0;
         NonPlayerPawns.Clear();
         TickNextEntity = null;
+        ActiveTickHead = null;
+        ActiveTickNextEntity = null;
+        ActiveTickCount = 0;
+        Array.Clear(m_tickWheelHeads);
+        TickWheelNextEntity = null;
+        CurrentTickingWheelEntity = null;
+        TickWheelCount = 0;
+        m_wheelTick = 0;
+        IdleLookHead = null;
+        IdleLookSleepCount = 0;
         var entity = Head;
         Entity? nextEntity;
         while (entity != null)

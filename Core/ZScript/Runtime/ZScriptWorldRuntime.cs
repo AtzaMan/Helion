@@ -72,6 +72,7 @@ public sealed class ZScriptWorldRuntime
     private bool m_refreshingDynamicLights;
     private readonly Dictionary<int, ZScriptObject> m_sectorWrappers = [];
     private readonly Dictionary<int, ZScriptObject> m_lineWrappers = [];
+    private readonly Dictionary<int, ZScriptClass?> m_entityDefClassCache = [];
     private readonly Dictionary<int, ZScriptObject> m_sideWrappers = [];
     private readonly Dictionary<int, ZScriptObject> m_vertexWrappers = [];
     private readonly Dictionary<int, ZScriptObject> m_secPlaneWrappers = [];
@@ -750,6 +751,7 @@ public sealed class ZScriptWorldRuntime
                 return;
         }
         target.ScriptInventory.Add(invObj);
+        target.WakeForTick();
     }
 
     public ZScriptObject? FindScriptInventory(Entity target, string itemName)
@@ -998,6 +1000,7 @@ public sealed class ZScriptWorldRuntime
                 attached.Owner = to;
             to.ScriptInventory ??= [];
             to.ScriptInventory.Add(item);
+            to.WakeForTick();
         }
 
         from.ScriptInventory.Clear();
@@ -1083,8 +1086,11 @@ public sealed class ZScriptWorldRuntime
         // 4. Unfreeze any live entities that were frozen (tics == -1) by an aborted player action.
         foreach (var targetEnt in abortedTargets)
         {
-            if (!targetEnt.IsDisposed && !targetEnt.IsDead() && targetEnt.FrameState.CurrentTick == -1)
+            if (!targetEnt.IsDisposed && !targetEnt.IsDead() && targetEnt.GetEffectiveCurrentTick() == -1)
+            {
+                targetEnt.WakeForTick();
                 targetEnt.FrameState.CurrentTick = Math.Max(1, targetEnt.FrameState.Frame.Ticks);
+            }
         }
 
         // 5. Clear stale references on registered EventHandlers / StaticEventHandlers pointing to
@@ -1402,7 +1408,15 @@ public sealed class ZScriptWorldRuntime
             return entity.ScriptInstance;
 
         var def = entity.Definition;
-        var cls = def?.ScriptClass ?? (def != null ? Program.FindClass(def.Name) : null);
+        ZScriptClass? cls = def?.ScriptClass;
+        if (cls == null && def != null)
+        {
+            if (!m_entityDefClassCache.TryGetValue(def.Id, out cls))
+            {
+                cls = Program.FindClass(def.Name);
+                m_entityDefClassCache[def.Id] = cls;
+            }
+        }
         if (cls == null || (entity.IsPlayer && !cls.IsDescendantOf("PlayerPawn")))
             cls = entity.IsPlayer ? m_playerPawnClass! : m_actorClass!;
 
