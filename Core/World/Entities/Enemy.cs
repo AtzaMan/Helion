@@ -153,6 +153,7 @@ public partial class Entity
 
         var flags = ClosetFlags;
         ClosetFlags = ClosetFlags.None;
+        ChaseFailureSkipCount = 0;
 
         if ((flags & ClosetFlags.ClosetLook) != 0)
             SetSpawnState();
@@ -221,6 +222,9 @@ public partial class Entity
         else
             dir1 = MoveDir.None;
 
+        bool isClosetChase = (ClosetFlags & ClosetFlags.ClosetChase) != 0;
+        int testedMask = 0;
+
         if (dir0 != MoveDir.None && dir1 != MoveDir.None)
         {
             if (dy < 0)
@@ -228,8 +232,12 @@ public partial class Entity
             else
                 m_direction = dx > 0 ? MoveDir.NorthEast : MoveDir.NorthWest;
 
-            if (m_direction != oppositeDirection && TryWalk())
-                return;
+            if (m_direction != oppositeDirection)
+            {
+                testedMask |= 1 << (int)m_direction;
+                if (TryWalk())
+                    return;
+            }
         }
 
         if (WorldStatic.Random.NextByte() > 200 || Math.Abs(dy) > Math.Abs(dx))
@@ -247,6 +255,7 @@ public partial class Entity
         if (dir0 != MoveDir.None)
         {
             m_direction = dir0;
+            testedMask |= 1 << (int)dir0;
             if (TryWalk())
                 return;  // either moved forward or attacked
         }
@@ -254,14 +263,16 @@ public partial class Entity
         if (dir1 != MoveDir.None)
         {
             m_direction = dir1;
+            testedMask |= 1 << (int)dir1;
             if (TryWalk())
                 return;
         }
 
         // there is no direct path to the player, so pick another direction.
-        if (oldDirection != MoveDir.None)
+        if (oldDirection != MoveDir.None && (!isClosetChase || (testedMask & (1 << (int)oldDirection)) == 0))
         {
             m_direction = oldDirection;
+            testedMask |= 1 << (int)oldDirection;
             if (TryWalk())
                 return;
         }
@@ -273,7 +284,7 @@ public partial class Entity
             {
                 for (tdir = MoveDir.East; tdir <= MoveDir.SouthEast; tdir++)
                 {
-                    if (tdir != oppositeDirection)
+                    if (tdir != oppositeDirection && (!isClosetChase || (testedMask & (1 << (int)tdir)) == 0))
                     {
                         m_direction = tdir;
                         if (TryWalk())
@@ -285,7 +296,7 @@ public partial class Entity
             {
                 for (tdir = MoveDir.SouthEast; tdir != (MoveDir.East - 1); tdir--)
                 {
-                    if (tdir != oppositeDirection)
+                    if (tdir != oppositeDirection && (!isClosetChase || (testedMask & (1 << (int)tdir)) == 0))
                     {
                         m_direction = tdir;
                         if (TryWalk())
@@ -343,6 +354,8 @@ public partial class Entity
 
         if (WorldStatic.SlowTickEnabled)
             ChaseFailureSkipCount = (short)(WorldStatic.SlowTickChaseFailureSkipCount + (ChaseFailureCount++ & 1));
+        else if (isClosetChase)
+            ChaseFailureSkipCount = (short)(2 + (ChaseFailureCount++ & 1));
 
         // Need to try to use the monster's normal movement speed if stuck. Otherwise they may never move or correctly cross teleport lines.
         ClosetChaseSpeed = MonsterMovementSpeed;
@@ -569,6 +582,7 @@ public partial class Entity
         }
 
         ClosetChaseSpeed = DefaultClosetChaseSpeed;
+        ChaseFailureSkipCount = 0;
         MoveCount = WorldStatic.Random.NextByte() & 15;
         return true;
     }

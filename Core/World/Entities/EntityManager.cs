@@ -323,7 +323,7 @@ public class EntityManager : IDisposable
             }
         }
 
-        if (definition.IsType("RandomSpawner"))
+        if (definition.IsRandomSpawner)
             definition = ResolveRandomSpawnerDefinition(definition) ?? definition;
 
         EntityCount++;
@@ -352,7 +352,7 @@ public class EntityManager : IDisposable
     private EntityDefinition? ResolveRandomSpawnerDefinition(EntityDefinition spawnerDef)
     {
         EntityDefinition current = spawnerDef;
-        for (int depth = 0; depth < 8 && current.IsType("RandomSpawner"); depth++)
+        for (int depth = 0; depth < 8 && current.IsRandomSpawner; depth++)
         {
             var drops = current.Properties.DropItems;
             if (drops == null || drops.Count == 0)

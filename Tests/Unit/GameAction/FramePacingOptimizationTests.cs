@@ -13,8 +13,11 @@ using Helion.Resources.Archives.Entries;
 using Helion.Resources.IWad;
 using Helion.World;
 using Helion.World.Entities;
+using Helion.World.Geometry.Sectors;
 using Helion.World.Impl.SinglePlayer;
 using Helion.World.Sound;
+using Helion.World.Special.SectorMovement;
+using Helion.World.Special.Specials;
 using HelionACS;
 using Xunit;
 
@@ -769,5 +772,196 @@ public class FramePacingOptimizationTests : IDisposable
         bw.Write(0);
 
         return ms.ToArray();
+    }
+
+    [Fact(DisplayName = "Ceiling MoveSectorZ fast path keeps grounded floor entities asleep while updating LowestCeilingZ and still crushes when reached")]
+    public void CeilingMoveSectorZFastPathKeepsFloorEntitiesAsleepAndCrushesWhenReached()
+    {
+        var clipDef = m_world.EntityManager.DefinitionComposer.GetByName("Clip")!;
+        var pos = m_world.Player.Position + new Vec3D(256, 0, 0);
+        var droppedItem = m_world.EntityManager.Create(clipDef, pos, 0, 0, 0, default)!;
+        var sector = droppedItem.Sector;
+        double floorZ = sector.Floor.Z;
+        sector.Ceiling.SetZ(floorZ + 256);
+        droppedItem.Flags.SetDropped(true);
+        droppedItem.MoveLinked = true;
+        droppedItem.Position.Z = floorZ;
+        droppedItem.HighestFloorZ = floorZ;
+        droppedItem.LowestCeilingZ = sector.Ceiling.Z;
+        droppedItem.LowestCeilingSector = sector;
+        droppedItem.LowestCeilingObject = sector;
+        droppedItem.CheckOnGround();
+
+        // Let the dropped item settle to sleep (CurrentTick == -1, StaticSleepTicks >= 2)
+        for (int i = 0; i < 4; i++)
+            m_world.Tick();
+        droppedItem.IsTickActive.Should().BeFalse("stationary grounded item should sleep before ceiling moves");
+
+        // Move ceiling down from +256 to +128 (well above the item's height)
+        var moveData = new SectorMoveData(SectorPlaneFace.Ceiling, MoveDirection.Down, MoveRepetition.None, 8, 0);
+        var special = new SectorMoveSpecial(m_world, sector, sector.Ceiling.Z, floorZ + 128, moveData, new SectorSoundData());
+        m_world.SpecialManager.AddSpecial(special);
+
+        for (int i = 0; i < 10; i++)
+            m_world.Tick();
+
+        droppedItem.IsDisposed.Should().BeFalse();
+        droppedItem.IsTickActive.Should().BeFalse("floor item well below moving ceiling must stay asleep");
+        droppedItem.LowestCeilingZ.Should().Be(sector.Ceiling.Z, "skipped floor entity must keep exact LowestCeilingZ");
+        droppedItem.LowestCeilingSector.Should().BeSameAs(sector);
+
+        // Now move ceiling all the way down to floorZ: must enter full path and crush/destroy the dropped item!
+        var crushData = new SectorMoveData(SectorPlaneFace.Ceiling, MoveDirection.Down, MoveRepetition.None, 16, 0,
+            crush: new CrushData(Helion.Maps.Specials.ZDoom.ZDoomCrushMode.DoomNoSlowDown, 10));
+        var crushSpecial = new SectorMoveSpecial(m_world, sector, sector.Ceiling.Z, floorZ, crushData, new SectorSoundData());
+        m_world.SpecialManager.AddSpecial(crushSpecial);
+
+        for (int i = 0; i < 16; i++)
+            m_world.Tick();
+
+        droppedItem.IsDisposed.Should().BeTrue("dropped item must still be crushed and destroyed once descending ceiling reaches it");
+    }
+
+    [Fact(DisplayName = "CanSkipStationaryPhysics skips floating NoGravity actors, static 1-frame loops sleep cleanly, and Stop frames still self-destruct")]
+    public void StationaryNoGravityPhysicsAndStaticSelfLoopSleepSafety()
+    {
+        const string dec = """
+            actor TestFloatingNoGrav
+            {
+                +NOGRAVITY
+                States
+                {
+                Spawn:
+                    PLAY A 10
+                    Loop
+                }
+            }
+            actor TestStaticCorpseLoop
+            {
+                States
+                {
+                Spawn:
+                    PLAY A 1
+                    Loop
+                }
+            }
+            actor TestShortStopFlare
+            {
+                +NOGRAVITY
+                +NOBLOCKMAP
+                States
+                {
+                Spawn:
+                    TNT1 A 0
+                    PLAY A 4
+                    Stop
+                }
+            }
+            """;
+
+        m_world.ArchiveCollection.Definitions.Decorate.AddDecorateDefinitions(
+            new InMemoryTextEntry("decorate_perf_sleep_test.txt", dec));
+
+        var floatDef = m_world.EntityManager.DefinitionComposer.GetByName("TestFloatingNoGrav")!;
+        var loopDef = m_world.EntityManager.DefinitionComposer.GetByName("TestStaticCorpseLoop")!;
+        var flareDef = m_world.EntityManager.DefinitionComposer.GetByName("TestShortStopFlare")!;
+
+        var basePos = m_world.Player.Position + new Vec3D(128, 0, 0);
+        var floater = m_world.EntityManager.Create(floatDef, basePos + new Vec3D(0, 0, 48), 0, 0, 0, default)!;
+        floater.OnGround.Should().BeFalse();
+        floater.CanSkipStationaryPhysics().Should().BeTrue("stationary floating +NOGRAVITY actor must skip Move()");
+
+        var loopEnt = m_world.EntityManager.Create(loopDef, basePos + new Vec3D(32, 0, 0), 0, 0, 0, default)!;
+        var flareEnt = m_world.EntityManager.Create(flareDef, basePos + new Vec3D(64, 0, 24), 0, 0, 0, default)!;
+
+        // Tick 6 times: static 1-frame loop sleeps, Stop flare destroys itself!
+        for (int i = 0; i < 6; i++)
+            m_world.Tick();
+
+        loopEnt.IsDisposed.Should().BeFalse();
+        loopEnt.IsTickActive.Should().BeFalse("static 1-frame no-action self-loop should sleep cleanly");
+        loopEnt.IsInTickWheel.Should().BeFalse();
+        flareEnt.IsDisposed.Should().BeTrue("self-referencing Stop frame must NEVER sleep and must still destroy itself");
+
+        // Waking the static loop entity (e.g. via velocity/damage) restores active ticking
+        loopEnt.WakeForTick();
+        loopEnt.IsTickActive.Should().BeTrue();
+    }
+
+    [Fact(DisplayName = "Monster closet validates A_ChangeFlag(SOLID, TRUE), upgrades awake closet monsters in A_Chase, and resets backoff on ClearMonsterCloset")]
+    public void MonsterClosetFlagSetupValidationAndChaseUpgrade()
+    {
+        const string dec = """
+            actor TestClosetFlagZombie : ZombieMan
+            {
+                States
+                {
+                Spawn:
+                    TNT1 A 0 A_ChangeFlag("SOLID", TRUE)
+                Idle:
+                    POSS AB 10 A_Look
+                    Loop
+                }
+            }
+            """;
+
+        m_world.ArchiveCollection.Definitions.Decorate.AddDecorateDefinitions(
+            new InMemoryTextEntry("decorate_closet_flag_test.txt", dec));
+
+        var def = m_world.EntityManager.DefinitionComposer.GetByName("TestClosetFlagZombie")!;
+        def.ValidForMonsterCloset.Should().BeTrue("A_ChangeFlag(\"SOLID\", TRUE) preamble before A_Look must qualify for monster closet");
+
+        var zombie = m_world.EntityManager.Create(def, m_world.Player.Position + new Vec3D(256, 0, 0), 0, 0, 0, default)!;
+        zombie.ClosetFlags = ClosetFlags.MonsterCloset;
+        zombie.SetTarget(m_world.Player);
+        zombie.SetSeeState();
+
+        // A_ChaseCore should immediately upgrade an awake monster inside a sealed monster closet to ClosetChase
+        Helion.World.Entities.Definition.States.EntityActionFunctions.A_Chase(zombie);
+        (zombie.ClosetFlags & ClosetFlags.ClosetChase).Should().Be(ClosetFlags.ClosetChase);
+        zombie.FrameState.FrameIndex.Should().Be(m_world.ArchiveCollection.EntityFrameTable.ClosetChaseFrameIndex);
+
+        // Clearing the monster closet must reset any stuck chase backoff immediately
+        zombie.ChaseFailureSkipCount = 3;
+        zombie.ClearMonsterCloset();
+        zombie.ClosetFlags.Should().Be(ClosetFlags.None);
+        zombie.ChaseFailureSkipCount.Should().Be(0);
+    }
+
+    [Fact(DisplayName = "SoundManager deduplicates waiting loop sounds per source/channel and resumes them promptly when entering range")]
+    public void SoundManagerDeduplicatesAndResumesWaitingLoopSounds()
+    {
+        var clipDef = m_world.EntityManager.DefinitionComposer.GetByName("Clip")!;
+        var farPos = m_world.Player.Position + new Vec3D(Helion.Util.Constants.MaxSoundDistance + 500, 0, 0);
+        var emitter = m_world.EntityManager.Create(clipDef, farPos, 0, 0, 0, default)!;
+
+        // Repeatedly creating a looping sound on the same out-of-range source/channel must not accumulate duplicate waiting nodes
+        var soundParams = new SoundParams(emitter, loop: true, channel: SoundChannel.Default);
+        m_world.SoundManager.CreateSoundOn(emitter, "weapons/pistol", soundParams);
+        m_world.SoundManager.CreateSoundOn(emitter, "weapons/pistol", soundParams);
+        m_world.SoundManager.CreateSoundOn(emitter, "weapons/pistol", soundParams);
+
+        int waitingCountForEmitter = 0;
+        foreach (var w in m_world.SoundManager.GetWaitingSounds())
+            if (ReferenceEquals(w.SoundSource, emitter))
+                waitingCountForEmitter++;
+
+        waitingCountForEmitter.Should().Be(1, "CreateWaitingLoopSound must deduplicate existing waiting sounds on the same source/channel");
+        m_world.SoundManager.IsSourcePlayingSound(emitter, SoundChannel.Default, "weapons/pistol").Should().BeTrue();
+
+        // Move emitter within hearing range and tick: UpdateWaitingSounds must resume playback!
+        emitter.Position = m_world.Player.Position + new Vec3D(64, 0, 0);
+        m_world.SoundManager.Tick();
+
+        bool resumedPlaying = false;
+        foreach (var s in m_world.SoundManager.GetPlayingSounds())
+        {
+            if (ReferenceEquals(s.AudioDataRef().SoundSource, emitter))
+            {
+                resumedPlaying = true;
+                break;
+            }
+        }
+        resumedPlaying.Should().BeTrue("waiting loop sound must resume playing once emitter enters range");
     }
 }

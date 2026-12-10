@@ -1114,6 +1114,31 @@ public static partial class EntityActionFunctions
         return false;
     }
 
+    internal static bool IsClosetSafeFlagSetup(EntityFrame frame)
+    {
+        if (frame.ActionFunction != ZD_ChangeFlag)
+            return false;
+
+        var args = frame.Args;
+        if (args.Count < 2)
+            return false;
+
+        string flag = args.GetString(0);
+        if (!flag.Equals("SOLID", StringComparison.OrdinalIgnoreCase) &&
+            !flag.Equals("SHOOTABLE", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        object val = args.Values[1];
+        if (val is int iv)
+            return iv != 0;
+        if (val is double dv)
+            return dv != 0.0;
+        if (val is string sv)
+            return sv.Equals("TRUE", StringComparison.OrdinalIgnoreCase) || sv == "1";
+
+        return false;
+    }
+
     private static bool IsArgsOnlyZeroFalseExpression(string expr, FrameArgs args)
     {
         if (string.IsNullOrWhiteSpace(expr))
@@ -1444,8 +1469,7 @@ public static partial class EntityActionFunctions
         if (failChance > 0 && WorldStatic.Random.NextByte() < failChance)
             return;
 
-        string type = args.GetString(0);
-        var def = WorldStatic.EntityManager.DefinitionComposer.GetByName(type);
+        var def = args.GetCachedEntityDefinition(0, WorldStatic.EntityManager.DefinitionComposer);
         if (def == null)
             return;
 
@@ -1483,10 +1507,13 @@ public static partial class EntityActionFunctions
         bool originator = (flags & 67108864) != 0;      // SXF_ORIGINATOR
 
         double ang = absAngle ? angleDeg * DegToRad : entity.AngleRadians + angleDeg * DegToRad;
-        double ca = Math.Cos(ang), sa = Math.Sin(ang);
+        bool needTrig = (!absPos && (xofs != 0 || yofs != 0)) || (!absVel && (xvel != 0 || yvel != 0));
+        double ca = 0, sa = 0;
+        if (needTrig)
+            (sa, ca) = Math.SinCos(ang);
 
         // In ZDoom, SXF_ABSOLUTEPOSITION adds (xofs, yofs, zofs) directly to caller's position without angle rotation.
-        Vec3D pos = absPos
+        Vec3D pos = (absPos || (xofs == 0 && yofs == 0))
             ? new Vec3D(entity.Position.X + xofs, entity.Position.Y + yofs, entity.Position.Z + zofs)
             : new Vec3D(entity.Position.X + ca * xofs + sa * yofs, entity.Position.Y + sa * xofs - ca * yofs, entity.Position.Z + zofs);
 

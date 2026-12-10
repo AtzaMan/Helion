@@ -142,6 +142,7 @@ public class DefinitionStateApplier
         int count = 0;
         bool hasLook = false;
         bool hasConditionalJump = false;
+        bool hasFlagSetup = false;
 
         while (count < visited.Length)
         {
@@ -154,6 +155,8 @@ public class DefinitionStateApplier
                     hasLook = true;
                 else if (EntityActionFunctions.IsClosetSafeConditionalJump(frame))
                     hasConditionalJump = true;
+                else if (EntityActionFunctions.IsClosetSafeFlagSetup(frame))
+                    hasFlagSetup = true;
                 else
                     return;
             }
@@ -162,11 +165,11 @@ public class DefinitionStateApplier
             frame = frame.NextFrame;
             if (frame == entityFrame)
             {
-                if (!hasConditionalJump)
+                if (!hasConditionalJump && (!hasFlagSetup || hasLook))
                     definition.ValidForMonsterCloset = true;
                 else if (hasLook)
                     definition.ValidForConditionalMonsterCloset = true;
-                if (hasLook && IsSingleVisualFrameCycle(entityFrameTable, visited, 0, count))
+                if (hasLook && !hasFlagSetup && IsSingleVisualFrameCycle(entityFrameTable, visited, 0, count))
                     definition.ValidForSingleFrameIdleLook = true;
                 return;
             }
@@ -178,7 +181,10 @@ public class DefinitionStateApplier
                 {
                     if (hasLook)
                     {
-                        definition.ValidForConditionalMonsterCloset = true;
+                        if (!hasConditionalJump)
+                            definition.ValidForMonsterCloset = true;
+                        else
+                            definition.ValidForConditionalMonsterCloset = true;
                         if (IsSingleVisualFrameCycle(entityFrameTable, visited, i, count))
                             definition.ValidForSingleFrameIdleLook = true;
                     }

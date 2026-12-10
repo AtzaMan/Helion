@@ -21,6 +21,9 @@ namespace Helion.World.Entities.Definition.States
         public readonly IList<object> Values;
         private readonly ArgType[] m_types;
         private Func<Entity?, double>?[]? m_compiledExprs;
+        private Composer.EntityDefinitionComposer? m_cachedDefComposer;
+        private int m_cachedDefArgIndex = -1;
+        private EntityDefinition? m_cachedDef;
 
         public FrameArgs()
         {
@@ -106,6 +109,19 @@ namespace Helion.World.Entities.Definition.States
             if (m_types[index] == ArgType.String)
                 return (string)Values[index];
             return Values[index]?.ToString() ?? defaultValue;
+        }
+
+        public EntityDefinition? GetCachedEntityDefinition(int index, Composer.EntityDefinitionComposer composer)
+        {
+            if (ReferenceEquals(m_cachedDefComposer, composer) && m_cachedDefArgIndex == index)
+                return m_cachedDef;
+
+            string type = GetString(index);
+            var def = composer.GetByName(type);
+            m_cachedDefComposer = composer;
+            m_cachedDefArgIndex = index;
+            m_cachedDef = def;
+            return def;
         }
 
         public int EvalInt(int index, Entity? entity, int defaultValue = 0)

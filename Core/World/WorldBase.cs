@@ -1459,7 +1459,7 @@ public abstract partial class WorldBase : IWorld
                     if (!globalFreeze && !entity.IsDisposed)
                     {
                         int curTick = entity.FrameState.CurrentTick;
-                        if (curTick == -1)
+                        if (curTick == -1 || IsStaticSelfLoopFrame(entity))
                         {
                             if (CanSleepForTick(entity))
                             {
@@ -1514,7 +1514,7 @@ public abstract partial class WorldBase : IWorld
                                         EntityManager.ScheduleInTickWheel(wheelEnt, curTick);
                                     else if (allowIdleLookSleep && curTick == 1 && CanParkInIdleLookSleep(wheelEnt))
                                         EntityManager.AddToIdleLookSleep(wheelEnt);
-                                    else if (!(curTick == -1 && CanSleepForTick(wheelEnt) && wheelEnt.StaticSleepTicks >= 2))
+                                    else if (!((curTick == -1 || IsStaticSelfLoopFrame(wheelEnt)) && CanSleepForTick(wheelEnt) && wheelEnt.StaticSleepTicks >= 2))
                                         EntityManager.AddToActiveTickList(wheelEnt);
                                 }
 
@@ -1602,6 +1602,8 @@ public abstract partial class WorldBase : IWorld
     private static bool CanParkBase(Entity entity)
     {
         if (entity.IsPlayer ||
+            (entity.ScriptInventory != null && entity.ScriptInventory.Count > 0) ||
+            entity.Definition.HasScriptTickOverride ||
             entity is AmbientSound ||
             entity.Velocity.X != 0 || entity.Velocity.Y != 0 || entity.Velocity.Z != 0 ||
             (!entity.OnGround && !entity.Flags.NoGravity()) ||
@@ -1615,9 +1617,7 @@ public abstract partial class WorldBase : IWorld
             entity.Flags.BossSpawnShot() ||
             entity.Flags.Teleported() ||
             entity.HasPendingCorpseCrash() ||
-            entity.CanEnemyFloatMove() ||
-            entity.Definition.HasScriptTickOverride ||
-            (entity.ScriptInventory != null && entity.ScriptInventory.Count > 0))
+            entity.CanEnemyFloatMove())
             return false;
 
         if (WorldStatic.Sector3D && entity.Sector.HasDamageSector3D)
@@ -1637,9 +1637,22 @@ public abstract partial class WorldBase : IWorld
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsStaticSelfLoopFrame(Entity entity)
+    {
+        var frame = entity.FrameState.Frame;
+        return frame.Ticks > 0 &&
+               frame.RandomTicksMin < 0 &&
+               frame.BranchType != Resources.Definitions.Decorate.States.ActorStateBranch.Stop &&
+               frame.ActionFunction == null &&
+               frame.ScriptAction == null &&
+               ReferenceEquals(frame.NextFrame, frame) &&
+               !frame.IsNullFrame;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool CanSleepForTick(Entity entity)
     {
-        if (entity.FrameState.CurrentTick != -1 ||
+        if ((entity.FrameState.CurrentTick != -1 && !IsStaticSelfLoopFrame(entity)) ||
             (entity.Flags.Missile() && entity.HasZDoomBounceAutoOff()) ||
             !CanParkBase(entity))
             return false;

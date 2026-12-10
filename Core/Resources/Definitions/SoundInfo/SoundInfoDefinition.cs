@@ -88,7 +88,7 @@ public class SoundInfoDefinition
     /// </summary>
     public bool MatchesSound(string requestedName, string playingName)
     {
-        if (playingName.Equals(requestedName, StringComparison.OrdinalIgnoreCase))
+        if (ReferenceEquals(playingName, requestedName) || playingName.Equals(requestedName, StringComparison.OrdinalIgnoreCase))
             return true;
 
         if (!m_lookup.TryGetValue(requestedName, out var target))

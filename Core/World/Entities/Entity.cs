@@ -920,7 +920,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool CanSkipStationaryPhysics() =>
         Velocity.X == 0 && Velocity.Y == 0 && Velocity.Z == 0 &&
-        OnGround &&
+        (OnGround || Flags.NoGravity()) &&
         BlockingBlockLineIndex == -1 &&
         BlockingEntity == null &&
         BlockingSectorPlane == null &&

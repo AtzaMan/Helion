@@ -246,7 +246,7 @@ public class SoundManager : IDisposable
 
     private bool HasMatchingSound(ISoundSource source, SoundChannel channel, string? sound, SoundList audioSources, bool checkFinished)
     {
-        if (!audioSources.ContainsSource(source))
+        if (audioSources.Head == null || !audioSources.ContainsSource(source))
             return false;
 
         var soundDef = ArchiveCollection.Definitions.SoundInfo;
@@ -433,16 +433,18 @@ public class SoundManager : IDisposable
         if (m_waitingLoopSounds.Count == 0)
             return;
 
-        SortWaitingSoundsByDistance(m_waitingLoopSounds, m_sortSounds);
-        var gametick = GetGameTick();
+        CollectInRangeWaitingSounds(m_waitingLoopSounds, m_sortSounds);
+        if (m_sortSounds.Length == 0)
+            return;
 
+        if (m_sortSounds.Length > 1)
+            m_sortSounds.Sort(m_waitingSoundDistanceSort);
+
+        var gametick = GetGameTick();
         for (int i = 0; i < m_sortSounds.Count; i++)
         {
             ref var sound = ref m_sortSounds.Data[i];
-            var distanceSquared = sound.DistanceSquared; // DistanceSquared is set in SortWaitingSoundsByDistance
-
-            if (!CheckDistance(distanceSquared, sound.SoundParams.Attenuation))
-                continue;
+            var distanceSquared = sound.DistanceSquared;
 
             if ((IsMaxSoundCount || HitSoundLimit(sound.SoundInfo, gametick)) && !BumpSoundByPriority(sound.Priority, distanceSquared, sound.SoundParams.Attenuation))
                 continue;
@@ -452,22 +454,22 @@ public class SoundManager : IDisposable
         }
     }
 
-    private void SortWaitingSoundsByDistance(WaitingSoundList sounds, DynamicArray<WaitingSound> sortSounds)
+    private void CollectInRangeWaitingSounds(WaitingSoundList sounds, DynamicArray<WaitingSound> sortSounds)
     {
-        sortSounds.EnsureCapacity(sounds.Count);
-        int index = 0;
-        foreach (var sound in sounds)
-            sortSounds.Data[index++] = sound;
-
-        sortSounds.Length = index;
-        
-        for (int i = 0; i < sortSounds.Length; i++)
+        sortSounds.Clear();
+        var node = sounds.First;
+        while (node != null)
         {
-            ref var sound = ref sortSounds.Data[i];
-            sound.DistanceSquared = GetDistanceSquared(sound.SoundSource);
+            ref readonly var waiting = ref node.ValueRef;
+            var distanceSquared = GetDistanceSquared(waiting.SoundSource);
+            if (CheckDistance(distanceSquared, waiting.SoundParams.Attenuation))
+            {
+                var copy = waiting;
+                copy.DistanceSquared = distanceSquared;
+                sortSounds.Add(copy);
+            }
+            node = node.Next;
         }
-
-        sortSounds.Sort(m_waitingSoundDistanceSort);
     }
 
     private static int WaitingSoundDistanceSort(WaitingSound x, WaitingSound y)
@@ -738,6 +740,9 @@ public class SoundManager : IDisposable
     private void CreateWaitingLoopSound(ISoundSource source, in Vec3D? pos, in Vec3D? velocity, SoundInfo soundInfo,
         int priority, float offset, int gameTick, in SoundParams soundParams)
     {
+        if (soundParams.Channel != SoundChannel.Auto && !soundParams.Overlap)
+            StopWaitingSoundsBySourceAndChannel(source, soundParams.Channel, string.Empty, m_waitingLoopSounds);
+
         var loopSound = new WaitingSound(source, pos, velocity, soundInfo, priority, offset, gameTick, soundParams);
         m_waitingLoopSounds.AddTracked(ArchiveCollection.DataCache.GetWaitingSoundNode(loopSound));
         source.SoundCreated(soundInfo, null, soundParams.Channel);

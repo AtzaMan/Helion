@@ -36,6 +36,7 @@ public class EntityDefinition
     public bool IsInventory;
     public bool IsAmmo;
     public readonly bool IsPlayerPawn;
+    public readonly bool IsRandomSpawner;
     public EntityType Type;
     public int? SpawnState;
     public int? MissileState;
@@ -107,6 +108,7 @@ public class EntityDefinition
         IsInventory = IsType(EntityDefinitionType.Inventory);
         IsAmmo = IsType(Inventory.AmmoClassName);
         IsPlayerPawn = IsType("PlayerPawn");
+        IsRandomSpawner = IsType("RandomSpawner");
         IsSpotlight = IsType("Spotlight");
         IsDynamicLight = IsSpotlight || IsType("DynamicLight");
         if (ClassToType.TryGetValue(Name, out var type))

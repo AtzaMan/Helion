@@ -68,6 +68,7 @@ public sealed partial class PhysicsManager
     private readonly DynamicArray<Entity> m_crushEntities = new();
     private readonly DynamicArray<Entity> m_sectorMoveEntities = new();
     private readonly DynamicArray<Entity> m_sectorMoveEntitiesNoBlockMap = new();
+    private readonly DynamicArray<Entity> m_sectorMoveCeilingSkippedEntities = new();
     private readonly DynamicArray<SectorMoveEntityData> m_sectorMoveEntitiesData = new();
     private readonly DynamicArray<Entity> m_onEntities = new();
     private readonly Comparison<Entity> m_sectorMoveOrderComparer = new(SectorEntityMoveOrderCompare);
@@ -276,8 +277,22 @@ public sealed partial class PhysicsManager
         // Move lower entities first to handle stacked entities
         // Ordering by Id is only required for EntityRenderer nudging to prevent z-fighting
         m_sectorMoveEntities.Clear();
+        m_sectorMoveEntitiesNoBlockMap.Clear();
+        m_sectorMoveCeilingSkippedEntities.Clear();
         m_sectorMoveEntitiesData.Clear();
-        GetSectorMoveOrderedEntities(m_sectorMoveEntities, m_sectorMoveEntitiesNoBlockMap, sectorEntities);
+
+        bool canFastFilterCeiling = solid &&
+            moveType == SectorPlaneFace.Ceiling &&
+            moveSpecial.MoveData.Sector3D == null &&
+            sector.Sector3D == null &&
+            ReferenceEquals(sector, sectorEntities) &&
+            sector.TaggedSectors3D.Length == 0 &&
+            (!WorldStatic.Sector3D || sector.Sectors3D.Length == 0);
+        double minCeilingPlaneZ = Math.Min(startZ, destZ);
+
+        GetSectorMoveOrderedEntities(m_sectorMoveEntities, m_sectorMoveEntitiesNoBlockMap,
+            canFastFilterCeiling ? m_sectorMoveCeilingSkippedEntities : null,
+            sectorEntities, minCeilingPlaneZ);
         for (int i = 0; i < m_sectorMoveEntities.Length; i++)
             m_sectorMoveEntities[i].WakeForTick();
         for (int i = 0; i < m_sectorMoveEntitiesNoBlockMap.Length; i++)
@@ -476,6 +491,12 @@ public sealed partial class PhysicsManager
                 }
             }
 
+            if (m_sectorMoveCeilingSkippedEntities.Length > 0)
+            {
+                UpdateCeilingSkippedEntities(m_sectorMoveCeilingSkippedEntities, sector, startZ, sectorPlane.Z);
+                m_sectorMoveCeilingSkippedEntities.Clear();
+            }
+
             if (moveData.Crush != null && m_crushEntities.Length > 0)
                 CrushEntities(m_crushEntities, sector, moveData.Crush.Value);
 
@@ -485,6 +506,12 @@ public sealed partial class PhysicsManager
             m_crushEntities.Clear();
             m_sectorMoveEntities.Clear();
             m_sectorMoveEntitiesNoBlockMap.Clear();
+        }
+        else
+        {
+            m_sectorMoveEntities.Clear();
+            m_sectorMoveEntitiesNoBlockMap.Clear();
+            m_sectorMoveCeilingSkippedEntities.Clear();
         }
 
         // If an entity is blocking this and the destination is blocked then we need to stop to match vanilla behavior.
@@ -669,26 +696,128 @@ public sealed partial class PhysicsManager
         return GridIterationStatus.Continue;
     }
 
-    private void GetSectorMoveOrderedEntities(DynamicArray<Entity> entities, DynamicArray<Entity> noBlockMapEntities, Sector sectorEntities)
+    private void GetSectorMoveOrderedEntities(DynamicArray<Entity> entities, DynamicArray<Entity> noBlockMapEntities,
+        DynamicArray<Entity>? ceilingSkippedEntities, Sector sectorEntities, double minCeilingPlaneZ)
     {
         var node = sectorEntities.Entities.Head;
         while (node != null)
         {
             var entity = node.Value;
+            if (entity.Flags.NoBlockmap() && (entity.ZDoomFlags & ZDoomEntityFlags.MoveWithSector) == 0)
+            {
+                // MoveSectorZ only checks NoBlockmap entities for missile plane clipping.
+                if (entity.Flags.Missile() && EntityHasMovementSector(entity, sectorEntities))
+                    noBlockMapEntities.Add(entity);
+                node = node.Next;
+                continue;
+            }
+
             if (!EntityHasMovementSector(entity, sectorEntities))
             {
                 node = node.Next;
                 continue;
             }
-            if (entity.Flags.NoBlockmap() && (entity.ZDoomFlags & ZDoomEntityFlags.MoveWithSector) == 0)
-                noBlockMapEntities.Add(entity);
+
+            if (ceilingSkippedEntities != null && CanSkipFloorEntityForCeilingMove(entity, sectorEntities, minCeilingPlaneZ))
+                ceilingSkippedEntities.Add(entity);
             else
                 entities.Add(entity);
 
             node = node.Next;
         }
 
-        entities.Sort(m_sectorMoveOrderComparer);
+        if (entities.Length > 1)
+            entities.Sort(m_sectorMoveOrderComparer);
+    }
+
+    private static bool CanSkipFloorEntityForCeilingMove(Entity entity, Sector sector, double minCeilingPlaneZ)
+    {
+        if (entity.IsPlayer ||
+            entity.Flags.Missile() ||
+            entity.Flags.SpawnCeiling() ||
+            entity.Flags.Float() ||
+            entity.Flags.NoClip() ||
+            entity.Flags.ClippedEntity() ||
+            !entity.OnGround ||
+            entity.Velocity.Z != 0 ||
+            entity.OnEntity() != null ||
+            entity.HadOnEntity ||
+            entity.OverEntity() != null ||
+            entity.IsCrushing() ||
+            entity.IntersectMidTexLines.Length > 0 ||
+            entity.Definition.Type == EntityType.BulletPuff)
+            return false;
+
+        if (entity.HighestFloorObject is not Sector ||
+            entity.LowestCeilingObject is not Sector ||
+            entity.HighestFloorZ != entity.Position.Z ||
+            entity.HighestFloorZ <= short.MinValue ||
+            entity.HighestFloorZ >= short.MaxValue ||
+            entity.HighestFloorSector.Floor.Z != entity.Position.Z)
+            return false;
+
+        double entityTopZ = entity.Position.Z + Math.Max(entity.Height, entity.GetClampHeight());
+        if (entityTopZ >= minCeilingPlaneZ || entityTopZ >= entity.LowestCeilingZ)
+            return false;
+
+        int intersectCount = entity.IntersectSectors.Length;
+        if (intersectCount == 1)
+            return ReferenceEquals(entity.Sector, sector);
+
+        // Multi-sector entity: only skip if already move-linked (no vanilla ledge pop-up),
+        // no intersecting sector has a floor higher than current Z, and none have 3D floors.
+        if (!entity.MoveLinked)
+            return false;
+
+        for (int i = intersectCount - 1; i >= 0; i--)
+        {
+            var s = entity.IntersectSectors.Data[i].Sector;
+            if (s.Floor.Z > entity.Position.Z || s.Floor.Z <= short.MinValue || (WorldStatic.Sector3D && s.Sectors3D.Length > 0))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static void UpdateCeilingSkippedEntities(DynamicArray<Entity> skippedEntities, Sector sector, double startZ, double finalZ)
+    {
+        if (finalZ == startZ)
+            return;
+
+        for (int i = 0; i < skippedEntities.Length; i++)
+        {
+            var entity = skippedEntities.Data[i];
+            if (entity.IntersectSectors.Length == 1)
+            {
+                entity.LowestCeilingZ = finalZ;
+                entity.LowestCeilingSector = sector;
+                entity.LowestCeilingObject = sector;
+            }
+            else if (finalZ <= entity.LowestCeilingZ)
+            {
+                entity.LowestCeilingZ = finalZ;
+                entity.LowestCeilingSector = sector;
+                entity.LowestCeilingObject = sector;
+            }
+            else if (ReferenceEquals(entity.LowestCeilingSector, sector))
+            {
+                Sector lowestCeiling = entity.Sector;
+                double lowestCeilZ = lowestCeiling.Ceiling.Z;
+                for (int j = entity.IntersectSectors.Length - 1; j >= 0; j--)
+                {
+                    var s = entity.IntersectSectors.Data[j].Sector;
+                    double ceilZ = s.Ceiling.Z;
+                    if (ceilZ < lowestCeilZ)
+                    {
+                        lowestCeilZ = ceilZ;
+                        lowestCeiling = s;
+                    }
+                }
+                entity.LowestCeilingZ = lowestCeilZ;
+                entity.LowestCeilingSector = lowestCeiling;
+                entity.LowestCeilingObject = lowestCeiling;
+            }
+        }
     }
 
     private static bool EntityHasMovementSector(Entity entity, Sector sector)

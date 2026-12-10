@@ -864,6 +864,14 @@ public static partial class EntityActionFunctions
             return;
         }
 
+        if (chaseFlags == 0 &&
+            (entity.ClosetFlags & ClosetFlags.ClosetChase) == 0 &&
+            CanEnterMonsterCloset(entity))
+        {
+            entity.SetClosetChase();
+            return;
+        }
+
         if ((chaseFlags & ChfFastChase) != 0 && target != null && !target.IsDead() &&
             WorldStatic.Random.NextByte() < 32 && !entity.IsFrozen())
         {
@@ -1865,14 +1873,17 @@ public static partial class EntityActionFunctions
         // TODO
     }
 
+    private static bool CanEnterMonsterCloset(Entity entity) =>
+        (entity.ClosetFlags & ClosetFlags.MonsterCloset) != 0 &&
+        (entity.Definition.ValidForMonsterCloset ||
+         (entity.Definition.ValidForConditionalMonsterCloset &&
+          entity.Args.Arg0 == 0 && entity.Args.Arg1 == 0 && entity.Args.Arg2 == 0 && entity.Args.Arg3 == 0 && entity.Args.Arg4 == 0 &&
+          (entity.ActorInventory == null || entity.ActorInventory.Count == 0) &&
+          (entity.ScriptInventory == null || entity.ScriptInventory.Count == 0)));
+
     public static void A_Look(Entity entity)
     {
-        if ((entity.ClosetFlags & ClosetFlags.MonsterCloset) != 0 &&
-            (entity.Definition.ValidForMonsterCloset ||
-             (entity.Definition.ValidForConditionalMonsterCloset &&
-              entity.Args.Arg0 == 0 && entity.Args.Arg1 == 0 && entity.Args.Arg2 == 0 && entity.Args.Arg3 == 0 && entity.Args.Arg4 == 0 &&
-              (entity.ActorInventory == null || entity.ActorInventory.Count == 0) &&
-              (entity.ScriptInventory == null || entity.ScriptInventory.Count == 0))))
+        if (CanEnterMonsterCloset(entity))
         {
             entity.SetClosetLook();
             return;
@@ -2150,6 +2161,7 @@ public static partial class EntityActionFunctions
     }
 
     public static bool IsWeaponRaiseOrLower(ActionFunction? fn) => fn == A_Raise || fn == A_Lower;
+    public static bool IsWeaponLower(ActionFunction? fn) => fn == A_Lower;
 
     private static void A_Lower(Entity entity)
     {
