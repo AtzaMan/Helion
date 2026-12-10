@@ -83,6 +83,8 @@ public sealed class ZScriptWorldRuntime
     private readonly Dictionary<int, ZScriptObject> m_sectorWrappers = [];
     private readonly Dictionary<int, ZScriptObject> m_lineWrappers = [];
     private readonly Dictionary<int, ZScriptClass?> m_entityDefClassCache = [];
+    private ZScriptObject? m_reusableActorWrapper;
+    private bool m_inTransientActorWrapper;
     private readonly Dictionary<int, ZScriptObject> m_sideWrappers = [];
     private readonly Dictionary<int, ZScriptObject> m_vertexWrappers = [];
     private readonly Dictionary<int, ZScriptObject> m_secPlaneWrappers = [];
@@ -1223,11 +1225,11 @@ public sealed class ZScriptWorldRuntime
                 continue;
             }
 
-            if (item.Class.HasCustomDoEffect && item.Class.FindMethod("DoEffect") is { } doEffect)
-                SafeInvoke(doEffect, item);
+            if (item.Class.CachedDoEffectMethod is { } doEffect)
+                SafeInvokeVoidNoArgs(doEffect, item);
 
-            if (!item.IsDestroyed && item.Class.HasCustomTick && item.Class.FindMethod("Tick") is { } tick)
-                SafeInvoke(tick, item);
+            if (!item.IsDestroyed && item.Class.CachedTickMethod is { } tick)
+                SafeInvokeVoidNoArgs(tick, item);
 
             if (item.IsDestroyed)
             {
@@ -1461,6 +1463,73 @@ public sealed class ZScriptWorldRuntime
         var obj = cls.CreateInstance(Thinkers.AllocateObjectId(), entity);
         entity.ScriptInstance = obj;
         return obj;
+    }
+
+    /// <summary>
+    /// Borrows a reusable plain-Actor wrapper for pure DECORATE/native entities during transient
+    /// WorldThingSpawned/WorldThingDestroyed dispatch. If any handler retains the wrapper (tracked
+    /// by ZScriptVm escape flags or ScriptInventory attachment), ReleaseTransientEventEntity promotes
+    /// it to a permanent ScriptInstance so no two entities can ever alias the same ZScriptObject.
+    /// </summary>
+    internal ZScriptObject AcquireTransientEventEntity(Entity entity, out bool isTransient)
+    {
+        if (entity.ScriptInstance != null)
+        {
+            isTransient = false;
+            return entity.ScriptInstance;
+        }
+
+        if (!m_inTransientActorWrapper && !entity.IsPlayer && !entity.IsDisposed && m_actorClass != null)
+        {
+            var def = entity.Definition;
+            if (def != null && def.ScriptClass == null)
+            {
+                if (!m_entityDefClassCache.TryGetValue(def.Id, out var cls))
+                {
+                    cls = Program.FindClass(def.Name);
+                    m_entityDefClassCache[def.Id] = cls;
+                }
+
+                if (cls == null)
+                {
+                    var wrapper = m_reusableActorWrapper ??= m_actorClass.CreateInstance(Thinkers.AllocateObjectId(), null);
+                    wrapper.NativeHost = entity;
+                    wrapper.IsDestroyed = false;
+                    entity.ScriptInstance = wrapper;
+                    m_inTransientActorWrapper = true;
+                    Vm.TransientTrackedObject = wrapper;
+                    Vm.TransientObjectEscaped = false;
+                    isTransient = true;
+                    return wrapper;
+                }
+            }
+        }
+
+        isTransient = false;
+        return GetOrWrapEntity(entity);
+    }
+
+    internal void ReleaseTransientEventEntity(Entity entity, ZScriptObject wrapper, bool isTransient)
+    {
+        if (!isTransient)
+            return;
+
+        bool escaped = Vm.TransientObjectEscaped || (entity.ScriptInventory != null && entity.ScriptInventory.Count > 0);
+        Vm.TransientTrackedObject = null;
+        Vm.TransientObjectEscaped = false;
+        m_inTransientActorWrapper = false;
+
+        if (escaped)
+        {
+            // Promote permanently: keep wrapper attached to entity.ScriptInstance and allocate a fresh pool wrapper next time.
+            m_reusableActorWrapper = null;
+            return;
+        }
+
+        if (ReferenceEquals(entity.ScriptInstance, wrapper))
+            entity.ScriptInstance = null;
+        wrapper.NativeHost = null;
+        wrapper.IsDestroyed = false;
     }
 
     public ZScriptObject? WrapSector(Sector sector)
@@ -2157,6 +2226,18 @@ public sealed class ZScriptWorldRuntime
         finally
         {
             Vm.UiContext = null;
+        }
+    }
+
+    private void SafeInvokeVoidNoArgs(ZScriptMethodInfo method, ZScriptObject target)
+    {
+        try
+        {
+            Vm.InvokeVoidNoArgs(method, target);
+        }
+        catch (ZScriptVmAbortException ex)
+        {
+            Log.Error($"ZScript VM abort in {method.Owner.Name}.{method.Name}: {ex.Message}");
         }
     }
 

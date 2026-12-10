@@ -2310,4 +2310,179 @@ public class WorldIntegrationAndSerializationTests
         ((ZScriptAttachedInventory)restoredTok!.NativeHost!).Amount.Should().Be(5);
         restoredTok.GetScriptField(restoredTok.Class.FindField("charges")!).AsInt().Should().Be(77);
     }
+
+    [Fact(DisplayName = "ZScript fast native fields, live CVar cache updates, and escape-tracked transient WorldThingSpawned wrappers preserve exact semantics")]
+    public void ZScriptFastNativeFieldsCVarCacheAndTransientEventWrapperEscapeSafety()
+    {
+        const string cvarInfo = """
+            server int perf_test_mode = 1;
+            server bool perf_test_flag = true;
+            server float perf_test_scale = 2.5;
+            """;
+
+        const string zscript = """
+            version "4.14"
+
+            class TestSpinPlugin : Inventory
+            {
+                int sawSpecial;
+                int sawDropped;
+                int sawMode;
+                int sawFlag;
+                double sawScale;
+                double sawAngle;
+
+                override void DoEffect()
+                {
+                    Super.DoEffect();
+                    if (!Owner) return;
+                    sawSpecial = Owner.bSPECIAL ? 1 : 0;
+                    sawDropped = Owner.bDROPPED ? 1 : 0;
+                    sawMode = perf_test_mode;
+                    sawFlag = perf_test_flag ? 1 : 0;
+                    sawScale = perf_test_scale;
+                    sawAngle = Owner.angle;
+                    Owner.A_SetAngle(Owner.angle + 15.0, 1);
+                }
+            }
+
+            class TestTransientTrackerHandler : EventHandler
+            {
+                int inspectedCount;
+                Array<Actor> captured;
+
+                override void WorldThingSpawned(WorldEvent e)
+                {
+                    if (!e.Thing) return;
+                    inspectedCount++;
+                    // Pure read-only inspection on Clips (must NOT retain wrapper!)
+                    bool isSpecial = e.Thing.bSPECIAL;
+                    if (!isSpecial && e.Thing.bSHOOTABLE)
+                    {
+                        // Retain reference in Array<Actor> (MUST promote wrapper permanently without aliasing!)
+                        captured.Push(e.Thing);
+                    }
+                }
+            }
+            """;
+
+        const string decActors = """
+            actor TestTransientReadOnlyActor
+            {
+                +SPECIAL
+                States
+                {
+                Spawn:
+                    BON1 A -1
+                    Stop
+                }
+            }
+            actor TestTransientEscapingActor
+            {
+                +SHOOTABLE
+                Health 100
+                States
+                {
+                Spawn:
+                    TROO A -1
+                    Stop
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(ZScriptFastNativeFieldsCVarCacheAndTransientEventWrapperEscapeSafety),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.GameInfo.EventHandlers.Add("TestTransientTrackerHandler");
+                archives.Definitions.CVarInfo.Parse(cvarInfo);
+                archives.Definitions.Decorate.AddDecorateDefinitions(
+                    new InMemoryTextEntry("dec_transient_test.txt", decActors));
+                archives.Definitions.AddZScriptSource(zscript, "perf_fast_fields_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        ZScriptObject? handlerObj = null;
+        for (int i = 0; i < rt.Events.Handlers.Count; i++)
+        {
+            if (rt.Events.Handlers[i].Class.Name == "TestTransientTrackerHandler")
+            {
+                handlerObj = rt.Events.Handlers[i];
+                break;
+            }
+        }
+        handlerObj.Should().NotBeNull();
+        var inspectedField = handlerObj!.Class.FindField("inspectedCount")!;
+        var capturedField = handlerObj.Class.FindField("captured")!;
+
+        // 1. Spawn pure DECORATE actor (special=true, shootable=false): inspected read-only, transient wrapper released cleanly!
+        var readOnlyDef = world.EntityManager.DefinitionComposer.GetByName("TestTransientReadOnlyActor")!;
+        var clip1 = world.EntityManager.Create(readOnlyDef, world.Player.Position + new Vec3D(128, 0, 0), 0, 0, 0, default)!;
+        clip1.ScriptInstance.Should().BeNull("read-only WorldThingSpawned inspection should release transient Actor wrapper");
+
+        // 2. Spawn two pure DECORATE actors (shootable=true, special=false): handler stores BOTH in Array<Actor>,
+        //    so escape tracking MUST promote each to its own distinct permanent ScriptInstance with zero aliasing!
+        var escapingDef = world.EntityManager.DefinitionComposer.GetByName("TestTransientEscapingActor")!;
+        var imp1 = world.EntityManager.Create(escapingDef, world.Player.Position + new Vec3D(192, 0, 0), 0, 0, 0, default)!;
+        var imp2 = world.EntityManager.Create(escapingDef, world.Player.Position + new Vec3D(256, 0, 0), 0, 0, 0, default)!;
+
+        imp1.ScriptInstance.Should().NotBeNull("escaped transient wrapper must be promoted permanently");
+        imp2.ScriptInstance.Should().NotBeNull("second escaped transient wrapper must also be promoted permanently");
+        imp1.ScriptInstance.Should().NotBeSameAs(imp2.ScriptInstance, "promoted wrappers must never alias each other");
+        imp1.ScriptInstance!.ObjectId.Should().NotBe(imp2.ScriptInstance!.ObjectId);
+
+        var capturedArr = (ZScriptArray)handlerObj.GetScriptField(capturedField).RefVal!;
+        capturedArr.Size.Should().BeGreaterThanOrEqualTo(2);
+        ReferenceEquals(capturedArr.Get(capturedArr.Size - 2).RefVal, imp1.ScriptInstance).Should().BeTrue();
+        ReferenceEquals(capturedArr.Get(capturedArr.Size - 1).RefVal, imp2.ScriptInstance).Should().BeTrue();
+        handlerObj.GetScriptField(inspectedField).AsInt().Should().BeGreaterThanOrEqualTo(3);
+
+        // 3. Attach TestSpinPlugin to clip1 and verify fast GetNativeField paths (Owner, bSPECIAL, bDROPPED, angle, CVars)
+        //    including live CVar mutation!
+        clip1.Flags.SetDropped(true);
+        clip1.AngleRadians = 0.0;
+        rt.GiveScriptInventory(clip1, "TestSpinPlugin", 1).Should().BeTrue();
+        var plugin = rt.FindScriptInventory(clip1, "TestSpinPlugin")!;
+        plugin.Should().NotBeNull();
+
+        rt.TickEntityInventory(clip1);
+        plugin.GetScriptField(plugin.Class.FindField("sawSpecial")!).AsInt().Should().Be(1);
+        plugin.GetScriptField(plugin.Class.FindField("sawDropped")!).AsInt().Should().Be(1);
+        plugin.GetScriptField(plugin.Class.FindField("sawMode")!).AsInt().Should().Be(1);
+        plugin.GetScriptField(plugin.Class.FindField("sawFlag")!).AsInt().Should().Be(1);
+        plugin.GetScriptField(plugin.Class.FindField("sawScale")!).AsDouble().Should().BeApproximately(2.5, 1e-6);
+        (clip1.AngleRadians * ZScriptMath.RadToDeg).Should().BeApproximately(15.0, 1e-4);
+
+        // Mutate CVars & actor flags live and verify cached fast paths reflect updates immediately!
+        rt.GetCVar("perf_test_mode")!.SetInt(7);
+        rt.GetCVar("perf_test_flag")!.SetBool(false);
+        rt.GetCVar("perf_test_scale")!.SetFloat(4.25);
+        clip1.Flags.SetDropped(false);
+
+        rt.TickEntityInventory(clip1);
+        plugin.GetScriptField(plugin.Class.FindField("sawDropped")!).AsInt().Should().Be(0);
+        plugin.GetScriptField(plugin.Class.FindField("sawMode")!).AsInt().Should().Be(7);
+        plugin.GetScriptField(plugin.Class.FindField("sawFlag")!).AsInt().Should().Be(0);
+        plugin.GetScriptField(plugin.Class.FindField("sawScale")!).AsDouble().Should().BeApproximately(4.25, 1e-6);
+        plugin.GetScriptField(plugin.Class.FindField("sawAngle")!).AsDouble().Should().BeApproximately(15.0, 1e-4);
+        (clip1.AngleRadians * ZScriptMath.RadToDeg).Should().BeApproximately(30.0, 1e-4);
+    }
+
+    private sealed class InMemoryTextEntry(string path, string content)
+        : Helion.Resources.Archives.Entries.Entry(new Helion.Resources.Archives.Entries.EntryPath(path), Helion.Resources.ResourceNamespace.Global, 0)
+    {
+        private readonly byte[] m_bytes = System.Text.Encoding.UTF8.GetBytes(content);
+        public override Helion.Resources.Archives.Archive Parent => null!;
+        public override byte[] ReadData() => m_bytes;
+        public override byte[] ReadDataAsync() => m_bytes;
+        public override System.IO.Stream GetStream() => new System.IO.MemoryStream(m_bytes, writable: false);
+        public override void ExtractToFile(string path) => System.IO.File.WriteAllBytes(path, m_bytes);
+    }
 }

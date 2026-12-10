@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using Helion.World.Entities;
+using Helion.World.Entities.Inventories;
 
 namespace Helion.ZScript.Runtime;
 
@@ -28,6 +30,8 @@ public sealed class ZScriptVm
     public ZScriptObject? CurrentInvoker { get; set; }
     public object? PendingStateJump { get; set; }
     public int CurrentStateFrameIndex { get; set; } = -1;
+    internal ZScriptObject? TransientTrackedObject;
+    internal bool TransientObjectEscaped;
 
     // Pre-allocated typed register pools sliced by call frame
     private readonly long[] m_regD = new long[DefaultRegisterPoolSize];
@@ -49,7 +53,8 @@ public sealed class ZScriptVm
     private readonly Dictionary<ZScriptFieldInfo, ZScriptValue> m_staticFields = [];
     private readonly Dictionary<ZScriptClass, ZScriptObject> m_defaultObjects = [];
 
-    private readonly List<string> m_activeFrames = new(32);
+    private readonly string[] m_activeFrameNames = new string[MaxCallDepth + 4];
+    private readonly Dictionary<string, Dictionary<int, bool>> m_namedEntityTypeCache = new(StringComparer.Ordinal);
     private int m_callDepth;
     private int m_instructionCounter;
 
@@ -124,8 +129,37 @@ public sealed class ZScriptVm
         m_paramStack[m_paramTop++] = val;
     }
 
+    public void InvokeVoidNoArgs(ZScriptMethodInfo method, ZScriptObject? self)
+    {
+        if (method.IsNoOp)
+            return;
+
+        if (m_callDepth == 0 && method.Bytecode != null)
+        {
+            m_instructionCounter = 0;
+            m_topD = m_topF = m_topS = m_topA = 0;
+            m_paramTop = 0;
+            try
+            {
+                ExecuteBytecode(method.Bytecode, self, ReadOnlySpan<ZScriptValue>.Empty, m_invokeResults, 0, 0, 0, 0, invoker: null);
+            }
+            finally
+            {
+                m_callDepth = 0;
+                m_paramTop = 0;
+                m_topD = m_topF = m_topS = m_topA = 0;
+                CurrentInvoker = null;
+            }
+            return;
+        }
+
+        InvokeMethod(method, self, ReadOnlySpan<ZScriptValue>.Empty);
+    }
+
     public ZScriptValue InvokeMethod(ZScriptMethodInfo method, ZScriptObject? self, ReadOnlySpan<ZScriptValue> args, ZScriptObject? invoker = null)
     {
+        if (method.IsNoOp)
+            return ZScriptValue.Null;
         Span<ZScriptValue> results = m_callDepth == 0 ? m_invokeResults.AsSpan() : new ZScriptValue[MaxReturnSlots];
         int count = InvokeMethodMulti(method, self, args, results, invoker);
         return count > 0 ? results[0] : ZScriptValue.Null;
@@ -133,6 +167,9 @@ public sealed class ZScriptVm
 
     public int InvokeMethodMulti(ZScriptMethodInfo method, ZScriptObject? self, ReadOnlySpan<ZScriptValue> args, Span<ZScriptValue> results, ZScriptObject? invoker = null)
     {
+        if (method.IsNoOp)
+            return 0;
+
         bool isRoot = m_callDepth == 0;
         if (isRoot)
         {
@@ -147,10 +184,11 @@ public sealed class ZScriptVm
         if (method.NativeImpl != null)
         {
             var prevInvoker = CurrentInvoker;
+            int prevDepth = m_callDepth;
             if (invoker != null)
                 CurrentInvoker = invoker;
+            m_activeFrameNames[m_callDepth] = method.NativeFrameName;
             m_callDepth++;
-            m_activeFrames.Add(method.NativeFrameName);
             try
             {
                 method.NativeImpl(this, self, args, results, out int count);
@@ -158,8 +196,7 @@ public sealed class ZScriptVm
             }
             finally
             {
-                m_activeFrames.RemoveAt(m_activeFrames.Count - 1);
-                m_callDepth--;
+                m_callDepth = prevDepth;
                 CurrentInvoker = prevInvoker;
                 if (isRoot)
                 {
@@ -206,13 +243,18 @@ public sealed class ZScriptVm
             }
             finally
             {
+                m_callDepth = 0;
                 m_paramTop = 0;
                 m_topD = m_topF = m_topS = m_topA = 0;
+                CurrentInvoker = null;
             }
         }
 
         // Re-entrant entry from native code (e.g. Spawn -> BeginPlay/WorldThingSpawned, GiveInventory -> AttachToOwner):
         // allocate frame above the caller's live registers and preserve outer call's param/return staging buffers.
+        int savedDepth = m_callDepth;
+        var savedInvoker = CurrentInvoker;
+        int savedTopD = m_topD, savedTopF = m_topF, savedTopS = m_topS, savedTopA = m_topA;
         int savedParamTop = m_paramTop;
         int savedReturnCount = m_returnCount;
         ZScriptValue[]? savedReturns = null;
@@ -228,6 +270,12 @@ public sealed class ZScriptVm
         }
         finally
         {
+            m_callDepth = savedDepth;
+            CurrentInvoker = savedInvoker;
+            m_topD = savedTopD;
+            m_topF = savedTopF;
+            m_topS = savedTopS;
+            m_topA = savedTopA;
             m_paramTop = savedParamTop;
             m_returnCount = savedReturnCount;
             if (savedReturns != null)
@@ -246,19 +294,52 @@ public sealed class ZScriptVm
         if (m_callDepth >= MaxCallDepth)
             throw CreateAbort($"ZScript stack overflow in {fn.FullName}");
 
-        if (baseD + fn.NumRegD > m_regD.Length ||
-            baseF + fn.NumRegF > m_regF.Length ||
-            baseS + fn.NumRegS > m_regS.Length ||
-            baseA + fn.NumRegA > m_regA.Length)
+        int numD = fn.NumRegD;
+        int numF = fn.NumRegF;
+        int numS = fn.NumRegS;
+        int numA = fn.NumRegA;
+        int nextBaseD = baseD + numD;
+        int nextBaseF = baseF + numF;
+        int nextBaseS = baseS + numS;
+        int nextBaseA = baseA + numA;
+
+        if (nextBaseD > m_regD.Length ||
+            nextBaseF > m_regF.Length ||
+            nextBaseS > m_regS.Length ||
+            nextBaseA > m_regA.Length)
         {
             throw CreateAbort($"ZScript register stack exhausted in {fn.FullName}");
         }
 
-        // Clear frame registers
-        if (fn.NumRegD > 0) Array.Clear(m_regD, baseD, fn.NumRegD);
-        if (fn.NumRegF > 0) Array.Clear(m_regF, baseF, fn.NumRegF);
-        if (fn.NumRegS > 0) Array.Fill(m_regS, string.Empty, baseS, fn.NumRegS);
-        if (fn.NumRegA > 0) Array.Clear(m_regA, baseA, fn.NumRegA);
+        // Clear frame registers (inline tiny loops to avoid Array.Clear/Fill call overhead)
+        if (numD > 0)
+        {
+            if (numD <= 8)
+                for (int i = baseD; i < nextBaseD; i++) m_regD[i] = 0;
+            else
+                Array.Clear(m_regD, baseD, numD);
+        }
+        if (numF > 0)
+        {
+            if (numF <= 8)
+                for (int i = baseF; i < nextBaseF; i++) m_regF[i] = 0.0;
+            else
+                Array.Clear(m_regF, baseF, numF);
+        }
+        if (numS > 0)
+        {
+            if (numS <= 8)
+                for (int i = baseS; i < nextBaseS; i++) m_regS[i] = string.Empty;
+            else
+                Array.Fill(m_regS, string.Empty, baseS, numS);
+        }
+        if (numA > 0)
+        {
+            if (numA <= 8)
+                for (int i = baseA; i < nextBaseA; i++) m_regA[i] = null;
+            else
+                Array.Clear(m_regA, baseA, numA);
+        }
 
         var prevInvoker = CurrentInvoker;
         var activeInvoker = invoker ?? CurrentInvoker ?? self;
@@ -269,24 +350,23 @@ public sealed class ZScriptVm
             m_regA[baseA + fn.InvokerRegA] = activeInvoker;
 
         // Bind incoming arguments to parameter registers
-        int bindCount = Math.Min(args.Length, fn.ParamBindings.Length);
-        for (int i = 0; i < bindCount; i++)
+        int argLen = args.Length;
+        if (argLen > 0)
         {
-            var (kind, regIdx) = fn.ParamBindings[i];
-            var arg = args[i];
-            switch (kind)
+            int bindCount = Math.Min(argLen, fn.ParamBindings.Length);
+            for (int i = 0; i < bindCount; i++)
             {
-                case ZScriptRegKind.Int: m_regD[baseD + regIdx] = arg.AsLong(); break;
-                case ZScriptRegKind.Float: m_regF[baseF + regIdx] = arg.AsDouble(); break;
-                case ZScriptRegKind.String: m_regS[baseS + regIdx] = arg.AsString(); break;
-                case ZScriptRegKind.Ref: m_regA[baseA + regIdx] = arg.RefVal; break;
+                var (kind, regIdx) = fn.ParamBindings[i];
+                var arg = args[i];
+                switch (kind)
+                {
+                    case ZScriptRegKind.Int: m_regD[baseD + regIdx] = arg.AsLong(); break;
+                    case ZScriptRegKind.Float: m_regF[baseF + regIdx] = arg.AsDouble(); break;
+                    case ZScriptRegKind.String: m_regS[baseS + regIdx] = arg.AsString(); break;
+                    case ZScriptRegKind.Ref: m_regA[baseA + regIdx] = arg.RefVal; break;
+                }
             }
         }
-
-        int nextBaseD = baseD + fn.NumRegD;
-        int nextBaseF = baseF + fn.NumRegF;
-        int nextBaseS = baseS + fn.NumRegS;
-        int nextBaseA = baseA + fn.NumRegA;
 
         int prevTopD = m_topD, prevTopF = m_topF, prevTopS = m_topS, prevTopA = m_topA;
         m_topD = nextBaseD;
@@ -299,21 +379,26 @@ public sealed class ZScriptVm
         var floatConsts = fn.FloatConsts;
         var stringConsts = fn.StringConsts;
         var refConsts = fn.RefConsts;
+        var regD = m_regD;
+        var regF = m_regF;
+        var regS = m_regS;
+        var regA = m_regA;
+        int instrCount = m_instructionCounter;
+        int instrLimit = InstructionLimit;
 
         int pc = 0;
-        m_callDepth++;
-        int frameTraceIdx = m_activeFrames.Count;
-        m_activeFrames.Add(fn.FullName);
+        int frameTraceIdx = m_callDepth;
+        m_activeFrameNames[frameTraceIdx] = fn.FullName;
+        m_callDepth = frameTraceIdx + 1;
 
-        try
+        while ((uint)pc < (uint)code.Length)
         {
-            while ((uint)pc < (uint)code.Length)
+            if (++instrCount > instrLimit)
             {
-                if (++m_instructionCounter > InstructionLimit)
-                {
-                    m_activeFrames[frameTraceIdx] = $"{fn.FullName} at {fn.Location.FileName}:{fn.GetLineAt(pc)}";
-                    throw CreateAbort($"ZScript execution exceeded instruction limit ({InstructionLimit})");
-                }
+                m_instructionCounter = instrCount;
+                m_activeFrameNames[frameTraceIdx] = $"{fn.FullName} at {fn.Location.FileName}:{fn.GetLineAt(pc)}";
+                throw CreateAbort($"ZScript execution exceeded instruction limit ({instrLimit})");
+            }
 
                 var ins = code[pc++];
                 switch (ins.Op)
@@ -323,29 +408,29 @@ public sealed class ZScriptVm
 
                     // Loads
                     case VmOpcode.LoadIntImm:
-                        m_regD[baseD + ins.A] = ins.S16;
+                        regD[baseD + ins.A] = ins.S16;
                         break;
                     case VmOpcode.LoadIntConst:
-                        m_regD[baseD + ins.A] = intConsts[ins.U16];
+                        regD[baseD + ins.A] = intConsts[ins.U16];
                         break;
                     case VmOpcode.LoadFloatConst:
-                        m_regF[baseF + ins.A] = floatConsts[ins.U16];
+                        regF[baseF + ins.A] = floatConsts[ins.U16];
                         break;
                     case VmOpcode.LoadStringConst:
-                        m_regS[baseS + ins.A] = stringConsts[ins.U16];
+                        regS[baseS + ins.A] = stringConsts[ins.U16];
                         break;
                     case VmOpcode.LoadRefConst:
-                        m_regA[baseA + ins.A] = refConsts[ins.U16];
+                        regA[baseA + ins.A] = refConsts[ins.U16];
                         break;
                     case VmOpcode.LoadNull:
-                        m_regA[baseA + ins.A] = null;
+                        regA[baseA + ins.A] = null;
                         break;
 
                     // Moves
-                    case VmOpcode.MoveD: m_regD[baseD + ins.A] = m_regD[baseD + ins.B]; break;
-                    case VmOpcode.MoveF: m_regF[baseF + ins.A] = m_regF[baseF + ins.B]; break;
-                    case VmOpcode.MoveS: m_regS[baseS + ins.A] = m_regS[baseS + ins.B]; break;
-                    case VmOpcode.MoveA: m_regA[baseA + ins.A] = m_regA[baseA + ins.B]; break;
+                    case VmOpcode.MoveD: regD[baseD + ins.A] = regD[baseD + ins.B]; break;
+                    case VmOpcode.MoveF: regF[baseF + ins.A] = regF[baseF + ins.B]; break;
+                    case VmOpcode.MoveS: regS[baseS + ins.A] = regS[baseS + ins.B]; break;
+                    case VmOpcode.MoveA: regA[baseA + ins.A] = regA[baseA + ins.B]; break;
 
                     // Conversions & RTTI
                     case VmOpcode.IntToFloat: m_regF[baseF + ins.A] = m_regD[baseD + ins.B]; break;
@@ -418,17 +503,29 @@ public sealed class ZScriptVm
                         bool match = false;
                         if (targetRef is ZScriptClass targetCls)
                         {
-                            match = val is ZScriptObject o && !o.IsDestroyed &&
-                                    (o.Class.IsDescendantOf(targetCls) ||
-                                     (o.NativeHost is Helion.World.Entities.Entity ent && !ent.IsDisposed && ent.Definition != null && ent.Definition.IsType(targetCls.Name)))
-                                || val is ZScriptClass c && c.IsDescendantOf(targetCls);
+                            if (val is ZScriptObject o)
+                            {
+                                match = !o.IsDestroyed &&
+                                        (o.Class.IsDescendantOf(targetCls) ||
+                                         (o.NativeHost is Helion.World.Entities.Entity ent && !ent.IsDisposed && ent.Definition != null && targetCls.IsEntityDefMatch(ent.Definition)));
+                            }
+                            else if (val is ZScriptClass c)
+                            {
+                                match = c.IsDescendantOf(targetCls);
+                            }
                         }
                         else if (targetRef is string targetName)
                         {
-                            match = val is ZScriptObject o && !o.IsDestroyed &&
-                                    (o.Class.IsDescendantOf(targetName) ||
-                                     (o.NativeHost is Helion.World.Entities.Entity ent && !ent.IsDisposed && ent.Definition != null && ent.Definition.IsType(targetName)))
-                                || val is ZScriptClass c && c.IsDescendantOf(targetName);
+                            if (val is ZScriptObject o)
+                            {
+                                match = !o.IsDestroyed &&
+                                        (o.Class.IsDescendantOf(targetName) ||
+                                         (o.NativeHost is Helion.World.Entities.Entity ent && !ent.IsDisposed && ent.Definition != null && IsEntityDefNamedMatch(ent.Definition, targetName)));
+                            }
+                            else if (val is ZScriptClass c)
+                            {
+                                match = c.IsDescendantOf(targetName);
+                            }
                         }
                         m_regD[baseD + ins.A] = match ? 1 : 0;
                         break;
@@ -717,40 +814,88 @@ public sealed class ZScriptVm
                     }
                     case VmOpcode.SetFieldA:
                     {
-                        var fldObj = RequireObj(m_regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx);
+                        var fldObj = RequireObj(regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx);
                         if ((uint)ins.C >= (uint)fldObj.RefFields.Length)
                             throw AbortAt(fn, pc - 1, frameTraceIdx, $"Ref field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.RefFields.Length})");
-                        fldObj.RefFields[ins.C] = m_regA[baseA + ins.B];
+                        var refVal = regA[baseA + ins.B];
+                        if (TransientTrackedObject != null && ReferenceEquals(refVal, TransientTrackedObject))
+                            TransientObjectEscaped = true;
+                        fldObj.RefFields[ins.C] = refVal;
                         break;
                     }
 
                     case VmOpcode.GetNativeField:
                     {
                         var field = (ZScriptFieldInfo)refConsts[ins.C]!;
-                        var targetObj = m_regA[baseA + ins.B] as ZScriptObject;
-                        ZScriptValue val;
-                        if (targetObj != null && targetObj.IsDefaultObject &&
-                            targetObj.Class.TryFindDefaultFieldValue(field.Name, out var defVal))
+                        var targetObj = regA[baseA + ins.B] as ZScriptObject;
+                        if (targetObj != null && targetObj.IsDefaultObject)
                         {
-                            val = defVal;
+                            WriteRegValue(field.Type.RegKind, ins.A, GetDefaultNativeFieldValue(field, targetObj), baseD, baseF, baseS, baseA);
+                            break;
                         }
-                        else if (targetObj != null && targetObj.IsDefaultObject &&
-                                 DefaultNativeFieldResolver?.Invoke(targetObj, field.Name) is { } resolvedDefVal)
+
+                        switch (field.FastKind)
                         {
-                            val = resolvedDefVal;
+                            case ZScriptNativeFieldFastKind.InventoryOwner:
+                            {
+                                object? host = targetObj?.NativeHost;
+                                Entity? ownerEnt = host is ZScriptAttachedInventory att ? att.Owner
+                                    : host is Weapon w ? w.Owner
+                                    : host is Entity ent ? ent.Owner() : null;
+                                regA[baseA + ins.A] = ownerEnt != null && !ownerEnt.IsDisposed
+                                    ? (ownerEnt.ScriptInstance ?? (WorldContext as ZScriptWorldRuntime)?.GetOrWrapEntity(ownerEnt))
+                                    : null;
+                                break;
+                            }
+                            case ZScriptNativeFieldFastKind.ActorFlags1Bit:
+                                regD[baseD + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity ef1 } && !ef1.IsDisposed && ef1.Definition != null && (ef1.Flags.Flags1 & field.FastFlagMask) != 0 ? 1L : 0L;
+                                break;
+                            case ZScriptNativeFieldFastKind.ActorFlags2Bit:
+                                regD[baseD + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity ef2 } && !ef2.IsDisposed && ef2.Definition != null && (ef2.Flags.Flags2 & field.FastFlagMask) != 0 ? 1L : 0L;
+                                break;
+                            case ZScriptNativeFieldFastKind.ActorFlags3Bit:
+                                regD[baseD + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity ef3 } && !ef3.IsDisposed && ef3.Definition != null && (ef3.Flags.Flags3 & field.FastFlagMask) != 0 ? 1L : 0L;
+                                break;
+                            case ZScriptNativeFieldFastKind.ActorAngle:
+                                regF[baseF + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity ea } && !ea.IsDisposed && ea.Definition != null ? ea.AngleRadians * ZScriptMath.RadToDeg : 0.0;
+                                break;
+                            case ZScriptNativeFieldFastKind.ActorHealth:
+                                regD[baseD + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity eh } && !eh.IsDisposed && eh.Definition != null ? eh.Health : 0L;
+                                break;
+                            case ZScriptNativeFieldFastKind.CVarInt:
+                            {
+                                var cv = GetCachedCVar(field);
+                                regD[baseD + ins.A] = cv != null ? cv.IntValue : 0L;
+                                break;
+                            }
+                            case ZScriptNativeFieldFastKind.CVarBool:
+                            {
+                                var cv = GetCachedCVar(field);
+                                regD[baseD + ins.A] = cv != null && cv.BoolValue ? 1L : 0L;
+                                break;
+                            }
+                            case ZScriptNativeFieldFastKind.CVarFloat:
+                            {
+                                var cv = GetCachedCVar(field);
+                                regF[baseF + ins.A] = cv != null ? cv.FloatValue : 0.0;
+                                break;
+                            }
+                            default:
+                            {
+                                ZScriptValue val = field.NativeGetter != null ? field.NativeGetter(this, targetObj) : ZScriptValue.Null;
+                                WriteRegValue(field.Type.RegKind, ins.A, val, baseD, baseF, baseS, baseA);
+                                break;
+                            }
                         }
-                        else
-                        {
-                            val = field.NativeGetter != null ? field.NativeGetter(this, targetObj) : ZScriptValue.Null;
-                        }
-                        WriteRegValue(field.Type.RegKind, ins.A, val, baseD, baseF, baseS, baseA);
                         break;
                     }
                     case VmOpcode.SetNativeField:
                     {
                         var field = (ZScriptFieldInfo)refConsts[ins.C]!;
-                        var targetObj = m_regA[baseA + ins.A] as ZScriptObject;
+                        var targetObj = regA[baseA + ins.A] as ZScriptObject;
                         var val = ReadRegValue(field.Type.RegKind, ins.B, baseD, baseF, baseS, baseA);
+                        if (TransientTrackedObject != null && ReferenceEquals(val.RefVal, TransientTrackedObject))
+                            TransientObjectEscaped = true;
                         field.NativeSetter?.Invoke(this, targetObj, val);
                         break;
                     }
@@ -778,34 +923,60 @@ public sealed class ZScriptVm
                         RequireArray(m_regA[baseA + ins.A], fn, pc - 1, frameTraceIdx).Set((int)m_regD[baseD + ins.B], ZScriptValue.FromString(m_regS[baseS + ins.C]));
                         break;
                     case VmOpcode.ArraySetA:
-                        RequireArray(m_regA[baseA + ins.A], fn, pc - 1, frameTraceIdx).Set((int)m_regD[baseD + ins.B], ZScriptValue.FromRef(m_regA[baseA + ins.C]));
+                    {
+                        var arrRefVal = regA[baseA + ins.C];
+                        if (TransientTrackedObject != null && ReferenceEquals(arrRefVal, TransientTrackedObject))
+                            TransientObjectEscaped = true;
+                        RequireArray(regA[baseA + ins.A], fn, pc - 1, frameTraceIdx).Set((int)regD[baseD + ins.B], ZScriptValue.FromRef(arrRefVal));
                         break;
+                    }
 
                     // Parameters & Calls
-                    case VmOpcode.PushParamD: PushParamValue(ZScriptValue.FromInt(m_regD[baseD + ins.A]), fn, pc - 1, frameTraceIdx); break;
-                    case VmOpcode.PushParamF: PushParamValue(ZScriptValue.FromFloat(m_regF[baseF + ins.A]), fn, pc - 1, frameTraceIdx); break;
-                    case VmOpcode.PushParamS: PushParamValue(ZScriptValue.FromString(m_regS[baseS + ins.A]), fn, pc - 1, frameTraceIdx); break;
-                    case VmOpcode.PushParamA: PushParamValue(ZScriptValue.FromRef(m_regA[baseA + ins.A]), fn, pc - 1, frameTraceIdx); break;
+                    case VmOpcode.PushParamD: PushParamValue(ZScriptValue.FromInt(regD[baseD + ins.A]), fn, pc - 1, frameTraceIdx); break;
+                    case VmOpcode.PushParamF: PushParamValue(ZScriptValue.FromFloat(regF[baseF + ins.A]), fn, pc - 1, frameTraceIdx); break;
+                    case VmOpcode.PushParamS: PushParamValue(ZScriptValue.FromString(regS[baseS + ins.A]), fn, pc - 1, frameTraceIdx); break;
+                    case VmOpcode.PushParamA: PushParamValue(ZScriptValue.FromRef(regA[baseA + ins.A]), fn, pc - 1, frameTraceIdx); break;
 
                     case VmOpcode.CallStatic:
                     {
                         var method = (ZScriptMethodInfo)refConsts[ins.A]!;
                         int argCount = ins.B;
                         int argStart = Math.Max(0, m_paramTop - argCount);
-                        int actualCount = m_paramTop - argStart;
-                        ZScriptObject? receiver = method.IsStatic ? null : m_regA[baseA + ins.C] as ZScriptObject;
-                        ZScriptObject? callInvoker = method.IsAction ? activeInvoker : null;
-                        try
+                        if (method.IsNoOp)
                         {
-                            if (!method.IsStatic && method.Bytecode != null && (receiver == null || (receiver.IsDestroyed && !ReferenceEquals(receiver, self))))
-                                throw AbortAt(fn, pc - 1, frameTraceIdx, $"Attempted to call '{method.Owner.Name}.{method.Name}' on null or destroyed object");
-                            var callArgs = m_paramStack.AsSpan(argStart, actualCount);
-                            m_returnCount = DispatchMethod(method, receiver, callArgs, m_returnValues, nextBaseD, nextBaseF, nextBaseS, nextBaseA, callInvoker);
-                        }
-                        finally
-                        {
+                            m_returnCount = 0;
                             m_paramTop = argStart;
+                            break;
                         }
+                        int actualCount = m_paramTop - argStart;
+                        ZScriptObject? receiver = method.IsStatic ? null : regA[baseA + ins.C] as ZScriptObject;
+                        var callArgs = m_paramStack.AsSpan(argStart, actualCount);
+                        if (method.NativeImpl != null)
+                        {
+                            if (TransientTrackedObject != null && !method.IsTransientSafe &&
+                                (ReferenceEquals(receiver, TransientTrackedObject) || ArgsContainTransient(callArgs)))
+                                TransientObjectEscaped = true;
+                            m_instructionCounter = instrCount;
+                            var savedInv = CurrentInvoker;
+                            if (method.IsAction && activeInvoker != null)
+                                CurrentInvoker = activeInvoker;
+                            int depth = m_callDepth;
+                            m_activeFrameNames[depth] = method.NativeFrameName;
+                            m_callDepth = depth + 1;
+                            method.NativeImpl(this, receiver, callArgs, m_returnValues, out m_returnCount);
+                            m_callDepth = depth;
+                            CurrentInvoker = savedInv;
+                            instrCount = m_instructionCounter;
+                            m_paramTop = argStart;
+                            break;
+                        }
+                        if (!method.IsStatic && method.Bytecode != null && (receiver == null || (receiver.IsDestroyed && !ReferenceEquals(receiver, self))))
+                            throw AbortAt(fn, pc - 1, frameTraceIdx, $"Attempted to call '{method.Owner.Name}.{method.Name}' on null or destroyed object");
+                        ZScriptObject? callInvoker = method.IsAction ? activeInvoker : null;
+                        m_instructionCounter = instrCount;
+                        m_returnCount = DispatchMethod(method, receiver, callArgs, m_returnValues, nextBaseD, nextBaseF, nextBaseS, nextBaseA, callInvoker);
+                        instrCount = m_instructionCounter;
+                        m_paramTop = argStart;
                         break;
                     }
                     case VmOpcode.CallVirtual:
@@ -814,20 +985,22 @@ public sealed class ZScriptVm
                         int argCount = ins.C;
                         int argStart = Math.Max(0, m_paramTop - argCount);
                         int actualCount = m_paramTop - argStart;
-                        try
+                        var receiver = RequireObj(regA[baseA + ins.B], self, fn, pc - 1, frameTraceIdx);
+                        if ((uint)vtableIdx >= (uint)receiver.Class.VTable.Count)
+                            throw AbortAt(fn, pc - 1, frameTraceIdx, $"Invalid vtable index {vtableIdx} on '{receiver.Class.Name}'");
+                        var method = receiver.Class.VTable[vtableIdx];
+                        if (method.IsNoOp)
                         {
-                            var receiver = RequireObj(m_regA[baseA + ins.B], self, fn, pc - 1, frameTraceIdx);
-                            if ((uint)vtableIdx >= (uint)receiver.Class.VTable.Count)
-                                throw AbortAt(fn, pc - 1, frameTraceIdx, $"Invalid vtable index {vtableIdx} on '{receiver.Class.Name}'");
-                            var method = receiver.Class.VTable[vtableIdx];
-                            ZScriptObject? callInvoker = method.IsAction ? activeInvoker : null;
-                            var callArgs = m_paramStack.AsSpan(argStart, actualCount);
-                            m_returnCount = DispatchMethod(method, receiver, callArgs, m_returnValues, nextBaseD, nextBaseF, nextBaseS, nextBaseA, callInvoker);
-                        }
-                        finally
-                        {
+                            m_returnCount = 0;
                             m_paramTop = argStart;
+                            break;
                         }
+                        ZScriptObject? callInvoker = method.IsAction ? activeInvoker : null;
+                        var callArgs = m_paramStack.AsSpan(argStart, actualCount);
+                        m_instructionCounter = instrCount;
+                        m_returnCount = DispatchMethod(method, receiver, callArgs, m_returnValues, nextBaseD, nextBaseF, nextBaseS, nextBaseA, callInvoker);
+                        instrCount = m_instructionCounter;
+                        m_paramTop = argStart;
                         break;
                     }
                     case VmOpcode.CallSuper:
@@ -835,18 +1008,20 @@ public sealed class ZScriptVm
                         var method = (ZScriptMethodInfo)refConsts[ins.A]!;
                         int argCount = ins.C;
                         int argStart = Math.Max(0, m_paramTop - argCount);
-                        int actualCount = m_paramTop - argStart;
-                        try
+                        if (method.IsNoOp)
                         {
-                            var receiver = RequireObj(m_regA[baseA + ins.B], self, fn, pc - 1, frameTraceIdx);
-                            ZScriptObject? callInvoker = method.IsAction ? activeInvoker : null;
-                            var callArgs = m_paramStack.AsSpan(argStart, actualCount);
-                            m_returnCount = DispatchMethod(method, receiver, callArgs, m_returnValues, nextBaseD, nextBaseF, nextBaseS, nextBaseA, callInvoker);
-                        }
-                        finally
-                        {
+                            m_returnCount = 0;
                             m_paramTop = argStart;
+                            break;
                         }
+                        int actualCount = m_paramTop - argStart;
+                        var receiver = RequireObj(regA[baseA + ins.B], self, fn, pc - 1, frameTraceIdx);
+                        ZScriptObject? callInvoker = method.IsAction ? activeInvoker : null;
+                        var callArgs = m_paramStack.AsSpan(argStart, actualCount);
+                        m_instructionCounter = instrCount;
+                        m_returnCount = DispatchMethod(method, receiver, callArgs, m_returnValues, nextBaseD, nextBaseF, nextBaseS, nextBaseA, callInvoker);
+                        instrCount = m_instructionCounter;
+                        m_paramTop = argStart;
                         break;
                     }
                     case VmOpcode.CallArrayMethod:
@@ -854,16 +1029,12 @@ public sealed class ZScriptVm
                         int argCount = ins.A;
                         int argStart = Math.Max(0, m_paramTop - argCount);
                         int actualCount = m_paramTop - argStart;
-                        try
-                        {
-                            var arr = RequireArray(m_regA[baseA + ins.B], fn, pc - 1, frameTraceIdx);
-                            var callArgs = m_paramStack.AsSpan(argStart, actualCount);
-                            m_returnCount = ExecuteArrayMethod(arr, ins.C, callArgs, m_returnValues);
-                        }
-                        finally
-                        {
-                            m_paramTop = argStart;
-                        }
+                        var arr = RequireArray(regA[baseA + ins.B], fn, pc - 1, frameTraceIdx);
+                        var callArgs = m_paramStack.AsSpan(argStart, actualCount);
+                        if (TransientTrackedObject != null && ArgsContainTransient(callArgs))
+                            TransientObjectEscaped = true;
+                        m_returnCount = ExecuteArrayMethod(arr, ins.C, callArgs, m_returnValues);
+                        m_paramTop = argStart;
                         break;
                     }
                     case VmOpcode.CallMapMethod:
@@ -871,16 +1042,12 @@ public sealed class ZScriptVm
                         int argCount = ins.A;
                         int argStart = Math.Max(0, m_paramTop - argCount);
                         int actualCount = m_paramTop - argStart;
-                        try
-                        {
-                            var map = RequireMap(m_regA[baseA + ins.B], fn, pc - 1, frameTraceIdx);
-                            var callArgs = m_paramStack.AsSpan(argStart, actualCount);
-                            m_returnCount = ExecuteMapMethod(map, ins.C, callArgs, m_returnValues);
-                        }
-                        finally
-                        {
-                            m_paramTop = argStart;
-                        }
+                        var map = RequireMap(regA[baseA + ins.B], fn, pc - 1, frameTraceIdx);
+                        var callArgs = m_paramStack.AsSpan(argStart, actualCount);
+                        if (TransientTrackedObject != null && ArgsContainTransient(callArgs))
+                            TransientObjectEscaped = true;
+                        m_returnCount = ExecuteMapMethod(map, ins.C, callArgs, m_returnValues);
+                        m_paramTop = argStart;
                         break;
                     }
                     case VmOpcode.CallStringMethod:
@@ -889,15 +1056,9 @@ public sealed class ZScriptVm
                         string str = m_regS[baseS + ins.B] ?? string.Empty;
                         int argStart = Math.Max(0, m_paramTop - argCount);
                         int actualCount = m_paramTop - argStart;
-                        try
-                        {
-                            var callArgs = m_paramStack.AsSpan(argStart, actualCount);
-                            m_returnCount = ExecuteStringMethod(str, ins.C, callArgs, m_returnValues);
-                        }
-                        finally
-                        {
-                            m_paramTop = argStart;
-                        }
+                        var callArgs = m_paramStack.AsSpan(argStart, actualCount);
+                        m_returnCount = ExecuteStringMethod(str, ins.C, callArgs, m_returnValues);
+                        m_paramTop = argStart;
                         break;
                     }
 
@@ -925,25 +1086,54 @@ public sealed class ZScriptVm
                         break;
 
                     case VmOpcode.Ret:
+                        m_instructionCounter = instrCount;
+                        m_topD = prevTopD;
+                        m_topF = prevTopF;
+                        m_topS = prevTopS;
+                        m_topA = prevTopA;
+                        m_callDepth = frameTraceIdx;
+                        CurrentInvoker = prevInvoker;
                         return ins.A;
 
                     default:
+                        m_instructionCounter = instrCount;
                         throw AbortAt(fn, pc - 1, frameTraceIdx, $"Unimplemented VM opcode {ins.Op}");
                 }
             }
 
-            return 0;
-        }
-        finally
-        {
+            m_instructionCounter = instrCount;
             m_topD = prevTopD;
             m_topF = prevTopF;
             m_topS = prevTopS;
             m_topA = prevTopA;
-            m_activeFrames.RemoveAt(m_activeFrames.Count - 1);
-            m_callDepth--;
+            m_callDepth = frameTraceIdx;
             CurrentInvoker = prevInvoker;
+            return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ZScriptCVar? GetCachedCVar(ZScriptFieldInfo field)
+    {
+        if (WorldContext is not ZScriptWorldRuntime rt)
+            return null;
+        if (ReferenceEquals(field.CachedCVarRuntime, rt))
+            return field.CachedCVar;
+        rt.TryGetCVar(field.Name, out var cv);
+        field.CachedCVarRuntime = rt;
+        field.CachedCVar = cv;
+        return cv;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool ArgsContainTransient(ReadOnlySpan<ZScriptValue> args)
+    {
+        var tracked = TransientTrackedObject;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (ReferenceEquals(args[i].RefVal, tracked))
+                return true;
         }
+        return false;
     }
 
     private int DispatchMethod(
@@ -954,24 +1144,24 @@ public sealed class ZScriptVm
         int nextBaseD, int nextBaseF, int nextBaseS, int nextBaseA,
         ZScriptObject? invoker = null)
     {
+        if (method.IsNoOp)
+            return 0;
+
         if (method.NativeImpl != null)
         {
+            if (TransientTrackedObject != null && !method.IsTransientSafe &&
+                (ReferenceEquals(receiver, TransientTrackedObject) || ArgsContainTransient(args)))
+                TransientObjectEscaped = true;
             var prevInvoker = CurrentInvoker;
             if (invoker != null)
                 CurrentInvoker = invoker;
-            m_callDepth++;
-            m_activeFrames.Add(method.NativeFrameName);
-            try
-            {
-                method.NativeImpl(this, receiver, args, results, out int count);
-                return count;
-            }
-            finally
-            {
-                m_activeFrames.RemoveAt(m_activeFrames.Count - 1);
-                m_callDepth--;
-                CurrentInvoker = prevInvoker;
-            }
+            int depth = m_callDepth;
+            m_activeFrameNames[depth] = method.NativeFrameName;
+            m_callDepth = depth + 1;
+            method.NativeImpl(this, receiver, args, results, out int count);
+            m_callDepth = depth;
+            CurrentInvoker = prevInvoker;
+            return count;
         }
 
         if (method.Bytecode != null)
@@ -1687,6 +1877,31 @@ public sealed class ZScriptVm
         throw AbortAt(fn, pc, frameIdx, "Attempted to access null ZScript map");
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ZScriptValue GetDefaultNativeFieldValue(ZScriptFieldInfo field, ZScriptObject targetObj)
+    {
+        if (targetObj.Class.TryFindDefaultFieldValue(field.Name, out var defVal))
+            return defVal;
+        if (DefaultNativeFieldResolver?.Invoke(targetObj, field.Name) is { } resolvedDefVal)
+            return resolvedDefVal;
+        return field.NativeGetter != null ? field.NativeGetter(this, targetObj) : ZScriptValue.Null;
+    }
+
+    private bool IsEntityDefNamedMatch(Helion.World.Entities.Definition.EntityDefinition def, string targetName)
+    {
+        if (!m_namedEntityTypeCache.TryGetValue(targetName, out var inner))
+        {
+            inner = [];
+            m_namedEntityTypeCache[targetName] = inner;
+        }
+        if (inner.TryGetValue(def.Id, out bool cached))
+            return cached;
+        bool match = def.IsType(targetName);
+        inner[def.Id] = match;
+        return match;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteRegValue(ZScriptRegKind kind, byte reg, ZScriptValue val, int baseD, int baseF, int baseS, int baseA)
     {
         switch (kind)
@@ -1698,6 +1913,7 @@ public sealed class ZScriptVm
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ZScriptValue ReadRegValue(ZScriptRegKind kind, byte reg, int baseD, int baseF, int baseS, int baseA) => kind switch
     {
         ZScriptRegKind.Int => ZScriptValue.FromInt(m_regD[baseD + reg]),
@@ -1709,14 +1925,15 @@ public sealed class ZScriptVm
 
     private ZScriptVmAbortException AbortAt(VmFunction fn, int pc, int frameIdx, string message)
     {
-        m_activeFrames[frameIdx] = $"{fn.FullName} at {fn.Location.FileName}:{fn.GetLineAt(pc)}";
+        m_activeFrameNames[frameIdx] = $"{fn.FullName} at {fn.Location.FileName}:{fn.GetLineAt(pc)}";
         return CreateAbort(message);
     }
 
     private ZScriptVmAbortException CreateAbort(string message)
     {
-        var trace = new List<string>(m_activeFrames);
-        trace.Reverse();
+        var trace = new List<string>(m_callDepth);
+        for (int i = m_callDepth - 1; i >= 0; i--)
+            trace.Add(m_activeFrameNames[i]);
         return new ZScriptVmAbortException(message, trace);
     }
 }

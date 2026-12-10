@@ -623,14 +623,19 @@ public sealed class ZScriptCompiler
             cls.IsStaticEventHandler = cls.IsDescendantOf("StaticEventHandler");
             cls.IsEventHandler = cls.IsDescendantOf("EventHandler");
 
-            static bool HasScriptOverride(ZScriptClass c, string methodName)
+            static ZScriptMethodInfo? FindScriptOverride(ZScriptClass c, string methodName)
             {
                 var m = c.FindMethod(methodName);
-                return m != null && m.NativeImpl == null && (m.Bytecode != null || m.AstDecl?.Body != null);
+                return m != null && m.NativeImpl == null && (m.Bytecode != null || m.AstDecl?.Body != null) ? m : null;
             }
 
-            cls.HasCustomTick = HasScriptOverride(cls, "Tick");
-            cls.HasCustomDoEffect = HasScriptOverride(cls, "DoEffect");
+            static bool HasScriptOverride(ZScriptClass c, string methodName) =>
+                FindScriptOverride(c, methodName) != null;
+
+            cls.CachedTickMethod = FindScriptOverride(cls, "Tick");
+            cls.HasCustomTick = cls.CachedTickMethod != null;
+            cls.CachedDoEffectMethod = FindScriptOverride(cls, "DoEffect");
+            cls.HasCustomDoEffect = cls.CachedDoEffectMethod != null;
             cls.HasCustomModifyDamage = HasScriptOverride(cls, "ModifyDamage");
             cls.HasCustomAbsorbDamage = HasScriptOverride(cls, "AbsorbDamage");
             cls.HasCustomPickupMessage = HasScriptOverride(cls, "PickupMessage");

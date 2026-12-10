@@ -555,21 +555,42 @@ public static class ZScriptNativeRegistry
                 _ => ZScriptType.Int
             };
 
-            AddField(objCls, name, type, ZScriptScope.Data, (vm, _) =>
+            var entryType = entry.Type;
+            ZScriptWorldRuntime? cachedRt = null;
+            ZScriptCVar? cachedCv = null;
+            var cvarField = AddField(objCls, name, type, ZScriptScope.Data, (vm, _) =>
             {
                 var rt = GetRuntime(vm);
-                if (rt != null && rt.TryGetCVar(name, out var cv))
+                if (rt != null)
                 {
-                    return entry.Type switch
+                    ZScriptCVar? cv;
+                    if (ReferenceEquals(rt, cachedRt) && cachedCv != null)
                     {
-                        CVarInfoType.Bool => ZScriptValue.FromBool(cv.BoolValue),
-                        CVarInfoType.Float => ZScriptValue.FromFloat(cv.FloatValue),
-                        CVarInfoType.String => ZScriptValue.FromString(cv.StringValue),
-                        CVarInfoType.Color => ZScriptValue.FromInt(ZScriptColor.Parse(cv.StringValue)),
-                        _ => ZScriptValue.FromInt(cv.IntValue)
-                    };
+                        cv = cachedCv;
+                    }
+                    else if (rt.TryGetCVar(name, out cv))
+                    {
+                        cachedRt = rt;
+                        cachedCv = cv;
+                    }
+                    else
+                    {
+                        cv = null;
+                    }
+
+                    if (cv != null)
+                    {
+                        return entryType switch
+                        {
+                            CVarInfoType.Bool => ZScriptValue.FromBool(cv.BoolValue),
+                            CVarInfoType.Float => ZScriptValue.FromFloat(cv.FloatValue),
+                            CVarInfoType.String => ZScriptValue.FromString(cv.StringValue),
+                            CVarInfoType.Color => ZScriptValue.FromInt(ZScriptColor.Parse(cv.StringValue)),
+                            _ => ZScriptValue.FromInt(cv.IntValue)
+                        };
+                    }
                 }
-                return entry.Type switch
+                return entryType switch
                 {
                     CVarInfoType.Bool => ZScriptValue.FromBool(false),
                     CVarInfoType.Float => ZScriptValue.FromFloat(0.0),
@@ -578,6 +599,13 @@ public static class ZScriptNativeRegistry
                     _ => ZScriptValue.FromInt(0)
                 };
             }, readOnly: true);
+            cvarField.FastKind = entryType switch
+            {
+                CVarInfoType.Bool => ZScriptNativeFieldFastKind.CVarBool,
+                CVarInfoType.Float => ZScriptNativeFieldFastKind.CVarFloat,
+                CVarInfoType.Int => ZScriptNativeFieldFastKind.CVarInt,
+                _ => ZScriptNativeFieldFastKind.None
+            };
         }
     }
 
@@ -594,7 +622,7 @@ public static class ZScriptNativeRegistry
         return cls;
     }
 
-    private static void AddField(ZScriptClass cls, string name, ZScriptType type, ZScriptScope scope, ZScriptNativeGetter getter, ZScriptNativeSetter? setter = null, bool readOnly = false)
+    private static ZScriptFieldInfo AddField(ZScriptClass cls, string name, ZScriptType type, ZScriptScope scope, ZScriptNativeGetter getter, ZScriptNativeSetter? setter = null, bool readOnly = false)
     {
         var mods = ZScriptModifiers.Native | (readOnly ? ZScriptModifiers.ReadOnly : ZScriptModifiers.None);
         var field = new ZScriptFieldInfo(name, type, mods, scope, cls)
@@ -604,18 +632,23 @@ public static class ZScriptNativeRegistry
         };
         cls.FieldsByName[name] = field;
         cls.AllFields.Add(field);
+        return field;
     }
 
-    private static void AddMethod(ZScriptClass cls, string name, ZScriptType retType, ZScriptScope scope, ZScriptModifiers mods, ZScriptNativeMethod impl, params (string Name, ZScriptType Type, ZScriptValue? Default)[] parms)
+    private static readonly ZScriptNativeMethod NoOpNative = static (_, _, _, _, out rc) => { rc = 0; };
+
+    private static ZScriptMethodInfo AddMethod(ZScriptClass cls, string name, ZScriptType retType, ZScriptScope scope, ZScriptModifiers mods, ZScriptNativeMethod impl, params (string Name, ZScriptType Type, ZScriptValue? Default)[] parms)
     {
         var retList = new List<ZScriptType> { retType };
         var method = new ZScriptMethodInfo(name, cls, retList, mods | ZScriptModifiers.Native, scope)
         {
-            NativeImpl = impl
+            NativeImpl = impl,
+            IsNoOp = ReferenceEquals(impl, NoOpNative)
         };
         foreach (var (pName, pType, pDef) in parms)
             method.Parameters.Add(new ZScriptParamInfo(pName, pType, ZScriptModifiers.None, pDef));
         cls.MethodsByName[name] = method;
+        return method;
     }
 
     private static void AddMultiReturnMethod(ZScriptClass cls, string name, List<ZScriptType> retTypes, ZScriptScope scope, ZScriptModifiers mods, ZScriptNativeMethod impl, params (string Name, ZScriptType Type, ZScriptValue? Default)[] parms)
@@ -734,13 +767,13 @@ public static class ZScriptNativeRegistry
             });
 
         AddMethod(objCls, "GetClass", ZScriptType.ForClassRef(objCls), ZScriptScope.Data, ZScriptModifiers.None,
-            (_, self, _, res, out rc) => { res[0] = ZScriptValue.FromRef(self?.Class); rc = 1; });
+            (_, self, _, res, out rc) => { res[0] = ZScriptValue.FromRef(self?.Class); rc = 1; }).IsTransientSafe = true;
 
         AddMethod(objCls, "GetClassName", ZScriptType.Name, ZScriptScope.Data, ZScriptModifiers.None,
-            (vm, self, _, res, out rc) => { res[0] = ZScriptValue.FromInt(vm.Program.Names.Intern(self?.Class.Name ?? "None")); rc = 1; });
+            (vm, self, _, res, out rc) => { res[0] = ZScriptValue.FromInt(vm.Program.Names.Intern(self?.Class.Name ?? "None")); rc = 1; }).IsTransientSafe = true;
 
         AddMethod(objCls, "GetParentClass", ZScriptType.ForClassRef(objCls), ZScriptScope.Data, ZScriptModifiers.None,
-            (_, self, _, res, out rc) => { res[0] = ZScriptValue.FromRef(self?.Class.Parent); rc = 1; });
+            (_, self, _, res, out rc) => { res[0] = ZScriptValue.FromRef(self?.Class.Parent); rc = 1; }).IsTransientSafe = true;
 
         AddMethod(objCls, "GetDefaultByType", ZScriptType.ForClass(objCls), ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
@@ -863,14 +896,10 @@ public static class ZScriptNativeRegistry
 
     private static void RegisterThinkerBindings(ZScriptClass thinkerCls)
     {
-        AddMethod(thinkerCls, "Tick", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual,
-            (_, _, _, _, out rc) => { rc = 0; });
-        AddMethod(thinkerCls, "PostBeginPlay", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual,
-            (_, _, _, _, out rc) => { rc = 0; });
-        AddMethod(thinkerCls, "BeginPlay", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual,
-            (_, _, _, _, out rc) => { rc = 0; });
-        AddMethod(thinkerCls, "OnDestroy", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual,
-            (_, _, _, _, out rc) => { rc = 0; });
+        AddMethod(thinkerCls, "Tick", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, NoOpNative);
+        AddMethod(thinkerCls, "PostBeginPlay", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, NoOpNative);
+        AddMethod(thinkerCls, "BeginPlay", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, NoOpNative);
+        AddMethod(thinkerCls, "OnDestroy", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, NoOpNative);
         AddMethod(thinkerCls, "ChangeStatNum", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
             (_, self, args, _, out rc) =>
             {
@@ -900,7 +929,7 @@ public static class ZScriptNativeRegistry
 
         AddField(actorCls, "angle", ZScriptType.Double, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromFloat(GetEntity(self) is Entity e ? e.AngleRadians * ZScriptMath.RadToDeg : 0.0),
-            (_, self, val) => { if (GetEntity(self) is Entity e) { e.AngleRadians = val.AsDouble() * ZScriptMath.DegToRad; e.WakeForTick(); } });
+            (_, self, val) => { if (GetEntity(self) is Entity e) { e.AngleRadians = val.AsDouble() * ZScriptMath.DegToRad; e.WakeForTick(); } }).FastKind = ZScriptNativeFieldFastKind.ActorAngle;
 
         AddField(actorCls, "pitch", ZScriptType.Double, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromFloat(GetEntity(self) is Entity e ? -e.PitchRadians * ZScriptMath.RadToDeg : 0.0),
@@ -944,7 +973,7 @@ public static class ZScriptNativeRegistry
         // Core gameplay properties
         AddField(actorCls, "health", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(GetEntity(self)?.Health ?? 0),
-            (_, self, val) => { if (GetEntity(self) is Entity e) e.Health = val.AsInt(); });
+            (_, self, val) => { if (GetEntity(self) is Entity e) e.Health = val.AsInt(); }).FastKind = ZScriptNativeFieldFastKind.ActorHealth;
 
         AddField(actorCls, "radius", ZScriptType.Double, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromFloat(GetEntity(self)?.Radius ?? 0),
@@ -1123,39 +1152,39 @@ public static class ZScriptNativeRegistry
             (vm, self) => ZScriptValue.FromRef(GetEntity(self)?.PlayerObj is { } p ? GetRuntime(vm)?.WrapPlayer(p) : null), readOnly: true);
 
         // Actor boolean flags (`bFLAG`)
-        AddActorFlag(actorCls, "bSOLID", e => e.Flags.Solid(), (e, v) => e.World.PhysicsManager.SetSolidDynamic(e, v));
-        AddActorFlag(actorCls, "bSPECIAL", e => e.Flags.Special(), (e, v) => e.Flags.SetSpecial(v));
-        AddActorFlag(actorCls, "bSHOOTABLE", e => e.Flags.Shootable(), (e, v) => e.Flags.SetShootable(v));
-        AddActorFlag(actorCls, "bNOSECTOR", e => e.Flags.NoSector(), (e, v) => e.Flags.SetNoSector(v));
-        AddActorFlag(actorCls, "bNOBLOCKMAP", e => e.Flags.NoBlockmap(), (e, v) => e.Flags.SetNoBlockmap(v));
-        AddActorFlag(actorCls, "bAMBUSH", e => e.Flags.Ambush(), (e, v) => e.Flags.SetAmbush(v));
-        AddActorFlag(actorCls, "bNOGRAVITY", e => e.Flags.NoGravity(), (e, v) => e.Flags.SetNoGravity(v));
-        AddActorFlag(actorCls, "bDROPOFF", e => e.Flags.Dropoff(), (e, v) => e.Flags.SetDropoff(v));
-        AddActorFlag(actorCls, "bPICKUP", e => e.Flags.Pickup(), (e, v) => e.Flags.SetPickup(v));
-        AddActorFlag(actorCls, "bNOCLIP", e => e.Flags.NoClip(), (e, v) => e.Flags.SetNoClip(v));
-        AddActorFlag(actorCls, "bFLOAT", e => e.Flags.Float(), (e, v) => e.Flags.SetFloat(v));
-        AddActorFlag(actorCls, "bMISSILE", e => e.Flags.Missile(), (e, v) => e.Flags.SetMissile(v));
-        AddActorFlag(actorCls, "bDROPPED", e => e.Flags.Dropped(), (e, v) => e.Flags.SetDropped(v));
-        AddActorFlag(actorCls, "bSHADOW", e => e.Flags.Shadow(), (e, v) => e.Flags.SetShadow(v));
-        AddActorFlag(actorCls, "bNOBLOOD", e => e.Flags.NoBlood(), (e, v) => e.Flags.SetNoBlood(v));
-        AddActorFlag(actorCls, "bCORPSE", e => e.Flags.Corpse(), (e, v) => e.Flags.SetCorpse(v));
+        AddActorFlagBit(actorCls, "bSOLID", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag2, (e, v) => e.World.PhysicsManager.SetSolidDynamic(e, v));
+        AddActorFlagBit(actorCls, "bSPECIAL", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag1, (e, v) => e.Flags.SetSpecial(v));
+        AddActorFlagBit(actorCls, "bSHOOTABLE", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag3, (e, v) => e.Flags.SetShootable(v));
+        AddActorFlagBit(actorCls, "bNOSECTOR", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag4, (e, v) => e.Flags.SetNoSector(v));
+        AddActorFlagBit(actorCls, "bNOBLOCKMAP", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag5, (e, v) => e.Flags.SetNoBlockmap(v));
+        AddActorFlagBit(actorCls, "bAMBUSH", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag6, (e, v) => e.Flags.SetAmbush(v));
+        AddActorFlagBit(actorCls, "bNOGRAVITY", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag7, (e, v) => e.Flags.SetNoGravity(v));
+        AddActorFlagBit(actorCls, "bDROPOFF", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag8, (e, v) => e.Flags.SetDropoff(v));
+        AddActorFlagBit(actorCls, "bPICKUP", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag9, (e, v) => e.Flags.SetPickup(v));
+        AddActorFlagBit(actorCls, "bNOCLIP", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag10, (e, v) => e.Flags.SetNoClip(v));
+        AddActorFlagBit(actorCls, "bFLOAT", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag12, (e, v) => e.Flags.SetFloat(v));
+        AddActorFlagBit(actorCls, "bMISSILE", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag14, (e, v) => e.Flags.SetMissile(v));
+        AddActorFlagBit(actorCls, "bDROPPED", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag15, (e, v) => e.Flags.SetDropped(v));
+        AddActorFlagBit(actorCls, "bSHADOW", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag16, (e, v) => e.Flags.SetShadow(v));
+        AddActorFlagBit(actorCls, "bNOBLOOD", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag17, (e, v) => e.Flags.SetNoBlood(v));
+        AddActorFlagBit(actorCls, "bCORPSE", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag19, (e, v) => e.Flags.SetCorpse(v));
         AddActorFlag(actorCls, "bDONTCORPSE", e => e.DontCorpse, (e, v) => e.DontCorpse = v);
         AddActorFlag(actorCls, "bNOEXPLODEFLOOR", e => e.NoExplodeFloor, (e, v) => e.NoExplodeFloor = v);
-        AddActorFlag(actorCls, "bCOUNTKILL", e => e.Flags.CountKill(), (e, v) => e.SetCountKillFlag(v));
-        AddActorFlag(actorCls, "bCOUNTITEM", e => e.Flags.CountItem(), (e, v) => e.SetCountItemFlag(v));
-        AddActorFlag(actorCls, "bINVISIBLE", e => e.Flags.Invisible(), (e, v) => e.Flags.SetInvisible(v));
-        AddActorFlag(actorCls, "bISMONSTER", e => e.Flags.IsMonster(), (e, v) => e.Flags.SetIsMonster(v));
-        AddActorFlag(actorCls, "bFRIENDLY", e => e.Flags.Friendly(), (e, v) => e.SetFriendlyFlag(v));
-        AddActorFlag(actorCls, "bDORMANT", e => e.Flags.Dormant(), (e, v) => e.Flags.SetDormant(v));
-        AddActorFlag(actorCls, "bBRIGHT", e => e.Flags.Bright(), (e, v) => e.Flags.SetBright(v));
-        AddActorFlag(actorCls, "bINVULNERABLE", e => e.Flags.Invulnerable(), (e, v) => e.Flags.SetInvulnerable(v));
+        AddActorFlagBit(actorCls, "bCOUNTKILL", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag21, (e, v) => e.SetCountKillFlag(v));
+        AddActorFlagBit(actorCls, "bCOUNTITEM", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag20, (e, v) => e.SetCountItemFlag(v));
+        AddActorFlagBit(actorCls, "bINVISIBLE", ZScriptNativeFieldFastKind.ActorFlags3Bit, FlagValue.Flag2, (e, v) => e.Flags.SetInvisible(v));
+        AddActorFlagBit(actorCls, "bISMONSTER", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag13, (e, v) => e.Flags.SetIsMonster(v));
+        AddActorFlagBit(actorCls, "bFRIENDLY", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag14, (e, v) => e.SetFriendlyFlag(v));
+        AddActorFlagBit(actorCls, "bDORMANT", ZScriptNativeFieldFastKind.ActorFlags3Bit, FlagValue.Flag20, (e, v) => e.Flags.SetDormant(v));
+        AddActorFlagBit(actorCls, "bBRIGHT", ZScriptNativeFieldFastKind.ActorFlags3Bit, FlagValue.Flag4, (e, v) => e.Flags.SetBright(v));
+        AddActorFlagBit(actorCls, "bINVULNERABLE", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag12, (e, v) => e.Flags.SetInvulnerable(v));
         AddActorFlag(actorCls, "bNODAMAGE", e => e.ScriptNoDamage, (e, v) => e.ScriptNoDamage = v);
         AddActorFlag(actorCls, "bNOPAIN", e => e.ScriptNoPain, (e, v) => e.ScriptNoPain = v);
         AddActorFlag(actorCls, "bFRIGHTENED", e => e.ScriptFrightened, (e, v) => e.ScriptFrightened = v);
-        AddActorFlag(actorCls, "bMISSILEMORE", e => e.Flags.MissileMore(), (e, v) => e.Flags.SetMissileMore(v));
-        AddActorFlag(actorCls, "bMISSILEEVENMORE", e => e.Flags.MissileEvenMore(), (e, v) => e.Flags.SetMissileEvenMore(v));
-        AddActorFlag(actorCls, "bNORADIUSDMG", e => e.Flags.NoRadiusDmg(), (e, v) => e.Flags.SetNoRadiusDmg(v));
-        AddActorFlag(actorCls, "bNOTELEPORT", e => e.Flags.NoTeleport(), (e, v) => e.Flags.SetNoTeleport(v));
+        AddActorFlagBit(actorCls, "bMISSILEMORE", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag28, (e, v) => e.Flags.SetMissileMore(v));
+        AddActorFlagBit(actorCls, "bMISSILEEVENMORE", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag29, (e, v) => e.Flags.SetMissileEvenMore(v));
+        AddActorFlagBit(actorCls, "bNORADIUSDMG", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag26, (e, v) => e.Flags.SetNoRadiusDmg(v));
+        AddActorFlagBit(actorCls, "bNOTELEPORT", ZScriptNativeFieldFastKind.ActorFlags3Bit, FlagValue.Flag1, (e, v) => e.Flags.SetNoTeleport(v));
         AddActorFlag(actorCls, "bNOINTERACTION",
             e => (e.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0 || (e.Flags.NoClip() && e.Flags.NoBlockmap()),
             (e, v) =>
@@ -1165,7 +1194,7 @@ public static class ZScriptNativeRegistry
                 e.Flags.SetNoGravity(v);
                 SetZDoomFlag(e, ZDoomEntityFlags.NoInteraction, v);
             });
-        AddActorFlag(actorCls, "bBOSS", e => e.Flags.Boss(), (e, v) => e.Flags.SetBoss(v));
+        AddActorFlagBit(actorCls, "bBOSS", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag25, (e, v) => e.Flags.SetBoss(v));
         AddActorFlag(actorCls, "bNOTIMEFREEZE", e => (e.ZDoomFlags & ZDoomEntityFlags.NoTimeFreeze) != 0, (e, v) => SetZDoomFlag(e, ZDoomEntityFlags.NoTimeFreeze, v));
         AddActorFlag(actorCls, "bZDOOMTRANS", _ => false, (_, _) => { });
         AddActorFlag(actorCls, "bMOVEWITHSECTOR", e => (e.ZDoomFlags & ZDoomEntityFlags.MoveWithSector) != 0, (e, v) => SetZDoomFlag(e, ZDoomEntityFlags.MoveWithSector, v));
@@ -1474,7 +1503,7 @@ public static class ZScriptNativeRegistry
                     res[0] = ZScriptValue.FromFloat(a.Position.XY.Distance(b.Position.XY));
                 else
                     res[0] = ZScriptValue.FromFloat(0.0);
-            }, ("other", ZScriptType.ForClass(actorCls), null));
+            }, ("other", ZScriptType.ForClass(actorCls), null)).IsTransientSafe = true;
 
         AddMethod(actorCls, "Distance3D", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, args, res, out rc) =>
@@ -1484,7 +1513,7 @@ public static class ZScriptNativeRegistry
                     res[0] = ZScriptValue.FromFloat(a.Position.Distance(b.Position));
                 else
                     res[0] = ZScriptValue.FromFloat(0.0);
-            }, ("other", ZScriptType.ForClass(actorCls), null));
+            }, ("other", ZScriptType.ForClass(actorCls), null)).IsTransientSafe = true;
 
         AddMethod(actorCls, "AngleTo", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, args, res, out rc) =>
@@ -1556,7 +1585,7 @@ public static class ZScriptNativeRegistry
                     res[0] = ZScriptValue.FromBool(a.World.CheckLineOfSight(a, b));
                 else
                     res[0] = ZScriptValue.FromBool(false);
-            }, ("other", ZScriptType.ForClass(actorCls), null));
+            }, ("other", ZScriptType.ForClass(actorCls), null)).IsTransientSafe = true;
 
         // FLineTraceData struct fields + Actor.LineTrace
         AddScriptStructField(lineTraceDataCls, "HitType", ZScriptType.Int);
@@ -2884,7 +2913,7 @@ public static class ZScriptNativeRegistry
                 if (rt == null || GetEntity(self) is not Entity e || args.Length == 0) { res[0] = ZScriptValue.Null; return; }
                 string type = ReadStringOrName(vm, args[0]);
                 res[0] = ZScriptValue.FromRef(rt.FindScriptInventory(e, type));
-            }, ("type", ZScriptType.Null, null), ("subclass", ZScriptType.Bool, ZScriptValue.FromBool(false)));
+            }, ("type", ZScriptType.Null, null), ("subclass", ZScriptType.Bool, ZScriptValue.FromBool(false))).IsTransientSafe = true;
 
         AddMethod(actorCls, "RemoveInventory", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
             (vm, self, args, _, out rc) =>
@@ -2912,7 +2941,7 @@ public static class ZScriptNativeRegistry
                     res[0] = ZScriptValue.FromInt(ZScriptWorldRuntime.CountScriptInventory(e, ReadStringOrName(vm, args[0])));
                 else
                     res[0] = ZScriptValue.FromInt(0);
-            }, ("type", ZScriptType.Null, null));
+            }, ("type", ZScriptType.Null, null)).IsTransientSafe = true;
 
         AddMethod(actorCls, "CheckInventory", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
             (vm, self, args, res, out rc) =>
@@ -3336,6 +3365,20 @@ public static class ZScriptNativeRegistry
             (_, self, val) => { if (GetEntity(self) is Entity e) { setter(e, val.AsBool()); e.WakeForTick(); } });
     }
 
+    private static void AddActorFlagBit(ZScriptClass actorCls, string name, ZScriptNativeFieldFastKind fastKind, int mask, Action<Entity, bool> setter)
+    {
+        ZScriptNativeGetter getter = fastKind switch
+        {
+            ZScriptNativeFieldFastKind.ActorFlags1Bit => (_, self) => ZScriptValue.FromBool(GetEntity(self) is Entity e && (e.Flags.Flags1 & mask) != 0),
+            ZScriptNativeFieldFastKind.ActorFlags2Bit => (_, self) => ZScriptValue.FromBool(GetEntity(self) is Entity e && (e.Flags.Flags2 & mask) != 0),
+            _ => (_, self) => ZScriptValue.FromBool(GetEntity(self) is Entity e && (e.Flags.Flags3 & mask) != 0)
+        };
+        var field = AddField(actorCls, name, ZScriptType.Bool, ZScriptScope.Play, getter,
+            (_, self, val) => { if (GetEntity(self) is Entity e) { setter(e, val.AsBool()); e.WakeForTick(); } });
+        field.FastKind = fastKind;
+        field.FastFlagMask = mask;
+    }
+
     // =========================================================================
     // Inventory, Player, Level, Geometry, Iterators, System, Events, UI, Menus
     // =========================================================================
@@ -3345,19 +3388,24 @@ public static class ZScriptNativeRegistry
         AddField(invCls, "Owner", ZScriptType.ForClass(actorCls), ZScriptScope.Play,
             (vm, self) =>
             {
-                if (self?.NativeHost is ZScriptAttachedInventory attached && !attached.Owner.IsDisposed)
-                    return ZScriptValue.FromRef(GetRuntime(vm)?.GetOrWrapEntity(attached.Owner));
+                if (self?.NativeHost is ZScriptAttachedInventory attached)
+                {
+                    var owner = attached.Owner;
+                    if (!owner.IsDisposed)
+                        return ZScriptValue.FromRef(owner.ScriptInstance ?? GetRuntime(vm)?.GetOrWrapEntity(owner));
+                    return ZScriptValue.Null;
+                }
                 if (self?.NativeHost is Weapon w && !w.Owner.IsDisposed)
-                    return ZScriptValue.FromRef(GetRuntime(vm)?.GetOrWrapEntity(w.Owner));
+                    return ZScriptValue.FromRef(w.Owner.ScriptInstance ?? GetRuntime(vm)?.GetOrWrapEntity(w.Owner));
                 if (self?.NativeHost is Entity ent && !ent.IsDisposed)
                 {
                     var owner = ent.Owner();
                     return owner != null && !owner.IsDisposed
-                        ? ZScriptValue.FromRef(GetRuntime(vm)?.GetOrWrapEntity(owner))
+                        ? ZScriptValue.FromRef(owner.ScriptInstance ?? GetRuntime(vm)?.GetOrWrapEntity(owner))
                         : ZScriptValue.Null;
                 }
                 return ZScriptValue.Null;
-            });
+            }).FastKind = ZScriptNativeFieldFastKind.InventoryOwner;
 
         AddField(invCls, "Amount", ZScriptType.Int, ZScriptScope.Play,
             (_, self) =>
@@ -3395,9 +3443,9 @@ public static class ZScriptNativeRegistry
                     attached.MaxAmount = v;
             });
 
-        AddMethod(invCls, "DoEffect", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, (_, _, _, _, out rc) => { rc = 0; });
-        AddMethod(invCls, "AttachToOwner", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, (_, _, _, _, out rc) => { rc = 0; }, ("other", ZScriptType.ForClass(actorCls), null));
-        AddMethod(invCls, "DetachFromOwner", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, (_, _, _, _, out rc) => { rc = 0; });
+        AddMethod(invCls, "DoEffect", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, NoOpNative);
+        AddMethod(invCls, "AttachToOwner", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, NoOpNative, ("other", ZScriptType.ForClass(actorCls), null));
+        AddMethod(invCls, "DetachFromOwner", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, NoOpNative);
         AddMethod(invCls, "DepleteOrDestroy", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual,
             (vm, self, _, _, out rc) =>
             {

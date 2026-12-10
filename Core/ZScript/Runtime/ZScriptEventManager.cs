@@ -180,6 +180,8 @@ public sealed class ZScriptEventManager
     private readonly List<ZScriptObject> m_handlers = [];
     private readonly HashSet<ZScriptObject> m_disabledHandlers = [];
     private readonly List<HandlerDispatchEntry> m_dispatchEntries = [];
+    private readonly List<(ZScriptObject Handler, ZScriptMethodInfo Method)> m_thingSpawnedHandlers = [];
+    private readonly List<(ZScriptObject Handler, ZScriptMethodInfo Method)> m_thingDestroyedHandlers = [];
     private readonly ZScriptClass? m_worldEventClass;
     private readonly ZScriptClass? m_renderEventClass;
     private readonly ZScriptClass? m_playerEventClass;
@@ -278,6 +280,8 @@ public sealed class ZScriptEventManager
     private void RebuildDispatchCache()
     {
         m_dispatchEntries.Clear();
+        m_thingSpawnedHandlers.Clear();
+        m_thingDestroyedHandlers.Clear();
         m_hasRenderOverlayHandlers = false;
         m_hasRenderUnderlayHandlers = false;
         m_hasWorldThingSpawnedHandlers = false;
@@ -296,8 +300,16 @@ public sealed class ZScriptEventManager
             m_dispatchEntries.Add(entry);
             if (entry.RenderOverlay != null) m_hasRenderOverlayHandlers = true;
             if (entry.RenderUnderlay != null) m_hasRenderUnderlayHandlers = true;
-            if (entry.WorldThingSpawned != null) m_hasWorldThingSpawnedHandlers = true;
-            if (entry.WorldThingDestroyed != null) m_hasWorldThingDestroyedHandlers = true;
+            if (entry.WorldThingSpawned != null)
+            {
+                m_hasWorldThingSpawnedHandlers = true;
+                m_thingSpawnedHandlers.Add((handler, entry.WorldThingSpawned));
+            }
+            if (entry.WorldThingDestroyed != null)
+            {
+                m_hasWorldThingDestroyedHandlers = true;
+                m_thingDestroyedHandlers.Add((handler, entry.WorldThingDestroyed));
+            }
             if (entry.WorldThingDied != null) m_hasWorldThingDiedHandlers = true;
             if (entry.WorldThingDamaged != null) m_hasWorldThingDamagedHandlers = true;
             if (entry.WorldThingRevived != null) m_hasWorldThingRevivedHandlers = true;
@@ -484,22 +496,23 @@ public sealed class ZScriptEventManager
     {
         if (!m_hasWorldThingSpawnedHandlers || m_worldEventClass == null || entity.IsDisposed) return;
         var ev = AcquireWorldEvent(out bool borrowed);
+        var thingObj = m_runtime.AcquireTransientEventEntity(entity, out bool transientThing);
         try
         {
-            SetCachedField(ev, m_weThing, ZScriptValue.FromRef(m_runtime.GetOrWrapEntity(entity)));
+            SetCachedField(ev, m_weThing, ZScriptValue.FromRef(thingObj));
             var evVal = ZScriptValue.FromRef(ev);
             var args = MemoryMarshal.CreateReadOnlySpan(ref evVal, 1);
-            for (int i = 0; i < m_dispatchEntries.Count; i++)
+            for (int i = 0; i < m_thingSpawnedHandlers.Count; i++)
             {
-                var entry = m_dispatchEntries[i];
-                if (entry.WorldThingSpawned != null)
-                    InvokeMethodSafe(entry.Handler, entry.WorldThingSpawned, args);
+                var (handler, method) = m_thingSpawnedHandlers[i];
+                InvokeMethodSafe(handler, method, args);
             }
         }
         finally
         {
             if (borrowed)
                 SetCachedField(ev, m_weThing, ZScriptValue.Null);
+            m_runtime.ReleaseTransientEventEntity(entity, thingObj, transientThing);
             ReleaseWorldEvent(borrowed);
         }
     }
@@ -508,22 +521,23 @@ public sealed class ZScriptEventManager
     {
         if (!m_hasWorldThingDestroyedHandlers || m_worldEventClass == null) return;
         var ev = AcquireWorldEvent(out bool borrowed);
+        var thingObj = m_runtime.AcquireTransientEventEntity(entity, out bool transientThing);
         try
         {
-            SetCachedField(ev, m_weThing, ZScriptValue.FromRef(m_runtime.GetOrWrapEntity(entity)));
+            SetCachedField(ev, m_weThing, ZScriptValue.FromRef(thingObj));
             var evVal = ZScriptValue.FromRef(ev);
             var args = MemoryMarshal.CreateReadOnlySpan(ref evVal, 1);
-            for (int i = 0; i < m_dispatchEntries.Count; i++)
+            for (int i = 0; i < m_thingDestroyedHandlers.Count; i++)
             {
-                var entry = m_dispatchEntries[i];
-                if (entry.WorldThingDestroyed != null)
-                    InvokeMethodSafe(entry.Handler, entry.WorldThingDestroyed, args);
+                var (handler, method) = m_thingDestroyedHandlers[i];
+                InvokeMethodSafe(handler, method, args);
             }
         }
         finally
         {
             if (borrowed)
                 SetCachedField(ev, m_weThing, ZScriptValue.Null);
+            m_runtime.ReleaseTransientEventEntity(entity, thingObj, transientThing);
             ReleaseWorldEvent(borrowed);
         }
     }

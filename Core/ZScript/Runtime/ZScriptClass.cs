@@ -9,6 +9,20 @@ public delegate ZScriptValue ZScriptNativeGetter(ZScriptVm vm, ZScriptObject? in
 public delegate void ZScriptNativeSetter(ZScriptVm vm, ZScriptObject? instance, ZScriptValue value);
 public delegate void ZScriptNativeMethod(ZScriptVm vm, ZScriptObject? self, ReadOnlySpan<ZScriptValue> args, Span<ZScriptValue> results, out int resultCount);
 
+public enum ZScriptNativeFieldFastKind : byte
+{
+    None = 0,
+    InventoryOwner,
+    ActorFlags1Bit,
+    ActorFlags2Bit,
+    ActorFlags3Bit,
+    ActorAngle,
+    ActorHealth,
+    CVarInt,
+    CVarBool,
+    CVarFloat,
+}
+
 public sealed class ZScriptFieldInfo
 {
     public string Name { get; }
@@ -34,6 +48,10 @@ public sealed class ZScriptFieldInfo
     // AOT-safe native engine accessors
     public ZScriptNativeGetter? NativeGetter { get; set; }
     public ZScriptNativeSetter? NativeSetter { get; set; }
+    public ZScriptNativeFieldFastKind FastKind { get; set; }
+    public int FastFlagMask { get; set; }
+    internal ZScriptWorldRuntime? CachedCVarRuntime;
+    internal ZScriptCVar? CachedCVar;
 
     public ZScriptFieldInfo(string name, ZScriptType type, ZScriptModifiers modifiers, ZScriptScope scope, ZScriptClass owner)
     {
@@ -72,6 +90,8 @@ public sealed class ZScriptMethodInfo
 
     public VmFunction? Bytecode { get; set; }
     public ZScriptNativeMethod? NativeImpl { get; set; }
+    public bool IsNoOp { get; set; }
+    public bool IsTransientSafe { get; set; }
     public ZScriptMethodDecl? AstDecl { get; set; }
     public string NativeFrameName { get; }
 
@@ -134,6 +154,19 @@ public sealed class ZScriptClass
     public bool IsStaticEventHandler { get; set; }
     public bool HasCustomTick { get; set; }
     public bool HasCustomDoEffect { get; set; }
+    public ZScriptMethodInfo? CachedTickMethod { get; set; }
+    public ZScriptMethodInfo? CachedDoEffectMethod { get; set; }
+    private Dictionary<int, bool>? m_entityDefMatchCache;
+
+    public bool IsEntityDefMatch(Helion.World.Entities.Definition.EntityDefinition def)
+    {
+        m_entityDefMatchCache ??= [];
+        if (m_entityDefMatchCache.TryGetValue(def.Id, out bool cached))
+            return cached;
+        bool match = def.IsType(Name);
+        m_entityDefMatchCache[def.Id] = match;
+        return match;
+    }
     public bool HasCustomModifyDamage { get; set; }
     public bool HasCustomAbsorbDamage { get; set; }
     public bool HasCustomPickupMessage { get; set; }
