@@ -213,7 +213,9 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         if (name == Constants.NoTexture)
             return false;
 
-        GLTextureType? textureForNamespace = TextureTracker.GetOnly(name, priorityNamespace);
+        GLTextureType? textureForNamespace = priorityNamespace is ResourceNamespace.Sprites or ResourceNamespace.Brightmaps
+            ? TextureTrackerClamp.GetOnly(name, priorityNamespace) ?? TextureTracker.GetOnly(name, priorityNamespace)
+            : TextureTracker.GetOnly(name, priorityNamespace);
         if (textureForNamespace != null)
         {
             texture = textureForNamespace;
@@ -228,7 +230,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
         // Now that nothing in the desired namespace was found, we will
         // accept anything.
-        var anyTexture = TextureTracker.Get(name, priorityNamespace);
+        var anyTexture = TextureTracker.Get(name, priorityNamespace) ?? TextureTrackerClamp.Get(name, priorityNamespace);
         if (anyTexture != null)
         {
             texture = anyTexture;
@@ -485,6 +487,11 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         var previous = TextureTracker.GetOnly(name, resourceNamespace);
         TextureTracker.Remove(name, resourceNamespace);
         previous?.DeferDispose();
+
+        var previousClamp = TextureTrackerClamp.GetOnly(name, resourceNamespace);
+        TextureTrackerClamp.Remove(name, resourceNamespace);
+        if (previousClamp != null && !ReferenceEquals(previousClamp, previous))
+            previousClamp.DeferDispose();
     }
 
     public virtual void Dispose()
@@ -513,7 +520,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
     public GLTextureType CreateTexture(Image? image, string? name, ResourceNamespace resourceNamespace, bool repeatY = true)
     {
-        repeatY = resourceNamespace != ResourceNamespace.Sprites && resourceNamespace != ResourceNamespace.Brightmaps && resourceNamespace != ResourceNamespace.Brightmaps && repeatY;
+        repeatY = resourceNamespace != ResourceNamespace.Sprites && resourceNamespace != ResourceNamespace.Brightmaps && repeatY;
         var textureTracker = GetTextureTracker(repeatY);
         GLTextureType? texture;
         if (name != null)

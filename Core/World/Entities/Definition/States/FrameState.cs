@@ -535,13 +535,19 @@ public struct FrameState
         }
     }
 
-    public void TickPlayerSprite(Entity entity)
+    public void TickPlayerSprite(Entity entity, bool doubleSpeed = false)
     {
         FrameIndexCheck();
-        if (CurrentTick == 0)
+        if (CurrentTick == 0 || CurrentTick == -1)
             return;
 
         CurrentTick--;
+        // Match GZDoom PSprite::Tick (bPowDouble): only apply the extra decrement when
+        // CurrentTick is still > 0, so 1-tic frames are never skipped and N-tic frames
+        // last ceil(N / 2) tics rather than carrying the extra tick into the next state.
+        if (doubleSpeed && CurrentTick > 0)
+            CurrentTick--;
+
         if (CurrentTick <= 0)
         {
             if (ExecuteTick(entity) == TickStatus.Stop)

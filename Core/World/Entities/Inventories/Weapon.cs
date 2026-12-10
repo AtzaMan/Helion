@@ -15,6 +15,8 @@ public class Weapon : InventoryItem, ITickable
 {
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
+    public const int PsprFlagPowDouble = 4; // ZDoom PSPF_POWDOUBLE
+
     public struct OverlayMetadata
     {
         public Vec2D Offset;
@@ -22,7 +24,7 @@ public class Weapon : InventoryItem, ITickable
         public float Alpha;
         public int Flags;
         public RenderStyle RenderStyle;
-        public static OverlayMetadata Default => new() { Scale = Vec2D.One, Alpha = 1f, RenderStyle = RenderStyle.Normal };
+        public static OverlayMetadata Default => new() { Scale = Vec2D.One, Alpha = 1f, Flags = PsprFlagPowDouble, RenderStyle = RenderStyle.Normal };
     }
 
     public readonly Player Owner;
@@ -245,15 +247,15 @@ public class Weapon : InventoryItem, ITickable
         ReadyToFire = false;
         ReadyToAltFire = false;
 
-        FrameState.TickPlayerSprite(Owner);
-        // CF_DOUBLEFIRINGSPEED (524288) or PowerDoubleFiringSpeed: halve weapon frame duration during firing animations
-        if (((Owner.ScriptCheatsMask & 524288) != 0 || Owner.Inventory.IsPowerupActive(Powerups.PowerupType.DoubleFiringSpeed)) &&
-            !ReadyState && !FrameState.Frame.IsNullFrame)
-            FrameState.TickPlayerSprite(Owner);
+        // CF_DOUBLEFIRINGSPEED (524288) or PowerDoubleFiringSpeed: match GZDoom PSprite::Tick (bPowDouble)
+        bool doubleSpeed = (Owner.ScriptCheatsMask & 524288) != 0 ||
+            Owner.Inventory.IsPowerupActive(Powerups.PowerupType.DoubleFiringSpeed);
+
+        FrameState.TickPlayerSprite(Owner, doubleSpeed && !FrameState.Frame.IsNullFrame);
 
         Owner.WeaponFlashState = true;
-        FlashState.TickPlayerSprite(Owner);
-        TickOverlays();
+        FlashState.TickPlayerSprite(Owner, doubleSpeed && !FlashState.Frame.IsNullFrame);
+        TickOverlays(doubleSpeed);
         Owner.WeaponFlashState = false;
 
         if (m_tryingToFire && ReadyToFire)
@@ -275,7 +277,7 @@ public class Weapon : InventoryItem, ITickable
         m_tryingToAltFire = false;
     }
 
-    private void TickOverlays()
+    private void TickOverlays(bool doubleSpeed)
     {
         if (Overlays == null || Overlays.Count == 0)
             return;
@@ -291,7 +293,9 @@ public class Weapon : InventoryItem, ITickable
             if (!Overlays.TryGetValue(key, out var ov))
                 continue;
 
-            ov.TickPlayerSprite(Owner);
+            bool ovDouble = doubleSpeed && !ov.Frame.IsNullFrame &&
+                (OverlayMeta == null || !OverlayMeta.TryGetValue(key, out var meta) || (meta.Flags & PsprFlagPowDouble) != 0);
+            ov.TickPlayerSprite(Owner, ovDouble);
             if (ov.Frame.IsNullFrame || ov.Frame.BranchType == Resources.Definitions.Decorate.States.ActorStateBranch.Stop)
                 Overlays.Remove(key);
             else
