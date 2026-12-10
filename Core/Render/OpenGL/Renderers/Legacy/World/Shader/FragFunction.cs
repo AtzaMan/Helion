@@ -14,7 +14,8 @@ public enum FragColorFunctionOptions
     VertexGapClampUV = 16,
     Brightmaps = 32,
     Parallax = 64,
-    EntityShade = 128
+    EntityShade = 128,
+    Spotlight = 256
 }
 
 public enum ColorMapFetchContext { Default, Hud, Entity }
@@ -358,34 +359,49 @@ public class FragFunction
 
     private static string GetBrightMapBlend(FragColorFunctionOptions options)
     {
+        bool hasSpotlight = (options & FragColorFunctionOptions.Spotlight) != 0;
+
         if (ShaderVars.PaletteColorMode)
         {
+            string paletteBlend = "\n";
             if ((options & FragColorFunctionOptions.EntityShade) != 0)
             {
-                return @"
+                paletteBlend += @"
             if (shadeColorFrag.a > 1.5)
                 fragColor.rgb *= clamp(float(colorMaps - lightColorIndex) / float(colorMaps), 0.0, 1.0);";
             }
-            return "\n";
+            if (hasSpotlight)
+                paletteBlend += "\n            fragColor.rgb *= spotlightPaletteTint;";
+            return paletteBlend;
         }
 
+        string dynamicLight = hasSpotlight ? " + spotlightLight" : "";
+
         if ((options & FragColorFunctionOptions.Brightmaps) == 0)
-            return "fragColor.rgb *= lightLevel;";
+        {
+            return hasSpotlight
+                ? "fragColor.rgb *= min(vec3(1.0), vec3(lightLevel) + spotlightLight);"
+                : "fragColor.rgb *= lightLevel;";
+        }
+
+        string baseLight = hasSpotlight
+            ? "min(vec3(1.0), vec3(lightLevel) + spotlightLight)"
+            : "lightLevel";
 
         if ((options & FragColorFunctionOptions.EntityShade) != 0)
         {
-            return @"
+            return $@"
             if (useBrightmaps == 1 && shadeColorFrag.a < 1.5)
-                fragColor.rgb *= min(vec3(1.0), texture(brightmapTexture, vec3(texUV, boundTextureIndex)).rgb + vec3(lightLevel));
+                fragColor.rgb *= min(vec3(1.0), texture(brightmapTexture, vec3(texUV, boundTextureIndex)).rgb + vec3(lightLevel){dynamicLight});
             else
-                fragColor.rgb *= lightLevel;";
+                fragColor.rgb *= {baseLight};";
         }
 
-        return @"
+        return $@"
             if (useBrightmaps == 1)
-                fragColor.rgb *= min(vec3(1.0), texture(brightmapTexture, vec3(texUV, boundTextureIndex)).rgb + vec3(lightLevel));
+                fragColor.rgb *= min(vec3(1.0), texture(brightmapTexture, vec3(texUV, boundTextureIndex)).rgb + vec3(lightLevel){dynamicLight});
             else
-                fragColor.rgb *= lightLevel;";
+                fragColor.rgb *= {baseLight};";
     }
 
     private static string GetClearAlpha(OitOptions oitOptions)

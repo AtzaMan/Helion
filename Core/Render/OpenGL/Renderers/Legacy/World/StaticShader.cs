@@ -164,7 +164,7 @@ public class StaticShader(string name) : RenderProgramBase($"WorldStatic - {name
         .Replace("${LightLevelFragVariables}", LightLevel.FragVariables(LightLevelOptions.Default))
         .Replace("${SpotlightFragVariables}", LightLevel.SpotlightFragVariables)
         .Replace("${PowerupColormapFragVariables}", FragFunction.PowerupColormapFragVariables)
-        .Replace("${FragColorFunction}", FragFunction.FragColorFunction(FragColorFunctionOptions.AddAlpha | FragColorFunctionOptions.Colormap | FragColorFunctionOptions.VertexGapClampUV | FragColorFunctionOptions.Brightmaps | FragColorFunctionOptions.Parallax, oitOptions: GetOitOptions(), postProcess: LightLevel.SpotlightPostProcess))
+        .Replace("${FragColorFunction}", FragFunction.FragColorFunction(FragColorFunctionOptions.AddAlpha | FragColorFunctionOptions.Colormap | FragColorFunctionOptions.VertexGapClampUV | FragColorFunctionOptions.Brightmaps | FragColorFunctionOptions.Parallax | FragColorFunctionOptions.Spotlight, oitOptions: GetOitOptions()))
         .Replace("${ParallaxFunction}", FragFunction.ParallaxFunction)
         .Replace("${SectorColorMapFragVariables}", SectorColorMap.FragVariables)
         .Replace("${SectorColorMapFragFunction}", SectorColorMap.FragFunction)

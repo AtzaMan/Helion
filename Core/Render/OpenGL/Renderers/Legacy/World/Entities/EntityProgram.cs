@@ -341,8 +341,8 @@ public class EntityProgram : RenderProgramBase
     .Replace("${FuzzFunction}", FragFunction.FuzzFunction)
     .Replace("${FragColorFunction}", FragFunction.FragColorFunction(
         FragColorFunctionOptions.Fuzz | FragColorFunctionOptions.Alpha | FragColorFunctionOptions.Colormap | FragColorFunctionOptions.Brightmaps |
-        (this is EntityHealthBarProgram ? FragColorFunctionOptions.None : FragColorFunctionOptions.EntityShade),
-        ColorMapFetchContext.Entity, GetOitOptions(), GetPostProcess() + GetSpotlightPostProcess(),
+        (this is EntityHealthBarProgram ? FragColorFunctionOptions.None : (FragColorFunctionOptions.EntityShade | FragColorFunctionOptions.Spotlight)),
+        ColorMapFetchContext.Entity, GetOitOptions(), GetPostProcess(),
         applyPowerupColormap: this is not EntityHealthBarProgram))
     .Replace("${SectorColorMapFragVariables}", SectorColorMap.FragVariables)
     .Replace("${SectorColorMapFragFunction}", SectorColorMap.FragFunction)
@@ -447,17 +447,6 @@ public class EntityProgram : RenderProgramBase
         return @"
             if (checkPlaneClip == 1 && discardPlaneClip())
                 discard;";
-    }
-
-    private string GetSpotlightPostProcess()
-    {
-        if (GetOitOptions() == OitOptions.DirectBlend)
-            return "\nfragColor.rgb *= (vec3(1.0) + spotlightColor * (spotlightAmount * 0.25));";
-        if (this is EntityHealthBarProgram)
-            return LightLevel.SpotlightPostProcess;
-        // Stencil and Shaded sprites already receive full spotlight sector illumination via lightLevel;
-        // skip flat additive sheen so black decals remain black and light-grey smoke does not wash out to white.
-        return "\nif (shadeColorFrag.a < 1.5) fragColor.rgb += spotlightColor * (spotlightAmount * 0.25);";
     }
 
     private string GetPostProcess() 

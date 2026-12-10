@@ -193,7 +193,7 @@ public class VoxelProgram : RenderProgramBase
     .Replace("${PowerupColormapFragVariables}", FragFunction.PowerupColormapFragVariables)
     .Replace("${FuzzFunction}", FragFunction.FuzzFunction)
     .Replace("${FragColorFunction}", FragFunction.FragColorFunction(
-        FragColorFunctionOptions.Fuzz | FragColorFunctionOptions.Alpha | FragColorFunctionOptions.Colormap,
+        FragColorFunctionOptions.Fuzz | FragColorFunctionOptions.Alpha | FragColorFunctionOptions.Colormap | FragColorFunctionOptions.Spotlight,
         ColorMapFetchContext.Entity,
         GetOitOptions(),
         GetPostProcess()))
@@ -216,14 +216,10 @@ public class VoxelProgram : RenderProgramBase
                 discard;
             ";
 
-        string spotlightPost = GetOitOptions() == OitOptions.DirectBlend
-            ? "\nfragColor.rgb *= (vec3(1.0) + spotlightColor * (spotlightAmount * 0.25));"
-            : LightLevel.SpotlightPostProcess;
-
         return faceShadeCode + clearAlpha + @"
             float fade = (maxDistanceSquared - renderDistSquared) / fadeDistance;
             fragColor.a = mix(fragColor.a, fragColor.a * fade, float(renderDistSquared > maxDistanceSquared - fadeDistance));
-        " + spotlightPost;
+        ";
     }
 
     private OitOptions GetOitOptions()
