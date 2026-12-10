@@ -28,6 +28,7 @@ public class LegacyHudShader : RenderProgram
     private readonly int m_hasPowerupColormapLocation;
     private readonly int m_powerupColormapStartLocation;
     private readonly int m_powerupColormapEndLocation;
+    private readonly int m_blackColorMapIndex;
 
     public LegacyHudShader() : base("Hud")
     {
@@ -50,6 +51,7 @@ public class LegacyHudShader : RenderProgram
         m_hasPowerupColormapLocation = Uniforms.GetLocation("hasPowerupColormap");
         m_powerupColormapStartLocation = Uniforms.GetLocation("powerupColormapStart");
         m_powerupColormapEndLocation = Uniforms.GetLocation("powerupColormapEnd");
+        m_blackColorMapIndex = Uniforms.GetLocation("blackColorMapIndex");
     }
 
     public void BoundTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_boundTextureLocation);
@@ -68,6 +70,7 @@ public class LegacyHudShader : RenderProgram
     public void GammaCorrection(float value) => ProgramUniforms.Set(value, m_gammaCorrectionLocation);
     public void ScreenBounds(Vec2I value) => ProgramUniforms.Set(value, m_screenBoundsLocation);
     public void UseBrightmaps(bool value) => ProgramUniforms.Set(value, m_useBrightmapsLocation);
+    public void BlackColorMapIndex(int value) => ProgramUniforms.Set(value, m_blackColorMapIndex);
 
     public void PowerupColormap(PowerupColormapUniforms colormap)
     {
@@ -177,6 +180,7 @@ public class LegacyHudShader : RenderProgram
         uniform vec2 fuzzSampleOffset;
         uniform int fuzzRefraction;
         ${PowerupColormapFragVariables}
+        uniform int blackColorMapIndex;
 
         ${FuzzFunction}
 

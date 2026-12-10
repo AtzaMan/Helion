@@ -356,7 +356,7 @@ public partial class WorldExecutor
                 if (!string.IsNullOrEmpty(protectItem) && ent.PlayerObj != null)
                 {
                     bool hasProt = ent.PlayerObj.Inventory.CheckInventory(protectItem) > 0 ||
-                                   (subClass && ent.PlayerObj.Inventory.Powerups.Any(p => p.EntityDefinition.IsType(protectItem)));
+                                   (subClass && ent.PlayerObj.Inventory.Powerups.Any(p => p.PowerupDefinition.IsType(protectItem)));
                     if (hasProt)
                         continue;
                 }

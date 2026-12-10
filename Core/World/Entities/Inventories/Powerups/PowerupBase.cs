@@ -15,7 +15,8 @@ namespace Helion.World.Entities.Inventories.Powerups;
 
 public class PowerupBase : IPowerup
 {
-    public EntityDefinition EntityDefinition { get; private set; }
+    public EntityDefinition PowerupDefinition { get; private set; }
+    public EntityDefinition? ItemDefinition { get; private set; }
     public EntityDefinition? GiverDefinition => m_giverDef;
     public PowerupType PowerupType { get; private set; }
     public Color? DrawColor { get; private set; }
@@ -88,18 +89,19 @@ public class PowerupBase : IPowerup
     private bool m_grantedFlight;
     private bool m_grantedReflective;
 
-    public PowerupBase(Player player, EntityDefinition definition, PowerupType type, EntityDefinition? giverDef = null)
+    public PowerupBase(Player player, EntityDefinition powerupDef, PowerupType type, EntityDefinition? giverDef = null, EntityDefinition? itemDef = null)
     {
         m_player = player;
         m_giverDef = giverDef;
-        EntityDefinition = definition;
+        PowerupDefinition = powerupDef;
+        ItemDefinition = itemDef;
         PowerupType = type;
-        NoScreenBlink = definition.InventoryNoScreenBlink || (giverDef?.InventoryNoScreenBlink ?? false);
+        NoScreenBlink = powerupDef.InventoryNoScreenBlink || (giverDef?.InventoryNoScreenBlink ?? false);
 
         bool giverSpecifiesVisual = giverDef != null &&
             (giverDef.Properties.Powerup.Color != null || giverDef.Properties.Powerup.Colormap != null);
-        var colorProp = giverSpecifiesVisual ? giverDef!.Properties.Powerup.Color : EntityDefinition.Properties.Powerup.Color;
-        var colormapProp = giverSpecifiesVisual ? giverDef!.Properties.Powerup.Colormap : EntityDefinition.Properties.Powerup.Colormap;
+        var colorProp = giverSpecifiesVisual ? giverDef!.Properties.Powerup.Color : PowerupDefinition.Properties.Powerup.Color;
+        var colormapProp = giverSpecifiesVisual ? giverDef!.Properties.Powerup.Colormap : PowerupDefinition.Properties.Powerup.Colormap;
 
         if (colorProp != null)
         {
@@ -136,11 +138,12 @@ public class PowerupBase : IPowerup
         InitType();
     }
 
-    public PowerupBase(Player player, EntityDefinition definition, PowerupModel model, EntityDefinition? giverDef = null)
+    public PowerupBase(Player player, EntityDefinition powerupDef, PowerupModel model, EntityDefinition? giverDef = null, EntityDefinition? itemDef = null)
     {
         m_player = player;
         m_giverDef = giverDef;
-        EntityDefinition = definition;
+        PowerupDefinition = powerupDef;
+        ItemDefinition = itemDef;
         PowerupType = (PowerupType)model.PowerupType;
         PowerupColor = ColorModel.ToColor(model.PowerupColor);
         DrawColor = ColorModel.ToColor(model.DrawColor);
@@ -148,7 +151,7 @@ public class PowerupBase : IPowerup
         DrawPowerupEffect = model.DrawPowerupEffect;
         DrawEffectActive = model.DrawEffectActive;
         EffectType = (PowerupEffectType)model.EffectType;
-        NoScreenBlink = model.NoScreenBlink || EntityDefinition.InventoryNoScreenBlink || (m_giverDef?.InventoryNoScreenBlink ?? false);
+        NoScreenBlink = model.NoScreenBlink || PowerupDefinition.InventoryNoScreenBlink || (m_giverDef?.InventoryNoScreenBlink ?? false);
         m_suppressVisual = model.SuppressVisual;
 
         if (model.ColorMapStart.HasValue && model.ColorMapEnd.HasValue)
@@ -159,7 +162,7 @@ public class PowerupBase : IPowerup
         }
         else if (EffectType == PowerupEffectType.ColorMap)
         {
-            if (!TryRestoreColormapFromDefinition(EntityDefinition))
+            if (!TryRestoreColormapFromDefinition(PowerupDefinition))
             {
                 ColorMapStart = Vec3F.One;
                 ColorMapEnd = Vec3F.Zero;
@@ -167,9 +170,9 @@ public class PowerupBase : IPowerup
             }
         }
         else if (!m_suppressVisual &&
-                 ((EffectType == PowerupEffectType.Color && EntityDefinition.Properties.Powerup.Color != null) ||
-                  (EffectType == PowerupEffectType.None && EntityDefinition.Properties.Powerup.Colormap != null)) &&
-                 TryRestoreColormapFromDefinition(EntityDefinition))
+                 ((EffectType == PowerupEffectType.Color && PowerupDefinition.Properties.Powerup.Color != null) ||
+                  (EffectType == PowerupEffectType.None && PowerupDefinition.Properties.Powerup.Colormap != null)) &&
+                 TryRestoreColormapFromDefinition(PowerupDefinition))
         {
             PowerupColor = null;
             DrawColor = null;
@@ -201,7 +204,7 @@ public class PowerupBase : IPowerup
     public static bool HasPersistentPowerFlag(IPowerup powerup)
     {
         const ZDoomEntityFlags persistentFlag = ZDoomEntityFlags.InventoryPersistentPower;
-        return (powerup.EntityDefinition.ZDoomFlags & persistentFlag) != 0 ||
+        return (powerup.PowerupDefinition.ZDoomFlags & persistentFlag) != 0 ||
                (powerup.GiverDefinition != null && (powerup.GiverDefinition.ZDoomFlags & persistentFlag) != 0);
     }
 
@@ -217,14 +220,14 @@ public class PowerupBase : IPowerup
             return false;
 
         return powerup.Ticks >= PermanentDurationThresholdTics ||
-               ComputeDurationTics(powerup.EntityDefinition, powerup.GiverDefinition) >= PermanentDurationThresholdTics;
+               ComputeDurationTics(powerup.PowerupDefinition, powerup.GiverDefinition) >= PermanentDurationThresholdTics;
     }
 
     public PowerupModel ToPowerupModel()
     {
         return new PowerupModel()
         {
-            Name = EntityDefinition.Name.ToString(),
+            Name = PowerupDefinition.Name.ToString(),
             PowerupType = (int)PowerupType,
             PowerupColor = ColorModel.ToColorModel(PowerupColor),
             DrawColor = ColorModel.ToColorModel(DrawColor),
@@ -259,7 +262,7 @@ public class PowerupBase : IPowerup
     {
         if (m_giverDef != null && m_giverDef.Properties.Powerup.Duration != 0)
             return m_giverDef.Properties.Powerup.Duration;
-        int d = EntityDefinition.Properties.Powerup.Duration;
+        int d = PowerupDefinition.Properties.Powerup.Duration;
         return d != 0 ? d : -30;
     }
 
@@ -267,7 +270,7 @@ public class PowerupBase : IPowerup
     {
         if (m_giverDef != null && m_giverDef.Properties.Powerup.Mode != PowerupModeType.None)
             return m_giverDef.Properties.Powerup.Mode;
-        return EntityDefinition.Properties.Powerup.Mode;
+        return PowerupDefinition.Properties.Powerup.Mode;
     }
 
     private bool TryRestoreColormapFromDefinition(EntityDefinition definition)
@@ -381,7 +384,7 @@ public class PowerupBase : IPowerup
 
     public double GetDamageFactor(string? customDamageType)
     {
-        double factor = GetFactorFromDef(EntityDefinition, customDamageType);
+        double factor = GetFactorFromDef(PowerupDefinition, customDamageType);
         if (Math.Abs(factor - 1.0) > 1e-6)
             return factor;
         if (m_giverDef != null)
@@ -408,7 +411,7 @@ public class PowerupBase : IPowerup
     {
         double speed = m_giverDef != null && m_giverDef.Properties.MonsterMovementSpeed > 0 && Math.Abs(m_giverDef.Properties.MonsterMovementSpeed - 1.0) > 1e-6
             ? m_giverDef.Properties.MonsterMovementSpeed
-            : EntityDefinition.Properties.MonsterMovementSpeed;
+            : PowerupDefinition.Properties.MonsterMovementSpeed;
         return speed > 0 ? speed : 1.5;
     }
 
@@ -470,7 +473,7 @@ public class PowerupBase : IPowerup
                 m_regenCounter = 0;
                 double strength = m_giverDef?.Properties.Powerup.Strength > 0
                     ? m_giverDef.Properties.Powerup.Strength
-                    : EntityDefinition.Properties.Powerup.Strength;
+                    : PowerupDefinition.Properties.Powerup.Strength;
                 int heal = Math.Max(1, (int)Math.Round(strength > 0 ? strength : 5));
                 int maxHealth = player.GetEffectiveMaxHealth();
                 if (player.Health < maxHealth)

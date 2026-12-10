@@ -647,7 +647,7 @@ public class Player : Entity
     public void SetDefaultInventory()
     {
         // First give all non-weapon start items (ammo, tokens, etc.) so weapons see starting ammo immediately
-        var startWeapons = new List<EntityDefinition>();
+        var startWeapons = new List<(EntityDefinition Def, bool ForceInitialWeaponRaise)>();
         foreach (var item in Properties.Player.StartItem)
         {
             var def = WorldStatic.EntityManager.DefinitionComposer.GetByName(item.Name);
@@ -658,16 +658,20 @@ public class Player : Entity
             }
 
             if (IsWeapon(def))
-                startWeapons.Add(def);
+                startWeapons.Add((def, item.ForceInitialWeaponRaise));
             else
                 GiveItemBase(def, null, false, item.Amount);
         }
 
         EntityDefinition? startWeaponDef = null;
+        EntityDefinition? forceStartWeaponDef = null;
         int bestSelectionOrder = int.MaxValue;
-        foreach (var def in startWeapons)
+        foreach (var (def, forceInitialWeaponRaise) in startWeapons)
         {
             GiveWeapon(def, null, giveDefaultAmmo: false, autoSwitch: false);
+            if (forceInitialWeaponRaise)
+                forceStartWeaponDef = def;
+
             if (def.Flags.WeaponNoAutoSwitch())
                 continue;
 
@@ -682,8 +686,11 @@ public class Player : Entity
             }
         }
 
+        if (forceStartWeaponDef != null)
+            startWeaponDef = forceStartWeaponDef;
+
         if (startWeaponDef == null && startWeapons.Count > 0)
-            startWeaponDef = startWeapons[^1];
+            startWeaponDef = startWeapons[^1].Def;
 
         if (startWeaponDef != null)
         {

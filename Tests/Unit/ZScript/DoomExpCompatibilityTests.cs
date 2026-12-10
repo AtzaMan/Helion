@@ -5578,7 +5578,7 @@ actor Wave2Child : Wave2Base {
             world.Player.Inventory.CheckInventory(counter).Should().Be(0,
                 $"Display_Achievments must reset {counter} back to 0 after awarding the permanent map powerup");
             world.Player.Inventory.Powerups.Should().Contain(
-                p => p.EntityDefinition.Name.Equals(powerupName, StringComparison.OrdinalIgnoreCase) && p.Ticks > 1_000_000,
+                p => p.PowerupDefinition.Name.Equals(powerupName, StringComparison.OrdinalIgnoreCase) && p.Ticks > 1_000_000,
                 $"5 {actor} kills must activate permanent map-level powerup {powerupName}");
             world.AcsExecutor.Hud.KeyedMessages.Should().Contain(
                 m => m.Id == 200 && m.Text.Contains(expectedBanner, StringComparison.OrdinalIgnoreCase),

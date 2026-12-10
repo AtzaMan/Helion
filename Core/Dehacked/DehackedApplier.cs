@@ -29,6 +29,8 @@ namespace Helion.Dehacked;
 
 public class DehackedApplier
 {
+    record struct InitialRaise(EntityDefinition Definition, bool Raise);
+
     private static readonly Regex[] LevelRegex =
     [
         new(@"^level \d+: "),
@@ -110,6 +112,7 @@ public class DehackedApplier
     private readonly DehackedDefinition m_dehacked;
     private readonly Dictionary<int, EntityFrame> m_newEntityFrameLookup = [];
     private readonly Dictionary<int, string> m_newSpriteLookup = [];
+    private readonly List<DehackedThing> m_applyPickupAmmo = [];
     private EntityDefinition? m_playerDefinition;
     private int m_ammoDefIndex;
 
@@ -150,6 +153,8 @@ public class DehackedApplier
         ApplyCheats(dehacked);
         ApplyMisc(dehacked, definitionEntries, composer);
 
+        ApplyPickupAmmoType(dehacked, composer);
+
         ApplyBexText(dehacked, definitionEntries.Language);
         ApplyBexPars(dehacked, definitionEntries.MapInfoDefinition);
 
@@ -157,6 +162,21 @@ public class DehackedApplier
             DefinitionStateApplier.SetDefinitionStateIndices(definitionEntries.EntityFrameTable, definition);
 
         RemoveLabels.Clear();
+    }
+
+    private void ApplyPickupAmmoType(DehackedDefinition dehacked, EntityDefinitionComposer composer)
+    {
+        foreach (var thing in m_applyPickupAmmo)
+        {
+            if (thing.PickupAmmoType.HasValue && thing.PickupAmmoCategory.HasValue)
+            {
+                var definition = GetEntityDefinition(dehacked, thing, composer);
+                if (definition == null)
+                    continue;
+
+                ApplyPickupAmmoType(thing, dehacked, composer, definition, thing.PickupAmmoType.Value, thing.PickupAmmoCategory.Value);
+            }
+        }
     }
 
     private void ApplySounds(DehackedDefinition dehacked, SoundInfoDefinition soundInfoDef)
@@ -194,6 +214,7 @@ public class DehackedApplier
         if (dehacked.Weapons.Count == 0)
             return;
 
+        var initialRaise = new List<InitialRaise>();
         var properties = new List<WeaponProperty>();
         for (int i = 0; i < 8; i++)
         {
@@ -203,7 +224,8 @@ public class DehackedApplier
             properties.Add(weaponDef.Properties.Weapons);
         }
 
-        bool setWeaponSlot = false;
+        var setWeaponSlot = false;
+        var setInitialRaised = false;
         foreach (var weapon in dehacked.Weapons)
         {
             var weaponDef = GetWeaponDefinition(weapon.WeaponNumber, composer);
@@ -233,7 +255,17 @@ public class DehackedApplier
                 ApplyWeaponMbf21Bits(weaponDef, weapon.Mbf21Bits.Value);
 
             if (weapon.InitialOwned.HasValue)
+            {
+                // This also needs to explicitly set the first weapon since Helion by default does this by priority.
+                setInitialRaised = true;
                 SetInitialOwned(weaponDef, weapon.InitialOwned.Value);
+            }
+
+            if (weapon.InitialRaised.HasValue)
+            {
+                setInitialRaised = true;
+                initialRaise.Add(new(weaponDef, weapon.InitialRaised.Value));
+            }
 
             if (weapon.Slot.HasValue)
             {
@@ -253,6 +285,22 @@ public class DehackedApplier
 
         if (setWeaponSlot)
             RemapWeaponSlotPriorities(dehacked, composer, gameDef);
+
+
+        if (setInitialRaised)
+        {
+            // Adding a new weapon will change which one helion selects by default.
+            // This needs to be forced since if the shotgun is added but initial raise is set to pistol Helion would select the shotgun.
+            var pistol = composer.GetByName("Pistol");
+            if (pistol != null)
+                SetInitialRaise(pistol, true);
+
+            foreach (var item in initialRaise)
+                SetInitialRaise(item.Definition, item.Raise);
+
+            if (m_playerDefinition != null && m_playerDefinition.Properties.Player.StartItem.Count(x => x.ForceInitialWeaponRaise) > 1)
+                Log.Error("More than one initial raise weapon set");
+        }
     }
 
     private static EntityDefinition? GetWeaponByIdDefinition(DehackedDefinition dehacked, EntityDefinitionComposer composer, int id)
@@ -343,14 +391,23 @@ public class DehackedApplier
         weapons.Add(weaponDef.Name);
     }
 
+    private void SetInitialRaise(EntityDefinition weaponDef, bool set)
+    {
+        if (m_playerDefinition == null)
+            return;
+
+        var item = m_playerDefinition.Properties.Player.StartItem.FirstOrDefault(x => x.Name.EqualsIgnoreCase(weaponDef.Name));
+        item?.ForceInitialWeaponRaise = set;
+    }
+
     private void SetInitialOwned(EntityDefinition weaponDef, bool owned)
     {
         if (m_playerDefinition == null)
             return;
 
         var startItems = m_playerDefinition.Properties.Player.StartItem;
+        var itemIndex = startItems.FindIndex(x => x.Name.EqualsIgnoreCase(weaponDef.Name));
 
-        var itemIndex = startItems.FindIndex(x => x.Name.Equals(weaponDef.Name, StringComparison.OrdinalIgnoreCase));
         if (owned)
         {
             if (itemIndex != -1)
@@ -750,8 +807,8 @@ public class DehackedApplier
                 properties.Inventory.PickupSound = GetSound(thing.PickupSound.Value);
             if (!string.IsNullOrEmpty(thing.PickupMessage))
                 properties.Inventory.PickupMessage = GetDehackedMessageLookup(thing.PickupMessage, true);
-            if (thing.PickupAmmoType.HasValue && thing.PickupAmmoCategory.HasValue)
-                ApplyPickupAmmoType(thing, dehacked, composer, definition, thing.PickupAmmoType.Value, thing.PickupAmmoCategory.Value);
+            if (thing.PickupAmmoType.HasValue || thing.PickupAmmoCategory.HasValue)
+                m_applyPickupAmmo.Add(thing);
             if (thing.SelfDamageFactor.HasValue)
                 properties.SelfDamageFactor = thing.SelfDamageFactor.Value;
             if (thing.BloodColor.HasValue)
@@ -791,7 +848,10 @@ public class DehackedApplier
 
         var ammoDef = composer.GetAmmoDefinition(ammoLookup[type]);
         if (ammoDef == null)
+        {
+            Log.Warn("Failed to find definition for ammo type {type} for {number} {name}", type, thing.Number, thing.Name);
             return;
+        }
 
         var newAmmo = new EntityDefinition(0, $"*deh/{thing.Number}/AmmoPickup{m_ammoDefIndex++}", null, ammoDef.ParentClassNames);
         newAmmo.Properties.Inventory.Amount = ammoDef.Properties.Inventory.Amount;

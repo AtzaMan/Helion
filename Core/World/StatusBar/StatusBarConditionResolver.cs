@@ -447,7 +447,7 @@ public class StatusBarConditionResolver(LookupArray<EntityDefinition> id24Pickup
         if (p == null)
             return ge ? 0 >= targetPct : 0 < targetPct;
 
-        int maxTicks = PowerupBase.ComputeDurationTics(p.EntityDefinition, p.GiverDefinition);
+        int maxTicks = PowerupBase.ComputeDurationTics(p.PowerupDefinition, p.GiverDefinition);
         if (maxTicks <= 0)
         {
             maxTicks = type switch

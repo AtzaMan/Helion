@@ -31,7 +31,8 @@ public struct ShaderUniforms(
     int viewBlendSectorFogIndex,
     float downScaleAmount,
     SpotlightUniforms spotlight,
-    PowerupColormapUniforms powerupColormap = default)
+    PowerupColormapUniforms powerupColormap = default,
+    int blackColorMapIndex = 0)
 {
     public const int ViewBlendFog = 2;
     public const int NoViewBlendSectorIndex = -1;
@@ -64,4 +65,5 @@ public struct ShaderUniforms(
     public float DownScaleAmount = downScaleAmount;
     public SpotlightUniforms Spotlight = spotlight;
     public PowerupColormapUniforms PowerupColormap = powerupColormap;
+    public int BlackColorMapIndex = blackColorMapIndex;
 }

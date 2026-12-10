@@ -214,6 +214,7 @@ public class LegacyHudRenderer : HudRenderer
         program.GammaCorrection(uniforms.GammaCorrection);
         program.ScreenBounds((viewport.Width, viewport.Height));
         program.UseBrightmaps(uniforms.UseBrightmaps);
+        program.BlackColorMapIndex(uniforms.BlackColorMapIndex);
 
         m_pipeline.Bind();
 

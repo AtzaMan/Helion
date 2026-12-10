@@ -212,15 +212,22 @@ public sealed class Inventory
     public void RemovePowerup(IPowerup powerup)
     {
         Powerups.Remove(powerup);
+        if (powerup.ItemDefinition != null)
+            Remove(powerup.ItemDefinition.Name, 1);
         SetPriorityPowerupEffects();
         powerup.Destroy();
     }
 
     public void ClearPowerups()
     {
-        for (int i = 0; i < Powerups.Count; i++)
-            Remove(Powerups[i].EntityDefinition.Name, 1);
-        Powerups.Clear();
+        while (Powerups.Count > 0)
+        {
+            int last = Powerups.Count - 1;
+            var powerup = Powerups[last];
+            Powerups.RemoveAt(last);
+            if (powerup.ItemDefinition != null)
+                Remove(powerup.ItemDefinition.Name, 1);
+        }
         PowerupEffectColor = null;
         PowerupEffectColorMap = null;
     }
@@ -235,7 +242,9 @@ public sealed class Inventory
             {
                 Powerups.RemoveAt(i);
                 i--;
-                RemoveItem(GetBaseInventoryName(powerup.EntityDefinition));
+                if (powerup.ItemDefinition != null)
+                    Remove(powerup.ItemDefinition.Name, 1);
+                RemoveItem(GetBaseInventoryName(powerup.PowerupDefinition));
                 setPriority = true;
             }
 
@@ -350,7 +359,7 @@ public sealed class Inventory
         }
 
         if (powerupType != PowerupType.None)
-            DoGivePowerup(definition, powerupType, giverDef: null);
+            DoGivePowerup(definition, definition, powerupType, giverDef: null);
     }
 
     private void AddPowerupGiver(EntityDefinition definition)
@@ -382,10 +391,10 @@ public sealed class Inventory
         if (powerupType == PowerupType.None)
             return;
 
-        DoGivePowerup(powerupDef ?? definition, powerupType, giverDef: definition);
+        DoGivePowerup(powerupDef ?? definition, definition, powerupType, giverDef: definition);
     }
 
-    private void DoGivePowerup(EntityDefinition powerupDef, PowerupType powerupType, EntityDefinition? giverDef)
+    private void DoGivePowerup(EntityDefinition powerupDef, EntityDefinition? itemDef, PowerupType powerupType, EntityDefinition? giverDef)
     {
         if (powerupType == PowerupType.None)
             return;
@@ -398,7 +407,7 @@ public sealed class Inventory
             for (int i = 0; i < Powerups.Count; i++)
             {
                 if (Powerups[i].PowerupType == powerupType &&
-                    Powerups[i].EntityDefinition.Name.Equals(powerupDef.Name, StringComparison.OrdinalIgnoreCase))
+                    Powerups[i].PowerupDefinition.Name.Equals(powerupDef.Name, StringComparison.OrdinalIgnoreCase))
                 {
                     existingPowerup = Powerups[i];
                     break;
@@ -413,7 +422,7 @@ public sealed class Inventory
         if (existingPowerup != null)
         {
             bool sameGiver = existingPowerup.GiverDefinition?.Id == giverDef?.Id &&
-                             existingPowerup.EntityDefinition.Id == powerupDef.Id;
+                             existingPowerup.PowerupDefinition.Id == powerupDef.Id;
             if (sameGiver)
             {
                 existingPowerup.Reset();
@@ -427,9 +436,11 @@ public sealed class Inventory
 
             existingPowerup.Destroy();
             Powerups.Remove(existingPowerup);
+            if (existingPowerup.ItemDefinition != null && existingPowerup.ItemDefinition.Id != itemDef?.Id)
+                Remove(existingPowerup.ItemDefinition.Name, 1);
         }
 
-        Powerups.Add(new PowerupBase(Owner, powerupDef, powerupType, giverDef));
+        Powerups.Add(new PowerupBase(Owner, powerupDef, powerupType, giverDef, itemDef));
         SetPriorityPowerupEffects();
     }
 
@@ -445,7 +456,7 @@ public sealed class Inventory
             if (!keep)
                 continue;
 
-            Powerups.Add(new PowerupBase(Owner, powerup.EntityDefinition, powerup.ToPowerupModel(), powerup.GiverDefinition));
+            Powerups.Add(new PowerupBase(Owner, powerup.PowerupDefinition, powerup.ToPowerupModel(), powerup.GiverDefinition, powerup.ItemDefinition));
             copied = true;
         }
 
@@ -790,7 +801,7 @@ public sealed class Inventory
 
         for (int i = 0; i < Powerups.Count; i++)
         {
-            if (Powerups[i].EntityDefinition.Name.AsSpan().Equals(name, StringComparison.OrdinalIgnoreCase))
+            if (Powerups[i].PowerupDefinition.Name.AsSpan().Equals(name, StringComparison.OrdinalIgnoreCase))
                 return 1;
         }
 
@@ -844,11 +855,13 @@ public sealed class Inventory
         // Also cancel any active powerup matching this name (e.g. TakeInventory("PowerTimeFreezer", 1))
         for (int i = Powerups.Count - 1; i >= 0; i--)
         {
-            if (Powerups[i].EntityDefinition.Name.AsSpan().Equals(name, StringComparison.OrdinalIgnoreCase))
+            if (Powerups[i].PowerupDefinition.Name.AsSpan().Equals(name, StringComparison.OrdinalIgnoreCase))
             {
                 var p = Powerups[i];
                 Powerups.RemoveAt(i);
                 p.Destroy();
+                if (p.ItemDefinition != null && !p.ItemDefinition.Name.AsSpan().Equals(name, StringComparison.OrdinalIgnoreCase))
+                    Remove(p.ItemDefinition.Name, 1);
                 SetPriorityPowerupEffects();
             }
         }

@@ -2470,10 +2470,10 @@ public partial class WorldExecutor
         for (int i = 0; i < powerups.Count; i++)
         {
             var powerup = powerups[i];
-            if (powerup.EntityDefinition.Name.AsSpan().Equals(name, StringComparison.OrdinalIgnoreCase))
+            if (powerup.PowerupDefinition.Name.AsSpan().Equals(name, StringComparison.OrdinalIgnoreCase))
                 return Math.Max(0, powerup.Ticks);
             nameStr ??= name.ToString();
-            if (powerup.EntityDefinition.IsType(nameStr))
+            if (powerup.PowerupDefinition.IsType(nameStr))
                 return Math.Max(0, powerup.Ticks);
         }
         return 0;
