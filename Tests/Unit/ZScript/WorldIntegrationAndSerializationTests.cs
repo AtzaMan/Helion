@@ -2551,6 +2551,241 @@ public class WorldIntegrationAndSerializationTests
         hudNoFace.ImageDraws[0].Box.Max.Should().Be(new Helion.Geometry.Vectors.Vec2I(1280, 720));
     }
 
+    [Fact(DisplayName = "ZDoom A_FireBullets, A_RailAttack, and A_CustomRailgun default to 8192 range while vanilla A_FirePistol stays 2048")]
+    public void ZDoomHitscanAndRailgunDefaultTo8192WhileVanillaStays2048()
+    {
+        string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"helion_hitscan_range_{Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(tempDir);
+        string wadName = $"longrange_{Guid.NewGuid():N}.wad";
+        string zipPath = System.IO.Path.Combine(tempDir, "longrange.zip");
+        string extractedWadPath = System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), wadName);
+        Helion.World.Impl.SinglePlayer.SinglePlayerWorld? world = null;
+
+        try
+        {
+            const string decorate = """
+                actor LongBulletGun : Weapon
+                {
+                    Weapon.AmmoUse 0
+                    Weapon.AmmoUse2 0
+                    States
+                    {
+                    Ready:
+                        PISG A 1 A_WeaponReady
+                        Loop
+                    Select:
+                        PISG A 1 A_Raise
+                        Loop
+                    Deselect:
+                        PISG A 1 A_Lower
+                        Loop
+                    Fire:
+                        PISG A 4 A_FireBullets(0, 0, 1, 20, "BulletPuff", 2)
+                        Goto Ready
+                    AltFire:
+                        PISG A 4 A_FireBullets(0, 0, 1, 20, "BulletPuff", 2, 1024)
+                        Goto Ready
+                    }
+                }
+
+                actor LongRailGun : Weapon
+                {
+                    Weapon.AmmoUse 0
+                    Weapon.AmmoUse2 0
+                    States
+                    {
+                    Ready:
+                        PISG A 1 A_WeaponReady
+                        Loop
+                    Select:
+                        PISG A 1 A_Raise
+                        Loop
+                    Deselect:
+                        PISG A 1 A_Lower
+                        Loop
+                    Fire:
+                        PISG A 4 A_RailAttack(25, 0, 0, "", "", 1, 0, "BulletPuff", 0, 0, 0)
+                        Goto Ready
+                    AltFire:
+                        PISG A 4 A_RailAttack(25, 0, 0, "", "", 1, 0, "BulletPuff", 0, 0, 1024)
+                        Goto Ready
+                    }
+                }
+
+                actor LongMonsterRail
+                {
+                    Height 56
+                    Radius 20
+                    States
+                    {
+                    Spawn:
+                        POSS A 1
+                        POSS A 1 A_CustomRailgun(30, 0, "", "", 1, 0, 0, "BulletPuff", 0, 0, 0)
+                        POSS A -1
+                        Stop
+                    }
+                }
+                """;
+
+            WriteSingleRoomUdmfZip(zipPath, wadName, width: 6000, halfHeight: 256, decorate: decorate);
+
+            world = WorldAllocator.LoadMap(
+                zipPath,
+                wadName,
+                "MAP01",
+                nameof(ZDoomHitscanAndRailgunDefaultTo8192WhileVanillaStays2048),
+                _ => { },
+                IWadType.Doom2,
+                cacheWorld: false);
+
+            var player = world.Player;
+            GameActions.SetEntityPosition(world, player, new Vec2D(128, 0));
+            player.AngleRadians = 0;
+            player.PitchRadians = 0;
+
+            var target = world.EntityManager.Create("Cyberdemon", new Vec3D(3200, 0, 0))!;
+            target.Should().NotBeNull();
+
+            // 1. Vanilla Pistol (A_FirePistol) stays capped at 2048 units (misses at 3072, hits at 1472).
+            int hpBefore = target.Health;
+            var pistolFire = player.Weapon!.Definition.States.Labels["Fire"];
+            player.Weapon.FrameState.SetFrameIndex(player, pistolFire);
+            for (int t = 0; t < 8; t++)
+                world.Tick();
+            target.Health.Should().Be(hpBefore, "vanilla A_FirePistol must stay capped at 2048 units");
+
+            GameActions.SetEntityPosition(world, target, new Vec2D(1600, 0));
+            hpBefore = target.Health;
+            player.Weapon.FrameState.SetFrameIndex(player, pistolFire);
+            for (int t = 0; t < 8; t++)
+                world.Tick();
+            target.Health.Should().BeLessThan(hpBefore, "vanilla A_FirePistol must hit within 2048 units");
+
+            // Move target back to 3200 (3072 units away) for ZDoom 8192-range tests.
+            GameActions.SetEntityPosition(world, target, new Vec2D(3200, 0));
+            target.Velocity = Vec3D.Zero;
+            GameActions.SetEntityPosition(world, player, new Vec2D(128, 0));
+            player.AngleRadians = 0;
+            player.PitchRadians = 0;
+
+            // 2. ZDoom A_FireBullets defaults to 8192 and hits at 3072 units, while explicit range=1024 misses.
+            var bulletGunDef = world.EntityManager.DefinitionComposer.GetByExactName("LongBulletGun")!;
+            player.GiveWeapon(bulletGunDef, null, giveDefaultAmmo: false, autoSwitch: false);
+            var bulletGun = player.Inventory.Weapons.GetWeapon("LongBulletGun")!;
+            player.Weapon = bulletGun;
+            player.PendingWeapon = null;
+
+            hpBefore = target.Health;
+            bulletGun.FrameState.SetFrameIndex(player, bulletGunDef.States.Labels["Fire"]);
+            world.Tick();
+            target.Health.Should().Be(hpBefore - 20, "A_FireBullets with default range must hit distant enemies beyond 2048 units");
+
+            GameActions.SetEntityPosition(world, target, new Vec2D(3200, 0));
+            target.Velocity = Vec3D.Zero;
+            hpBefore = target.Health;
+            bulletGun.FrameState.SetFrameIndex(player, bulletGunDef.States.Labels["AltFire"]);
+            world.Tick();
+            target.Health.Should().Be(hpBefore, "A_FireBullets must still honor explicit shorter range arguments");
+
+            // 3. ZDoom A_RailAttack with range=0 defaults to 8192 and hits at 3072 units, while explicit range=1024 misses.
+            var railGunDef = world.EntityManager.DefinitionComposer.GetByExactName("LongRailGun")!;
+            player.GiveWeapon(railGunDef, null, giveDefaultAmmo: false, autoSwitch: false);
+            var railGun = player.Inventory.Weapons.GetWeapon("LongRailGun")!;
+            player.Weapon = railGun;
+            player.PendingWeapon = null;
+
+            GameActions.SetEntityPosition(world, target, new Vec2D(3200, 0));
+            target.Velocity = Vec3D.Zero;
+            hpBefore = target.Health;
+            railGun.FrameState.SetFrameIndex(player, railGunDef.States.Labels["Fire"]);
+            world.Tick();
+            target.Health.Should().Be(hpBefore - 25, "A_RailAttack with range=0 must default to 8192 units and hit at 3072 units");
+
+            GameActions.SetEntityPosition(world, target, new Vec2D(3200, 0));
+            target.Velocity = Vec3D.Zero;
+            hpBefore = target.Health;
+            railGun.FrameState.SetFrameIndex(player, railGunDef.States.Labels["AltFire"]);
+            world.Tick();
+            target.Health.Should().Be(hpBefore, "A_RailAttack must still honor explicit shorter range arguments");
+
+            // 4. ZDoom A_CustomRailgun with range=0 also defaults to 8192 and hits at 3072 units.
+            GameActions.SetEntityPosition(world, target, new Vec2D(3200, 0));
+            target.Velocity = Vec3D.Zero;
+            hpBefore = target.Health;
+            var railTurret = world.EntityManager.Create("LongMonsterRail", new Vec3D(128, 64, 0))!;
+            railTurret.AngleRadians = railTurret.Position.Angle(target.Position);
+            railTurret.SetTarget(target);
+            world.Tick();
+            world.Tick();
+            target.Health.Should().Be(hpBefore - 30, "A_CustomRailgun with range=0 must default to 8192 units");
+        }
+        finally
+        {
+            var archives = world?.ArchiveCollection;
+            world?.Dispose();
+            archives?.Dispose();
+            if (System.IO.File.Exists(extractedWadPath))
+                System.IO.File.Delete(extractedWadPath);
+            if (System.IO.Directory.Exists(tempDir))
+                System.IO.Directory.Delete(tempDir, true);
+        }
+    }
+
+    private static void WriteSingleRoomUdmfZip(string zipPath, string wadEntryName, int width, int halfHeight, string decorate)
+    {
+        string textmap = $$"""
+            namespace = "zdoom";
+            vertex { x = 0.0; y = {{-halfHeight}}.0; }
+            vertex { x = 0.0; y = {{halfHeight}}.0; }
+            vertex { x = {{width}}.0; y = {{halfHeight}}.0; }
+            vertex { x = {{width}}.0; y = {{-halfHeight}}.0; }
+            sector { heightfloor = 0; heightceiling = 128; texturefloor = "FLOOR4_8"; textureceiling = "CEIL3_5"; lightlevel = 192; }
+            sidedef { sector = 0; texturemiddle = "STARTAN2"; }
+            sidedef { sector = 0; texturemiddle = "STARTAN2"; }
+            sidedef { sector = 0; texturemiddle = "STARTAN2"; }
+            sidedef { sector = 0; texturemiddle = "STARTAN2"; }
+            linedef { v1 = 0; v2 = 1; sidefront = 0; blocking = true; }
+            linedef { v1 = 1; v2 = 2; sidefront = 1; blocking = true; }
+            linedef { v1 = 2; v2 = 3; sidefront = 2; blocking = true; }
+            linedef { v1 = 3; v2 = 0; sidefront = 3; blocking = true; }
+            thing { x = 128.0; y = 0.0; angle = 0; type = 1; skill1 = true; skill2 = true; skill3 = true; skill4 = true; skill5 = true; single = true; }
+            """;
+
+        byte[] textmapBytes = System.Text.Encoding.UTF8.GetBytes(textmap);
+        byte[] decorateBytes = System.Text.Encoding.UTF8.GetBytes(decorate);
+        using var wadStream = new System.IO.MemoryStream();
+        using (var bw = new System.IO.BinaryWriter(wadStream, System.Text.Encoding.ASCII, leaveOpen: true))
+        {
+            int decorateOffset = 12 + textmapBytes.Length;
+            int dirOffset = decorateOffset + decorateBytes.Length;
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("PWAD"));
+            bw.Write(4);
+            bw.Write(dirOffset);
+            bw.Write(textmapBytes);
+            bw.Write(decorateBytes);
+
+            WriteLumpEntry(bw, 12, 0, "MAP01");
+            WriteLumpEntry(bw, 12, textmapBytes.Length, "TEXTMAP");
+            WriteLumpEntry(bw, decorateOffset, 0, "ENDMAP");
+            WriteLumpEntry(bw, decorateOffset, decorateBytes.Length, "DECORATE");
+        }
+
+        using var zip = System.IO.Compression.ZipFile.Open(zipPath, System.IO.Compression.ZipArchiveMode.Create);
+        var entry = zip.CreateEntry(wadEntryName);
+        using var entryStream = entry.Open();
+        wadStream.Position = 0;
+        wadStream.CopyTo(entryStream);
+
+        static void WriteLumpEntry(System.IO.BinaryWriter bw, int pos, int size, string name)
+        {
+            bw.Write(pos);
+            bw.Write(size);
+            byte[] nameBytes = new byte[8];
+            System.Text.Encoding.ASCII.GetBytes(name, 0, Math.Min(name.Length, 8), nameBytes, 0);
+            bw.Write(nameBytes);
+        }
+    }
+
     private sealed class InMemoryTextEntry(string path, string content)
         : Helion.Resources.Archives.Entries.Entry(new Helion.Resources.Archives.Entries.EntryPath(path), Helion.Resources.ResourceNamespace.Global, 0)
     {

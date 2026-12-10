@@ -475,8 +475,8 @@ public static partial class EntityActionFunctions
         string puffName = args.Count > 4 ? args.GetString(4) : string.Empty;
         int flags = args.Count > 5 ? args.EvalInt(5, entity, 1) : 1; // Default FBF_USEAMMO (1)
         double range = args.Count > 6 && args.EvalDouble(6, entity, 0.0) > 0
-            ? args.EvalDouble(6, entity, Constants.EntityShootDistance)
-            : Constants.EntityShootDistance;
+            ? args.EvalDouble(6, entity, Constants.ZDoomPlayerShootDistance)
+            : Constants.ZDoomPlayerShootDistance;
 
         bool useAmmo = (flags & 1) != 0;          // FBF_USEAMMO
         bool noRandom = (flags & 2) != 0;         // FBF_NORANDOM
@@ -673,8 +673,8 @@ public static partial class EntityActionFunctions
         double spreadHorz = args.Count > 8 ? args.EvalDouble(8, entity, 0.0) : 0.0;
         double spreadVert = args.Count > 9 ? args.EvalDouble(9, entity, 0.0) : 0.0;
         double range = args.Count > 10 && args.EvalDouble(10, entity, 0.0) > 0
-            ? args.EvalDouble(10, entity, Constants.EntityShootDistance)
-            : Constants.EntityShootDistance;
+            ? args.EvalDouble(10, entity, Constants.ZDoomPlayerShootDistance)
+            : Constants.ZDoomPlayerShootDistance;
 
         bool silent = (flags & 1) != 0;          // RGF_SILENT
         bool noPiercing = (flags & 2) != 0;      // RGF_NOPIERCING
@@ -1010,8 +1010,8 @@ public static partial class EntityActionFunctions
         double spreadHorz = args.Count > 8 ? args.EvalDouble(8, entity, 0.0) : 0.0;
         double spreadVert = args.Count > 9 ? args.EvalDouble(9, entity, 0.0) : 0.0;
         double range = args.Count > 10 && args.EvalDouble(10, entity, 0.0) > 0
-            ? args.EvalDouble(10, entity, Constants.EntityShootDistance)
-            : Constants.EntityShootDistance;
+            ? args.EvalDouble(10, entity, Constants.ZDoomPlayerShootDistance)
+            : Constants.ZDoomPlayerShootDistance;
 
         bool silent = (flags & 1) != 0;
         bool noPiercing = (flags & 2) != 0;

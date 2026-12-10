@@ -647,7 +647,10 @@ public static partial class EntityActionFunctions
     {
         var args = GetActionArgs(entity);
         double ang = args.Count > 0 ? args.EvalDouble(0, entity, 0.0) * DegToRad : entity.AngleRadians;
-        double dist = args.Count > 1 ? args.EvalDouble(1, entity, Constants.EntityShootDistance) : Constants.EntityShootDistance;
+        double defaultDist = entity.PlayerObj != null ? Constants.ZDoomPlayerShootDistance : Constants.EntityShootDistance;
+        double dist = args.Count > 1 && args.EvalDouble(1, entity, 0.0) > 0
+            ? args.EvalDouble(1, entity, defaultDist)
+            : defaultDist;
         double pitch = args.Count > 2 ? -args.EvalDouble(2, entity, 0.0) * DegToRad : entity.PitchRadians;
         int dmg = args.Count > 3 ? args.EvalInt(3, entity, 0) : 0;
         string dmgType = args.Count > 4 ? args.GetString(4) : string.Empty;

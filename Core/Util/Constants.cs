@@ -398,6 +398,7 @@ public static class Constants
 
     public const double Epsilon = 0.00001;
     public const double EntityShootDistance = 2048.0;
+    public const double ZDoomPlayerShootDistance = 8192.0;
     public const double EntityMeleeDistance = 64.0;
     public const double DefaultSpreadAngle = 5.625 * Math.PI / 180.0;
     public const double SuperShotgunSpreadAngle = 11.2 * Math.PI / 180.0;
