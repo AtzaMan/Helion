@@ -1,24 +1,16 @@
-# 1.2.0.0-zscript.7
+# 1.2.0.0-zscript.8
 
-Built on Helion `1.2.0.0` (upstream through `#1911`), integrating upstream Helion fixes alongside GZDoom-accurate albedo-modulated spotlight lighting and `8192`-unit ZDoom hitscan/railgun default ranges.
+Built on Helion `1.2.0.0` (upstream through `#1911`), fixing synthesized LOD1 voxel face culling, resolution-aware voxel LOD/fallback thresholds, and voxel-only far sprite fallback safety.
 
-## Highlights Since `1.2.0.0-zscript.6`
+## Highlights Since `1.2.0.0-zscript.7`
 
-### Rendering & Lighting
-- **Albedo-Modulated Spotlight Lighting**: Replaced the post-gamma flat additive spotlight sheen (`fragColor.rgb += spotlightColor * (spotlightAmount * 0.25)`) across world (`InterpolationShader`, `StaticShader`), entity (`EntityProgram`), and 3D voxel (`VoxelProgram`) shaders with `FragColorFunctionOptions.Spotlight` pre-gamma albedo-modulated illumination (`texel.rgb * min(1.0, [brightmap +] lightLevel + spotlightLight)` in TrueColor mode, and invulnerability-guarded colormap brightening + multiplicative `spotlightPaletteTint` in Palette mode). Eliminates milky white washout on lit surfaces, preserves deep blacks and color saturation, and renders custom colored spotlights (e.g. Doom EXP `flashlight_color`) naturally.
-
-### ZDoom Combat Compatibility
-- **8192-Unit ZDoom Hitscan & Railgun Default Range**: Added `Constants.ZDoomPlayerShootDistance` (`8192.0`, matching GZDoom's `PLAYERMISSILERANGE`) as the default range when omitted or `0` in `A_FireBullets`, `A_RailAttack`, `A_CustomRailgun`, and player `A_LineAttack` so long-range hitscan/rail weapons (such as Doom EXP's Gauss Cannon and bullet weapons) hit distant targets across huge arenas while honoring explicit shorter ranges and preserving classic `2048`-unit vanilla/MBF21 hitscan weapons (`A_FirePistol`, `A_FireShotgun`, `A_FireShotgun2`, `A_FireCGun`, `A_WeaponBulletAttack`).
-
-### Upstream Helion Integration (`#1901`–`#1911`)
-- **`#1901`**: Fixed multi-line comment parsing in `SimpleParser`.
-- **`#1904`**: Fixed `UMAPINFO` `intertext = clear` application.
-- **`#1905`**: Moved DEHACKED pickup ammo type assignment after ammo processing.
-- **`#1908`**: Computed nearest black colormap index (`blackColorMapIndex`) for accurate shadow/fuzz rendering in custom palettes.
-- **`#1910`**: Removed underlying inventory item (`ItemDefinition`) when powerups expire or clear, renamed `IPowerup.EntityDefinition` to `PowerupDefinition`, and added the `inventory.list` console command.
-- **`#1911`**: Made initial DEHACKED/ID24 raise weapon selection explicit (`ForceInitialWeaponRaise`).
+### Voxel LOD & Distant Rendering Fixes
+- **Watertight Synthesized LOD1 Voxels (`VoxelMeshBuilder.BuildDownsampledLod1`)**: Removed the overly strict sub-cell parity checks (`ix == x0` / `ix == xEnd - 1`, etc.) that previously dropped ~48% of outward surface faces (up to 61.7%) on KVX models without embedded `mip1` levels (such as all 573 custom models in `DoomXP_Voxels_Addon_v1.1.pk3`). Synthesized LOD1 meshes now preserve 100% of exposed outward faces while keeping hollow-shell interior culling and ~4× face reduction, and select each 2×2×2 macro-voxel's palette color from exposed surface sub-voxels.
+- **Resolution-Aware LOD1 & Far Sprite Fallback Thresholds (`VoxelRenderer.ComputeLodDistances`)**: Replaced the fixed `900`-unit LOD1 and `2,400`-unit sprite fallback thresholds with viewport-scaled distances (`1,400`–`2,800` units for LOD1 and `3,600`–`6,160` units for far sprite fallback across 720p–4K), keeping midground and scoped distant enemies razor-sharp.
+- **Safe Far Sprite Fallback**: Guarded far 2D sprite fallback so it only triggers when a real 2D sprite frame exists (`HasValidFallbackSprite`), `voxelDef.Scale ≈ 1.0`, and the voxel has no active spin, pitch, or roll flags — preventing voxel-only actors (`VEGA`, `VOUL`, `VINV`, `VINS`, `VISL`) from disappearing at long range.
 
 ## Included from Earlier `1.2.0.0-zscript` Releases
+- Albedo-modulated pre-gamma spotlight lighting across world, entity, and voxel shaders (eliminating post-gamma additive white washout), GZDoom `8192`-unit default ZDoom hitscan & railgun ranges (`A_FireBullets`, `A_RailAttack`, `A_CustomRailgun`, player `A_LineAttack`), and upstream Helion fixes `#1901`–`#1911`.
 - `SBARINFO` fullscreen visor alignment, mugshot deduplication (`StatusBarCoverage.Face`), classic status-bar visor height fit, and `Graphics` namespace edge clamping.
 - Late-run slaughtermap simulation & ZScript VM optimizations (2.0× faster steady-state ticks, 7.6× lower GC churn, 8.5× faster ceiling crushers, 8.6× faster looping sounds, ~13× faster monster closets).
 - Powerup HUD overlays, general `Powerup.Colormap` shaders across all 7 render pipelines, multi-powerup `R_AddBlend`, `+INVENTORY.NOSCREENBLINK`, Palette-mode partial PNG alpha, PSprite `PSPF_POWDOUBLE` timing parity, HUD texture cache fixes, weapon-removal auto-switch & `A_DropItem` parity, and `PlaytestBot` store fixes.
