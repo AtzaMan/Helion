@@ -2475,6 +2475,82 @@ public class WorldIntegrationAndSerializationTests
         (clip1.AngleRadians * ZScriptMath.RadToDeg).Should().BeApproximately(30.0, 1e-4);
     }
 
+    [Fact(DisplayName = "SBARINFO visor overlay respects StatusBarCoverage.Face, viewHeight above status bar, and LastRenderedVisorOverlay")]
+    public void SBarInfoVisorOverlayRespectsFaceCoverageAndViewHeight()
+    {
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(SBarInfoVisorOverlayRespectsFaceCoverageAndViewHeight),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.CVarInfo.Parse("server int test_visor = 0;");
+                archives.Definitions.SBarInfo.Parse("""
+                    statusbar fullscreen, fullscreenoffsets
+                    {
+                        ifCVarInt test_visor, 1
+                        {
+                            drawimage "VISORIMG", 0, 0, none, 640, 360, forcescale;
+                            drawmugshot 5, 90, 320;
+                        }
+                    }
+                    """);
+            });
+
+        // 1. Built-in SBARDEF Face coverage detection (Detailed/Full have Face; Minimal does not)
+        var sbarDef = world.ArchiveCollection.Definitions.StatusBarDefinition;
+        var fullLayout = sbarDef.StatusBars.Find(s => s.Name.Equals("Full", StringComparison.OrdinalIgnoreCase));
+        sbarDef.TryGetLayoutByProtectedName("Detailed", out var detailedLayout).Should().BeTrue();
+        var noFaceLayout = new Helion.Resources.Definitions.StatusBar.StatusBarLayoutDef
+        {
+            Name = "NoFace",
+            FullscreenRender = true,
+            Children = []
+        };
+        fullLayout.Should().NotBeNull();
+        detailedLayout.Should().NotBeNull();
+        (Helion.Layer.Worlds.StatusBar.StatusBarRenderer.GetCoverage(fullLayout!) & Helion.Layer.Worlds.StatusBar.StatusBarCoverage.Face)
+            .Should().NotBe(Helion.Layer.Worlds.StatusBar.StatusBarCoverage.None);
+        (Helion.Layer.Worlds.StatusBar.StatusBarRenderer.GetCoverage(detailedLayout!) & Helion.Layer.Worlds.StatusBar.StatusBarCoverage.Face)
+            .Should().NotBe(Helion.Layer.Worlds.StatusBar.StatusBarCoverage.None);
+        (Helion.Layer.Worlds.StatusBar.StatusBarRenderer.GetCoverage(noFaceLayout) & Helion.Layer.Worlds.StatusBar.StatusBarCoverage.Face)
+            .Should().Be(Helion.Layer.Worlds.StatusBar.StatusBarCoverage.None);
+
+        var sbar = world.ArchiveCollection.Definitions.SBarInfo;
+        var rt = world.ZScriptRuntime!;
+
+        // 2. When test_visor = 0, RenderVisorOnly draws nothing and LastRenderedVisorOverlay is false
+        var hudOff = new ZDoomHudSystemTests.CapturingHudContextProxy(world.ArchiveCollection, 1280, 720, synthesizeMissingTextures: true);
+        hudOff.SetTextureOverride("VISORIMG", (1280, 720), (0, 0));
+        sbar.RenderVisorOnly(hudOff, world, world.Player, hudScale: 2.0, includeMugShot: true);
+        sbar.LastRenderedVisorOverlay.Should().BeFalse();
+        hudOff.ImageDraws.Should().BeEmpty();
+
+        // 3. When test_visor = 1 with includeMugShot: false and viewHeight: 604 (above classic STBAR),
+        //    only the visor image is drawn, sized to 1280x604 (not behind STBAR), and LastRenderedVisorOverlay is true
+        rt.SetOrCreateCVar("test_visor", Helion.Resources.Definitions.ZDoom.CVarInfoType.Int, "1");
+        var hudClassic = new ZDoomHudSystemTests.CapturingHudContextProxy(world.ArchiveCollection, 1280, 720, synthesizeMissingTextures: true);
+        hudClassic.SetTextureOverride("VISORIMG", (1280, 720), (0, 0));
+        sbar.RenderVisorOnly(hudClassic, world, world.Player, hudScale: 2.0, includeMugShot: false, viewHeight: 604);
+        sbar.LastRenderedVisorOverlay.Should().BeTrue();
+        hudClassic.ImageDraws.Should().HaveCount(1, "duplicate mugshot must be suppressed when status bar already draws Face");
+        hudClassic.ImageDraws[0].Image.Should().Be("VISORIMG");
+        hudClassic.ImageDraws[0].Box.Min.Should().Be(new Helion.Geometry.Vectors.Vec2I(0, 0));
+        hudClassic.ImageDraws[0].Box.Max.Should().Be(new Helion.Geometry.Vectors.Vec2I(1280, 604));
+
+        // 4. When includeMugShot: true and no bottom bar (viewHeight: 720), both visor (1280x720) and mugshot render
+        var hudNoFace = new ZDoomHudSystemTests.CapturingHudContextProxy(world.ArchiveCollection, 1280, 720, synthesizeMissingTextures: true);
+        hudNoFace.SetTextureOverride("VISORIMG", (1280, 720), (0, 0));
+        sbar.RenderVisorOnly(hudNoFace, world, world.Player, hudScale: 2.0, includeMugShot: true, viewHeight: 720);
+        sbar.LastRenderedVisorOverlay.Should().BeTrue();
+        hudNoFace.ImageDraws.Should().HaveCount(2);
+        hudNoFace.ImageDraws[0].Box.Max.Should().Be(new Helion.Geometry.Vectors.Vec2I(1280, 720));
+    }
+
     private sealed class InMemoryTextEntry(string path, string content)
         : Helion.Resources.Archives.Entries.Entry(new Helion.Resources.Archives.Entries.EntryPath(path), Helion.Resources.ResourceNamespace.Global, 0)
     {

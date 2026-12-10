@@ -210,6 +210,7 @@ public sealed class SBarInfoDefinition
     public bool HasFullscreen => FullscreenCommands.Count > 0;
     private HudOccupiedRegions m_lastOccupiedRegions;
     public HudOccupiedRegions LastOccupiedRegions => m_lastOccupiedRegions;
+    public bool LastRenderedVisorOverlay { get; private set; }
     public bool HasNormal => NormalCommands.Count > 0;
     public bool HasInventoryBar => InventoryCommands.Count > 0 || InventoryFullscreenCommands.Count > 0;
 
@@ -1053,11 +1054,19 @@ public sealed class SBarInfoDefinition
         }
     }
 
-    public void RenderVisorOnly(IHudRenderContext hud, IWorld world, Player player, double hudScale)
+    public void RenderVisorOnly(
+        IHudRenderContext hud,
+        IWorld world,
+        Player player,
+        double hudScale,
+        bool includeMugShot = true,
+        int viewHeight = -1)
     {
         int w = hud.Dimension.Width;
         int h = hud.Dimension.Height;
-        double scale = ResolveScale(hudScale, w, h);
+        int drawH = (viewHeight > 0 && viewHeight < h) ? viewHeight : h;
+        LastRenderedVisorOverlay = false;
+        double scale = ResolveScale(hudScale, w, drawH);
 
         int overlayW = ResolutionWidth;
         int overlayH = ResolutionHeight;
@@ -1072,11 +1081,11 @@ public sealed class SBarInfoDefinition
             {
                 overlayW = cmd.Width;
                 overlayH = cmd.Height;
-                RenderImageFullscreen(hud, world, player, cmd, w, h, scale, recordBounds: false);
+                RenderImageFullscreen(hud, world, player, cmd, w, drawH, scale, recordBounds: false);
             }
-            else if (cmd.Kind == SBarDrawKind.MugShot)
+            else if (includeMugShot && cmd.Kind == SBarDrawKind.MugShot)
             {
-                RenderMugShotFullscreen(hud, player, cmd, w, h, scale, overlayW, overlayH, recordBounds: false);
+                RenderMugShotFullscreen(hud, player, cmd, w, drawH, scale, overlayW, overlayH, recordBounds: false);
             }
         }
     }
@@ -1086,6 +1095,7 @@ public sealed class SBarInfoDefinition
         int w = hud.Dimension.Width;
         int h = hud.Dimension.Height;
         m_lastOccupiedRegions = HudOccupiedRegions.Empty(h);
+        LastRenderedVisorOverlay = false;
         double scale = ResolveScale(hudScale, w, h);
 
         int overlayW = ResolutionWidth;
@@ -1433,6 +1443,7 @@ public sealed class SBarInfoDefinition
         // Fullscreen visor/overlay image (e.g. `drawimage "hudhelm0", 0, 0, none, 640, 360, forcescale`)
         if (cmd.ForceScale && cmd.X == 0 && cmd.Y == 0 && cmd.Width >= 320 && cmd.Height >= 200)
         {
+            LastRenderedVisorOverlay = true;
             hud.Image(imgName, new HudBox((0, 0), (screenW, screenH)), resourceNamespace: ResourceNamespace.Undefined);
             return;
         }

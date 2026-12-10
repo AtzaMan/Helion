@@ -196,16 +196,21 @@ public partial class WorldLayer
             }
 
             bool useFullscreenSbar = sbarInfo.HasFullscreen && !automapVisible && !isHiddenLayout && isMinimalLayout;
+            bool visorOverlayRendered = false;
             HudOccupiedRegions activeRegions;
             if (useFullscreenSbar)
             {
                 sbarInfo.RenderFullscreen(hud, World, World.GetCameraPlayer(), m_scale);
+                visorOverlayRendered = sbarInfo.LastRenderedVisorOverlay;
                 activeRegions = sbarInfo.LastOccupiedRegions;
             }
             else if (useNormalSbar)
             {
                 if (sbarInfo.HasFullscreen && !automapVisible)
-                    sbarInfo.RenderVisorOnly(hud, World, World.GetCameraPlayer(), m_scale);
+                {
+                    sbarInfo.RenderVisorOnly(hud, World, World.GetCameraPlayer(), m_scale, includeMugShot: false, viewHeight: statusBarTop);
+                    visorOverlayRendered = sbarInfo.LastRenderedVisorOverlay;
+                }
                 sbarInfo.RenderNormal(hud, World, World.GetCameraPlayer());
                 activeRegions = HudOccupiedRegions.Empty(hud.Dimension.Height);
                 activeRegions.BottomBarTop = statusBarTop;
@@ -213,7 +218,11 @@ public partial class WorldLayer
             else
             {
                 if (sbarInfo.HasFullscreen && !automapVisible && !isHiddenLayout)
-                    sbarInfo.RenderVisorOnly(hud, World, World.GetCameraPlayer(), m_scale);
+                {
+                    bool layoutHasFace = (sbarCoverage & StatusBarCoverage.Face) != 0;
+                    sbarInfo.RenderVisorOnly(hud, World, World.GetCameraPlayer(), m_scale, includeMugShot: !layoutHasFace, viewHeight: acsStatusBarTop);
+                    visorOverlayRendered = sbarInfo.LastRenderedVisorOverlay;
+                }
                 DrawBottomHud(hud, automapVisible, activeSbarLayout);
                 if (!isHiddenLayout && activeSbarLayout != null)
                 {
@@ -254,7 +263,7 @@ public partial class WorldLayer
             bool statusBarHandlesStats = (sbarCoverage & StatusBarCoverage.Stats) != 0;
             bool topRightFree = topRightY <= topRightStartY && !hasTopRightObstacle;
             bool topLeftFree = !HudOccupiedRegions.HasBounds(activeRegions.TopLeft);
-            activeRegions.CompactTopEdge = statusBarHandlesStats && !automapVisible && topRightFree && topLeftFree;
+            activeRegions.CompactTopEdge = !visorOverlayRendered && statusBarHandlesStats && !automapVisible && topRightFree && topLeftFree;
 
             DrawHudEffects(hud);
             if (World.AcsExecutor.Hud.HasActiveContent)

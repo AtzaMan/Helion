@@ -39,7 +39,8 @@ public enum StatusBarCoverage
     Time = 1 << 1, // for time
     Messages = 1 << 2, // for message
     MapTitle = 1 << 3, // for level_title
-    FPS = 1 << 4 // for fps_counter
+    FPS = 1 << 4, // for fps_counter
+    Face = 1 << 5 // for player mugshot face
 }
 
 internal sealed class FakeArrayTexture(string name) : IArrayTexture
@@ -334,8 +335,12 @@ public class StatusBarRenderer
                 mask |= ScanChildren(child.List.Children);
             if (child.Graphic?.Children != null)
                 mask |= ScanChildren(child.Graphic.Children);
-            if (child.Face?.Children != null)
-                mask |= ScanChildren(child.Face.Children);
+            if (child.Face != null)
+            {
+                mask |= StatusBarCoverage.Face;
+                if (child.Face.Children != null)
+                    mask |= ScanChildren(child.Face.Children);
+            }
             if (child.FaceBackground?.Children != null)
                 mask |= ScanChildren(child.FaceBackground.Children);
             if (child.Animation?.Children != null)
