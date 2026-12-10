@@ -113,6 +113,7 @@ public class Player : Entity
     public Weapon? Weapon;
     public Weapon? PendingWeapon;
     public Weapon? AnimationWeapon;
+    private Weapon? m_previousWeapon;
     public int WeaponSlot;
     public int WeaponSubSlot;
     public Vec2D PrevWeaponOffset;
@@ -227,6 +228,7 @@ public class Player : Entity
 
         WeaponOffset.Y = Constants.WeaponBottom;
         PrevWeaponOffset.Y = Constants.WeaponBottom;
+        m_previousWeapon = null;
 
         StatusBar = new PlayerStatusBar(this);
         ScriptUserButtons = 0;
@@ -300,6 +302,7 @@ public class Player : Entity
             PendingWeapon = Inventory.Weapons.GetWeapon(playerModel.PendingWeapon);
         if (playerModel.AnimationWeapon != null)
             AnimationWeapon = Inventory.Weapons.GetWeapon(playerModel.AnimationWeapon);
+        m_previousWeapon = null;
 
         if (playerModel.Attacker.HasValue && entities.TryGetValue(playerModel.Attacker.Value, out var attacker))
             SetAttacker(attacker.Entity);
@@ -365,6 +368,9 @@ public class Player : Entity
 
     private void Weapons_WeaponRemoved(object? sender, Weapon removeWeapon)
     {
+        if (ReferenceEquals(m_previousWeapon, removeWeapon))
+            m_previousWeapon = null;
+
         bool wasCurrent = ReferenceEquals(Weapon, removeWeapon) || ReferenceEquals(AnimationWeapon, removeWeapon);
         bool wasPending = ReferenceEquals(PendingWeapon, removeWeapon);
         bool wasStopped = removeWeapon.FrameState.Frame.BranchType == ActorStateBranch.Stop;
@@ -392,13 +398,27 @@ public class Player : Entity
         else if (wasPending)
         {
             PendingWeapon = null;
-            ForceLowerWeapon(setTop: false);
-            ForceSwitchWeapon();
+            if (Weapon != null && Inventory.Weapons.OwnsWeapon(Weapon.Definition) && Inventory.Weapons.CanSelectWeapon(Weapon))
+            {
+                // Keep the still-owned current weapon; if it already began lowering toward the removed
+                // pending weapon, raise it back instead of abandoning it for a fallback switch.
+                if (Weapon.FrameState.IsState(Weapon.Definition, Constants.FrameStates.Deselect) ||
+                    EntityActionFunctions.IsWeaponLower(Weapon.FrameState.Frame.ActionFunction))
+                {
+                    SetWeaponFrameState(Weapon, Constants.FrameStates.Select);
+                }
+            }
+            else
+            {
+                ForceLowerWeapon(setTop: false);
+                ForceSwitchWeapon();
+            }
         }
     }
 
     private void Inventory_WeaponsCleared(object? sender, EventArgs e)
     {
+        m_previousWeapon = null;
         if (Weapon != null || PendingWeapon != null)
             ForceLowerWeapon(setTop: false);
         PendingWeapon = null;
@@ -2071,35 +2091,87 @@ public class Player : Entity
     }
 
     /// <summary>
+    /// Selects the best owned weapon in SelectionOrder, prioritizing safe ranged weapons with ammo
+    /// ahead of melee/no-autofire/wimpy weapons so a low SelectionOrder melee weapon never overrides
+    /// usable ranged weapons while preserving vanilla Doom fallback order (Chainsaw before RL/BFG/Fist).
+    /// </summary>
+    private Weapon? SelectBestAutoSwitchWeapon(bool excludeCurrentWeapon, bool allowNoAutoSwitchFallback, bool allowEmptyFallback)
+    {
+        var weapons = Inventory.Weapons.GetWeaponsInSelectionOrder();
+        Weapon? safeRanged = null;
+        Weapon? wimpyRanged = null;
+        Weapon? otherAuto = null;
+        Weapon? wimpyAuto = null;
+        Weapon? noAutoSwitch = null;
+        Weapon? emptyFallback = null;
+
+        for (int i = 0; i < weapons.Count; i++)
+        {
+            var weapon = weapons[i];
+            if (excludeCurrentWeapon && ReferenceEquals(weapon, Weapon))
+                continue;
+            if (!Inventory.Weapons.CanSelectWeapon(weapon))
+                continue;
+
+            if (!CheckAmmo(weapon))
+            {
+                if (allowEmptyFallback && emptyFallback == null)
+                    emptyFallback = weapon;
+                continue;
+            }
+
+            var flags = weapon.Definition.Flags;
+            if (flags.WeaponNoAutoSwitch() || Inventory.Weapons.GetWeaponSlot(weapon.Definition).Slot < 0)
+            {
+                if (allowNoAutoSwitchFallback && noAutoSwitch == null)
+                    noAutoSwitch = weapon;
+                continue;
+            }
+
+            if (!flags.WeaponMeleeWeapon() && !flags.WeaponNoAutofire())
+            {
+                if (!flags.WeaponWimpyWeapon())
+                {
+                    safeRanged = weapon;
+                    break;
+                }
+
+                wimpyRanged ??= weapon;
+                continue;
+            }
+
+            if (!flags.WeaponWimpyWeapon())
+                otherAuto ??= weapon;
+            else
+                wimpyAuto ??= weapon;
+        }
+
+        return safeRanged ?? wimpyRanged ?? otherAuto ?? wimpyAuto ?? noAutoSwitch ?? emptyFallback;
+    }
+
+    /// <summary>
     /// Switches to the best available weapon based on Definition.Properties.Weapons.SelectionOrder / has enough ammo to fire.
     /// </summary>
     public void TrySwitchWeapon()
     {
-        var weapons = Inventory.Weapons.GetWeaponsInSelectionOrder();
-        foreach (Weapon weapon in weapons)
-        {
-            if (weapon != Weapon && CheckAmmo(weapon) &&
-                !weapon.Definition.Flags.WeaponNoAutoSwitch() && Inventory.Weapons.CanSelectWeapon(weapon))
-            {
-                ChangeWeapon(weapon);
-                break;
-            }
-        }
+        var selectWeapon = SelectBestAutoSwitchWeapon(excludeCurrentWeapon: true, allowNoAutoSwitchFallback: false, allowEmptyFallback: false);
+        if (selectWeapon != null)
+            ChangeWeapon(selectWeapon);
     }
 
     public bool ForceSwitchWeapon()
     {
         Weapon? selectWeapon = null;
-        var weapons = Inventory.Weapons.GetWeaponsInSelectionOrder();
-        for (int i = 0; i < weapons.Count; i++)
+        if (m_previousWeapon != null &&
+            !ReferenceEquals(m_previousWeapon, Weapon) &&
+            Inventory.Weapons.OwnsWeapon(m_previousWeapon.Definition) &&
+            CheckAmmo(m_previousWeapon) &&
+            Inventory.Weapons.CanSelectWeapon(m_previousWeapon))
         {
-            var weapon = weapons[i];
-            if (Inventory.Weapons.CanSelectWeapon(weapon))
-            {
-                selectWeapon = weapon;
-                break;
-            }
+            selectWeapon = m_previousWeapon;
         }
+
+        selectWeapon ??= SelectBestAutoSwitchWeapon(excludeCurrentWeapon: false, allowNoAutoSwitchFallback: true, allowEmptyFallback: true);
 
         if (selectWeapon == null)
         {
@@ -2330,6 +2402,13 @@ public class Player : Entity
 
         if (PendingWeapon == null)
             return;
+
+        if (Weapon != null && !ReferenceEquals(Weapon, PendingWeapon) &&
+            Inventory.Weapons.OwnsWeapon(Weapon.Definition) &&
+            Inventory.Weapons.GetWeaponSlot(Weapon.Definition).Slot >= 0)
+        {
+            m_previousWeapon = Weapon;
+        }
 
         if (PendingWeapon.Definition.Properties.Weapons.UpSound.Length > 0)
             WorldStatic.SoundManager.CreateSoundOn(this, PendingWeapon.Definition.Properties.Weapons.UpSound, new SoundParams(this, channel: SoundChannel.Weapon));

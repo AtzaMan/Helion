@@ -2124,14 +2124,33 @@ public static class ZScriptNativeRegistry
                 rc = 1;
                 res[0] = ZScriptValue.Null;
                 var rt = GetRuntime(vm);
-                if (rt == null || GetEntity(self) is not Entity e || args.Length == 0) return;
+                if (rt == null || GetEntity(self) is not Entity e || e.IsDisposed || args.Length == 0) return;
+                int amount = args.Length > 1 ? args[1].AsInt() : -1;
                 int chance = args.Length > 2 ? args[2].AsInt() : 256;
-                if (chance < 256 && rt.World.Random.NextByte() >= chance) return;
+                if (chance < 256 && (chance <= 0 || rt.World.Random.NextByte() >= chance)) return;
                 string type = ReadStringOrName(vm, args[0]);
-                var spawned = rt.World.EntityManager.Create(type, e.Position);
-                if (spawned != null)
+                var def = rt.World.EntityManager.DefinitionComposer.GetByName(type);
+                if (def == null) return;
+                var pos = e.Position;
+                bool toss = !def.Flags.IsMonster() && !WorldStatic.NoTossDrops;
+                if (toss)
+                    pos.Z += Math.Min(16.0, e.Height * 0.5);
+                var spawned = rt.World.EntityManager.Create(def, pos, 0, e.AngleRadians, 0, default);
+                if (spawned != null && !spawned.IsDisposed)
                 {
-                    spawned.Flags.SetDropped();
+                    if (amount > 0)
+                        spawned.ScriptDropAmount = amount;
+                    if (!def.Flags.IsMonster())
+                    {
+                        spawned.Flags.SetDropped();
+                        if (toss)
+                        {
+                            spawned.Velocity.X = (rt.World.Random.NextByte() - 128) / 128.0;
+                            spawned.Velocity.Y = (rt.World.Random.NextByte() - 128) / 128.0;
+                            spawned.Velocity.Z = 5.0 + (rt.World.Random.NextByte() % 4);
+                        }
+                    }
+                    spawned.SetOwner(e);
                     res[0] = ZScriptValue.FromRef(rt.GetOrWrapEntity(spawned));
                 }
             });
