@@ -333,6 +333,7 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
     public static ShaderUniforms GetShaderUniforms(IConfig config, RenderInfo renderInfo)
     {
         bool drawInvulnerability = false;
+        PowerupColormapUniforms powerupColormap = default;
         int extraLightOrColorMapIndex = 0;
         float mix = 0.0f;
         var colorMix = GetColorMix(renderInfo.ViewerEntity, renderInfo.Camera);
@@ -353,6 +354,8 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
 
             if (player.DrawInvulnerableColorMap())
                 drawInvulnerability = true;
+            else if (player.TryGetActivePowerupColorMap(out Vec3F cmStart, out Vec3F cmEnd))
+                powerupColormap = new PowerupColormapUniforms(true, cmStart, cmEnd);
 
             if (ShaderVars.PaletteColorMode)
             {
@@ -401,7 +404,8 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
             renderInfo.Options.SectorFog,
             viewBlendSectorFogIndex,
             GetDownScaleAmount(config, renderInfo),
-            spotlight);
+            spotlight,
+            powerupColormap);
     }
 
     private static SpotlightUniforms GetActiveSpotlight(Entity viewer, OldCamera camera)

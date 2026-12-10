@@ -447,16 +447,20 @@ public class StatusBarConditionResolver(LookupArray<EntityDefinition> id24Pickup
         if (p == null)
             return ge ? 0 >= targetPct : 0 < targetPct;
 
-        int maxTicks = type switch 
+        int maxTicks = PowerupBase.ComputeDurationTics(p.EntityDefinition, p.GiverDefinition);
+        if (maxTicks <= 0)
         {
-            PowerupType.Invulnerable => 1050,
-            PowerupType.Invisibility => 2100,
-            PowerupType.IronFeet => 2100,
-            PowerupType.LightAmp => 4200,
-            _ => 1050
-        };
+            maxTicks = type switch
+            {
+                PowerupType.Invulnerable => 1050,
+                PowerupType.Invisibility => 2100,
+                PowerupType.IronFeet => 2100,
+                PowerupType.LightAmp => 4200,
+                _ => 1050
+            };
+        }
 
-        int durationPct = (int)((p.Ticks * 100L) / maxTicks);
+        int durationPct = Math.Clamp((int)((p.Ticks * 100L) / maxTicks), 0, 100);
         return ge ? durationPct >= targetPct : durationPct < targetPct;
     }
 

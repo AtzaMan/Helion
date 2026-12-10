@@ -372,6 +372,7 @@ public class FloodFillRenderer(WorldRenderPrograms renderPrograms, LegacyGLTextu
         program.Mvp(renderInfo.Uniforms.Mvp);
         program.TimeFrac(renderInfo.TickFraction);
         program.HasInvulnerability(renderInfo.Uniforms.DrawInvulnerability);
+        program.PowerupColormap(renderInfo.Uniforms.PowerupColormap);
         program.MvpNoPitch(renderInfo.Uniforms.MvpNoPitch);
         program.TimeFrac(renderInfo.TickFraction);
         program.LightLevelMix(renderInfo.Uniforms.Mix);

@@ -582,6 +582,8 @@ public partial class DecorateParser
 
         if (ConsumeIf(','))
             m_currentDefinition.Properties.Powerup.Color.Alpha = ConsumeFloat();
+
+        m_currentDefinition.Properties.Powerup.Colormap = null;
     }
 
     private void ConsumeAndHandlePowerupColormap()
@@ -620,6 +622,8 @@ public partial class DecorateParser
         }
         else
             m_currentDefinition.Properties.Powerup.Colormap = new PowerupColorMap(dest);
+
+        m_currentDefinition.Properties.Powerup.Color = null;
     }
 
     private void ConsumeActorPropertyOrCombo()

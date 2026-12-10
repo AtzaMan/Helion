@@ -191,6 +191,7 @@ public class SkySphereRenderer : IDisposable
         }
 
         skyProgram.HasInvulnerability(invulnerability);
+        skyProgram.PowerupColormap(renderInfo.Uniforms.PowerupColormap);
         skyProgram.PaletteIndex((int)renderInfo.Uniforms.PaletteIndex);
         skyProgram.ColorMapIndex(renderInfo.Uniforms.ColorMapUniforms.SkyIndex);
         skyProgram.ScrollOffset(offset);

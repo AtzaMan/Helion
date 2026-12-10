@@ -579,12 +579,20 @@ public class Image
         if (m_indices.Length == 0 || !indexedSupported || UploadType != ImageType.PaletteWithArgb)
             return m_pixels;
 
+        if (HasPartialAlpha() && Namespace is ResourceNamespace.Graphics or ResourceNamespace.Global or ResourceNamespace.Undefined or ResourceNamespace.Fonts)
+            return m_pixels;
+
         uint[] pixels = new uint[m_indices.Length];
         for (int i = 0; i < m_indices.Length; i++)
         {
-            var argb = m_indices[i];
-            byte alpha = (byte)((m_pixels[i] & 0xFF000000) == 0 ? 0 : AlphaFlag);
-            pixels[i] = (uint)(alpha << 24 | (byte)argb << 16);
+            uint pixel = m_pixels[i];
+            byte origAlpha = (byte)(pixel >> 24);
+            if (origAlpha == 0)
+                pixels[i] = 0;
+            else if (origAlpha == 255 || origAlpha == AlphaFlag)
+                pixels[i] = (uint)(AlphaFlag << 24 | (byte)m_indices[i] << 16);
+            else
+                pixels[i] = pixel;
         }
 
         return pixels;

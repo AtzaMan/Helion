@@ -183,20 +183,45 @@ public class Player : Entity
             if (powerup == null)
                 continue;
 
-            if (powerupType == PowerupType.Invulnerable && powerup.EffectType != PowerupEffectType.ColorMap)
+            if (powerupType == PowerupType.Invulnerable &&
+                (powerup.EffectType != PowerupEffectType.ColorMap || !powerup.IsInverseColorMap))
                 continue;
 
-            return powerup.DrawPowerupEffect;
+            if (powerup.DrawEffectActive && powerup.DrawPowerupEffect)
+                return true;
         }
 
         return false;
     }
 
-    public bool HasLightAmp() => Inventory.GetPowerup(PowerupType.LightAmp) != null;
+    public bool HasLightAmp() => Inventory.GetPowerup(PowerupType.LightAmp) is { DrawEffectActive: true, DrawPowerupEffect: true };
 
-    public bool DrawInvulnerableColorMap() => 
-        !WorldStatic.World.Config.Render.AlternativeInvulnerabilityOverlay &&
-        Inventory.PowerupEffectColorMap is { DrawPowerupEffect: true };
+    public bool DrawInvulnerableColorMap()
+    {
+        if (WorldStatic.World.Config.Render.AlternativeInvulnerabilityOverlay)
+            return false;
+
+        var active = Inventory.GetActiveColorMapPowerup();
+        return active is { IsInverseColorMap: true };
+    }
+
+    public bool TryGetActivePowerupColorMap(out Vec3F start, out Vec3F end)
+    {
+        var active = Inventory.GetActiveColorMapPowerup(
+            skipInverseColorMap: WorldStatic.World.Config.Render.AlternativeInvulnerabilityOverlay);
+        if (active != null && !active.IsInverseColorMap)
+        {
+            start = active.ColorMapStart;
+            end = active.ColorMapEnd;
+            return true;
+        }
+
+        start = default;
+        end = default;
+        return false;
+    }
+
+    public bool HasActivePowerupColorMap() => TryGetActivePowerupColorMap(out _, out _);
     public int GetExtraLightRender() => WorldStatic.World.Config.Render.ExtraLight + (ExtraLight * Constants.ExtraLightFactor);
 
     public override double ViewZ => m_viewZ;

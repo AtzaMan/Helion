@@ -51,6 +51,7 @@ public class EntityDefinition
     public bool HasTypedCrashStates;
     public bool DontCorpse;
     public bool NoExplodeFloor;
+    public bool InventoryNoScreenBlink;
     public string? BaseInventoryName;
     public EntityDefinition? BaseInventoryDefinition;
     public string DehackedName = string.Empty;

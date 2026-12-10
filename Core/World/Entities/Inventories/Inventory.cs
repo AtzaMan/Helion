@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Helion.Graphics;
 using Helion.Models;
 using Helion.Util.Container;
 using Helion.Util.Extensions;
@@ -525,6 +526,95 @@ public sealed class Inventory
         return PowerupType.None;
     }
 
+    public IPowerup? GetActiveColorMapPowerup(bool skipInverseColorMap = false)
+    {
+        IPowerup? best = null;
+        int bestPriority = int.MaxValue;
+        for (int i = 0; i < Powerups.Count; i++)
+        {
+            IPowerup powerup = Powerups[i];
+            if (powerup.EffectType != PowerupEffectType.ColorMap || !powerup.DrawEffectActive || !powerup.DrawPowerupEffect)
+                continue;
+            if (skipInverseColorMap && powerup.IsInverseColorMap)
+                continue;
+
+            int priority = powerup.IsInverseColorMap
+                ? -1
+                : (powerup.PowerupType == PowerupType.None ? int.MaxValue - 1 : (int)powerup.PowerupType);
+            if (priority < bestPriority)
+            {
+                best = powerup;
+                bestPriority = priority;
+            }
+        }
+        return best;
+    }
+
+    public bool TryGetBlendedPowerupColor(
+        float berserkIntensity,
+        float radSuitIntensity,
+        out Color color,
+        out float alpha,
+        bool excludeVanillaPaletteTypes = false)
+    {
+        float blendR = 0f;
+        float blendG = 0f;
+        float blendB = 0f;
+        float blendA = 0f;
+
+        for (int i = 0; i < Powerups.Count; i++)
+        {
+            IPowerup powerup = Powerups[i];
+            if (powerup.EffectType != PowerupEffectType.Color ||
+                !powerup.DrawEffectActive ||
+                !powerup.DrawPowerupEffect ||
+                !powerup.DrawColor.HasValue)
+                continue;
+
+            if (excludeVanillaPaletteTypes && powerup.PowerupType is PowerupType.Strength or PowerupType.IronFeet)
+                continue;
+
+            float a = powerup.DrawAlpha;
+            if (powerup.PowerupType == PowerupType.Strength)
+                a *= berserkIntensity;
+            else if (powerup.PowerupType == PowerupType.IronFeet)
+                a *= radSuitIntensity;
+
+            if (a <= 0f)
+                continue;
+
+            Color c = powerup.DrawColor.Value;
+            float r = c.R / 255f;
+            float g = c.G / 255f;
+            float b = c.B / 255f;
+
+            // ZDoom R_AddBlend
+            float a2 = blendA + (1f - blendA) * a;
+            if (a2 <= 0f)
+                continue;
+            float a3 = blendA / a2;
+            blendR = blendR * a3 + r * (1f - a3);
+            blendG = blendG * a3 + g * (1f - a3);
+            blendB = blendB * a3 + b * (1f - a3);
+            blendA = a2;
+        }
+
+        if (blendA <= 0f)
+        {
+            color = default;
+            alpha = 0f;
+            return false;
+        }
+
+        color = new Color(
+            255,
+            (byte)Math.Clamp((int)MathF.Round(blendR * 255f), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(blendG * 255f), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(blendB * 255f), 0, 255));
+        alpha = Math.Clamp(blendA, 0f, 1f);
+        return true;
+    }
+
     private void SetPriorityPowerupEffects()
     {
         PowerupEffectColor = GetPriorityPowerupColor(PowerupEffectType.Color, checkActive: true);
@@ -535,12 +625,18 @@ public sealed class Inventory
     {
         IPowerup? color = null;
         int type = int.MaxValue;
-        foreach(var powerup in Powerups)
+        foreach (var powerup in Powerups)
         {
-            if (powerup.EffectType == effectType && (!checkActive || powerup.DrawEffectActive) && (int)powerup.PowerupType < type)
+            if (powerup.EffectType == effectType && (!checkActive || powerup.DrawEffectActive))
             {
-                color = powerup;
-                type = (int)powerup.PowerupType;
+                int priority = effectType == PowerupEffectType.ColorMap && powerup.IsInverseColorMap
+                    ? -1
+                    : (powerup.PowerupType == PowerupType.None ? int.MaxValue - 1 : (int)powerup.PowerupType);
+                if (priority < type)
+                {
+                    color = powerup;
+                    type = priority;
+                }
             }
         }
         return color;

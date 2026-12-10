@@ -1012,6 +1012,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
         program.PlaneClipTexture(BindTextures.PlaneClipTexture);
         program.WallClipTexture(BindTextures.WallClipTexture);
         program.HasInvulnerability(renderInfo.Uniforms.DrawInvulnerability);
+        program.PowerupColormap(renderInfo.Uniforms.PowerupColormap);
         program.Mvp(renderInfo.Uniforms.Mvp);
         program.MvpNoPitch(renderInfo.Uniforms.MvpNoPitch);
         program.TimeFrac(renderInfo.TickFraction);
@@ -1055,6 +1056,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
         program.PlaneClipTexture(BindTextures.PlaneClipTexture);
         program.WallClipTexture(BindTextures.WallClipTexture);
         program.HasInvulnerability(renderInfo.Uniforms.DrawInvulnerability);
+        program.PowerupColormap(renderInfo.Uniforms.PowerupColormap);
         program.Mvp(renderInfo.Uniforms.Mvp);
         program.MvpNoPitch(renderInfo.Uniforms.MvpNoPitch);
         program.LightLevelMix(renderInfo.Uniforms.Mix);

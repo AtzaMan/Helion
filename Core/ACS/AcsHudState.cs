@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
 using Helion.Geometry.Boxes;
@@ -867,7 +868,7 @@ public sealed class AcsHudState
         x0 = y0 = x1 = y1 = 0;
 
         if (TryResolveFontDefGlyph(hud, msg.FontName, msg.Text, out string glyphPatch, out _) &&
-            hud.Textures.TryGet(glyphPatch, out var glyphHandle, Helion.Resources.ResourceNamespace.Undefined))
+            TryGetHudImage(hud, glyphPatch, out var glyphHandle, out _))
         {
             if (glyphHandle.Dimension.Width >= 320 && glyphHandle.Dimension.Height >= 200)
                 return false;
@@ -884,7 +885,7 @@ public sealed class AcsHudState
                                   !string.IsNullOrEmpty(msg.FontName) &&
                                   !IsStandardFontName(msg.FontName) &&
                                   hud.ArchiveCollection.GetFont(msg.FontName) == null;
-        if (isSingleImageGlyph && hud.Textures.TryGet(msg.FontName, out var texHandle, Helion.Resources.ResourceNamespace.Undefined))
+        if (isSingleImageGlyph && TryGetHudImage(hud, msg.FontName, out var texHandle, out _))
         {
             if (texHandle.Dimension.Width >= 320 && texHandle.Dimension.Height >= 200)
                 return false;
@@ -962,9 +963,9 @@ public sealed class AcsHudState
 
         // Resolve single-character FONTDEFS glyph-to-patch mappings (e.g. custom HUD bars/icons)
         if (TryResolveFontDefGlyph(hud, msg.FontName, msg.Text, out string glyphPatch, out int fontLineHeight) &&
-            hud.Textures.TryGet(glyphPatch, out var glyphHandle, Helion.Resources.ResourceNamespace.Undefined))
+            TryGetHudImage(hud, glyphPatch, out var glyphHandle, out var glyphNs))
         {
-            RenderImageMessage(hud, msg, glyphPatch, glyphHandle.Dimension.Width, glyphHandle.Dimension.Height, alpha, hudScale, fontLineHeight, viewBottom, liftY);
+            RenderImageMessage(hud, msg, glyphPatch, glyphNs, glyphHandle.Dimension.Width, glyphHandle.Dimension.Height, alpha, hudScale, fontLineHeight, viewBottom, liftY);
             return;
         }
 
@@ -974,13 +975,35 @@ public sealed class AcsHudState
                                   !IsStandardFontName(msg.FontName) &&
                                   hud.ArchiveCollection.GetFont(msg.FontName) == null;
 
-        if (isSingleImageGlyph && hud.Textures.TryGet(msg.FontName, out var texHandle, Helion.Resources.ResourceNamespace.Undefined))
+        if (isSingleImageGlyph && TryGetHudImage(hud, msg.FontName, out var texHandle, out var texNs))
         {
-            RenderImageMessage(hud, msg, msg.FontName, texHandle.Dimension.Width, texHandle.Dimension.Height, alpha, hudScale, 0, viewBottom, liftY);
+            RenderImageMessage(hud, msg, msg.FontName, texNs, texHandle.Dimension.Width, texHandle.Dimension.Height, alpha, hudScale, 0, viewBottom, liftY);
             return;
         }
 
         RenderTextMessage(hud, msg, alpha, hudScale, viewBottom, liftY);
+    }
+
+    internal static bool TryGetHudImage(
+        IHudRenderContext hud,
+        string name,
+        [NotNullWhen(true)] out Helion.Render.Common.Textures.IRenderableTextureHandle? handle,
+        out Helion.Resources.ResourceNamespace matchedNamespace)
+    {
+        if (hud.Textures.TryGet(name, out handle, Helion.Resources.ResourceNamespace.Graphics))
+        {
+            matchedNamespace = Helion.Resources.ResourceNamespace.Graphics;
+            return true;
+        }
+
+        if (hud.Textures.TryGet(name, out handle, Helion.Resources.ResourceNamespace.Undefined))
+        {
+            matchedNamespace = Helion.Resources.ResourceNamespace.Undefined;
+            return true;
+        }
+
+        matchedNamespace = Helion.Resources.ResourceNamespace.Undefined;
+        return false;
     }
 
     private bool TryResolveFontDefGlyph(IHudRenderContext hud, string fontName, string text, out string patchName, out int fontLineHeight)
@@ -1015,7 +1038,7 @@ public sealed class AcsHudState
             foreach (var cd in fontDef.CharDefinitions.Values)
             {
                 if (!string.IsNullOrEmpty(cd.ImageName) &&
-                    hud.Textures.TryGet(cd.ImageName, out var handle, Helion.Resources.ResourceNamespace.Undefined) &&
+                    TryGetHudImage(hud, cd.ImageName, out var handle, out _) &&
                     handle.Dimension.Height > maxHeight)
                 {
                     maxHeight = handle.Dimension.Height;
@@ -1027,7 +1050,7 @@ public sealed class AcsHudState
         return maxHeight;
     }
 
-    private static void RenderImageMessage(IHudRenderContext hud, AcsHudMessage msg, string imageName, int imgW, int imgH, float alpha, double hudScale, int alignHeight = 0, int viewBottom = -1, int liftY = 0)
+    private static void RenderImageMessage(IHudRenderContext hud, AcsHudMessage msg, string imageName, Helion.Resources.ResourceNamespace resourceNamespace, int imgW, int imgH, float alpha, double hudScale, int alignHeight = 0, int viewBottom = -1, int liftY = 0)
     {
         double screenW = hud.Dimension.Width;
         double screenH = hud.Dimension.Height;
@@ -1095,7 +1118,7 @@ public sealed class AcsHudState
             }
 
             hud.Image(imageName, new HudBox((x0, y0), (x1, y1)),
-                resourceNamespace: Helion.Resources.ResourceNamespace.Undefined, color: imageTint, alpha: alpha, crop: crop);
+                resourceNamespace: resourceNamespace, color: imageTint, alpha: alpha, crop: crop);
         }
         else
         {
@@ -1103,7 +1126,7 @@ public sealed class AcsHudState
             if (imgW >= 320 && imgH >= 200)
             {
                 hud.Image(imageName, new HudBox((0, 0), ((int)screenW, (int)screenH)),
-                    resourceNamespace: Helion.Resources.ResourceNamespace.Undefined, color: imageTint, alpha: alpha);
+                    resourceNamespace: resourceNamespace, color: imageTint, alpha: alpha);
                 return;
             }
 
@@ -1125,7 +1148,7 @@ public sealed class AcsHudState
             hud.Image(imageName, new HudBox(
                 ((int)Math.Round(px), (int)Math.Round(py)),
                 ((int)Math.Round(px + drawW), (int)Math.Round(py + drawH))),
-                resourceNamespace: Helion.Resources.ResourceNamespace.Undefined, color: imageTint, alpha: alpha);
+                resourceNamespace: resourceNamespace, color: imageTint, alpha: alpha);
         }
     }
 

@@ -47,6 +47,9 @@ public abstract class RenderProgramBase : RenderProgram
     private readonly int m_spotlightInnerCosLocation;
     private readonly int m_spotlightOuterCosLocation;
     private readonly int m_spotlightColorLocation;
+    private readonly int m_hasPowerupColormapLocation;
+    private readonly int m_powerupColormapStartLocation;
+    private readonly int m_powerupColormapEndLocation;
 
     public RenderProgramBase(string label) : base(label)
     {
@@ -89,6 +92,9 @@ public abstract class RenderProgramBase : RenderProgram
         m_spotlightInnerCosLocation = Uniforms.GetLocation("spotlightInnerCos");
         m_spotlightOuterCosLocation = Uniforms.GetLocation("spotlightOuterCos");
         m_spotlightColorLocation = Uniforms.GetLocation("spotlightColor");
+        m_hasPowerupColormapLocation = Uniforms.GetLocation("hasPowerupColormap");
+        m_powerupColormapStartLocation = Uniforms.GetLocation("powerupColormapStart");
+        m_powerupColormapEndLocation = Uniforms.GetLocation("powerupColormapEnd");
     }
 
     public void BoundTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_boundTextureLocation);
@@ -134,5 +140,12 @@ public abstract class RenderProgramBase : RenderProgram
         ProgramUniforms.Set(spotlight.InnerCos, m_spotlightInnerCosLocation);
         ProgramUniforms.Set(spotlight.OuterCos, m_spotlightOuterCosLocation);
         ProgramUniforms.Set(spotlight.Color, m_spotlightColorLocation);
+    }
+
+    public void PowerupColormap(PowerupColormapUniforms colormap)
+    {
+        ProgramUniforms.Set(colormap.Active, m_hasPowerupColormapLocation);
+        ProgramUniforms.Set(colormap.Start, m_powerupColormapStartLocation);
+        ProgramUniforms.Set(colormap.End, m_powerupColormapEndLocation);
     }
 }

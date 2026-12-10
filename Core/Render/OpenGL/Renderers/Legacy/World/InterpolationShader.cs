@@ -149,6 +149,7 @@ public class InterpolationShader(string name) : RenderProgramBase($"World Interp
 
             ${LightLevelFragVariables}
             ${SpotlightFragVariables}
+            ${PowerupColormapFragVariables}
             ${SectorColorMapFragVariables}
             ${OitVariables}
             ${ParallaxFunction}
@@ -165,6 +166,7 @@ public class InterpolationShader(string name) : RenderProgramBase($"World Interp
         .Replace("${LightLevelFragFunction}", LightLevel.SpotlightFragFunction)
         .Replace("${LightLevelFragVariables}", LightLevel.FragVariables(LightLevelOptions.Default))
         .Replace("${SpotlightFragVariables}", LightLevel.SpotlightFragVariables)
+        .Replace("${PowerupColormapFragVariables}", FragFunction.PowerupColormapFragVariables)
         .Replace("${FragColorFunction}", FragFunction.FragColorFunction(FragColorFunctionOptions.AddAlpha | FragColorFunctionOptions.Colormap | FragColorFunctionOptions.VertexGapClampUV | FragColorFunctionOptions.Brightmaps | FragColorFunctionOptions.Parallax, oitOptions: GetOitOptions(), postProcess: LightLevel.SpotlightPostProcess))
         .Replace("${ParallaxFunction}", FragFunction.ParallaxFunction)
         .Replace("${SectorColorMapFragVariables}", SectorColorMap.FragVariables)

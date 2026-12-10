@@ -27,13 +27,13 @@ public static class PaletteUtil
     public static PaletteIndex GetPalette(IConfig config, Player player)
     {
         var palette = PaletteIndex.Normal;
-        var powerup = player.Inventory.PowerupEffectColor;
         var damageCount = player.DamageCount;
         var damageIntensity = (float)config.Game.PainIntensity.Value;
 
-        if (powerup != null && powerup.PowerupType == PowerupType.Strength)
+        var strength = player.Inventory.GetPowerup(PowerupType.Strength);
+        if (strength is { EffectType: PowerupEffectType.Color, DrawEffectActive: true, DrawPowerupEffect: true })
         {
-            var berserkAmount = 12 - (powerup.Ticks >> 6);
+            var berserkAmount = 12 - (strength.Ticks >> 6);
             var berserkIntensity = (float)config.Game.BerserkIntensity.Value;
 
             if (berserkAmount * berserkIntensity > damageCount * damageIntensity)
@@ -52,8 +52,9 @@ public static class PaletteUtil
             palette = GetBonusPalette(player.BonusCount);
         }
 
-        if (palette == PaletteIndex.Normal && powerup != null && config.Game.RadSuitIntensity.Value != 0 &&
-            powerup.PowerupType == PowerupType.IronFeet && powerup.DrawPowerupEffect)
+        var ironFeet = player.Inventory.GetPowerup(PowerupType.IronFeet);
+        if (palette == PaletteIndex.Normal && config.Game.RadSuitIntensity.Value != 0 &&
+            ironFeet is { EffectType: PowerupEffectType.Color, DrawEffectActive: true, DrawPowerupEffect: true })
         {
             palette = PaletteIndex.Green;
         }

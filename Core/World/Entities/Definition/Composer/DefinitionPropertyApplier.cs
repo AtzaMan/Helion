@@ -297,12 +297,14 @@ public static class DefinitionPropertyApplier
             definition.Properties.Powerup.Color = new Properties.Components.PowerupColor(properties.Powerup.Color.Color);
             if (properties.Powerup.Color.Alpha.HasValue)
                 definition.Properties.Powerup.Color.Alpha = properties.Powerup.Color.Alpha.Value;
+            definition.Properties.Powerup.Colormap = null;
         }
         if (properties.Powerup.Colormap != null)
         {
             definition.Properties.Powerup.Colormap = new Properties.Components.PowerupColorMap(properties.Powerup.Colormap.Destination);
             if (properties.Powerup.Colormap.Source.HasValue)
                 definition.Properties.Powerup.Colormap.Source = properties.Powerup.Colormap.Source.Value;
+            definition.Properties.Powerup.Color = null;
         }
         if (properties.Powerup.Duration.HasValue)
             definition.Properties.Powerup.Duration = properties.Powerup.Duration.Value;

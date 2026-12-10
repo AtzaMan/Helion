@@ -5298,15 +5298,18 @@ actor Wave2Child : Wave2Base {
         (world.Player.ZDoomFlags & Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.Reflective).Should().Be(0,
             "Reflective flag granted by CrucibleBlock must clear on expiration");
 
-        // Verify XPInvulnerabilitySphere (XPGiver + XPVision GoldMap) uses GoldMap tint without inverted colormap,
+        // Verify XPInvulnerabilitySphere (XPGiver + XPVision GoldMap) uses true GoldMap colormap without inverted colormap,
         // and vanilla InvulnerabilitySphere (Powerup.Color InverseMap) still applies the inverted colormap cleanly.
         var xpInvulDef = world.EntityManager.DefinitionComposer.GetByExactName("XPInvulnerabilitySphere")!;
         world.GiveInventory(world.Player, xpInvulDef.Name, 1);
         world.Tick();
         world.Player.IsInvulnerable.Should().BeTrue();
-        world.Player.Inventory.PowerupEffectColorMap.Should().BeNull("XPGiver has no Powerup.Color/Colormap");
         world.Player.DrawInvulnerableColorMap().Should().BeFalse("XPInvulnerabilitySphere uses XPVision GoldMap, not InverseMap");
-        world.Player.Inventory.PowerupEffectColor.Should().NotBeNull("XPVision GoldMap must apply a gold screen tint");
+        world.Player.TryGetActivePowerupColorMap(out var goldStart, out var goldEnd).Should().BeTrue("XPVision GoldMap must apply a true GoldMap colormap");
+        goldStart.Should().Be(Helion.Geometry.Vectors.Vec3F.Zero);
+        goldEnd.Should().Be(new Helion.Geometry.Vectors.Vec3F(1.5f, 0.75f, 0f));
+        world.Player.DrawFullBright().Should().BeTrue("XPVision inherits from PowerLightAmp");
+        world.Player.Inventory.PowerupEffectColor.Should().BeNull("GoldMap is rendered as a true colormap rather than a flat color overlay");
 
         var vanillaInvulDef = world.EntityManager.DefinitionComposer.GetByExactName("InvulnerabilitySphere")!;
         world.Player.Inventory.RemovePowerup(world.Player.Inventory.GetPowerup(Helion.World.Entities.Inventories.Powerups.PowerupType.Invulnerable)!);
@@ -17090,6 +17093,67 @@ actor Wave2Child : Wave2Base {
                 resumedBot.HealthCapacityUpgradesPurchased.Should().BeGreaterThanOrEqualTo(3,
                     "Bot should buy 3 Max Health upgrades to match the pre-existing +75 Max Ammo overcap");
                 reloaded.Player.ScriptSpawnHealthOverride.Should().BeGreaterThanOrEqualTo(175);
+
+                // Scenario C: Reaching UpgradeStamina2 Inventory.MaxAmount (9999 -> 10,099 HP) stops Max Health buys
+                // proactively without wasting XP/Power Nodes, while allowing Max Ammo overcaps to keep progressing.
+                var capBot = new PlaytestBot();
+                capBot.TryLoadSessionState(legacySession).Should().BeTrue();
+                reloaded.Player.ScriptSpawnHealthOverride = 10075; // 1 upgrade (+24) below the 10,099 cap
+                reloaded.Player.Health = 10075;
+                reloaded.Player.ScriptAmmoCapacities["Clip"] = baseClipCap + 10000; // ahead so bot prefers health first
+                reloaded.GiveInventory(reloaded.Player, "PointDummy", 250000);
+                reloaded.GiveInventory(reloaded.Player, "WeaponToken", 60);
+                reloaded.PlaytestBot = capBot;
+
+                for (int t = 0; t < 2500 && !(capBot.HealthCapacityMaxed && capBot.AmmoCapacityUpgradesPurchased >= 2); t++)
+                {
+                    capBot.FillTickCommand(reloaded, reloaded.Player, resumedCmd);
+                    reloaded.SetTickCommand(reloaded.Player, resumedCmd);
+                    reloaded.Tick();
+                }
+
+                reloaded.Player.ScriptSpawnHealthOverride.Should().Be(10099,
+                    "Final +25 Max Health purchase should land cleanly on base 100 + UpgradeStamina2 MaxAmount 9999 = 10,099");
+                capBot.HealthCapacityUpgradesPurchased.Should().Be(1,
+                    "Bot must buy only the single remaining Max Health upgrade and never waste currency past the cap");
+                capBot.HealthCapacityMaxed.Should().BeTrue(
+                    "Bot must mark HealthCapacityMaxed once UpgradeStamina reaches MaxAmount");
+                capBot.AmmoCapacityUpgradesPurchased.Should().BeGreaterThanOrEqualTo(2,
+                    "Once Max Health is capped, Max Ammo overcap upgrades must not be held back by 1:1 balancing");
+
+                // Verify maxed flags survive session JSON save/load and CopySessionUpgradesFrom
+                string maxedSession = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"helion_cap_maxed_{Guid.NewGuid():N}.json");
+                try
+                {
+                    capBot.SaveSessionState(maxedSession);
+                    var loadedMaxed = new PlaytestBot();
+                    loadedMaxed.TryLoadSessionState(maxedSession).Should().BeTrue();
+                    loadedMaxed.HealthCapacityMaxed.Should().BeTrue();
+
+                    var copiedMaxed = new PlaytestBot();
+                    copiedMaxed.CopySessionUpgradesFrom(loadedMaxed);
+                    copiedMaxed.HealthCapacityMaxed.Should().BeTrue();
+                }
+                finally
+                {
+                    if (System.IO.File.Exists(maxedSession))
+                        System.IO.File.Delete(maxedSession);
+                }
+
+                // Fresh bot starting ALREADY at 10,099 HP must detect the cap proactively with 0 health buys
+                var atCapBot = new PlaytestBot();
+                atCapBot.TryLoadSessionState(legacySession).Should().BeTrue();
+                reloaded.PlaytestBot = atCapBot;
+                for (int t = 0; t < 1500 && atCapBot.AmmoCapacityUpgradesPurchased < 1; t++)
+                {
+                    atCapBot.FillTickCommand(reloaded, reloaded.Player, resumedCmd);
+                    reloaded.SetTickCommand(reloaded.Player, resumedCmd);
+                    reloaded.Tick();
+                }
+                atCapBot.HealthCapacityMaxed.Should().BeTrue();
+                atCapBot.HealthCapacityUpgradesPurchased.Should().Be(0,
+                    "Bot starting at the UpgradeStamina2 MaxAmount cap must spend 0 purchases on Max Health");
+                atCapBot.AmmoCapacityUpgradesPurchased.Should().BeGreaterThanOrEqualTo(1);
             }
             finally
             {
@@ -18497,6 +18561,539 @@ actor Wave2Child : Wave2Base {
                 KillAndRespawn(wBot);
                 FireHook(wBot).Should().BeGreaterThan(0, "upgraded hook must continue firing after Solo-Net respawn");
             }
+        }
+    }
+
+    [Fact(DisplayName = "PlaytestBot in Pay 2 Win mode does not re-buy owned weapons or spam already-owned upgrades")]
+    public void DoomExp_P2WMode_BotDoesNotRebuyOwnedWeapons()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var pendingField = typeof(PlaytestBot).GetField("m_pendingStoreIdx", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var itemsField = typeof(PlaytestBot).GetField("m_storeItems", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        string[] p2wWeaponCmds =
+        [
+            "BuyChainsaw", "BuyShotgun", "BuyChaingun", "BuySuperShotgun",
+            "BuyRocketlauncher", "BuyPlasmarifle", "BuyBFG9000"
+        ];
+        var cmd = new TickCommand();
+
+        (ArchiveCollection Arch, GlobalData Gd, SinglePlayerWorld World) CreateP2WWorld()
+        {
+            var c = WorldAllocator.CreateConfig();
+            c.SetSavedCVarValue("xp_p2w", "1");
+            var a = new ArchiveCollection(new FilesystemArchiveLocator(), c, new DataCache());
+            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            a.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var skill = a.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var m = a.FindMap("MAP01")!;
+            var mDef = a.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+            var zb = new Zdbsp();
+            zb.RunZdbsp(m.ArchivePath, "MAP01", out var outMap).Should().BeTrue();
+            outMap!.Behavior = m.Behavior;
+            var g = new GlobalData();
+            var w = WorldLayer.CreateWorldGeometry(g, c, new MockAudioSystem(), a,
+                new Profiler(), mDef, skill, outMap, null, null, new DoomRandom(), unitTest: true)!;
+            w.Start(null);
+            w.Finalize(false);
+            return (a, g, w);
+        }
+
+        // Scenario 1: Fresh P2W run with active XP income surging during purchase settle windows
+        // (simulating slaughtermap kill XP arriving during the 3-tick ACS settle delay).
+        PlaytestBot bot;
+        {
+            var (arch1, gd1, world) = CreateP2WWorld();
+            using (arch1)
+            using (gd1)
+            using (world)
+            {
+                var p = world.Player;
+                p.Flags.SetInvulnerable();
+                world.GiveInventory(p, "Rank", 60);
+                world.GiveInventory(p, "PointDummy", 120000);
+                world.GiveInventory(p, "WeaponToken", 10);
+
+                bot = new PlaytestBot { AutoRespawn = true };
+                world.PlaytestBot = bot;
+                var cmdAttempts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                int lastPendingIdx = -1;
+                int injectXpOnTick = -1;
+
+                for (int t = 0; t < 35 * 45; t++)
+                {
+                    if (world.WorldState != WorldState.Normal)
+                        break;
+                    if (t == injectXpOnTick)
+                        world.GiveInventory(p, "PointDummy", 12000);
+
+                    bot.FillTickCommand(world, p, cmd);
+                    int curPending = (int)pendingField.GetValue(bot)!;
+                    if (curPending >= 0 && curPending != lastPendingIdx)
+                    {
+                        var list = (System.Collections.IList)itemsField.GetValue(bot)!;
+                        var it = list[curPending]!;
+                        var ti = it.GetType();
+                        string rawCmd = (string)ti.GetField("RawCommand")!.GetValue(it)!;
+                        string cat = ti.GetField("Category")!.GetValue(it)!.ToString()!;
+                        cmdAttempts[rawCmd] = cmdAttempts.GetValueOrDefault(rawCmd) + 1;
+                        // Surge XP mid-settle on every WeaponAcquire purchase so xp >= m_pendingXp!
+                        if (cat == "WeaponAcquire")
+                            injectXpOnTick = t + 1;
+                    }
+                    lastPendingIdx = curPending;
+
+                    world.SetTickCommand(p, cmd);
+                    world.Tick();
+                }
+
+                foreach (string wCmd in p2wWeaponCmds)
+                {
+                    cmdAttempts.GetValueOrDefault(wCmd).Should().Be(1,
+                        $"P2W weapon command '{wCmd}' must be purchased exactly once even when kill XP surges during the settle window");
+                }
+                p.Inventory.Weapons.OwnsWeapon("p2w_Chainsaw").Should().BeTrue();
+                p.Inventory.Weapons.OwnsWeapon("p2w_PerkShotgun").Should().BeTrue();
+                p.Inventory.Weapons.OwnsWeapon("p2w_Z86Chaingun").Should().BeTrue();
+                p.Inventory.Weapons.OwnsWeapon("p2w_PerkSuperShotgun").Should().BeTrue();
+                p.Inventory.Weapons.OwnsWeapon("p2w_PerkRocketLauncher").Should().BeTrue();
+                p.Inventory.Weapons.OwnsWeapon("p2w_BloxPlasmaRifle").Should().BeTrue();
+                p.Inventory.Weapons.OwnsWeapon("p2w_Z86BFG9000").Should().BeTrue();
+            }
+        }
+
+        // Scenario 2: Fresh PlaytestBot on a clean world where the player ALREADY owns all 7 P2W weapons,
+        // Crucible, and several permanent upgrades (simulating loading a savegame or toggling playtestbot on mid-run).
+        {
+            var (arch2, gd2, world2) = CreateP2WWorld();
+            using (arch2)
+            using (gd2)
+            using (world2)
+            {
+                var p2 = world2.Player;
+                p2.Flags.SetInvulnerable();
+                world2.GiveInventory(p2, "Rank", 60);
+                world2.GiveInventory(p2, "p2w_Chainsaw", 1);
+                world2.GiveInventory(p2, "p2w_PerkShotgun", 1);
+                world2.GiveInventory(p2, "p2w_Z86Chaingun", 1);
+                world2.GiveInventory(p2, "p2w_PerkSuperShotgun", 1);
+                world2.GiveInventory(p2, "p2w_PerkRocketLauncher", 1);
+                world2.GiveInventory(p2, "p2w_BloxPlasmaRifle", 1);
+                world2.GiveInventory(p2, "p2w_Z86BFG9000", 1);
+                world2.GiveInventory(p2, "Crucible", 1);
+                world2.GiveInventory(p2, "CRUXP", 1);
+                world2.GiveInventory(p2, "PistolXp", 1);
+                world2.GiveInventory(p2, "SGXp", 1);
+                world2.GiveInventory(p2, "DBXP", 1);
+                world2.GiveInventory(p2, "BladeWave", 1);
+                world2.GiveInventory(p2, "SHCAXP", 1);
+                world2.GiveInventory(p2, "PointDummy", 500000);
+                world2.GiveInventory(p2, "WeaponToken", 99);
+
+                var freshBot = new PlaytestBot { AutoRespawn = true };
+                world2.PlaytestBot = freshBot;
+                var freshAttempts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                int lastPendingIdx = -1;
+
+                for (int t = 0; t < 35 * 45; t++)
+                {
+                    if (world2.WorldState != WorldState.Normal)
+                        break;
+                    if ((int)pendingField.GetValue(freshBot)! < 0 && p2.Inventory.Amount("WeaponToken") < 40)
+                        world2.GiveInventory(p2, "WeaponToken", 50);
+
+                    freshBot.FillTickCommand(world2, p2, cmd);
+                    int curPending = (int)pendingField.GetValue(freshBot)!;
+                    if (curPending >= 0 && curPending != lastPendingIdx)
+                    {
+                        var list = (System.Collections.IList)itemsField.GetValue(freshBot)!;
+                        var it = list[curPending]!;
+                        string rawCmd = (string)it.GetType().GetField("RawCommand")!.GetValue(it)!;
+                        freshAttempts[rawCmd] = freshAttempts.GetValueOrDefault(rawCmd) + 1;
+                    }
+                    lastPendingIdx = curPending;
+
+                    world2.SetTickCommand(p2, cmd);
+                    world2.Tick();
+                }
+
+                // Owned P2W weapons and Crucible must NEVER be attempted at all
+                foreach (string wCmd in p2wWeaponCmds)
+                {
+                    freshAttempts.GetValueOrDefault(wCmd).Should().Be(0,
+                        $"fresh PlaytestBot must never attempt to re-buy already-owned P2W weapon '{wCmd}'");
+                }
+                freshAttempts.GetValueOrDefault("BuyCrucible").Should().Be(0,
+                    "fresh PlaytestBot must never attempt to re-buy The Crucible when already owned");
+
+                // Already-owned permanent upgrades discovered via ACS "You already have this!" must be probed
+                // at most once and immediately retired instead of retrying after every later purchase.
+                string[] preOwnedUpgrades = ["UpBuyPistol", "UpBuyShotgun", "BuyDoomBlade", "BuySholderCannon"];
+                foreach (string uCmd in preOwnedUpgrades)
+                {
+                    freshAttempts.GetValueOrDefault(uCmd).Should().Be(1,
+                        $"already-owned upgrade '{uCmd}' should be discovered once and retired immediately on 'You already have this!' feedback");
+                }
+                freshBot.OwnsBladeUpgrade.Should().BeTrue("already-owned Doom Blade upgrade should sync ability ownership flags");
+                freshBot.OwnsShoulderEquipment.Should().BeTrue("already-owned Shoulder Cannon should sync equipment ownership flags");
+            }
+        }
+
+        // Scenario 3: Session transfer across maps does not lock out WeaponAcquire commands if weapons are later stripped (e.g. Pistol Start).
+        {
+            var (arch3, gd3, world3) = CreateP2WWorld();
+            using (arch3)
+            using (gd3)
+            using (world3)
+            {
+                var p3 = world3.Player;
+                p3.Flags.SetInvulnerable();
+                world3.GiveInventory(p3, "Rank", 60);
+                world3.GiveInventory(p3, "PointDummy", 50000);
+                world3.GiveInventory(p3, "p2w_Chainsaw", 1);
+
+                var nextMapBot = new PlaytestBot { AutoRespawn = true };
+                nextMapBot.CopySessionUpgradesFrom(bot);
+                world3.PlaytestBot = nextMapBot;
+                bool reboughtMissingShotgun = false;
+                for (int t = 0; t < 35 * 20; t++)
+                {
+                    if (world3.WorldState != WorldState.Normal)
+                        break;
+                    nextMapBot.FillTickCommand(world3, p3, cmd);
+                    world3.SetTickCommand(p3, cmd);
+                    world3.Tick();
+                    if (p3.Inventory.Weapons.OwnsWeapon("p2w_PerkShotgun"))
+                    {
+                        reboughtMissingShotgun = true;
+                        break;
+                    }
+                }
+                reboughtMissingShotgun.Should().BeTrue("bot should be able to re-acquire a P2W weapon if stripped on a new map");
+            }
+        }
+    }
+
+    [Fact(DisplayName = "Doom EXP P2W: removing picked-up weapon restores previous/ranged weapon (not Chainsaw) and health purchases follow mod rules")]
+    public void DoomExp_WeaponRemovalRestoresPreviousOrRangedWeapon_AndP2WHealthScripts()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var c = WorldAllocator.CreateConfig();
+        c.SetSavedCVarValue("xp_p2w", "1");
+        using var a = new ArchiveCollection(new FilesystemArchiveLocator(), c, new DataCache());
+        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        a.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var skill = a.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var m = a.FindMap("MAP01")!;
+        var mDef = a.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var zb = new Zdbsp();
+        zb.RunZdbsp(m.ArchivePath, "MAP01", out var outMap).Should().BeTrue();
+        outMap!.Behavior = m.Behavior;
+        using var g = new GlobalData();
+        using var w = WorldLayer.CreateWorldGeometry(g, c, new MockAudioSystem(), a,
+            new Profiler(), mDef, skill, outMap, null, null, new DoomRandom(), unitTest: true)!;
+        w.Start(null);
+        w.Finalize(false);
+
+        var p = w.Player;
+        // Let Doom EXP's MAP01 intro Delayed_Pose (150 + 15 + ~110 + 70 tics) complete so it doesn't interrupt mid-test.
+        for (int t = 0; t < 360; t++)
+            w.Tick();
+        w.GiveInventory(p, "Rank", 60);
+        w.GiveInventory(p, "PointDummy", 50000);
+        w.GiveInventory(p, "p2w_Chainsaw", 1);
+        w.GiveInventory(p, "p2w_PerkShotgun", 1);
+        w.GiveInventory(p, "p2w_Z86Chaingun", 1);
+        w.GiveInventory(p, "Shell", 40);
+        w.GiveInventory(p, "Clip", 100);
+        p.ChangeWeapon(p.Inventory.Weapons.GetWeapon("p2w_PerkShotgun")!);
+        for (int t = 0; t < 40; t++)
+            w.Tick();
+        p.Weapon!.Definition.Name.Should().BeEquivalentTo("p2w_PerkShotgun");
+
+        // 1. Walking over a non-P2W Z86Chaingun pickup while holding p2w_PerkShotgun:
+        //    once Doom EXP's Display_Upgrades strips Z86Chaingun, the player must return to
+        //    p2w_PerkShotgun (NOT fall back to p2w_Chainsaw which has Weapon.SelectionOrder 90).
+        var cgPickup = w.EntityManager.Create("Chaingun", p.Position)!;
+        w.PerformItemPickup(p, cgPickup);
+        for (int t = 0; t < 60; t++)
+            w.Tick();
+
+        p.Inventory.Weapons.OwnsWeapon("Z86Chaingun").Should().BeFalse("Display_Upgrades strips non-P2W Z86Chaingun in P2W mode");
+        p.Weapon!.Definition.Name.Should().BeEquivalentTo("p2w_PerkShotgun",
+            "removing a temporarily picked-up weapon must restore the previous weapon instead of switching to p2w_Chainsaw");
+
+        // 2. Removing a PendingWeapon before it finishes raising must cancel the pending switch
+        //    and keep the still-owned current weapon without switching to p2w_Chainsaw.
+        var cgPending = w.EntityManager.Create("Chaingun", p.Position)!;
+        w.PerformItemPickup(p, cgPending);
+        w.Tick();
+        p.PendingWeapon.Should().NotBeNull();
+        p.PendingWeapon!.Definition.Name.Should().BeEquivalentTo("Z86Chaingun");
+        w.TakeInventory(p, "Z86Chaingun", 1);
+        for (int t = 0; t < 35; t++)
+            w.Tick();
+
+        p.PendingWeapon.Should().BeNull();
+        p.Weapon!.Definition.Name.Should().BeEquivalentTo("p2w_PerkShotgun",
+            "removing a pending weapon must keep and re-raise the still-owned current weapon");
+
+        // 3. When the current weapon is removed with no valid previous weapon (e.g. both removed),
+        //    ForceSwitchWeapon must pick a usable ranged weapon (p2w_Z86Chaingun) over +WEAPON.MELEEWEAPON p2w_Chainsaw.
+        var tempCg = w.EntityManager.Create("Chaingun", p.Position)!;
+        w.PerformItemPickup(p, tempCg);
+        for (int t = 0; t < 20; t++)
+            w.Tick();
+        w.TakeInventory(p, "p2w_PerkShotgun", 1);
+        w.TakeInventory(p, "Z86Chaingun", 1);
+        for (int t = 0; t < 40; t++)
+            w.Tick();
+
+        p.Weapon!.Definition.Name.Should().BeEquivalentTo("p2w_Z86Chaingun",
+            "ForceSwitchWeapon must prioritize usable ranged weapons ahead of low-SelectionOrder +WEAPON.MELEEWEAPON p2w_Chainsaw");
+
+        // 4. Exhausting ammo on p2w_Z86Chaingun must fall back to p2w_Chainsaw only once no safe ranged weapon has ammo.
+        var clipDef = w.EntityManager.DefinitionComposer.GetByName("Clip")!;
+        p.Inventory.SetAmount(clipDef, 0);
+        p.TrySwitchWeapon();
+        for (int t = 0; t < 40; t++)
+            w.Tick();
+        p.Weapon!.Definition.Name.Should().BeEquivalentTo("p2w_Chainsaw",
+            "once all ranged weapons are out of ammo, auto-switch should still fall back to p2w_Chainsaw");
+
+        // 5. Verify P2W health scripts and floor XPMegasphere behavior with upgraded max health (300):
+        //    - Medikit_Xp checks APROP_SpawnHealth (succeeds at 220/300 -> 245)
+        //    - Soulsphere_Xp checks curhealth < 200 (hardcoded in Doom EXP BuyMenu.acs)
+        //    - Floor XPMegasphere gives Xp_MegasphereHealth (MaxAmount 9999) and heals above 200.
+        p.ScriptSpawnHealthOverride = 300;
+        p.Health = 220;
+        var ti = Helion.ACS.WorldExecutor.CreateThreadInfoData(p, null, true);
+        w.AcsExecutor.ScriptStart("medikit_Xp", 0, (uint)w.MapInfo.LevelNumber, [], ti);
+        for (int t = 0; t < 5; t++)
+            w.Tick();
+        p.Health.Should().Be(245, "Medikit_Xp checks APROP_SpawnHealth and heals +25 up to upgraded max health");
+
+        p.Health = 190;
+        w.AcsExecutor.ScriptStart("soulsphere_Xp", 0, (uint)w.MapInfo.LevelNumber, [], ti);
+        for (int t = 0; t < 5; t++)
+            w.Tick();
+        p.Health.Should().Be(290, "Soulsphere_Xp heals +100 via BerserkSphereHealth when curhealth < 200");
+
+        p.Health = 220;
+        var mega = w.EntityManager.Create("XPMegasphere", p.Position)!;
+        w.PerformItemPickup(p, mega);
+        p.Health.Should().Be(420, "floor XPMegasphere grants Xp_MegasphereHealth (+200 up to MaxAmount 9999)");
+    }
+
+    [Fact(DisplayName = "Doom EXP Crucible block matches GZDoom PSprite double firing speed timing")]
+    public void DoomExp_CrucibleBlock_DoubleFiringSpeedPreservesOneTicAndSymmetricalOddTicFrames()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var c = WorldAllocator.CreateConfig();
+        using var a = new ArchiveCollection(new FilesystemArchiveLocator(), c, new DataCache());
+        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        a.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var skill = a.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var m = a.FindMap("MAP02")!;
+        var mDef = a.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
+        var zb = new Zdbsp();
+        zb.RunZdbsp(m.ArchivePath, "MAP02", out var outMap).Should().BeTrue();
+        outMap!.Behavior = m.Behavior;
+        using var g = new GlobalData();
+        using var w = WorldLayer.CreateWorldGeometry(g, c, new MockAudioSystem(), a,
+            new Profiler(), mDef, skill, outMap, null, null, new DoomRandom(), unitTest: true)!;
+        w.Start(null);
+        w.Finalize(false);
+
+        var p = w.Player;
+        for (int t = 0; t < 40; t++)
+            w.Tick();
+
+        w.GiveInventory(p, "Crucible", 1);
+        w.GiveInventory(p, "SwordStrikes", 3);
+        p.ChangeWeapon(p.Inventory.Weapons.GetWeapon("Crucible")!);
+        for (int t = 0; t < 60; t++)
+            w.Tick();
+
+        static string CurWeaponSprite(Player player)
+        {
+            var f = player.AnimationWeapon!.FrameState.Frame;
+            return $"{f.Sprite}{(char)(f.Frame + 'A')}0";
+        }
+
+        // 1. Normal speed (no PowerDoubleFiringSpeed): CRBL AB 1 then CRBL CDED 3 (12 tics/cycle)
+        var normalFrames = new List<string>();
+        for (int t = 0; t < 14; t++)
+        {
+            p.TickCommand.Clear();
+            p.TickCommand.Add(TickCommands.AltAttack);
+            w.Tick();
+            normalFrames.Add(CurWeaponSprite(p));
+        }
+
+        normalFrames.Should().Equal(
+            "CRBLA0", "CRBLB0",
+            "CRBLC0", "CRBLC0", "CRBLC0",
+            "CRBLD0", "CRBLD0", "CRBLD0",
+            "CRBLE0", "CRBLE0", "CRBLE0",
+            "CRBLD0", "CRBLD0", "CRBLD0");
+
+        // Release block until Crucible returns to Ready2 and clears CrucibleAlt
+        for (int t = 0; t < 35; t++)
+        {
+            p.TickCommand.Clear();
+            w.Tick();
+        }
+        p.Inventory.Amount("CrucibleAlt").Should().Be(0);
+
+        // 2. With PowerDoubleFiringSpeed2 active: match GZDoom PSprite::Tick (bPowDouble)
+        //    - 1-tic frames (CRBLA0, CRBLB0) must each last 1 full tic (never skipped)
+        //    - 3-tic frames (CRBL CDED 3) must each last ceil(3/2) = 2 tics (8-tic symmetrical cycle, not 2/1/2/1)
+        w.GiveInventory(p, "PowerDoubleFiringSpeed@Offi_xp_v2", 1);
+        p.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.DoubleFiringSpeed)
+            .Should().BeTrue();
+
+        var fastFrames = new List<string>();
+        for (int t = 0; t < 18; t++)
+        {
+            p.TickCommand.Clear();
+            p.TickCommand.Add(TickCommands.AltAttack);
+            w.Tick();
+            fastFrames.Add(CurWeaponSprite(p));
+        }
+
+        fastFrames.Should().Equal(
+            "CRBLA0", "CRBLB0",
+            "CRBLC0", "CRBLC0",
+            "CRBLD0", "CRBLD0",
+            "CRBLE0", "CRBLE0",
+            "CRBLD0", "CRBLD0",
+            "CRBLC0", "CRBLC0",
+            "CRBLD0", "CRBLD0",
+            "CRBLE0", "CRBLE0",
+            "CRBLD0", "CRBLD0");
+    }
+
+    [Fact(DisplayName = "Doom EXP powerup overlays: XPTimeFreezer, PowerNightVision, XPVision GoldMap, NOSCREENBLINK, and Palette alpha")]
+    public void DoomExp_PowerupOverlays_TimeFreezer_NightVision_And_PaletteAlpha()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || pk3Path == null)
+            return;
+
+        var c = WorldAllocator.CreateConfig();
+        using var a = new ArchiveCollection(new FilesystemArchiveLocator(), c, new DataCache());
+        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        a.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var skill = a.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var m = a.FindMap("MAP02")!;
+        var mDef = a.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
+        var zb = new Zdbsp();
+        zb.RunZdbsp(m.ArchivePath, "MAP02", out var outMap).Should().BeTrue();
+        outMap!.Behavior = m.Behavior;
+        using var g = new GlobalData();
+        using var w = WorldLayer.CreateWorldGeometry(g, c, new MockAudioSystem(), a,
+            new Profiler(), mDef, skill, outMap, null, null, new DoomRandom(), unitTest: true)!;
+        w.Start(null);
+        w.Finalize(false);
+
+        var p = w.Player;
+        for (int t = 0; t < 40; t++)
+            w.Tick();
+
+        // 1. XPTimeFreezer (Powerup.Colormap 1.0, 1.0, 1.0 + INVENTORY.NOSCREENBLINK):
+        //    must render grayscale colormap without InverseMap and without fullbright, and never blink off.
+        var freezeDef = w.EntityManager.DefinitionComposer.GetByExactName("XPTimeFreezer")!;
+        freezeDef.Should().NotBeNull();
+        freezeDef.InventoryNoScreenBlink.Should().BeTrue("XPTimeFreezer declares +INVENTORY.NOSCREENBLINK");
+        w.GiveInventory(p, freezeDef.Name, 1);
+        w.Tick();
+
+        var freezePowerup = p.Inventory.GetPowerup(Helion.World.Entities.Inventories.Powerups.PowerupType.TimeFreezer)!;
+        freezePowerup.Should().NotBeNull();
+        freezePowerup.NoScreenBlink.Should().BeTrue();
+        p.DrawInvulnerableColorMap().Should().BeFalse("XPTimeFreezer is grayscale, not InverseMap");
+        p.DrawFullBright().Should().BeFalse("XPTimeFreezer must not force fullbright");
+        p.TryGetActivePowerupColorMap(out var freezeStart, out var freezeEnd).Should().BeTrue();
+        freezeStart.Should().Be(Helion.Geometry.Vectors.Vec3F.Zero);
+        freezeEnd.Should().Be(Helion.Geometry.Vectors.Vec3F.One);
+
+        // Advance into the final 128 tics and verify +INVENTORY.NOSCREENBLINK keeps DrawPowerupEffect solid.
+        ((Helion.World.Entities.Inventories.Powerups.PowerupBase)freezePowerup).SetEffectTics(30);
+        for (int t = 0; t < 25; t++)
+        {
+            w.Tick();
+            freezePowerup.DrawPowerupEffect.Should().BeTrue("NOSCREENBLINK must prevent final-128-tic blinking");
+        }
+        p.Inventory.RemovePowerup(freezePowerup);
+
+        // 2. PowerNightVision (inherits PowerLightAmp which has Powerup.Color 0,0,0,0, overrides with Powerup.Colormap 1.0,1.0,1.0):
+        //    subclass Powerup.Colormap must override parent Powerup.Color so grayscale + fullbright both activate.
+        var nvgDef = w.EntityManager.DefinitionComposer.GetByExactName("PowerNightVision")!;
+        nvgDef.Should().NotBeNull();
+        nvgDef.Properties.Powerup.Colormap.Should().NotBeNull("PowerNightVision declares Powerup.Colormap 1.0, 1.0, 1.0");
+        nvgDef.Properties.Powerup.Color.Should().BeNull("Powerup.Colormap must clear inherited PowerLightAmp Powerup.Color 0,0,0,0");
+        w.GiveInventory(p, nvgDef.Name, 1);
+        w.Tick();
+
+        p.DrawInvulnerableColorMap().Should().BeFalse();
+        p.DrawFullBright().Should().BeTrue("PowerNightVision inherits PowerLightAmp");
+        p.TryGetActivePowerupColorMap(out var nvgStart, out var nvgEnd).Should().BeTrue("PowerNightVision must activate grayscale colormap");
+        nvgStart.Should().Be(Helion.Geometry.Vectors.Vec3F.Zero);
+        nvgEnd.Should().Be(Helion.Geometry.Vectors.Vec3F.One);
+        p.Inventory.RemovePowerup(p.Inventory.GetPowerup(Helion.World.Entities.Inventories.Powerups.PowerupType.LightAmp)!);
+
+        // 3. Quad graphic vs Sounds/quad.ogg: Graphics namespace must resolve directly to the HUD graphic.
+        var quadImg = a.ImageRetriever.Get("quad", ResourceNamespace.Graphics);
+        quadImg.Should().NotBeNull("Graphics/quad HUD icon must resolve cleanly in Graphics namespace");
+
+        // 4. Doom EXP translucent PNG HUD overlays (DEFX, NVGSCR, hudhelm0) must preserve partial alpha in Palette mode.
+        foreach (string overlayName in new[] { "DEFX", "NVGSCR", "hudhelm0" })
+        {
+            var img = a.ImageRetriever.Get(overlayName, ResourceNamespace.Graphics)
+                      ?? a.ImageRetriever.Get(overlayName, ResourceNamespace.Undefined);
+            img.Should().NotBeNull($"Doom EXP HUD overlay '{overlayName}' must load");
+            img!.HasPartialAlpha().Should().BeTrue($"'{overlayName}' is a translucent PNG overlay");
+            uint[] palettePixels = img.GetGlTexturePixels(indexedSupported: true);
+            bool hasPartialAlphaOut = false;
+            for (int i = 0; i < palettePixels.Length; i++)
+            {
+                byte alpha = (byte)(palettePixels[i] >> 24);
+                if (alpha > 0 && alpha < 254)
+                {
+                    hasPartialAlphaOut = true;
+                    break;
+                }
+            }
+            hasPartialAlphaOut.Should().BeTrue($"'{overlayName}' must preserve partial alpha in Palette color mode instead of collapsing to opaque AlphaFlag");
         }
     }
 }

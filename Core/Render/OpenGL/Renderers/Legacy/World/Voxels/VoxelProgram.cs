@@ -177,6 +177,7 @@ public class VoxelProgram : RenderProgramBase
         uniform int useSectorFog;
 
         ${SpotlightFragVariables}
+        ${PowerupColormapFragVariables}
         ${OitVariables}
         ${FuzzFunction}
 
@@ -189,6 +190,7 @@ public class VoxelProgram : RenderProgramBase
     "
     .Replace("${LightLevelFragFunction}", LightLevel.SpotlightFragFunction)
     .Replace("${SpotlightFragVariables}", LightLevel.SpotlightFragVariables)
+    .Replace("${PowerupColormapFragVariables}", FragFunction.PowerupColormapFragVariables)
     .Replace("${FuzzFunction}", FragFunction.FuzzFunction)
     .Replace("${FragColorFunction}", FragFunction.FragColorFunction(
         FragColorFunctionOptions.Fuzz | FragColorFunctionOptions.Alpha | FragColorFunctionOptions.Colormap,

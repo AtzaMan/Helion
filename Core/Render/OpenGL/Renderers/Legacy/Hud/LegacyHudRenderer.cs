@@ -210,6 +210,7 @@ public class LegacyHudRenderer : HudRenderer
         program.PaletteIndex((int)uniforms.PaletteIndex);
         program.ColorMapIndex(uniforms.ColorMapUniforms.SectorIndex == 0 ? uniforms.ColorMapUniforms.GlobalIndex : uniforms.ColorMapUniforms.SectorIndex);
         program.HasInvulnerability(uniforms.DrawInvulnerability);
+        program.PowerupColormap(uniforms.PowerupColormap);
         program.GammaCorrection(uniforms.GammaCorrection);
         program.ScreenBounds((viewport.Width, viewport.Height));
         program.UseBrightmaps(uniforms.UseBrightmaps);

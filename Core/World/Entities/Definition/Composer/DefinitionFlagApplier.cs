@@ -269,6 +269,8 @@ public static class DefinitionFlagApplier
         ApplyZDoomFlag(definition, flags.Inventory.AutoActivate, ZDoomEntityFlags.InventoryAutoActivate);
         ApplyZDoomFlag(definition, flags.Inventory.PersistentPower, ZDoomEntityFlags.InventoryPersistentPower);
         ApplyZDoomFlag(definition, flags.Inventory.Quiet, ZDoomEntityFlags.InventoryQuiet);
+        if (flags.Inventory.NoScreenBlink.HasValue)
+            definition.InventoryNoScreenBlink = flags.Inventory.NoScreenBlink.Value;
         ApplyZDoomFlag(definition, flags.LowGravity, ZDoomEntityFlags.LowGravity);
         if (flags.LowGravity == true)
             definition.Properties.Gravity = 0.125;

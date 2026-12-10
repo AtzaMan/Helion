@@ -19,4 +19,9 @@ public struct PowerupModel
     public float SubAlpha { get; set; }
     public float PowerupAlpha { get; set; }
     public bool GrantedReflective { get; set; }
+    public Vector3F? ColorMapStart { get; set; }
+    public Vector3F? ColorMapEnd { get; set; }
+    public bool IsInverseColorMap { get; set; }
+    public bool NoScreenBlink { get; set; }
+    public bool SuppressVisual { get; set; }
 }

@@ -59,6 +59,7 @@ internal sealed class SkySphereForegroundShader : SkySphereShader
         
         uniform vec4 topColor;
         uniform vec4 bottomColor;
+        ${PowerupColormapFragVariables}
 
         float textureHeight = skyHeight;
         float textureStart = 0.5;
@@ -102,10 +103,13 @@ internal sealed class SkySphereForegroundShader : SkySphereShader
             fragColor = blendSky(fragColor, topFetchColor, bottomFetchColor);
             fragColor.xyz *= min(colorMix, 1);
             ${InvulnerabilityFragColor}
+            ${PowerupColormapFragColor}
         }
     "
     .Replace("${FetchTopBottomColors}", SkySphereShader.FetchTopBottomColors)
     .Replace("${InvulnerabilityFragColor}", FragFunction.InvulnerabilityFragColor)
+    .Replace("${PowerupColormapFragVariables}", FragFunction.PowerupColormapFragVariables)
+    .Replace("${PowerupColormapFragColor}", FragFunction.PowerupColormapFragColor)
     .Replace("${ColorMapFetch}", FragFunction.ColorMapFetch(false, ColorMapFetchContext.Default))
     .Replace("${GammaCorrection}", FragFunction.GammaCorrection());
 }

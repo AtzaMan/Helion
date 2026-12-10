@@ -274,7 +274,7 @@ public class FragFunction
     }
 
     public static string FragColorFunction(FragColorFunctionOptions options, ColorMapFetchContext ctx = ColorMapFetchContext.Default,
-        OitOptions oitOptions = OitOptions.None, string postProcess = "")
+        OitOptions oitOptions = OitOptions.None, string postProcess = "", bool applyPowerupColormap = true)
     {
         var declareFragColor = oitOptions == OitOptions.OitTransparentPass ? "vec4 fragColor" : "fragColor";
         var textureMappingClamp = GetTextureMappingClamp(options);
@@ -308,6 +308,7 @@ public class FragFunction
             + InvulnerabilityFragColor
             + (oitOptions == OitOptions.DirectBlend ? "" : GammaCorrection())
             + postProcess
+            + (applyPowerupColormap ? PowerupColormapFragColor : "")
             + Oit(oitOptions, options);
     }
 
@@ -580,6 +581,23 @@ public class FragFunction
         vec3 blendB = texelFetch(colormapTexture, colorMapOffset + indexB).rgb;
         fragColor.rgb = mix(blendA, blendB, localPos);
         """);
+
+    public static string PowerupColormapFragVariables =>
+        "uniform int hasPowerupColormap; uniform vec3 powerupColormapStart; uniform vec3 powerupColormapEnd;";
+
+    public static string PowerupColormapFragColorInner =>
+        """
+        float cmGray = clamp(dot(fragColor.rgb, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+        fragColor.rgb = clamp(mix(powerupColormapStart, powerupColormapEnd, cmGray), 0.0, 1.0);
+        """;
+
+    public static string PowerupColormapFragColor =>
+        """
+        if (hasPowerupColormap != 0)
+        {
+            {PowerupColormapFragColorInner}
+        }
+        """.Replace("{PowerupColormapFragColorInner}", PowerupColormapFragColorInner);
 
     public static string VertexGapVariables => "flat in vec2 uvClampMinFrag; flat in vec2 uvClampMaxFrag;";
 }

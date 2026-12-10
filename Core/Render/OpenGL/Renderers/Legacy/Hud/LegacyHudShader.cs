@@ -1,5 +1,6 @@
 using GlmSharp;
 using Helion.Geometry.Vectors;
+using Helion.Render.OpenGL.Renderers.Legacy.World;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Shader;
 using Helion.Render.OpenGL.Shader;
 using OpenTK.Graphics.OpenGL;
@@ -24,6 +25,9 @@ public class LegacyHudShader : RenderProgram
     private readonly int m_fuzzRefractionLocation;
     private readonly int m_fuzzSampleFactorLocation;
     private readonly int m_fuzzSampleOffsetLocation;
+    private readonly int m_hasPowerupColormapLocation;
+    private readonly int m_powerupColormapStartLocation;
+    private readonly int m_powerupColormapEndLocation;
 
     public LegacyHudShader() : base("Hud")
     {
@@ -43,6 +47,9 @@ public class LegacyHudShader : RenderProgram
         m_fuzzRefractionLocation = Uniforms.GetLocation("fuzzRefraction");
         m_fuzzSampleFactorLocation = Uniforms.GetLocation("fuzzSampleFactor");
         m_fuzzSampleOffsetLocation = Uniforms.GetLocation("fuzzSampleOffset");
+        m_hasPowerupColormapLocation = Uniforms.GetLocation("hasPowerupColormap");
+        m_powerupColormapStartLocation = Uniforms.GetLocation("powerupColormapStart");
+        m_powerupColormapEndLocation = Uniforms.GetLocation("powerupColormapEnd");
     }
 
     public void BoundTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_boundTextureLocation);
@@ -61,6 +68,13 @@ public class LegacyHudShader : RenderProgram
     public void GammaCorrection(float value) => ProgramUniforms.Set(value, m_gammaCorrectionLocation);
     public void ScreenBounds(Vec2I value) => ProgramUniforms.Set(value, m_screenBoundsLocation);
     public void UseBrightmaps(bool value) => ProgramUniforms.Set(value, m_useBrightmapsLocation);
+
+    public void PowerupColormap(PowerupColormapUniforms colormap)
+    {
+        ProgramUniforms.Set(colormap.Active, m_hasPowerupColormapLocation);
+        ProgramUniforms.Set(colormap.Start, m_powerupColormapStartLocation);
+        ProgramUniforms.Set(colormap.End, m_powerupColormapEndLocation);
+    }
 
     public override RenderProgram Recreate()
     {
@@ -114,6 +128,14 @@ public class LegacyHudShader : RenderProgram
         }
         """.Replace("{InvulnerabilityFragColorInner}", FragFunction.InvulnerabilityFragColorInner);
 
+    private static string HudPowerupColormap =>
+        """
+        if (drawColorMapFrag != 0 && hasPowerupColormap != 0)
+        {
+            {PowerupColormapFragColorInner}
+        }
+        """.Replace("{PowerupColormapFragColorInner}", FragFunction.PowerupColormapFragColorInner);
+
     private static string GetBrightmapColorBlend()
     {
         if (ShaderVars.PaletteColorMode)
@@ -154,6 +176,7 @@ public class LegacyHudShader : RenderProgram
         uniform vec2 fuzzSampleFactor;
         uniform vec2 fuzzSampleOffset;
         uniform int fuzzRefraction;
+        ${PowerupColormapFragVariables}
 
         ${FuzzFunction}
 
@@ -164,6 +187,7 @@ public class LegacyHudShader : RenderProgram
             fragColor.w *= alphaFrag;
             ${BrightmapTrueColorBlend}        
             ${TrueColorInvul}
+            ${HudPowerupColormap}
             if (fuzzFrag > 0) {
                 if (fragColor.a <= 0)
                     discard;
@@ -181,6 +205,8 @@ public class LegacyHudShader : RenderProgram
     .Replace("${ColorMapFetch}", FragFunction.ColorMapFetch(false, ColorMapFetchContext.Hud))
     .Replace("${AlphaFlag}", FragFunction.AlphaFlag(false))
     .Replace("${TrueColorInvul}", ShaderVars.PaletteColorMode ? "" : TrueColorInvul)
+    .Replace("${PowerupColormapFragVariables}", FragFunction.PowerupColormapFragVariables)
+    .Replace("${HudPowerupColormap}", HudPowerupColormap)
     .Replace("${GammaCorrection}", FragFunction.GammaCorrection())
     .Replace("${FuzzRefraction}", FragFunction.FuzzRefractionFunction(FuzzRefractionOptions.Hud))
     .Replace("${BrightmapTrueColorBlend}", GetBrightmapColorBlend());

@@ -1,3 +1,4 @@
+using Helion.Geometry.Vectors;
 using Helion.Graphics;
 using Helion.Models;
 using Helion.World.Entities.Definition;
@@ -15,6 +16,10 @@ public interface IPowerup
     bool DrawPowerupEffect { get; }
     bool DrawEffectActive { get; }
     PowerupEffectType EffectType { get; }
+    Vec3F ColorMapStart => default;
+    Vec3F ColorMapEnd => default;
+    bool IsInverseColorMap => false;
+    bool NoScreenBlink => false;
     public int Ticks { get; }
     public int EffectTicks { get; }
     double GetDamageFactor(string? customDamageType) => 1.0;

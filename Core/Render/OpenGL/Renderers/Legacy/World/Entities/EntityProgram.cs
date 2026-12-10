@@ -310,6 +310,7 @@ public class EntityProgram : RenderProgramBase
         uniform float colorClamp;
         uniform int useSectorFog;
         ${SpotlightFragVariables}
+        ${PowerupColormapFragVariables}
 
         uniform sampler2D planeClipTexture;
         uniform sampler2D wallClipTexture;
@@ -332,11 +333,13 @@ public class EntityProgram : RenderProgramBase
     .Replace("${CheckPlaneClip}", GetCheckPlaneClip())
     .Replace("${LightLevelFragFunction}", LightLevel.SpotlightFragFunction)
     .Replace("${SpotlightFragVariables}", LightLevel.SpotlightFragVariables)
+    .Replace("${PowerupColormapFragVariables}", FragFunction.PowerupColormapFragVariables)
     .Replace("${FuzzFunction}", FragFunction.FuzzFunction)
     .Replace("${FragColorFunction}", FragFunction.FragColorFunction(
         FragColorFunctionOptions.Fuzz | FragColorFunctionOptions.Alpha | FragColorFunctionOptions.Colormap | FragColorFunctionOptions.Brightmaps |
         (this is EntityHealthBarProgram ? FragColorFunctionOptions.None : FragColorFunctionOptions.EntityShade),
-        ColorMapFetchContext.Entity, GetOitOptions(), GetPostProcess() + GetSpotlightPostProcess()))
+        ColorMapFetchContext.Entity, GetOitOptions(), GetPostProcess() + GetSpotlightPostProcess(),
+        applyPowerupColormap: this is not EntityHealthBarProgram))
     .Replace("${SectorColorMapFragVariables}", SectorColorMap.FragVariables)
     .Replace("${SectorColorMapFragFunction}", SectorColorMap.FragFunction)
     .Replace("${OitVariables}", FragFunction.OitFragVariables(GetOitOptions()))

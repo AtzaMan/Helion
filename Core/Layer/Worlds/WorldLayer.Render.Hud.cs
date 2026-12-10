@@ -76,11 +76,8 @@ public partial class WorldLayer
 
     private readonly List<WorldMessage> m_messages = [];
 
-    private string m_weaponSprite = StringBuffer.GetStringExact(6);
-    private string m_weaponFlashSprite = StringBuffer.GetStringExact(6);
+    private readonly Dictionary<(int SpriteIndex, int Frame), string> m_weaponSpriteNameCache = [];
     private string m_renderMessageBufferString = StringBuffer.GetString();
-    private readonly SpanString m_weaponSpriteSpan = new("123456");
-    private readonly SpanString m_weaponFlashSpriteSpan = new("123456");
     
     private readonly StatusBarRenderer m_statusBarRenderer; 
     
@@ -133,6 +130,8 @@ public partial class WorldLayer
             sbarCoverage = StatusBarRenderer.GetCoverage(activeSbarLayout);
         }
 
+        hudContext.DrawColorMap = false;
+        hudContext.DrawFuzz = false;
         if ((m_renderHudOptions & RenderHudOptions.Weapon) != 0)
             DrawWeapon(hud, hudContext);
 
@@ -642,29 +641,35 @@ public partial class WorldLayer
 
     private void DrawHudEffects(IHudRenderContext hud)
     {
-        if (!WorldStatic.World.DrawHud || (ShaderVars.PaletteColorMode && !m_config.Window.PaletteTrueColorOverlay))
+        if (!WorldStatic.World.DrawHud)
             return;
 
+        bool paletteHandlesVanilla = ShaderVars.PaletteColorMode && !m_config.Window.PaletteTrueColorOverlay;
         var box = GetNativeDrawBox();
-        IPowerup? powerup = Player.Inventory.PowerupEffectColor;
-        if (powerup is { DrawColor: not null, DrawPowerupEffect: true })
-        {
-            var alpha = powerup.DrawAlpha;
-            if (powerup.PowerupType == PowerupType.Strength)
-                alpha *= (float)m_config.Game.BerserkIntensity.Value;
-            else if (powerup.PowerupType == PowerupType.IronFeet)
-                alpha *= (float)m_config.Game.RadSuitIntensity.Value;
 
-            hud.Clear(box, powerup.DrawColor.Value, alpha);
+        if (Player.Inventory.TryGetBlendedPowerupColor(
+                (float)m_config.Game.BerserkIntensity.Value,
+                (float)m_config.Game.RadSuitIntensity.Value,
+                out Color blendedColor,
+                out float blendedAlpha,
+                excludeVanillaPaletteTypes: paletteHandlesVanilla))
+        {
+            hud.Clear(box, blendedColor, blendedAlpha);
         }
 
-        var invuln = Player.Inventory.PowerupEffectColorMap;
-        if (m_config.Render.AlternativeInvulnerabilityOverlay && invuln is { PowerupType: PowerupType.Invulnerable, DrawPowerupEffect: true })
+        if (m_config.Render.AlternativeInvulnerabilityOverlay)
         {
-            var customColor = m_config.Render.AlternativeInvulnerabilityColor.Value;
-            hud.Clear(box, new Color((byte)customColor.X, (byte)customColor.Y, (byte)customColor.Z), 0.15f);
+            var invuln = Player.Inventory.GetPowerup(PowerupType.Invulnerable);
+            if (invuln is { EffectType: PowerupEffectType.ColorMap, IsInverseColorMap: true, DrawEffectActive: true, DrawPowerupEffect: true })
+            {
+                var customColor = m_config.Render.AlternativeInvulnerabilityColor.Value;
+                hud.Clear(box, new Color((byte)customColor.X, (byte)customColor.Y, (byte)customColor.Z), 0.15f);
+            }
         }
-        
+
+        if (paletteHandlesVanilla)
+            return;
+
         if (Player.BonusCount > 0)
         {
             const float PickupScaleAmount = 3f;
@@ -784,7 +789,7 @@ public partial class WorldLayer
             if (ShaderVars.PaletteColorMode)
                 hudContext.DrawColorMap = true;
             else
-                hudContext.DrawColorMap = Player.DrawInvulnerableColorMap();
+                hudContext.DrawColorMap = Player.DrawInvulnerableColorMap() || Player.HasActivePowerupColorMap();
                 
             IPowerup? powerup = Player.Inventory.GetPowerup(PowerupType.Invisibility);
             if (powerup is { DrawPowerupEffect: true })
@@ -792,16 +797,16 @@ public partial class WorldLayer
 
             // Push the gun sprite up based on the status bar height
             int yOffset = HudView.GetWeaponOffset(GetActiveStatusBarLayout());
-            DrawHudWeapon(hud, Player.AnimationWeapon.FrameState, yOffset, flash: false);
+            DrawHudWeapon(hud, Player.AnimationWeapon.FrameState, yOffset);
             if (Player.AnimationWeapon.FlashState.Frame.BranchType != ActorStateBranch.Stop)
-                DrawHudWeapon(hud, Player.AnimationWeapon.FlashState, yOffset, flash: true);
+                DrawHudWeapon(hud, Player.AnimationWeapon.FlashState, yOffset);
 
             if (Player.AnimationWeapon.Overlays != null && Player.AnimationWeapon.Overlays.Count > 0)
             {
                 foreach (var ov in Player.AnimationWeapon.Overlays.Values)
                 {
                     if (!ov.Frame.IsNullFrame && !ov.Frame.IsInvisible && ov.Frame.BranchType != ActorStateBranch.Stop)
-                        DrawHudWeapon(hud, ov, yOffset, flash: true);
+                        DrawHudWeapon(hud, ov, yOffset);
                 }
             }
 
@@ -819,7 +824,7 @@ public partial class WorldLayer
         return (short)((sector.SetTransferFloorLightSector.LightLevel + sector.SetTransferCeilingLightSector.LightLevel) / 2);
     }
 
-    private void DrawHudWeapon(IHudRenderContext hud, in FrameState frameState, int yOffset, bool flash)
+    private void DrawHudWeapon(IHudRenderContext hud, in FrameState frameState, int yOffset)
     {
         if (Player.IsChaseCamera())
             return;
@@ -829,7 +834,7 @@ public partial class WorldLayer
             World.ArchiveCollection.Voxels.GetVoxel(frameState.Frame.SpriteIndex, frameState.Frame.Frame) != null)
             return;
 
-        string sprite = GetHudWeaponSpriteString(frameState, flash);
+        string sprite = GetHudWeaponSpriteString(frameState);
 
         if (!hud.Textures.TryGet(sprite, out var handle, SpriteLookupNamespace))
             return;
@@ -930,34 +935,14 @@ public partial class WorldLayer
         return scale;
     }
 
-    private string GetHudWeaponSpriteString(FrameState frameState, bool flash)
+    private string GetHudWeaponSpriteString(in FrameState frameState)
     {
-        string sprite = flash ? m_weaponFlashSprite : m_weaponSprite;
-        SpanString spriteSpan = flash ? m_weaponFlashSpriteSpan : m_weaponSpriteSpan;
-        int oldLength = spriteSpan.Length;
-        spriteSpan.Clear();
-        spriteSpan.Append(frameState.Frame.Sprite);
-        spriteSpan.Append((char)(frameState.Frame.Frame + 'A'));
-        spriteSpan.Append('0');
+        var key = (frameState.Frame.SpriteIndex, frameState.Frame.Frame);
+        if (m_weaponSpriteNameCache.TryGetValue(key, out string? cached))
+            return cached;
 
-        // This buffer string needs to have the exact length of the sprite. All these lookups are dependent on GetHashCode which changes with string.Length...
-        int newLength = spriteSpan.Length;
-        if (newLength != oldLength)
-        {
-            string exactSpriteString = StringBuffer.ToStringExact(sprite);
-            if (!ReferenceEquals(exactSpriteString, sprite))
-                StringBuffer.FreeString(sprite);
-            if (flash)
-                m_weaponFlashSprite = exactSpriteString;
-            else
-                m_weaponSprite = exactSpriteString;
-        }
-        else
-        {
-            StringBuffer.Clear(sprite);
-            StringBuffer.Append(sprite, spriteSpan.AsSpan());
-        }
-
+        string sprite = $"{frameState.Frame.Sprite}{(char)(frameState.Frame.Frame + 'A')}0";
+        m_weaponSpriteNameCache[key] = sprite;
         return sprite;
     }
     

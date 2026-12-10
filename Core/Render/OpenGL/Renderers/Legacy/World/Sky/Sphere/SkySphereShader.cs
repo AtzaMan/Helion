@@ -26,6 +26,9 @@ public class SkySphereShader : RenderProgram
     private readonly int m_colorMixLocation;
     private readonly int m_gammaCorrectionLocation;
     private readonly int m_timeFracLocation;
+    private readonly int m_hasPowerupColormapLocation;
+    private readonly int m_powerupColormapStartLocation;
+    private readonly int m_powerupColormapEndLocation;
 
     public SkySphereShader(string? name = null) : base(name ?? "Sky sphere")
     {
@@ -47,6 +50,9 @@ public class SkySphereShader : RenderProgram
         m_colorMixLocation = Uniforms.GetLocation("colorMix");
         m_gammaCorrectionLocation = Uniforms.GetLocation("gammaCorrection");
         m_timeFracLocation = Uniforms.GetLocation("timeFrac");
+        m_hasPowerupColormapLocation = Uniforms.GetLocation("hasPowerupColormap");
+        m_powerupColormapStartLocation = Uniforms.GetLocation("powerupColormapStart");
+        m_powerupColormapEndLocation = Uniforms.GetLocation("powerupColormapEnd");
     }
 
     public void BoundTexture(TextureUnit unit) => ProgramUniforms.Set(unit, m_boundTextureLocation);
@@ -67,6 +73,13 @@ public class SkySphereShader : RenderProgram
     public void ColorMix(Vec3F value) => ProgramUniforms.Set(value, m_colorMixLocation);
     public void GammaCorrection(float value) => ProgramUniforms.Set(value, m_gammaCorrectionLocation);
     public void TimeFrac(float value) => ProgramUniforms.Set(value, m_timeFracLocation);
+
+    public void PowerupColormap(PowerupColormapUniforms colormap)
+    {
+        ProgramUniforms.Set(colormap.Active, m_hasPowerupColormapLocation);
+        ProgramUniforms.Set(colormap.Start, m_powerupColormapStartLocation);
+        ProgramUniforms.Set(colormap.End, m_powerupColormapEndLocation);
+    }
 
     public override RenderProgram Recreate()
     {
@@ -130,6 +143,7 @@ vec4 bottomFetchColor = bottomColor;
 
         uniform vec4 topColor;
         uniform vec4 bottomColor;
+        ${PowerupColormapFragVariables}
 
         vec4 blendSky(vec4 fragColor, vec4 topBlendColor, vec4 bottomBlendColor) {
             float blendAmount = skyHeight / 4.6;
@@ -166,11 +180,14 @@ vec4 bottomFetchColor = bottomColor;
             fragColor = blendSky(fragColor, topFetchColor, bottomFetchColor);
             fragColor.xyz *= min(colorMix, 1);
             ${InvulnerabilityFragColor}
+            ${PowerupColormapFragColor}
             ${GammaCorrection}
         }
     "
     .Replace("${FetchTopBottomColors}", FetchTopBottomColors)
     .Replace("${InvulnerabilityFragColor}", FragFunction.InvulnerabilityFragColor)
+    .Replace("${PowerupColormapFragVariables}", FragFunction.PowerupColormapFragVariables)
+    .Replace("${PowerupColormapFragColor}", FragFunction.PowerupColormapFragColor)
     .Replace("${ColorMapFetch}", FragFunction.ColorMapFetch(false, ColorMapFetchContext.Default))
     .Replace("${GammaCorrection}", FragFunction.GammaCorrection());
 }

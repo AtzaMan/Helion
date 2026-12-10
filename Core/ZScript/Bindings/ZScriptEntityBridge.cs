@@ -165,6 +165,7 @@ public static class ZScriptEntityBridge
         dst.HasTypedCrashStates = src.HasTypedCrashStates;
         dst.DontCorpse = src.DontCorpse;
         dst.NoExplodeFloor = src.NoExplodeFloor;
+        dst.InventoryNoScreenBlink = src.InventoryNoScreenBlink;
         dst.Type = src.Type;
         dst.IsInventory = src.IsInventory;
         dst.IsAmmo = src.IsAmmo;
@@ -569,8 +570,46 @@ public static class ZScriptEntityBridge
                         break;
                     case "powerup.color":
                     {
-                        double pAlpha = prop.Values.Count > 1 ? compiler.EvaluateConstExpr(prop.Values[1], cls).AsDouble() : 1.0;
-                        def.Properties.Powerup.Color = new PowerupColor(v0.AsString(), pAlpha);
+                        if (prop.Values.Count >= 3)
+                        {
+                            byte r = (byte)Math.Clamp(v0.AsInt(), 0, 255);
+                            byte g = (byte)Math.Clamp(compiler.EvaluateConstExpr(prop.Values[1], cls).AsInt(), 0, 255);
+                            byte b = (byte)Math.Clamp(compiler.EvaluateConstExpr(prop.Values[2], cls).AsInt(), 0, 255);
+                            double pAlpha = prop.Values.Count > 3 ? compiler.EvaluateConstExpr(prop.Values[3], cls).AsDouble() : 1.0;
+                            def.Properties.Powerup.Color = new PowerupColor($"{r:X2} {g:X2} {b:X2}", pAlpha);
+                        }
+                        else
+                        {
+                            double pAlpha = prop.Values.Count > 1 ? compiler.EvaluateConstExpr(prop.Values[1], cls).AsDouble() : 1.0;
+                            def.Properties.Powerup.Color = new PowerupColor(v0.AsString(), pAlpha);
+                        }
+                        def.Properties.Powerup.Colormap = null;
+                        break;
+                    }
+                    case "powerup.colormap":
+                    {
+                        if (prop.Values.Count >= 6)
+                        {
+                            double r1 = Math.Clamp(v0.AsDouble(), 0.0, 1.0);
+                            double g1 = Math.Clamp(compiler.EvaluateConstExpr(prop.Values[1], cls).AsDouble(), 0.0, 1.0);
+                            double b1 = Math.Clamp(compiler.EvaluateConstExpr(prop.Values[2], cls).AsDouble(), 0.0, 1.0);
+                            double r2 = Math.Clamp(compiler.EvaluateConstExpr(prop.Values[3], cls).AsDouble(), 0.0, 1.0);
+                            double g2 = Math.Clamp(compiler.EvaluateConstExpr(prop.Values[4], cls).AsDouble(), 0.0, 1.0);
+                            double b2 = Math.Clamp(compiler.EvaluateConstExpr(prop.Values[5], cls).AsDouble(), 0.0, 1.0);
+                            var start = Helion.Graphics.Color.FromInts(255, (int)(r1 * 255), (int)(g1 * 255), (int)(b1 * 255));
+                            var end = Helion.Graphics.Color.FromInts(255, (int)(r2 * 255), (int)(g2 * 255), (int)(b2 * 255));
+                            def.Properties.Powerup.Colormap = new PowerupColorMap(end, start);
+                            def.Properties.Powerup.Color = null;
+                        }
+                        else if (prop.Values.Count >= 3)
+                        {
+                            double r = Math.Clamp(v0.AsDouble(), 0.0, 1.0);
+                            double g = Math.Clamp(compiler.EvaluateConstExpr(prop.Values[1], cls).AsDouble(), 0.0, 1.0);
+                            double b = Math.Clamp(compiler.EvaluateConstExpr(prop.Values[2], cls).AsDouble(), 0.0, 1.0);
+                            var dest = Helion.Graphics.Color.FromInts(255, (int)(r * 255), (int)(g * 255), (int)(b * 255));
+                            def.Properties.Powerup.Colormap = new PowerupColorMap(dest);
+                            def.Properties.Powerup.Color = null;
+                        }
                         break;
                     }
                     case "powerup.strength":
@@ -905,6 +944,7 @@ public static class ZScriptEntityBridge
             case "weapon.wimpy_weapon": flags.SetWeaponWimpyWeapon(set); break;
             case "inventory.persistentpower": SetZDoomFlag(def, ZDoomEntityFlags.InventoryPersistentPower, set); break;
             case "inventory.quiet": SetZDoomFlag(def, ZDoomEntityFlags.InventoryQuiet, set); break;
+            case "inventory.noscreenblink": def.InventoryNoScreenBlink = set; break;
             case "bounceonfloors": SetZDoomFlag(def, ZDoomEntityFlags.BounceOnFloors, set); break;
             case "bounceonwalls": SetZDoomFlag(def, ZDoomEntityFlags.BounceOnWalls, set); break;
             case "bounceonactors": SetZDoomFlag(def, ZDoomEntityFlags.BounceOnActors, set); break;

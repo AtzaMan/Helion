@@ -466,6 +466,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         program.ExtraLight(renderInfo.Uniforms.ExtraLightOrColorMapIndex);
         program.Spotlight(renderInfo.Uniforms.Spotlight);
         program.HasInvulnerability(renderInfo.Uniforms.DrawInvulnerability);
+        program.PowerupColormap(renderInfo.Uniforms.PowerupColormap);
         program.LightLevelMix(renderInfo.Uniforms.Mix);
         program.Mvp(renderInfo.Uniforms.Mvp);
         program.MvpNoPitch(renderInfo.Uniforms.MvpNoPitch);

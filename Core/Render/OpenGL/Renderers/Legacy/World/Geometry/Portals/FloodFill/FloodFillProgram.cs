@@ -128,6 +128,7 @@ public class FloodFillProgram : RenderProgramBase
             uniform int useSectorFog;
 
             ${LightLevelFragVariables}
+            ${PowerupColormapFragVariables}
             ${SectorColorMapFragVariables}
 
             void main()
@@ -151,6 +152,7 @@ public class FloodFillProgram : RenderProgramBase
         "
         .Replace("${LightLevelFragFunction}", LightLevel.FragFunction)
         .Replace("${LightLevelFragVariables}", LightLevel.FragVariables(LightLevelOptions.NoDist))
+        .Replace("${PowerupColormapFragVariables}", FragFunction.PowerupColormapFragVariables)
         .Replace("${FragColorFunction}", FragFunction.FragColorFunction(FragColorFunctionOptions.Colormap | FragColorFunctionOptions.Brightmaps))
         .Replace("${Depth}", ShaderVars.Depth)
         .Replace("${SectorColorMapFragVariables}", SectorColorMap.FragVariables)

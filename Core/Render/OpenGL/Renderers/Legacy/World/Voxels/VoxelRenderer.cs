@@ -616,6 +616,7 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         program.SectorFogTexture(BindTextures.SectorFog);
         program.ExtraLight(renderInfo.Uniforms.ExtraLightOrColorMapIndex);
         program.HasInvulnerability(renderInfo.Uniforms.DrawInvulnerability);
+        program.PowerupColormap(renderInfo.Uniforms.PowerupColormap);
         program.LightLevelMix(renderInfo.Uniforms.Mix);
         program.Mvp(renderInfo.Uniforms.Mvp);
         program.MvpNoPitch(renderInfo.Uniforms.MvpNoPitch);
