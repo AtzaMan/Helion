@@ -34,11 +34,24 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
     private const int StyleCount = 6; // Normal, Translucent, Add, ColorAdd, Fuzzy, Subtract
 
-    // Beyond 900 units a 1-unit voxel is sub-pixel at standard resolutions -> switch complex meshes to half-res LOD1.
-    private const double Lod1DistanceSquared = 900.0 * 900.0;
-    // Beyond 2,400 units standard <=128u actors are ~12-16 px tall -> fall back seamlessly to crisp 2-triangle sprites.
-    private const double FarSpriteFallbackDistanceSquared = 2400.0 * 2400.0;
+    private const double MinLod1Distance = 1400.0;
+    private const double MaxLod1Distance = 2800.0;
+    private const double MinFarSpriteFallbackDistance = 3600.0;
     private const double FarSpriteFallbackMaxExtent = 128.0;
+
+    private double m_lod1DistanceSquared = 1728.0 * 1728.0;
+    private double m_farSpriteFallbackDistanceSquared = 3802.0 * 3802.0;
+
+    /// <summary>
+    /// Computes resolution-aware LOD1 and far 2D sprite fallback distances so 2x2x2 LOD1 voxels stay
+    /// ~1 screen pixel before switching and far sprite fallback only activates once actors are tiny silhouettes.
+    /// </summary>
+    public static void ComputeLodDistances(int viewportWidth, out double lod1Distance, out double farSpriteFallbackDistance)
+    {
+        int width = viewportWidth > 0 ? viewportWidth : 1920;
+        lod1Distance = Math.Clamp(width * 0.9, MinLod1Distance, MaxLod1Distance);
+        farSpriteFallbackDistance = Math.Max(MinFarSpriteFallbackDistance, lod1Distance * 2.2);
+    }
 
     private readonly struct VisibleVoxelEntity
     {
@@ -139,7 +152,7 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         m_spriteAlpha = config.Render.SpriteTransparency;
     }
 
-    public void Clear()
+    public void Clear(int viewportWidth = 1920)
     {
         m_visibleEntities.Clear();
         ClearBatches();
@@ -147,6 +160,9 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         m_batchesBuiltForCurrentTick = false;
         m_renderVoxels = m_config.Render.Voxels;
         m_spriteAlpha = m_config.Render.SpriteTransparency;
+        ComputeLodDistances(viewportWidth, out double lod1Dist, out double farFallbackDist);
+        m_lod1DistanceSquared = lod1Dist * lod1Dist;
+        m_farSpriteFallbackDistanceSquared = farFallbackDist * farFallbackDist;
     }
 
     public void ResetInterpolation() => Clear();
@@ -159,6 +175,15 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
     public new bool HasAlphaToRender() => m_hasOitAlpha || m_hasDirectBlend;
     public bool HasOitAlphaToRender() => m_hasOitAlpha;
     public bool HasDirectBlendToRender() => m_hasDirectBlend;
+
+    private bool HasValidFallbackSprite(int spriteIndex, int frameIndex)
+    {
+        if ((uint)frameIndex >= Helion.Resources.SpriteDefinition.MaxFrames)
+            return false;
+
+        var spriteDef = m_archiveCollection.TextureManager.GetSpriteDefinition(spriteIndex);
+        return spriteDef != null && spriteDef.Rotations[frameIndex, 0] != null;
+    }
 
     public void PreloadAllMeshes()
     {
@@ -264,17 +289,25 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
             boundCenterZ = (float)(mip.SizeZ * 0.5 * actorScaleY * voxelDef.Scale + voxelDef.ZOffset);
         }
 
+        int spin = entity.Flags.Dropped() ? voxelDef.DroppedSpin : voxelDef.PlacedSpin;
         double maxExtent = Math.Max(bx, Math.Max(by, bz)) * maxScale;
-        if (entity.RenderDistanceSquared > FarSpriteFallbackDistanceSquared && maxExtent <= FarSpriteFallbackMaxExtent)
+        if (entity.RenderDistanceSquared > m_farSpriteFallbackDistanceSquared &&
+            maxExtent <= FarSpriteFallbackMaxExtent &&
+            Math.Abs(voxelDef.Scale - 1.0) <= 0.05 &&
+            spin == 0 &&
+            !voxelDef.UseActorPitch &&
+            !voxelDef.UseActorRoll &&
+            !voxelDef.PitchFromMomentum &&
+            HasValidFallbackSprite(spriteIndex, frameIndex))
+        {
             return false;
+        }
 
         float boundRadius = (0.5f * MathF.Sqrt(bx * bx + by * by + bz * bz)
             + MathF.Abs((float)voxelDef.XOffset)
             + MathF.Abs((float)voxelDef.YOffset)
             + MathF.Abs((float)voxelDef.ZOffset)) * (float)maxScale + 8.0f;
-        bool useLod1 = entity.RenderDistanceSquared > Lod1DistanceSquared && voxelDef.Data.CachedLodMesh != null;
-
-        int spin = entity.Flags.Dropped() ? voxelDef.DroppedSpin : voxelDef.PlacedSpin;
+        bool useLod1 = entity.RenderDistanceSquared > m_lod1DistanceSquared && voxelDef.Data.CachedLodMesh != null;
         if (spin != 0 ||
             voxelDef.PitchFromMomentum ||
             (entity.RenderFlags & (int)ZScriptRenderFlags.InterpolateAngles) != 0 ||

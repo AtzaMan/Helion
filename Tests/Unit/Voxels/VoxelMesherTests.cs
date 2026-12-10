@@ -225,6 +225,81 @@ public class VoxelMesherTests
         lod1.BoundsMax.Z.Should().BeApproximately(lod0.BoundsMax.Z, 1e-4f);
     }
 
+    [Fact(DisplayName = "BuildWithLod preserves all 6 outward face directions on odd-offset stepped shells without Swiss-cheese holes")]
+    public void BuildWithLodPreservesOutwardFacesOnOddOffsetSteppedSurfaces()
+    {
+        // Place a 22x22x22 checkerboard hollow shell strictly on odd coordinates [1..22] inside a 24x24x24 volume.
+        // Every -X/-Y/-Z outer wall sits at x=1/y=1/z=1 (sub-cell x0+1/y0+1/z0+1) and every +X/+Y/+Z outer wall
+        // sits at x=22/y=22/z=22 (sub-cell x0/y0/z0), maximizing the odd-offset macro-cell case that previously dropped ~50% of faces.
+        const int size = 24;
+        var grid = new byte[size, size, size];
+        for (int x = 1; x <= 22; x++)
+        {
+            for (int y = 1; y <= 22; y++)
+            {
+                for (int z = 1; z <= 22; z++)
+                {
+                    grid[x, y, z] = (byte)(((x + y + z) & 1) == 0 ? 35 : 75);
+                }
+            }
+        }
+
+        var kvx = KvxParser.Parse(KvxAndVoxelDefTests.BuildSyntheticKvx(grid, 12.0, 12.0, 24.0), "odd_shell.kvx")!;
+        var lod0 = VoxelMeshBuilder.BuildWithLod(kvx, out var lod1);
+
+        lod1.Should().NotBeNull();
+        lod1!.Indices.Length.Should().BeLessThan(lod0.Indices.Length);
+
+        // Sum oriented face area in all 6 cardinal directions on LOD1; every face of the 12x12x12 macro-box (24x24 units per side = 576 sq units)
+        // must be completely covered (576 sq units per direction) with zero missing holes.
+        float areaNegX = 0, areaPosX = 0, areaNegY = 0, areaPosY = 0, areaNegZ = 0, areaPosZ = 0;
+        for (int i = 0; i < lod1.Indices.Length; i += 3)
+        {
+            var a = lod1.Vertices[lod1.Indices[i]].Pos;
+            var b = lod1.Vertices[lod1.Indices[i + 1]].Pos;
+            var c = lod1.Vertices[lod1.Indices[i + 2]].Pos;
+            var ab = b - a;
+            var ac = c - a;
+            var cross = new Vec3F(
+                ab.Y * ac.Z - ab.Z * ac.Y,
+                ab.Z * ac.X - ab.X * ac.Z,
+                ab.X * ac.Y - ab.Y * ac.X);
+            float triArea = 0.5f * MathF.Sqrt(cross.X * cross.X + cross.Y * cross.Y + cross.Z * cross.Z);
+            if (cross.X < -1e-4f) areaNegX += triArea;
+            else if (cross.X > 1e-4f) areaPosX += triArea;
+            else if (cross.Y < -1e-4f) areaNegY += triArea;
+            else if (cross.Y > 1e-4f) areaPosY += triArea;
+            else if (cross.Z < -1e-4f) areaNegZ += triArea;
+            else if (cross.Z > 1e-4f) areaPosZ += triArea;
+        }
+
+        const float expectedSideArea = 24f * 24f;
+        areaNegX.Should().BeApproximately(expectedSideArea, 1e-2f, "-X outer wall at x=1 must not drop faces");
+        areaPosX.Should().BeApproximately(expectedSideArea, 1e-2f, "+X outer wall at x=22 must not drop faces");
+        areaNegY.Should().BeApproximately(expectedSideArea, 1e-2f, "-Y outer wall at y=1 must not drop faces");
+        areaPosY.Should().BeApproximately(expectedSideArea, 1e-2f, "+Y outer wall at y=22 must not drop faces");
+        areaNegZ.Should().BeApproximately(expectedSideArea, 1e-2f, "-Z bottom wall at z=22 must not drop faces");
+        areaPosZ.Should().BeApproximately(expectedSideArea, 1e-2f, "+Z top wall at z=1 must not drop faces");
+    }
+
+    [Fact(DisplayName = "VoxelRenderer.ComputeLodDistances scales with viewport resolution and avoids close midground degradation")]
+    public void ComputeLodDistancesScalesWithViewport()
+    {
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.ComputeLodDistances(1280, out double lod720, out double far720);
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.ComputeLodDistances(1920, out double lod1080, out double far1080);
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.ComputeLodDistances(2560, out double lod1440, out double far1440);
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.ComputeLodDistances(3840, out double lod4k, out double far4k);
+
+        lod720.Should().Be(1400.0);
+        far720.Should().Be(3600.0);
+        lod1080.Should().BeGreaterThan(lod720);
+        lod1440.Should().BeGreaterThan(lod1080);
+        lod4k.Should().Be(2800.0);
+        far1080.Should().BeGreaterThanOrEqualTo(3600.0);
+        far1440.Should().BeGreaterThan(far1080);
+        far4k.Should().BeGreaterThan(far1440);
+    }
+
     [Fact(DisplayName = "BuildPaletteImage creates valid 16x16 PaletteWithArgb texture for both custom KVX palette and PLAYPAL override")]
     public void PaletteImageBuildBothModes()
     {

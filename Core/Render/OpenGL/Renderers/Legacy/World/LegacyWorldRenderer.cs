@@ -916,7 +916,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
         if (renderTickChange)
         {
             m_entityRenderer.Clear(world);
-            m_voxelRenderer.Clear();
+            m_voxelRenderer.Clear(renderInfo.Viewport.Width);
             m_worldDataManager.Clear();
         }
     }

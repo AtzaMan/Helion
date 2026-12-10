@@ -202,6 +202,7 @@ public static class VoxelMeshBuilder
 
             int srcStrideX = sy * sz;
             Span<byte> colors = stackalloc byte[8];
+            Span<byte> exposedColors = stackalloc byte[8];
             for (int x = lMinX; x <= lMaxX; x++)
             {
                 int x0 = x << 1;
@@ -217,6 +218,7 @@ public static class VoxelMeshBuilder
                         int z0 = z << 1;
                         int zEnd = Math.Min(z0 + 2, sz);
                         int count = 0;
+                        int exposedCount = 0;
                         byte cullOr = 0;
 
                         for (int ix = x0; ix < xEnd; ix++)
@@ -233,26 +235,31 @@ public static class VoxelMeshBuilder
                                         continue;
 
                                     byte subCull = (byte)((cell >> 8) & 0x3F);
-                                    if (ix == x0 && (subCull & KvxParser.CullLeft) != 0 &&
+                                    byte exposed = 0;
+                                    if ((subCull & KvxParser.CullLeft) != 0 &&
                                         (ix == 0 || (srcGrid[cellIdx - srcStrideX] & OccupiedBit) == 0))
-                                        cullOr |= KvxParser.CullLeft;
-                                    if (ix == xEnd - 1 && (subCull & KvxParser.CullRight) != 0 &&
+                                        exposed |= KvxParser.CullLeft;
+                                    if ((subCull & KvxParser.CullRight) != 0 &&
                                         (ix + 1 >= sx || (srcGrid[cellIdx + srcStrideX] & OccupiedBit) == 0))
-                                        cullOr |= KvxParser.CullRight;
-                                    if (iy == y0 && (subCull & KvxParser.CullFront) != 0 &&
+                                        exposed |= KvxParser.CullRight;
+                                    if ((subCull & KvxParser.CullFront) != 0 &&
                                         (iy == 0 || (srcGrid[cellIdx - sz] & OccupiedBit) == 0))
-                                        cullOr |= KvxParser.CullFront;
-                                    if (iy == yEnd - 1 && (subCull & KvxParser.CullBack) != 0 &&
+                                        exposed |= KvxParser.CullFront;
+                                    if ((subCull & KvxParser.CullBack) != 0 &&
                                         (iy + 1 >= sy || (srcGrid[cellIdx + sz] & OccupiedBit) == 0))
-                                        cullOr |= KvxParser.CullBack;
-                                    if (iz == z0 && (subCull & KvxParser.CullTop) != 0 &&
+                                        exposed |= KvxParser.CullBack;
+                                    if ((subCull & KvxParser.CullTop) != 0 &&
                                         (iz == 0 || (srcGrid[cellIdx - 1] & OccupiedBit) == 0))
-                                        cullOr |= KvxParser.CullTop;
-                                    if (iz == zEnd - 1 && (subCull & KvxParser.CullBottom) != 0 &&
+                                        exposed |= KvxParser.CullTop;
+                                    if ((subCull & KvxParser.CullBottom) != 0 &&
                                         (iz + 1 >= sz || (srcGrid[cellIdx + 1] & OccupiedBit) == 0))
-                                        cullOr |= KvxParser.CullBottom;
+                                        exposed |= KvxParser.CullBottom;
 
-                                    colors[count++] = (byte)(cell & 0xFF);
+                                    cullOr |= exposed;
+                                    byte col = (byte)(cell & 0xFF);
+                                    colors[count++] = col;
+                                    if (exposed != 0)
+                                        exposedColors[exposedCount++] = col;
                                 }
                             }
                         }
@@ -260,16 +267,19 @@ public static class VoxelMeshBuilder
                         if (count == 0)
                             continue;
 
-                        // Pick the most frequent palette color within this 2x2x2 macro-voxel (ties -> first).
-                        byte bestCol = colors[0];
+                        // Pick the most frequent palette color among exposed surface sub-voxels (fallback to all occupied).
+                        ReadOnlySpan<byte> paletteSample = exposedCount > 0
+                            ? exposedColors.Slice(0, exposedCount)
+                            : colors.Slice(0, count);
+                        byte bestCol = paletteSample[0];
                         int bestFreq = 1;
-                        for (int i = 0; i < count; i++)
+                        for (int i = 0; i < paletteSample.Length; i++)
                         {
-                            byte c = colors[i];
+                            byte c = paletteSample[i];
                             int freq = 1;
-                            for (int j = i + 1; j < count; j++)
+                            for (int j = i + 1; j < paletteSample.Length; j++)
                             {
-                                if (colors[j] == c)
+                                if (paletteSample[j] == c)
                                     freq++;
                             }
                             if (freq > bestFreq)
