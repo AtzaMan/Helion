@@ -59,7 +59,9 @@ public class MainMenu : Menu
 
                 string target = item.TargetMenu;
                 string patch = item.IsPatch ? item.PatchOrText : string.Empty;
-                string title = item.IsPatch ? item.TargetMenu : item.PatchOrText;
+                string title = item.IsPatch
+                    ? item.TargetMenu
+                    : (item.PatchOrText.StartsWith('$') ? archiveCollection.Language.GetMessage(item.PatchOrText) : item.PatchOrText);
                 components.Add(new MenuImageComponent(
                     patch, OffsetX, PaddingY, "M_SKULL1", "M_SKULL2",
                     CreateModMenuAction(target),
@@ -72,16 +74,28 @@ public class MainMenu : Menu
 
         components.Add(CreateMenuOption("M_OPTION", OffsetX, PaddingY, CreateOptionsLayer()));
 
-        // Surface AddOptionMenu "OptionsMenu" mod settings submenus (e.g. "Doom Exp Settings")
+        // Surface AddOptionMenu "OptionsMenu" mod settings submenus.
+        // A single mod submenu is shown directly for 1-click access; 2+ submenus are grouped into
+        // a single "Mod Options" entry so MainMenu never overflows vertically or horizontally.
         if (archiveCollection.Definitions.MenuDef.OptionMenus.TryGetValue("OptionsMenu", out var extraOptions))
         {
+            List<MenuDefItem> modOptionSubmenus = [];
+            HashSet<string> seenTargets = new(StringComparer.OrdinalIgnoreCase);
             foreach (var item in extraOptions.Items)
             {
                 if (item.Kind != MenuDefItemKind.Submenu || string.IsNullOrEmpty(item.CommandOrCVar))
                     continue;
                 if (!archiveCollection.Definitions.MenuDef.OptionMenus.ContainsKey(item.CommandOrCVar))
                     continue;
+                if (!seenTargets.Add(item.CommandOrCVar))
+                    continue;
 
+                modOptionSubmenus.Add(item);
+            }
+
+            if (modOptionSubmenus.Count == 1)
+            {
+                var item = modOptionSubmenus[0];
                 string target = item.CommandOrCVar;
                 string label = item.Label.StartsWith('$')
                     ? archiveCollection.Language.GetMessage(item.Label)
@@ -92,6 +106,32 @@ public class MainMenu : Menu
                     imageAlign: Align.TopLeft,
                     overrideY: MenuItemHeight,
                     title: label,
+                    upscaleWithText: true));
+            }
+            else if (modOptionSubmenus.Count > 1)
+            {
+                var groupedDef = new MenuDefOptionMenu
+                {
+                    Name = "ModOptionsMenu",
+                    Title = "Mod Options"
+                };
+                foreach (var item in modOptionSubmenus)
+                {
+                    groupedDef.Items.Add(new MenuDefItem
+                    {
+                        Kind = MenuDefItemKind.Submenu,
+                        Label = item.Label,
+                        CommandOrCVar = item.CommandOrCVar,
+                        Tooltip = item.Tooltip
+                    });
+                }
+
+                components.Add(new MenuImageComponent(
+                    string.Empty, OffsetX, PaddingY, "M_SKULL1", "M_SKULL2",
+                    () => new ModOptionMenu(m_parent, Window, Config, Console, SoundManager, ArchiveCollection, groupedDef),
+                    imageAlign: Align.TopLeft,
+                    overrideY: MenuItemHeight,
+                    title: "Mod Options",
                     upscaleWithText: true));
             }
         }

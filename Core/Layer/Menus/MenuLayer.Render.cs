@@ -76,15 +76,94 @@ public partial class MenuLayer
         var dimension = new Dimension(320, 200);
         var aspectRatio = Constants.DoomVirtualAspectRatio;
 
-        if (TryPeekMenu(out var menu) && (menu.CurrentComponent is MenuSaveRowComponent || menu is MessageMenu))
+        if (TryPeekMenu(out var menu))
         {
-            // Save/load menu is rendering true type fonts which look terrible using Doom's stretched aspect ratio.
-            // Use a normal 4:3 ratio instead.
-            dimension = new(320, 240);
-            aspectRatio = dimension.Width / (float)dimension.Height;
+            if (menu.CurrentComponent is MenuSaveRowComponent || menu is MessageMenu)
+            {
+                // Save/load menu is rendering true type fonts which look terrible using Doom's stretched aspect ratio.
+                // Use a normal 4:3 ratio instead.
+                dimension = new(320, 240);
+                aspectRatio = dimension.Width / (float)dimension.Height;
+            }
+            else if (menu is MainMenu || menu is NewGameEpisodeMenu)
+            {
+                int requiredHeight = ComputeLegacyMenuRequiredHeight(menu);
+                if (requiredHeight > 200)
+                {
+                    int virtualWidth = (int)Math.Round(requiredHeight * (320.0 / 200.0));
+                    dimension = new(virtualWidth, requiredHeight);
+                }
+            }
         }
 
         hud.PushVirtualDimension(dimension, ResolutionScale.Center, aspectRatio);
+    }
+
+    public static int ComputeLegacyMenuRequiredHeight(Menu menu)
+    {
+        int y = menu.TopPixelPadding;
+        int maxBottom = 0;
+        for (int i = 0; i < menu.Components.Count; i++)
+        {
+            switch (menu.Components[i])
+            {
+                case MenuImageComponent img:
+                    if (img.AddToOffsetY)
+                    {
+                        y += img.PaddingTopY;
+                        y += img.OverrideY ?? MainMenu.MenuItemHeight;
+                        if (y > maxBottom)
+                            maxBottom = y;
+                    }
+                    break;
+                case MenuPaddingComponent pad:
+                    y += pad.PixelAmount;
+                    if (y > maxBottom)
+                        maxBottom = y;
+                    break;
+            }
+        }
+
+        return maxBottom > 0 ? maxBottom + 6 : 200;
+    }
+
+    public static int FitLegacyMenuTextSize(
+        IHudRenderContext hud,
+        string text,
+        string font,
+        int defaultFontSize,
+        int minFontSize,
+        int maxWidth,
+        out string displayText,
+        out Dimension measured)
+    {
+        int fontSize = defaultFontSize;
+        measured = hud.MeasureText(text, font, fontSize);
+        if (measured.Width <= maxWidth)
+        {
+            displayText = text;
+            return fontSize;
+        }
+
+        fontSize = Math.Max(minFontSize, (int)Math.Floor(defaultFontSize * (maxWidth / (double)measured.Width)));
+        measured = hud.MeasureText(text, font, fontSize);
+        while (fontSize > minFontSize && measured.Width > maxWidth)
+        {
+            fontSize--;
+            measured = hud.MeasureText(text, font, fontSize);
+        }
+
+        if (measured.Width > maxWidth)
+        {
+            displayText = hud.GetEllipsesText(text, font, fontSize, maxWidth);
+            measured = hud.MeasureText(displayText, font, fontSize);
+        }
+        else
+        {
+            displayText = text;
+        }
+
+        return fontSize;
     }
 
     private static void DrawDarkBackground(IHudRenderContext hud)
@@ -119,6 +198,9 @@ public partial class MenuLayer
         var detailsEnabled = m_config.Game.ExtendedSaveGameInfo;
         var firstRow = true;
         var isLegacyMenu = menu is MainMenu || menu is NewGameEpisodeMenu;
+        var legacyBaseOffsetX = isLegacyMenu && hud.Dimension.Width > 320
+            ? (hud.Dimension.Width - 320) / 2
+            : 0;
 
         var scaleWidth = m_window.ClientDimension.Width / (float)hud.Dimension.Width;
         var scaleHeight = m_window.ClientDimension.Height / (float)hud.Dimension.Height;
@@ -136,7 +218,7 @@ public partial class MenuLayer
             switch (component)
             {
                 case MenuImageComponent imageComponent:
-                    DrawImage(hud, imageComponent, isSelected, ref offsetY, imageComponent.UpscaleWithText ? m_config.Hud.FontUpscalingFactor : 1, isLegacyMenu, out drawArea);
+                    DrawImage(hud, imageComponent, isSelected, ref offsetY, imageComponent.UpscaleWithText ? m_config.Hud.FontUpscalingFactor : 1, isLegacyMenu, legacyBaseOffsetX, out drawArea);
                     break;
                 case MenuPaddingComponent paddingComponent:
                     offsetY += paddingComponent.PixelAmount;
@@ -689,7 +771,7 @@ public partial class MenuLayer
             offsetY += addHeight + text.Offset.Y;
     }
 
-    private void DrawImage(IHudRenderContext hud, MenuImageComponent image, bool isSelected, ref int offsetY, int upscalingFactor, bool isLegacyMenu, out Box2I drawArea)
+    private void DrawImage(IHudRenderContext hud, MenuImageComponent image, bool isSelected, ref int offsetY, int upscalingFactor, bool isLegacyMenu, int legacyBaseOffsetX, out Box2I drawArea)
     {
         drawArea = default;
         int drawY = image.PaddingTopY + offsetY;
@@ -699,12 +781,18 @@ public partial class MenuLayer
         bool renderTitleText = !hud.Textures.TryGet(image.ImageName,  out var handle, upscalingFactor: upscalingFactor) && !string.IsNullOrEmpty(image.Title);
         if (renderTitleText)
         {
-            const int FontSize = 12;
-            int textOffsetX = isLegacyMenu && image.OffsetX > 0 ? image.OffsetX : 48;
-            Dimension textDimensions = hud.MeasureText(image.Title, Constants.Fonts.Small, FontSize);
-            hud.Text(image.Title, Constants.Fonts.Small, FontSize, (textOffsetX, drawY), both: image.ImageAlign);
-            offsetY += textDimensions.Height + 2;
-            drawArea = new((textOffsetX, drawY), (textOffsetX + StaticMenuWidth, drawY + textDimensions.Height));
+            const int DefaultFontSize = 12;
+            const int MinFontSize = 7;
+            const int RightMargin = 8;
+            int textOffsetX = (isLegacyMenu && image.OffsetX > 0 ? image.OffsetX : 48) + legacyBaseOffsetX;
+            int maxWidth = Math.Max(40, hud.Dimension.Width - textOffsetX - RightMargin);
+            int fontSize = FitLegacyMenuTextSize(hud, image.Title, Constants.Fonts.Small, DefaultFontSize, MinFontSize, maxWidth, out string displayText, out Dimension textDimensions);
+            int rowStep = image.OverrideY ?? (textDimensions.Height + 2);
+            int drawTextY = drawY + Math.Max(0, (rowStep - textDimensions.Height) / 2);
+            hud.Text(displayText, Constants.Fonts.Small, fontSize, (textOffsetX, drawTextY), both: image.ImageAlign);
+            offsetY += rowStep;
+            int hitRight = Math.Min(hud.Dimension.Width - RightMargin, textOffsetX + Math.Max(StaticMenuWidth, textDimensions.Width));
+            drawArea = new((textOffsetX, drawY), (hitRight, drawY + rowStep));
 
             if (isSelected)
                 DrawSelectedImage(hud, image, drawY, textOffsetX);
@@ -720,7 +808,7 @@ public partial class MenuLayer
         }
 
         var offset = TranslateDoomOffset(handle.Offset);
-        var offsetX = offset.X + image.OffsetX;
+        var offsetX = offset.X + image.OffsetX + legacyBaseOffsetX;
 
         hud.Image(useImageName, (offsetX, drawY + offset.Y), out HudBox area, both: image.ImageAlign, upscalingFactor: upscalingFactor);
         drawArea = new(area.Min, area.Max);
@@ -728,7 +816,7 @@ public partial class MenuLayer
         // Always use static draw area
         if (isLegacyMenu && useImageName != StaticMenuImageName)
         {
-            hud.Image(StaticMenuImageName, ((320 - StaticMenuWidth) / 2, drawY + offset.Y), out area, both: Align.TopLeft);
+            hud.Image(StaticMenuImageName, ((hud.Dimension.Width - StaticMenuWidth) / 2, drawY + offset.Y), out area, both: Align.TopLeft);
             drawArea = new(area.Min, area.Max);
         }
 

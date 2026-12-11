@@ -19795,5 +19795,102 @@ actor Wave2Child : Wave2Base {
         bp.SetTarget(world.Player);
         bp.HasQuiescentScriptInventory.Should().BeFalse("acquiring a target must immediately wake quiescent smooth-rotation token");
     }
+
+    [Fact(DisplayName = "MainMenu groups multiple mod option menus into Mod Options and auto-fits horizontal and vertical bounds")]
+    public void MainMenuGroupsMultipleModOptionsAndAutoFitsLayout()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? voxelDoomPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "VoxelDoom_v2.4.pk3"));
+        string? doomExpPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? addonPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "DoomXP_Voxels_Addon_v1.1.pk3"));
+        if (doom2Path == null || voxelDoomPath == null || doomExpPath == null || addonPath == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([voxelDoomPath, doomExpPath, addonPath], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var inputManager = new Helion.Window.Input.InputManager();
+        var window = new Helion.Tests.Unit.GameLayer.MockWindow(inputManager);
+        using var console = new HelionConsole(new DataCache(), config);
+        using var soundManager = new Helion.Audio.Sounds.SoundManager(new MockAudioSystem(), archives);
+        var pathsManager = new Helion.Util.PathsManager();
+        var saveGameManager = new Helion.World.Save.SaveGameManager(config, pathsManager, archives, null);
+        using var manager = new Helion.Layer.GameLayerManager(config, window, console, new(), archives,
+            pathsManager, soundManager, saveGameManager, new Profiler(),
+            new Helion.Tests.Unit.GameLayer.MockScreenshotGenerator(), new Helion.Tests.Unit.GameLayer.MockClipboard());
+        var optionsLayer = new Helion.Layer.Options.OptionsLayer(manager, config, pathsManager, soundManager, window, archives);
+        using var menuLayer = new MenuLayer(manager, window, config, console, archives, soundManager, saveGameManager, optionsLayer, new Helion.Tests.Unit.GameLayer.MockScreenshotGenerator());
+
+        // 1. Multi-mod load order groups all 3 OptionsMenu submenus into a single "Mod Options" row on MainMenu
+        var mainMenu = new Helion.Menus.Impl.MainMenu(menuLayer, window, config, console, soundManager, archives,
+            saveGameManager, optionsLayer, new Helion.Tests.Unit.GameLayer.MockScreenshotGenerator());
+        var mainImageRows = System.Linq.Enumerable.ToList(
+            System.Linq.Enumerable.Where(
+                System.Linq.Enumerable.OfType<MenuImageComponent>(mainMenu.Components),
+                c => c.Action != null));
+
+        mainImageRows.Should().ContainSingle(r => r.Title.Equals("Mod Options", StringComparison.OrdinalIgnoreCase),
+            "2+ mod option menus must consolidate into a single 'Mod Options' entry on MainMenu");
+        mainImageRows.Should().NotContain(r => r.Title.Contains("Voxel Doom", StringComparison.OrdinalIgnoreCase));
+        mainImageRows.Should().NotContain(r => r.Title.Contains("Doom Exp Settings", StringComparison.OrdinalIgnoreCase));
+        mainImageRows.Should().NotContain(r => r.Title.Contains("Doom EXP Voxels", StringComparison.OrdinalIgnoreCase));
+
+        // 2. Consolidated MainMenu fits cleanly inside Doom's classic 320x200 virtual height (no clipped QUIT GAME)
+        int reqHeight = MenuLayer.ComputeLegacyMenuRequiredHeight(mainMenu);
+        reqHeight.Should().BeLessThanOrEqualTo(200, "consolidated MainMenu with Buy Menu + Mod Options must fit inside 320x200");
+
+        // 3. Selecting "Mod Options" opens a ModOptionMenu containing all 3 mod submenus, each opening its target menu
+        var modOptionsRow = System.Linq.Enumerable.First(mainImageRows, r => r.Title.Equals("Mod Options", StringComparison.OrdinalIgnoreCase));
+        var modOptionsMenu = (modOptionsRow.Action?.Invoke()) as ModOptionMenu;
+        modOptionsMenu.Should().NotBeNull();
+        modOptionsMenu!.MenuTitle.Should().Be("Mod Options");
+
+        var subRows = System.Linq.Enumerable.ToList(
+            System.Linq.Enumerable.Where(
+                System.Linq.Enumerable.OfType<MenuModRowComponent>(modOptionsMenu.Components),
+                r => r.IsSubmenu));
+        subRows.Should().HaveCount(3);
+        System.Linq.Enumerable.Select(subRows, r => r.DisplayLabel).Should().Contain(l => l.Contains("Doom Exp Settings", StringComparison.OrdinalIgnoreCase));
+        System.Linq.Enumerable.Select(subRows, r => r.DisplayLabel).Should().Contain(l => l.Contains("Voxel Doom Options", StringComparison.OrdinalIgnoreCase));
+        System.Linq.Enumerable.Select(subRows, r => r.DisplayLabel).Should().Contain(l => l.Contains("Doom EXP Voxels Options", StringComparison.OrdinalIgnoreCase));
+
+        foreach (var row in subRows)
+        {
+            var opened = (row.Action?.Invoke()) as ModOptionMenu;
+            opened.Should().NotBeNull($"selecting '{row.DisplayLabel}' inside Mod Options must open its ModOptionMenu");
+        }
+
+        // 4. Vertical auto-fit expands required height cleanly when a modpack adds extra custom MainMenu entries
+        archives.Definitions.MenuDef.OptionMenus["ExtraCustom1"] = new MenuDefOptionMenu { Name = "ExtraCustom1", Title = "Extra 1" };
+        archives.Definitions.MenuDef.OptionMenus["ExtraCustom2"] = new MenuDefOptionMenu { Name = "ExtraCustom2", Title = "Extra 2" };
+        archives.Definitions.MenuDef.OptionMenus["ExtraCustom3"] = new MenuDefOptionMenu { Name = "ExtraCustom3", Title = "Extra 3" };
+        archives.Definitions.MenuDef.ListMenus["MainMenu"].Add(new MenuDefListMenuItem { IsPatch = false, PatchOrText = "Extra 1", TargetMenu = "ExtraCustom1" });
+        archives.Definitions.MenuDef.ListMenus["MainMenu"].Add(new MenuDefListMenuItem { IsPatch = false, PatchOrText = "Extra 2", TargetMenu = "ExtraCustom2" });
+        archives.Definitions.MenuDef.ListMenus["MainMenu"].Add(new MenuDefListMenuItem { IsPatch = false, PatchOrText = "Extra 3", TargetMenu = "ExtraCustom3" });
+
+        var bigMainMenu = new Helion.Menus.Impl.MainMenu(menuLayer, window, config, console, soundManager, archives,
+            saveGameManager, optionsLayer, new Helion.Tests.Unit.GameLayer.MockScreenshotGenerator());
+        MenuLayer.ComputeLegacyMenuRequiredHeight(bigMainMenu).Should().BeGreaterThan(200,
+            "oversized custom MainMenu must compute required virtual height > 200 so PushVirtualResolution scales to fit");
+
+        // 5. Horizontal auto-fit shrinks long text labels cleanly and ellipsizes extreme strings within maxWidth
+        var hud = new ZDoomHudSystemTests.CapturingHudContextProxy(archives, 320, 200);
+        int maxTextWidth = 320 - 97 - 8; // 215 virtual px
+        int normalSize = MenuLayer.FitLegacyMenuTextSize(hud, "Mod Options", Constants.Fonts.Small, 12, 7, maxTextWidth, out string normalOut, out Helion.Geometry.Dimension normalDim);
+        normalSize.Should().Be(12);
+        normalOut.Should().Be("Mod Options");
+        normalDim.Width.Should().BeLessThanOrEqualTo(maxTextWidth);
+
+        int shrunkSize = MenuLayer.FitLegacyMenuTextSize(hud, "DOOM EXP VOXELS OPTIONS EXTRA WIDE MENU TITLE", Constants.Fonts.Small, 12, 7, maxTextWidth, out string shrunkOut, out Helion.Geometry.Dimension shrunkDim);
+        shrunkSize.Should().BeLessThan(12);
+        shrunkDim.Width.Should().BeLessThanOrEqualTo(maxTextWidth, "long legacy menu title must fit inside virtual viewport width");
+        shrunkOut.Should().NotBeNullOrEmpty();
+    }
 }
 
