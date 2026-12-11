@@ -1,15 +1,26 @@
-# 1.2.0.0-zscript.8
+# 1.2.0.0-zscript.9
 
-Built on Helion `1.2.0.0` (upstream through `#1911`), fixing synthesized LOD1 voxel face culling, resolution-aware voxel LOD/fallback thresholds, and voxel-only far sprite fallback safety.
+Built on Helion `1.2.0.0` (upstream through `#1911`), adding keep-open multi-purchase support in mod buy menus, full ZScript compatibility and slaughtermap pure-token quiescence for smooth voxel rotation/pitch/spin addons, and extended `SlowTick` throttling for wandering/lookex monsters and distant idle visual tokens.
 
-## Highlights Since `1.2.0.0-zscript.7`
+## Highlights Since `1.2.0.0-zscript.8`
 
-### Voxel LOD & Distant Rendering Fixes
-- **Watertight Synthesized LOD1 Voxels (`VoxelMeshBuilder.BuildDownsampledLod1`)**: Removed the overly strict sub-cell parity checks (`ix == x0` / `ix == xEnd - 1`, etc.) that previously dropped ~48% of outward surface faces (up to 61.7%) on KVX models without embedded `mip1` levels (such as all 573 custom models in `DoomXP_Voxels_Addon_v1.1.pk3`). Synthesized LOD1 meshes now preserve 100% of exposed outward faces while keeping hollow-shell interior culling and ~4× face reduction, and select each 2×2×2 macro-voxel's palette color from exposed surface sub-voxels.
-- **Resolution-Aware LOD1 & Far Sprite Fallback Thresholds (`VoxelRenderer.ComputeLodDistances`)**: Replaced the fixed `900`-unit LOD1 and `2,400`-unit sprite fallback thresholds with viewport-scaled distances (`1,400`–`2,800` units for LOD1 and `3,600`–`6,160` units for far sprite fallback across 720p–4K), keeping midground and scoped distant enemies razor-sharp.
-- **Safe Far Sprite Fallback**: Guarded far 2D sprite fallback so it only triggers when a real 2D sprite frame exists (`HasValidFallbackSprite`), `voxelDef.Scale ≈ 1.0`, and the voxel has no active spin, pitch, or roll flags — preventing voxel-only actors (`VEGA`, `VOUL`, `VINV`, `VINS`, `VISL`) from disappearing at long range.
+### Mod Buy Menu Stay-Open Flow (`Shift + Enter` / `Shift + Click`)
+- **Multi-Purchase Without Exiting (`MenuLayer`, `ModOptionMenu`)**: Holding `Shift` while confirming a `puke`/`pukename` buy-menu entry (`Enter`, gamepad `ButtonA`, or left-click) suppresses the menu's trailing `CloseMenu`, executes the ACS purchase script synchronously inside the menu, refreshes live resource readouts immediately, and keeps the menu open for rapid sequential upgrades.
+- **Inline Status Feedback & Sound Playback (`AcsHudState`, `SoundManager`, `MenuLayer.Render`)**: Flushes purchase confirmation/error sounds while the menu is paused, displays color-coded inline ACS feedback (green for success, coral-red for errors, with repeat counter `(x2)` and wall-clock auto-fade), and shows a `Shift + Enter: Stay Open` footer hint on compatible menus.
+
+### ZScript Voxel-Addon Compatibility & Slaughtermap Pure-Token Quiescence
+- **Full `DoomXP_Voxels_Addon_v1.1.pk3` ZScript Compatibility (`ZScriptTypes`, `ZScriptClass`, `ZScriptNativeRegistry`, `ZScriptBytecodeEmitter`, `ZScriptVm`, `ZScriptWorldRuntime`)**:
+  - Allowed `clearscope` methods to read `Play` fields while preserving write/call barriers, registered all GZDoom `Thinker.STAT_*` constants with ascending `StatNum` tick ordering, implemented `Object.bDESTROYED`, real DECORATE `Object.GetClassName()` and `CastStrToClass` proxy resolution, `Actor.SpawnState`, `Actor.bSKULLFLY`, `Actor.GiveInventoryType`, `State` member reads (`.sprite`/`.frame`/`.tics`/`.NextState`), fixed `Actor.InStateSequence` branch/loop termination, and added zero-allocation `ThinkerIterator` enumeration over `STAT_INVENTORY` attached-inventory buckets.
+- **Passive Inventory Parking & Compiler-Proven Pure Per-Token Quiescence (`Entity`, `WorldBase`, `ZScriptBytecodeEmitter`, `ZScriptWorldRuntime`, `ZScriptSerializer`)**:
+  - Tracked `TickingScriptInventoryCount` and `DamageScriptInventoryCount` separately so passive marker tokens (`Override` of neither `DoEffect`/`Tick` nor `ModifyDamage`) never wake parked entities or run per-hit damage hooks.
+  - Added a conservative AST purity prover for `Thinker.Tick()` loops over `ThinkerIterator`: tokens whose pure iteration reads only owner state and makes no observable changes settle into an $O(1)$ quiescent partition (`TickWorldPost = 0.00 ms/tic` across `77,296` Cosmogenesis MAP 5 monsters, running at ~196 FPS) and wake immediately on owner movement, angle/pitch/roll/state/health/target/flag/death/raise changes, CVar toggles, or global freeze changes.
+
+### Extended `SlowTick` Coverage for Wandering Monsters & Distant Idle Visual Tokens
+- **`A_Wander` & `A_LookEx`/`A_Look2`/`A_TurretLook` Throttling (`EntityFrame`, `FrameState`, `EntityActionFunctions.ZDoom*`)**: Classified `ZD_Wander` under `IsSlowTickChase` and `ZD_LookEx`/`ZD_Look2`/`ZD_TurretLook` under `IsSlowTickLook`, eliminating full-rate 35 Hz wandering and periodic sound-emitting grumbles for off-screen/distant idle actors (such as Doom EXP `BlindPinky` demons) while guarding `SlowTickDistance` squared distance math against 32-bit overflow.
+- **Distant Idle Visual-Token Wakeup Suppression (`WorldBase.TickEntityStep`)**: When `SlowTick` is enabled, movement/orientation-only changes on idle living monsters (`Target == null && !IsDead()`) that are off-screen or beyond `SlowTickDistance` no longer wake quiescent visual-only tokens, while target acquisition, death, damage, flag/state jumps, or coming into view still wake them immediately. On Cosmogenesis MAP 5 (`77,296` monsters, `2,231` `BlindPinky`s), enabling `SlowTick` cuts total tick time nearly in half (`9.14 ms/tic` → `4.63 ms/tic`).
 
 ## Included from Earlier `1.2.0.0-zscript` Releases
+- Watertight synthesized LOD1 voxels (preserving 100% of exposed outward faces with ~4× face reduction), resolution-aware LOD1/fallback thresholds (`1,400`–`2,800` u / `3,600`–`6,160` u), and safe far 2D sprite fallback guards.
 - Albedo-modulated pre-gamma spotlight lighting across world, entity, and voxel shaders (eliminating post-gamma additive white washout), GZDoom `8192`-unit default ZDoom hitscan & railgun ranges (`A_FireBullets`, `A_RailAttack`, `A_CustomRailgun`, player `A_LineAttack`), and upstream Helion fixes `#1901`–`#1911`.
 - `SBARINFO` fullscreen visor alignment, mugshot deduplication (`StatusBarCoverage.Face`), classic status-bar visor height fit, and `Graphics` namespace edge clamping.
 - Late-run slaughtermap simulation & ZScript VM optimizations (2.0× faster steady-state ticks, 7.6× lower GC churn, 8.5× faster ceiling crushers, 8.6× faster looping sounds, ~13× faster monster closets).

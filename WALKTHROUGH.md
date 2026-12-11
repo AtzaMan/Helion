@@ -1109,6 +1109,28 @@ Completed a general-purpose powerup overlay and shader colormap overhaul, fixed 
 
 ---
 
+## Part XIII: Buy Menu Keep-Open Flow, ZScript Voxel-Addon Quiescence & Extended `SlowTick` (`1.2.0.0-zscript.9`)
+
+Added keep-open multi-purchase support to mod buy menus, full ZScript compatibility with zero-overhead pure-token quiescence for smooth voxel rotation/pitch/spin addons (`DoomXP_Voxels_Addon_v1.1.pk3`), and extended `SlowTick` coverage for wandering/lookex monsters and distant idle visual tokens.
+
+### Buy Menu `Shift + Enter` / `Shift + Click` Keep-Open Flow
+- **Synchronous In-Menu Execution & Live Refresh** ([MenuLayer.cs](Core/Layer/Menus/MenuLayer.cs), [MenuLayer.Input.cs](Core/Layer/Menus/MenuLayer.Input.cs), [MenuLayer.Render.cs](Core/Layer/Menus/MenuLayer.Render.cs), [MenuModRowComponent.cs](Core/Menus/Base/MenuModRowComponent.cs), [ModOptionMenu.cs](Core/Menus/Impl/ModOptionMenu.cs), [AcsHudState.cs](Core/ACS/AcsHudState.cs), [SoundManager.cs](Core/Audio/Sounds/SoundManager.cs)):
+  - Holding `Shift` during `Enter`/`ButtonA`/`MouseLeft` confirmation on `puke`/`pukename` mod menu commands strips trailing `CloseMenu`, executes the ACS script synchronously while the menu stays open, flushes pending purchase sounds (`PlayPendingSounds`), and captures ACS status text (`LastMessageSequence`/`LastMessageText`) into color-coded timed menu feedback with repeat counts (`(x2)`) and a `Shift + Enter: Stay Open` hint.
+
+### ZScript Voxel-Addon Compatibility & Compiler-Proven Pure Per-Token Quiescence
+- **Language, Runtime & Native Binding Parity** ([ZScriptTypes.cs](Core/ZScript/Runtime/ZScriptTypes.cs), [ZScriptClass.cs](Core/ZScript/Runtime/ZScriptClass.cs), [ZScriptNativeRegistry.cs](Core/ZScript/Bindings/ZScriptNativeRegistry.cs), [ZScriptBytecodeEmitter.cs](Core/ZScript/Compiler/ZScriptBytecodeEmitter.cs), [ZScriptVm.cs](Core/ZScript/Runtime/ZScriptVm.cs), [ZScriptWorldRuntime.cs](Core/ZScript/Runtime/ZScriptWorldRuntime.cs), [ZScriptEventManager.cs](Core/ZScript/Runtime/ZScriptEventManager.cs), [ZScriptSerializer.cs](Core/ZScript/Serialization/ZScriptSerializer.cs)):
+  - Permitted `clearscope` reads of `Play` fields (`ZScriptScopeBarrier.CanRead`), registered all GZDoom `EStatNums` (`Thinker.STAT_*`) with ascending `StatNum` tick ordering, implemented `Object.bDESTROYED`, real DECORATE `Object.GetClassName()` and `CastStrToClass` proxy resolution, `Actor.SpawnState`, `Actor.bSKULLFLY`, `Actor.GiveInventoryType`, `State` field reads (`.sprite`/`.frame`/`.tics`/`.NextState`), fixed `Actor.InStateSequence` loop/branch termination, and added zero-allocation `ThinkerIterator` enumeration over `STAT_INVENTORY` leaf buckets.
+- **Passive Inventory Parking & Pure-Token Quiescence** ([Entity.cs](Core/World/Entities/Entity.cs), [WorldBase.cs](Core/World/WorldBase.cs), [ZScriptWorldRuntime.cs](Core/ZScript/Runtime/ZScriptWorldRuntime.cs)):
+  - Split `TickingScriptInventoryCount` and `DamageScriptInventoryCount` on `Entity` so passive marker tokens never block entity parking (`CanParkBase`) or invoke `ModifyDamage`.
+  - Added conservative AST purity analysis on `Thinker.Tick()` loops over `ThinkerIterator`: tokens whose iteration reads only owner state and performs no observable mutation transition into an $O(1)$ quiescent bucket (`TickWorldPost = 0.00 ms/tic` across `77,296` Cosmogenesis MAP 5 monsters, ~`196 FPS` live windowed) and wake immediately on owner state/movement/angle/pitch/roll/health/target/flag/death/raise changes, CVar toggles, or freeze changes.
+
+### Extended `SlowTick` Coverage (`A_Wander`, `A_LookEx`/`A_Look2`/`A_TurretLook`, Distant Idle Tokens)
+- **Wandering & Extended Look State Coverage** ([EntityActionFunctions.ZDoom.cs](Core/World/Entities/Definition/States/EntityActionFunctions.ZDoom.cs), [EntityActionFunctions.ZDoomExtended.cs](Core/World/Entities/Definition/States/EntityActionFunctions.ZDoomExtended.cs), [EntityFrame.cs](Core/World/Entities/Definition/States/EntityFrame.cs), [FrameState.cs](Core/World/Entities/Definition/States/FrameState.cs), [WorldBase.cs](Core/World/WorldBase.cs)):
+  - Added `ZD_Wander` to `IsSlowTickChase` and `ZD_LookEx`/`ZD_Look2`/`ZD_TurretLook` to `IsSlowTickLook`, widened `SlowTickDistance²` to `double`, and suppressed movement/orientation-only quiescent token wakeups for off-screen/distant idle living monsters (`Target == null && !IsDead()`) while keeping target acquisition, damage, death, flag/state jumps, and visible monsters immediate.
+  - On Cosmogenesis MAP 5 (`77,296` monsters, `2,231` `BlindPinky`s), `SlowTick` cuts total tick time from **`9.14 ms/tic` → `4.63 ms/tic`** (outside-`TickEntity` cost drops to `0.55 ms/tic`, matching `xp_bpinky=false` at `0.60 ms/tic`).
+
+---
+
 ## Verification & Build Results
 
 | Verification Check | Result | Details |
@@ -1125,6 +1147,7 @@ Completed a general-purpose powerup overlay and shader colormap overhaul, fixed 
 | **Debug Build & Self-Contained Trimmed Release Publish** | **Succeeded (0 Warnings)** | `dotnet build Client\Client.csproj -c Debug --no-restore` succeeded with **0 warnings, 0 errors**; ReadyToRun single-file trimmed build (`-p:SelfContainedRelease=true`) published to `Publish/win-x64_SelfContained/Helion.exe` with **0 trim warnings** in `Core` or `Client` |
 | **Upstream `#1901`–`#1911`, Albedo Spotlights & 8192 ZDoom Hitscan (`1.2.0.0-zscript.7`)** | **1,884 / 1,884 Passed** | Integrated upstream `#1901`–`#1911`, replaced post-gamma additive spotlight wash with pre-gamma albedo-modulated lighting in TrueColor & Palette modes ([LightLevelTests.cs](Tests/Unit/Render/LightLevelTests.cs)), and aligned ZDoom `A_FireBullets`/`A_RailAttack`/`A_CustomRailgun`/player `A_LineAttack` defaults to GZDoom's `8192`-unit range while keeping vanilla `A_FirePistol` at `2048` ([WorldIntegrationAndSerializationTests.cs](Tests/Unit/ZScript/WorldIntegrationAndSerializationTests.cs)) |
 | **Watertight Synthesized Voxel LOD1 & Resolution-Aware Fallback (`1.2.0.0-zscript.8`)** | **77 / 77 Passed + Live Scope Verified** | Fixed `VoxelMeshBuilder.BuildDownsampledLod1` odd-offset outward face dropping (~48% dropped faces → 0% dropped across 564 `DoomXP_Voxels_Addon` models), added resolution-aware `VoxelRenderer.ComputeLodDistances` (`1400–2800` u LOD1, `3600–6160` u fallback), guarded far sprite fallback with `HasValidFallbackSprite` & 3D orientation/scale checks, added regression tests in [VoxelMesherTests.cs](Tests/Unit/Voxels/VoxelMesherTests.cs), and verified crisp distant voxels in live zoomed scope view |
+| **Buy Menu Keep-Open, Voxel-Addon Quiescence & Extended `SlowTick` (`1.2.0.0-zscript.9`)** | **5 / 5 New Tests + Live 196 FPS Verified** | Added 5 targeted tests in [DoomExpCompatibilityTests.cs](Tests/Unit/ZScript/DoomExpCompatibilityTests.cs) covering `Shift + Enter` buy-menu keep-open, `DoomXP_Voxels_Addon_v1.1.pk3` ZScript smooth rotation/pitch/spin, Cosmogenesis MAP05 `77,296`-monster quiescence (`TickWorldPost = 0.00 ms/tic`, `196 FPS` live windowed), and `SlowTick` coverage for `A_Wander`/`A_LookEx` & distant idle tokens (`9.14 → 4.63 ms/tic`), alongside the `Unit.ZScript` regression suite; Release & Trimmed Self-Contained publish succeeded with **0 warnings, 0 errors** in `Core` and `Client` |
 
 ### Testing With Doom EXP or Voxel Packs
 From `Publish\win-x64_SelfContained`:
