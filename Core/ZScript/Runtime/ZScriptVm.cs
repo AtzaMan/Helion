@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using Helion.World;
 using Helion.World.Entities;
+using Helion.World.Entities.Definition.States;
 using Helion.World.Entities.Inventories;
 
 namespace Helion.ZScript.Runtime;
@@ -32,6 +34,8 @@ public sealed class ZScriptVm
     public int CurrentStateFrameIndex { get; set; } = -1;
     internal ZScriptObject? TransientTrackedObject;
     internal bool TransientObjectEscaped;
+    internal ZScriptObject? TrackedIterationToken;
+    internal bool TrackedIterationMutated;
 
     // Pre-allocated typed register pools sliced by call frame
     private readonly long[] m_regD = new long[DefaultRegisterPoolSize];
@@ -149,6 +153,8 @@ public sealed class ZScriptVm
                 m_paramTop = 0;
                 m_topD = m_topF = m_topS = m_topA = 0;
                 CurrentInvoker = null;
+                TrackedIterationToken = null;
+                TrackedIterationMutated = false;
             }
             return;
         }
@@ -247,6 +253,8 @@ public sealed class ZScriptVm
                 m_paramTop = 0;
                 m_topD = m_topF = m_topS = m_topA = 0;
                 CurrentInvoker = null;
+                TrackedIterationToken = null;
+                TrackedIterationMutated = false;
             }
         }
 
@@ -492,8 +500,19 @@ public sealed class ZScriptVm
                         var targetCls = (ZScriptClass?)refConsts[ins.C];
                         string clsName = m_regS[baseS + ins.B] ?? string.Empty;
                         var found = Program.FindClass(clsName);
-                        m_regA[baseA + ins.A] = found != null && (targetCls == null || found.IsDescendantOf(targetCls))
-                            ? found : null;
+                        if (found != null)
+                        {
+                            m_regA[baseA + ins.A] = targetCls == null || found.IsDescendantOf(targetCls)
+                                ? found : null;
+                        }
+                        else if (WorldContext is ZScriptWorldRuntime rt)
+                        {
+                            m_regA[baseA + ins.A] = rt.ResolveDynamicActorClass(clsName, targetCls);
+                        }
+                        else
+                        {
+                            m_regA[baseA + ins.A] = null;
+                        }
                         break;
                     }
                     case VmOpcode.IsType:
@@ -793,7 +812,10 @@ public sealed class ZScriptVm
                         var fldObj = RequireObj(m_regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx);
                         if ((uint)ins.C >= (uint)fldObj.IntFields.Length)
                             throw AbortAt(fn, pc - 1, frameTraceIdx, $"Int field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.IntFields.Length})");
-                        fldObj.IntFields[ins.C] = m_regD[baseD + ins.B];
+                        long newVal = m_regD[baseD + ins.B];
+                        if (ReferenceEquals(fldObj, TrackedIterationToken) && fldObj.IntFields[ins.C] != newVal)
+                            TrackedIterationMutated = true;
+                        fldObj.IntFields[ins.C] = newVal;
                         break;
                     }
                     case VmOpcode.SetFieldF:
@@ -801,7 +823,10 @@ public sealed class ZScriptVm
                         var fldObj = RequireObj(m_regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx);
                         if ((uint)ins.C >= (uint)fldObj.FloatFields.Length)
                             throw AbortAt(fn, pc - 1, frameTraceIdx, $"Float field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.FloatFields.Length})");
-                        fldObj.FloatFields[ins.C] = m_regF[baseF + ins.B];
+                        double newVal = m_regF[baseF + ins.B];
+                        if (ReferenceEquals(fldObj, TrackedIterationToken) && fldObj.FloatFields[ins.C] != newVal)
+                            TrackedIterationMutated = true;
+                        fldObj.FloatFields[ins.C] = newVal;
                         break;
                     }
                     case VmOpcode.SetFieldS:
@@ -809,7 +834,10 @@ public sealed class ZScriptVm
                         var fldObj = RequireObj(m_regA[baseA + ins.A], self, fn, pc - 1, frameTraceIdx);
                         if ((uint)ins.C >= (uint)fldObj.StringFields.Length)
                             throw AbortAt(fn, pc - 1, frameTraceIdx, $"String field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.StringFields.Length})");
-                        fldObj.StringFields[ins.C] = m_regS[baseS + ins.B];
+                        string newVal = m_regS[baseS + ins.B];
+                        if (ReferenceEquals(fldObj, TrackedIterationToken) && !string.Equals(fldObj.StringFields[ins.C], newVal, StringComparison.Ordinal))
+                            TrackedIterationMutated = true;
+                        fldObj.StringFields[ins.C] = newVal;
                         break;
                     }
                     case VmOpcode.SetFieldA:
@@ -820,6 +848,8 @@ public sealed class ZScriptVm
                         var refVal = regA[baseA + ins.B];
                         if (TransientTrackedObject != null && ReferenceEquals(refVal, TransientTrackedObject))
                             TransientObjectEscaped = true;
+                        if (ReferenceEquals(fldObj, TrackedIterationToken) && !ReferenceEquals(fldObj.RefFields[ins.C], refVal))
+                            TrackedIterationMutated = true;
                         fldObj.RefFields[ins.C] = refVal;
                         break;
                     }
@@ -827,7 +857,8 @@ public sealed class ZScriptVm
                     case VmOpcode.GetNativeField:
                     {
                         var field = (ZScriptFieldInfo)refConsts[ins.C]!;
-                        var targetObj = regA[baseA + ins.B] as ZScriptObject;
+                        var rawTarget = regA[baseA + ins.B];
+                        var targetObj = rawTarget as ZScriptObject;
                         if (targetObj != null && targetObj.IsDefaultObject)
                         {
                             WriteRegValue(field.Type.RegKind, ins.A, GetDefaultNativeFieldValue(field, targetObj), baseD, baseF, baseS, baseA);
@@ -847,6 +878,9 @@ public sealed class ZScriptVm
                                     : null;
                                 break;
                             }
+                            case ZScriptNativeFieldFastKind.ObjectDestroyed:
+                                regD[baseD + ins.A] = targetObj == null || targetObj.IsDestroyed || (targetObj.NativeHost is Entity ed && ed.IsDisposed) ? 1L : 0L;
+                                break;
                             case ZScriptNativeFieldFastKind.ActorFlags1Bit:
                                 regD[baseD + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity ef1 } && !ef1.IsDisposed && ef1.Definition != null && (ef1.Flags.Flags1 & field.FastFlagMask) != 0 ? 1L : 0L;
                                 break;
@@ -859,8 +893,35 @@ public sealed class ZScriptVm
                             case ZScriptNativeFieldFastKind.ActorAngle:
                                 regF[baseF + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity ea } && !ea.IsDisposed && ea.Definition != null ? ea.AngleRadians * ZScriptMath.RadToDeg : 0.0;
                                 break;
+                            case ZScriptNativeFieldFastKind.ActorPitch:
+                                regF[baseF + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity ep } && !ep.IsDisposed && ep.Definition != null ? -ep.PitchRadians * ZScriptMath.RadToDeg : 0.0;
+                                break;
                             case ZScriptNativeFieldFastKind.ActorHealth:
                                 regD[baseD + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity eh } && !eh.IsDisposed && eh.Definition != null ? eh.Health : 0L;
+                                break;
+                            case ZScriptNativeFieldFastKind.ActorMoveDir:
+                                regD[baseD + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity em } && !em.IsDisposed && em.Definition != null ? em.MoveDirInt : 8L;
+                                break;
+                            case ZScriptNativeFieldFastKind.ActorCurState:
+                                regA[baseA + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity ecs } && !ecs.IsDisposed && ecs.Definition != null ? ecs.FrameState.Frame : null;
+                                break;
+                            case ZScriptNativeFieldFastKind.ActorSpawnState:
+                                regA[baseA + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity ess } && !ess.IsDisposed && ess.Definition?.SpawnState is int spIdx ? WorldStatic.Frames[spIdx] : null;
+                                break;
+                            case ZScriptNativeFieldFastKind.ActorSeeState:
+                                regA[baseA + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity esee } && !esee.IsDisposed && esee.Definition?.SeeState is int seeIdx ? WorldStatic.Frames[seeIdx] : null;
+                                break;
+                            case ZScriptNativeFieldFastKind.StateSprite:
+                                regD[baseD + ins.A] = rawTarget is EntityFrame fs ? fs.SpriteIndex : -1L;
+                                break;
+                            case ZScriptNativeFieldFastKind.StateFrame:
+                                regD[baseD + ins.A] = rawTarget is EntityFrame ff ? ff.Frame : 0L;
+                                break;
+                            case ZScriptNativeFieldFastKind.StateTics:
+                                regD[baseD + ins.A] = rawTarget is EntityFrame ft ? ft.Ticks : 0L;
+                                break;
+                            case ZScriptNativeFieldFastKind.StateNextState:
+                                regA[baseA + ins.A] = rawTarget is EntityFrame fnSt && !fnSt.IsNullFrame ? fnSt.NextFrame : null;
                                 break;
                             case ZScriptNativeFieldFastKind.CVarInt:
                             {
@@ -1256,7 +1317,7 @@ public sealed class ZScriptVm
             case StrLeft:
             {
                 int len = args.Length > 0 ? Math.Clamp(args[0].AsInt(), 0, str.Length) : 0;
-                results[0] = ZScriptValue.FromString(str[..len]);
+                results[0] = ZScriptValue.FromString(len == 0 ? string.Empty : (len >= str.Length ? str : str[..len]));
                 return 1;
             }
             case StrRight:

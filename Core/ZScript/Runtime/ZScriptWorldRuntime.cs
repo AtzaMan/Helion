@@ -13,11 +13,13 @@ using Helion.World.Entities;
 using Helion.World.Entities.Definition;
 using Helion.World.Entities.Definition.States;
 using Helion.World.Entities.Inventories;
+using Helion.World.Entities.Inventories.Powerups;
 using Helion.World.Entities.Players;
 using Helion.World.Geometry.Lines;
 using Helion.World.Geometry.Sectors;
 using Helion.World.Geometry.Sides;
 using Helion.ZScript.Bindings;
+using Helion.ZScript.Compiler.Ast;
 using NLog;
 
 namespace Helion.ZScript.Runtime;
@@ -41,6 +43,14 @@ public sealed class ZScriptCanvas(string name, int width, int height)
     public int Height { get; } = Math.Max(1, height);
     public uint LastClearColor { get; set; }
     public bool HasBeenCleared { get; set; }
+}
+
+public sealed class ZScriptAttachedInventoryBucket(ZScriptClass cls)
+{
+    public ZScriptClass Class { get; } = cls;
+    public readonly List<ZScriptObject> Active = [];
+    public readonly List<ZScriptObject> Quiescent = [];
+    public int LastEnvironmentVersion;
 }
 
 /// <summary>
@@ -83,6 +93,12 @@ public sealed class ZScriptWorldRuntime
     private readonly Dictionary<int, ZScriptObject> m_sectorWrappers = [];
     private readonly Dictionary<int, ZScriptObject> m_lineWrappers = [];
     private readonly Dictionary<int, ZScriptClass?> m_entityDefClassCache = [];
+    private int[] m_entityDefNameIdCache = [];
+    private readonly Dictionary<string, ZScriptClass> m_decorateClassProxies = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<ZScriptClass, ZScriptAttachedInventoryBucket> m_attachedInventoryByClass = [];
+    private int m_totalActiveAttachedInventory;
+    private int m_quiescentEnvironmentVersion;
+    private bool m_lastObservedGlobalFreeze;
     private ZScriptObject? m_reusableActorWrapper;
     private bool m_inTransientActorWrapper;
     private readonly Dictionary<int, ZScriptObject> m_sideWrappers = [];
@@ -585,6 +601,17 @@ public sealed class ZScriptWorldRuntime
     // Unified Entity Inventory Bridge (Player & Monster ZScript Inventory)
     // =========================================================================
 
+    public ZScriptObject? GiveScriptInventoryType(Entity target, string itemName)
+    {
+        if (string.IsNullOrEmpty(itemName) || target.IsDisposed)
+            return null;
+
+        if (!GiveScriptInventory(target, itemName, 1))
+            return FindScriptInventory(target, itemName);
+
+        return FindScriptInventory(target, itemName);
+    }
+
     public bool GiveScriptInventory(Entity target, string itemName, int amount = 1, bool includeNativePlayerInventory = true)
     {
         if (string.IsNullOrEmpty(itemName) || amount <= 0 || target.IsDisposed)
@@ -775,7 +802,13 @@ public sealed class ZScriptWorldRuntime
         return false;
     }
 
-    private static void AttachInventoryObjectToEntity(Entity target, ZScriptObject invObj)
+    private static bool IsTickingInventory(ZScriptClass cls) =>
+        cls.HasCustomDoEffect || cls.HasCustomTick;
+
+    private static bool IsDamageInventory(ZScriptClass cls) =>
+        cls.HasCustomModifyDamage || cls.HasCustomAbsorbDamage;
+
+    private void AttachInventoryObjectToEntity(Entity target, ZScriptObject invObj)
     {
         target.ScriptInventory ??= [];
         for (int i = 0; i < target.ScriptInventory.Count; i++)
@@ -784,7 +817,290 @@ public sealed class ZScriptWorldRuntime
                 return;
         }
         target.ScriptInventory.Add(invObj);
-        target.WakeForTick();
+        if (IsTickingInventory(invObj.Class))
+        {
+            target.TickingScriptInventoryCount++;
+            target.WakeForTick();
+        }
+        if (IsDamageInventory(invObj.Class))
+            target.DamageScriptInventoryCount++;
+        if (invObj.NativeHost is ZScriptAttachedInventory attached)
+            RegisterAttachedInventory(invObj, attached);
+    }
+
+    public void RestoreAttachedInventory(Entity target, ZScriptObject invObj)
+    {
+        target.ScriptInventory ??= [];
+        target.ScriptInventory.Add(invObj);
+        if (IsTickingInventory(invObj.Class))
+            target.TickingScriptInventoryCount++;
+        if (IsDamageInventory(invObj.Class))
+            target.DamageScriptInventoryCount++;
+        if (invObj.NativeHost is ZScriptAttachedInventory attached)
+            RegisterAttachedInventory(invObj, attached);
+    }
+
+    private void RegisterAttachedInventory(ZScriptObject invObj, ZScriptAttachedInventory attached)
+    {
+        if (attached.BucketIndex >= 0)
+            return;
+
+        if (!m_attachedInventoryByClass.TryGetValue(invObj.Class, out var bucket))
+        {
+            bucket = new ZScriptAttachedInventoryBucket(invObj.Class)
+            {
+                LastEnvironmentVersion = m_quiescentEnvironmentVersion
+            };
+            m_attachedInventoryByClass[invObj.Class] = bucket;
+        }
+
+        attached.IsQuiescent = false;
+        attached.BucketIndex = bucket.Active.Count;
+        bucket.Active.Add(invObj);
+        m_totalActiveAttachedInventory++;
+    }
+
+    private void UnregisterAttachedInventory(ZScriptObject invObj)
+    {
+        if (invObj.NativeHost is not ZScriptAttachedInventory attached || attached.BucketIndex < 0)
+            return;
+
+        if (!m_attachedInventoryByClass.TryGetValue(invObj.Class, out var bucket))
+        {
+            attached.BucketIndex = -1;
+            attached.IsQuiescent = false;
+            return;
+        }
+
+        var list = attached.IsQuiescent ? bucket.Quiescent : bucket.Active;
+        int idx = attached.BucketIndex;
+        if ((uint)idx < (uint)list.Count && ReferenceEquals(list[idx], invObj))
+        {
+            int last = list.Count - 1;
+            if (idx != last)
+            {
+                var moved = list[last];
+                list[idx] = moved;
+                if (moved.NativeHost is ZScriptAttachedInventory movedAtt)
+                    movedAtt.BucketIndex = idx;
+            }
+            list.RemoveAt(last);
+            if (!attached.IsQuiescent)
+                m_totalActiveAttachedInventory = Math.Max(0, m_totalActiveAttachedInventory - 1);
+        }
+
+        attached.BucketIndex = -1;
+        attached.IsQuiescent = false;
+    }
+
+    internal void MarkAttachedInventoryQuiescent(ZScriptObject invObj, Entity owner)
+    {
+        if (invObj.IsDestroyed || invObj.NativeHost is not ZScriptAttachedInventory attached ||
+            attached.BucketIndex < 0 || attached.IsQuiescent)
+            return;
+
+        if (!m_attachedInventoryByClass.TryGetValue(invObj.Class, out var bucket))
+            return;
+
+        int idx = attached.BucketIndex;
+        var active = bucket.Active;
+        if ((uint)idx >= (uint)active.Count || !ReferenceEquals(active[idx], invObj))
+            return;
+
+        int last = active.Count - 1;
+        if (idx != last)
+        {
+            var moved = active[last];
+            active[idx] = moved;
+            if (moved.NativeHost is ZScriptAttachedInventory movedAtt)
+                movedAtt.BucketIndex = idx;
+        }
+        active.RemoveAt(last);
+        m_totalActiveAttachedInventory = Math.Max(0, m_totalActiveAttachedInventory - 1);
+
+        attached.IsQuiescent = true;
+        attached.BucketIndex = bucket.Quiescent.Count;
+        bucket.Quiescent.Add(invObj);
+        owner.HasQuiescentScriptInventory = true;
+    }
+
+    public void WakeEntityScriptInventory(Entity entity)
+    {
+        if (!entity.HasQuiescentScriptInventory)
+            return;
+
+        entity.HasQuiescentScriptInventory = false;
+        var inv = entity.ScriptInventory;
+        if (inv == null)
+            return;
+
+        for (int i = 0; i < inv.Count; i++)
+        {
+            var item = inv[i];
+            if (item.IsDestroyed || item.NativeHost is not ZScriptAttachedInventory attached || !attached.IsQuiescent)
+                continue;
+            WakeAttachedInventoryItem(item, attached);
+        }
+    }
+
+    private void WakeAttachedInventoryItem(ZScriptObject invObj, ZScriptAttachedInventory attached)
+    {
+        if (attached.BucketIndex < 0 || !attached.IsQuiescent)
+            return;
+        if (!m_attachedInventoryByClass.TryGetValue(invObj.Class, out var bucket))
+            return;
+
+        int idx = attached.BucketIndex;
+        var quiescent = bucket.Quiescent;
+        if ((uint)idx >= (uint)quiescent.Count || !ReferenceEquals(quiescent[idx], invObj))
+            return;
+
+        int last = quiescent.Count - 1;
+        if (idx != last)
+        {
+            var moved = quiescent[last];
+            quiescent[idx] = moved;
+            if (moved.NativeHost is ZScriptAttachedInventory movedAtt)
+                movedAtt.BucketIndex = idx;
+        }
+        quiescent.RemoveAt(last);
+
+        attached.IsQuiescent = false;
+        attached.BucketIndex = bucket.Active.Count;
+        bucket.Active.Add(invObj);
+        m_totalActiveAttachedInventory++;
+    }
+
+    internal void PreparePureBucketPass(ZScriptAttachedInventoryBucket bucket)
+    {
+        bool currentFreeze = GlobalFreeze || World.Player?.Inventory.IsPowerupActive(PowerupType.TimeFreezer) == true;
+        if (currentFreeze != m_lastObservedGlobalFreeze)
+        {
+            m_lastObservedGlobalFreeze = currentFreeze;
+            m_quiescentEnvironmentVersion++;
+        }
+
+        if (bucket.LastEnvironmentVersion == m_quiescentEnvironmentVersion)
+            return;
+
+        var quiescent = bucket.Quiescent;
+        if (quiescent.Count > 0)
+        {
+            var active = bucket.Active;
+            active.EnsureCapacity(active.Count + quiescent.Count);
+            for (int i = 0; i < quiescent.Count; i++)
+            {
+                var item = quiescent[i];
+                if (item.NativeHost is ZScriptAttachedInventory att)
+                {
+                    att.IsQuiescent = false;
+                    att.BucketIndex = active.Count;
+                    att.Owner.HasQuiescentScriptInventory = false;
+                }
+                active.Add(item);
+                m_totalActiveAttachedInventory++;
+            }
+            quiescent.Clear();
+        }
+        bucket.LastEnvironmentVersion = m_quiescentEnvironmentVersion;
+    }
+
+    internal bool TryGetLeafAttachedInventoryBucket(string filter, out ZScriptAttachedInventoryBucket? bucket)
+    {
+        bucket = null;
+        if (string.IsNullOrEmpty(filter))
+            return false;
+
+        var cls = Program.FindClass(filter);
+        if (cls == null || !cls.IsInventory)
+            return false;
+
+        foreach (var kv in m_attachedInventoryByClass)
+        {
+            if (kv.Key != cls && kv.Key.IsDescendantOf(cls))
+                return false;
+        }
+
+        m_attachedInventoryByClass.TryGetValue(cls, out bucket);
+        return true;
+    }
+
+    internal void CollectAttachedInventory(string filter, bool matchAll, List<ZScriptObject> destination)
+    {
+        foreach (var kv in m_attachedInventoryByClass)
+        {
+            if (!matchAll && !kv.Key.IsDescendantOf(filter))
+                continue;
+            var bucket = kv.Value;
+            var active = bucket.Active;
+            for (int i = 0; i < active.Count; i++)
+            {
+                var item = active[i];
+                if (!item.IsDestroyed && (item.NativeHost is not ZScriptAttachedInventory att || !att.Owner.IsDisposed))
+                    destination.Add(item);
+            }
+            var quiescent = bucket.Quiescent;
+            for (int i = 0; i < quiescent.Count; i++)
+            {
+                var item = quiescent[i];
+                if (!item.IsDestroyed && (item.NativeHost is not ZScriptAttachedInventory att || !att.Owner.IsDisposed))
+                    destination.Add(item);
+            }
+        }
+    }
+
+    public int GetEntityDefNameId(EntityDefinition def)
+    {
+        int id = def.Id;
+        if ((uint)id < (uint)m_entityDefNameIdCache.Length)
+        {
+            int cached = m_entityDefNameIdCache[id];
+            if (cached != 0)
+                return cached;
+        }
+        else if (id >= 0)
+        {
+            int newSize = Math.Max(id + 64, m_entityDefNameIdCache.Length * 2);
+            Array.Resize(ref m_entityDefNameIdCache, newSize);
+        }
+        int interned = Program.Names.Intern(def.Name);
+        if ((uint)id < (uint)m_entityDefNameIdCache.Length)
+            m_entityDefNameIdCache[id] = interned;
+        return interned;
+    }
+
+    internal ZScriptClass? ResolveDynamicActorClass(string clsName, ZScriptClass? targetBase)
+    {
+        if (string.IsNullOrEmpty(clsName))
+            return null;
+
+        if (m_decorateClassProxies.TryGetValue(clsName, out var cached))
+            return targetBase == null || cached.IsDescendantOf(targetBase) ? cached : null;
+
+        var def = World.EntityManager.DefinitionComposer.GetByName(clsName);
+        if (def == null)
+            return null;
+
+        if (targetBase != null && !targetBase.IsEntityDefMatch(def))
+            return null;
+
+        var parentCls = def.IsType("Weapon") ? (m_weaponClass ?? m_inventoryClass ?? m_actorClass)
+            : def.IsType("Inventory") ? (m_inventoryClass ?? m_actorClass)
+            : def.IsType("PlayerPawn") ? (m_playerPawnClass ?? m_actorClass)
+            : m_actorClass;
+
+        var proxy = new ZScriptClass(def.Name, isStruct: false)
+        {
+            Parent = parentCls,
+            ParentName = parentCls?.Name,
+            Scope = ZScriptScope.Play,
+            Modifiers = ZScriptModifiers.Native,
+            IsActor = true,
+            IsThinker = true,
+            IsInventory = def.IsType("Inventory")
+        };
+        m_decorateClassProxies[clsName] = proxy;
+        return targetBase == null || proxy.IsDescendantOf(targetBase) ? proxy : null;
     }
 
     public ZScriptObject? FindScriptInventory(Entity target, string itemName)
@@ -929,7 +1245,15 @@ public sealed class ZScriptWorldRuntime
         if (target is not Player && !target.IsDisposed && !target.IsDead() && item.RefFields.Length > 0)
             RecordPlayerInteractionTarget(target, item);
 
-        target.ScriptInventory?.Remove(item);
+        bool wasRemovedFromList = target.ScriptInventory != null && target.ScriptInventory.Remove(item);
+        if (wasRemovedFromList)
+        {
+            if (IsTickingInventory(item.Class) && target.TickingScriptInventoryCount > 0)
+                target.TickingScriptInventoryCount--;
+            if (IsDamageInventory(item.Class) && target.DamageScriptInventoryCount > 0)
+                target.DamageScriptInventoryCount--;
+        }
+        UnregisterAttachedInventory(item);
         if (item.Class.FindMethod("DetachFromOwner") is { } dfo && dfo.NativeImpl == null)
             SafeInvoke(dfo, item);
 
@@ -969,17 +1293,26 @@ public sealed class ZScriptWorldRuntime
     public void DetachAllScriptInventory(Entity target)
     {
         if (target.ScriptInventory == null || target.ScriptInventory.Count == 0)
+        {
+            target.TickingScriptInventoryCount = 0;
+            target.DamageScriptInventoryCount = 0;
+            target.HasQuiescentScriptInventory = false;
             return;
+        }
 
         for (int i = target.ScriptInventory.Count - 1; i >= 0; i--)
         {
             var item = target.ScriptInventory[i];
+            UnregisterAttachedInventory(item);
             if (item.IsDestroyed) continue;
             if (item.Class.FindMethod("DetachFromOwner") is { } dfo && dfo.NativeImpl == null)
                 SafeInvoke(dfo, item);
             item.IsDestroyed = true;
         }
         target.ScriptInventory.Clear();
+        target.TickingScriptInventoryCount = 0;
+        target.DamageScriptInventoryCount = 0;
+        target.HasQuiescentScriptInventory = false;
     }
 
     public void TransferScriptInventory(Entity from, Entity to) =>
@@ -1023,6 +1356,7 @@ public sealed class ZScriptWorldRuntime
             {
                 if (abortedTargets != null && item.RefFields.Length > 0)
                     CollectReferencedNonPlayerEntities(item, abortedTargets);
+                UnregisterAttachedInventory(item);
                 if (item.Class.FindMethod("DetachFromOwner") is { } dfo && dfo.NativeImpl == null)
                     SafeInvoke(dfo, item);
                 item.IsDestroyed = true;
@@ -1030,13 +1364,26 @@ public sealed class ZScriptWorldRuntime
             }
 
             if (item.NativeHost is ZScriptAttachedInventory attached)
+            {
+                if (attached.IsQuiescent)
+                    WakeAttachedInventoryItem(item, attached);
                 attached.Owner = to;
+            }
             to.ScriptInventory ??= [];
             to.ScriptInventory.Add(item);
-            to.WakeForTick();
+            if (IsTickingInventory(item.Class))
+            {
+                to.TickingScriptInventoryCount++;
+                to.WakeForTick();
+            }
+            if (IsDamageInventory(item.Class))
+                to.DamageScriptInventoryCount++;
         }
 
         from.ScriptInventory.Clear();
+        from.TickingScriptInventoryCount = 0;
+        from.DamageScriptInventoryCount = 0;
+        from.HasQuiescentScriptInventory = false;
     }
 
     /// <summary>
@@ -1222,6 +1569,11 @@ public sealed class ZScriptWorldRuntime
             if (item.IsDestroyed)
             {
                 entity.ScriptInventory.RemoveAt(i);
+                if (IsTickingInventory(item.Class) && entity.TickingScriptInventoryCount > 0)
+                    entity.TickingScriptInventoryCount--;
+                if (IsDamageInventory(item.Class) && entity.DamageScriptInventoryCount > 0)
+                    entity.DamageScriptInventoryCount--;
+                UnregisterAttachedInventory(item);
                 continue;
             }
 
@@ -1233,10 +1585,24 @@ public sealed class ZScriptWorldRuntime
 
             if (item.IsDestroyed)
             {
+                bool removedNow = false;
                 if (i < entity.ScriptInventory.Count && ReferenceEquals(entity.ScriptInventory[i], item))
+                {
                     entity.ScriptInventory.RemoveAt(i);
+                    removedNow = true;
+                }
                 else
-                    entity.ScriptInventory.Remove(item);
+                {
+                    removedNow = entity.ScriptInventory.Remove(item);
+                }
+                if (removedNow)
+                {
+                    if (IsTickingInventory(item.Class) && entity.TickingScriptInventoryCount > 0)
+                        entity.TickingScriptInventoryCount--;
+                    if (IsDamageInventory(item.Class) && entity.DamageScriptInventoryCount > 0)
+                        entity.DamageScriptInventoryCount--;
+                }
+                UnregisterAttachedInventory(item);
             }
         }
     }
@@ -1302,8 +1668,7 @@ public sealed class ZScriptWorldRuntime
             }
 
             var cvar = new ZScriptCVar(entry, value);
-            if (entry.SaveToUserConfig || entry.IsServerScope || isMenuCVar)
-                cvar.ValueChanged += OnCVarChanged;
+            cvar.ValueChanged += OnCVarChanged;
             m_cvars[kv.Key] = cvar;
         }
 
@@ -1312,8 +1677,7 @@ public sealed class ZScriptWorldRuntime
             if (!m_cvars.ContainsKey(name))
             {
                 var cvar = new ZScriptCVar(name, CVarInfoType.String, value);
-                if (m_menuCVars.Contains(name))
-                    cvar.ValueChanged += OnCVarChanged;
+                cvar.ValueChanged += OnCVarChanged;
                 m_cvars[name] = cvar;
             }
         }
@@ -1326,6 +1690,7 @@ public sealed class ZScriptWorldRuntime
 
     private void OnCVarChanged(ZScriptCVar cvar)
     {
+        m_quiescentEnvironmentVersion++;
         bool isMenuCVar = m_menuCVars.Contains(cvar.Name);
         bool hasEntry = World.ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(cvar.Name, out var entry);
 
@@ -1416,11 +1781,11 @@ public sealed class ZScriptWorldRuntime
         if (!m_cvars.TryGetValue(name, out var cvar))
         {
             cvar = new ZScriptCVar(name, type, value);
+            cvar.ValueChanged += OnCVarChanged;
             bool isMenuCVar = m_menuCVars.Contains(name);
             bool hasEntry = World.ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var entry);
-            if ((hasEntry && (entry!.SaveToUserConfig || entry.IsServerScope)) || isMenuCVar)
-                cvar.ValueChanged += OnCVarChanged;
             m_cvars[name] = cvar;
+            m_quiescentEnvironmentVersion++;
             if (hasEntry && entry!.IsServerScope && !isMenuCVar)
                 World.GlobalData.SessionServerCVars[entry.Name] = cvar.StringValue;
             if ((hasEntry && entry!.SaveToUserConfig) || isMenuCVar)
@@ -2157,7 +2522,25 @@ public sealed class ZScriptWorldRuntime
 
     public void TickWorldPost()
     {
-        Thinkers.TickAll(Vm);
+        // Scale default watchdog budget on large-map initialization / CVar-toggle passes where many attached
+        // inventory tokens are active simultaneously (custom explicit InstructionLimit values are preserved).
+        int prevLimit = Vm.InstructionLimit;
+        bool scaled = prevLimit == ZScriptVm.DefaultInstructionLimit &&
+            (m_totalActiveAttachedInventory > 8192 || World.EntityManager.EntityCount > 8192);
+        if (scaled)
+        {
+            int count = Math.Max(m_totalActiveAttachedInventory, World.EntityManager.EntityCount);
+            Vm.InstructionLimit = Math.Max(prevLimit, Math.Min(64_000_000, count * 256));
+        }
+        try
+        {
+            Thinkers.TickAll(Vm);
+        }
+        finally
+        {
+            if (scaled)
+                Vm.InstructionLimit = prevLimit;
+        }
     }
 
     public void TickUi()

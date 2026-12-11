@@ -13,11 +13,21 @@ public enum ZScriptNativeFieldFastKind : byte
 {
     None = 0,
     InventoryOwner,
+    ObjectDestroyed,
     ActorFlags1Bit,
     ActorFlags2Bit,
     ActorFlags3Bit,
     ActorAngle,
+    ActorPitch,
     ActorHealth,
+    ActorMoveDir,
+    ActorCurState,
+    ActorSpawnState,
+    ActorSeeState,
+    StateSprite,
+    StateFrame,
+    StateTics,
+    StateNextState,
     CVarInt,
     CVarBool,
     CVarFloat,
@@ -508,16 +518,34 @@ public sealed class ZScriptAttachedInventory(Helion.World.Entities.Entity owner,
     public int Amount { get; set; } = amount;
     public int MaxAmount { get; set; } = Math.Max(1, maxAmount);
     public bool KeepDepleted { get; set; } = keepDepleted;
+    internal int BucketIndex { get; set; } = -1;
+    internal bool IsQuiescent { get; set; }
 }
 
 public sealed class ZScriptThinker(ZScriptClass cls, int objectId, object? nativeHost = null) : ZScriptObject(cls, objectId, nativeHost)
 {
     public const int StatTravelling = 0;
     public const int StatStatic = 1;
+    public const int StatFirstThinking = 32;
+    public const int StatScroller = 32;
     public const int StatInfo = 32;
+    public const int StatPlayer = 33;
+    public const int StatBossTarget = 34;
+    public const int StatLightning = 35;
+    public const int StatLight = 36;
+    public const int StatFlash = 37;
+    public const int StatLightTransfer = 38;
+    public const int StatEarthquake = 39;
+    public const int StatMapMarker = 40;
+    public const int StatDLight = 41;
     public const int StatUser = 70;
     public const int StatUserMax = 90;
     public const int StatDefault = 100;
+    public const int StatSectorEffect = 101;
+    public const int StatActorMover = 102;
+    public const int StatScripts = 103;
+    public const int StatBot = 104;
+    public const int StatInventory = 126;
     public const int MaxStatNum = 128;
 
     public int StatNum { get; set; } = StatDefault;
@@ -529,12 +557,14 @@ public sealed class ZScriptThinkerManager
     private readonly List<ZScriptThinker> m_thinkers = [];
     private readonly List<ZScriptThinker> m_pendingAdd = [];
     private bool m_iterating;
+    private bool m_statOrderDirty;
     private int m_nextObjectId = 1;
 
     public IReadOnlyList<ZScriptThinker> Thinkers => m_thinkers;
 
     public int AllocateObjectId() => m_nextObjectId++;
     public void SetNextObjectId(int nextId) { if (nextId > m_nextObjectId) m_nextObjectId = nextId; }
+    public void MarkStatOrderDirty() => m_statOrderDirty = true;
 
     public void Register(ZScriptThinker thinker)
     {
@@ -542,6 +572,7 @@ public sealed class ZScriptThinkerManager
             m_pendingAdd.Add(thinker);
         else
             m_thinkers.Add(thinker);
+        m_statOrderDirty = true;
     }
 
     public static void Destroy(ZScriptThinker thinker, ZScriptVm? vm = null)
@@ -560,6 +591,24 @@ public sealed class ZScriptThinkerManager
 
     public void TickAll(ZScriptVm vm)
     {
+        if (m_statOrderDirty && m_thinkers.Count > 1)
+        {
+            // Insertion sort preserves registration order among thinkers sharing the same StatNum.
+            for (int i = 1; i < m_thinkers.Count; i++)
+            {
+                var key = m_thinkers[i];
+                int keyStat = key.StatNum;
+                int j = i - 1;
+                while (j >= 0 && m_thinkers[j].StatNum > keyStat)
+                {
+                    m_thinkers[j + 1] = m_thinkers[j];
+                    j--;
+                }
+                m_thinkers[j + 1] = key;
+            }
+            m_statOrderDirty = false;
+        }
+
         m_iterating = true;
         try
         {
@@ -597,6 +646,7 @@ public sealed class ZScriptThinkerManager
         {
             m_thinkers.AddRange(m_pendingAdd);
             m_pendingAdd.Clear();
+            m_statOrderDirty = true;
         }
 
         // Sweep destroyed thinkers
@@ -611,6 +661,7 @@ public sealed class ZScriptThinkerManager
     {
         m_thinkers.Clear();
         m_pendingAdd.Clear();
+        m_statOrderDirty = false;
     }
 }
 

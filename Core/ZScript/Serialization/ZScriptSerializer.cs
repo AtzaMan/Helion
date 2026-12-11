@@ -441,8 +441,7 @@ public static class ZScriptSerializer
 
                 var attachedHost = new ZScriptAttachedInventory(ent, amount, Math.Max(1, maxAmount), keepDepleted);
                 var inst = cls.CreateInstance(oid, attachedHost);
-                ent.ScriptInventory ??= [];
-                ent.ScriptInventory.Add(inst);
+                runtime.RestoreAttachedInventory(ent, inst);
                 idToObject[oid] = inst;
                 invReadQueue.Add((inst, rawFields));
             }

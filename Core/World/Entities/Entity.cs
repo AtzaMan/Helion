@@ -97,6 +97,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     internal int MoveDirInt { get => (int)m_direction; set => m_direction = (MoveDir)value; }
     public ZScriptObject? ScriptInstance;
     public System.Collections.Generic.List<ZScriptObject>? ScriptInventory;
+    public int TickingScriptInventoryCount;
+    public int DamageScriptInventoryCount;
+    public bool HasQuiescentScriptInventory;
     public Dictionary<string, double>? ScriptUserVars;
     public Dictionary<string, Dictionary<int, double>>? ScriptUserArrays;
     public bool IsSwitchableActive;
@@ -530,6 +533,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             World?.ZScriptRuntime?.DetachAllScriptInventory(this);
             ScriptInventory.Clear();
         }
+        TickingScriptInventoryCount = 0;
+        DamageScriptInventoryCount = 0;
+        HasQuiescentScriptInventory = false;
         if (ScriptInstance != null)
         {
             ScriptInstance.IsDestroyed = true;
@@ -677,6 +683,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             World?.ZScriptRuntime?.DetachAllScriptInventory(this);
             ScriptInventory.Clear();
         }
+        TickingScriptInventoryCount = 0;
+        DamageScriptInventoryCount = 0;
+        HasQuiescentScriptInventory = false;
         if (ScriptInstance != null)
         {
             ScriptInstance.IsDestroyed = true;
@@ -956,8 +965,13 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     {
         m_target = entity;
         m_targetId = entity == null ? 0 : entity.Id;
-        if (entity != null && (Flags.Float() || IsInIdleLookSleep))
-            WakeForTick();
+        if (entity != null)
+        {
+            if (HasQuiescentScriptInventory)
+                World?.ZScriptRuntime?.WakeEntityScriptInventory(this);
+            if (Flags.Float() || IsInIdleLookSleep)
+                WakeForTick();
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1121,12 +1135,12 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (!IsDisposed && Definition != null && Definition.HasScriptTickOverride)
         {
             World.ZScriptRuntime?.TickEntity(this);
-            if (!IsDisposed && ScriptInventory != null && ScriptInventory.Count > 0)
+            if (!IsDisposed && TickingScriptInventoryCount > 0)
                 World.ZScriptRuntime?.TickEntityInventory(this);
             return;
         }
 
-        if (!IsDisposed && ScriptInventory != null && ScriptInventory.Count > 0)
+        if (!IsDisposed && TickingScriptInventoryCount > 0)
         {
             World.ZScriptRuntime?.TickEntityInventory(this);
             if (IsDisposed)
@@ -1494,6 +1508,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
                 DontCorpse = Definition.DontCorpse;
                 NoExplodeFloor = Definition.NoExplodeFloor;
             }
+            if (HasQuiescentScriptInventory)
+                World?.ZScriptRuntime?.WakeEntityScriptInventory(this);
             World?.ZScriptRuntime?.Events.OnWorldThingRevived(this);
         }
     }
@@ -2227,6 +2243,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             World?.ZScriptRuntime?.DetachAllScriptInventory(this);
             ScriptInventory.Clear();
         }
+        TickingScriptInventoryCount = 0;
+        DamageScriptInventoryCount = 0;
+        HasQuiescentScriptInventory = false;
         if (ScriptInstance != null)
         {
             ScriptInstance.IsDestroyed = true;

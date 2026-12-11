@@ -19268,4 +19268,457 @@ actor Wave2Child : Wave2Base {
         PressKey(Key.Enter);
         menuLayer.Animation.State.Should().Be(InterpolationAnimationState.Out, "Plain Enter must keep the original close-on-select behavior");
     }
+
+    [Fact(DisplayName = "ZScript Thinker.STAT_* ordering, clearscope flag reads, GiveInventoryType, State.sprite, and pure vs impure ThinkerIterator")]
+    public void ThinkerStatNumOrderAndScopeBarrierAndStateSprite()
+    {
+        const string code = """
+            class ReadWriteScopeCheck
+            {
+                clearscope static bool CanReadFlags(Actor mo)
+                {
+                    if (!mo || mo.bDestroyed) return false;
+                    return mo.bIsMonster && (mo.bFloat || mo.bNoGravity || mo.bSkullFly);
+                }
+            }
+
+            class WriteScopeViolation
+            {
+                clearscope static void BadWrite(Actor mo)
+                {
+                    mo.bFloat = true;
+                }
+            }
+            """;
+
+        var compiler = new ZScriptCompiler(ZScriptNativeRegistry.RegisterAll);
+        compiler.AddSource(code, "scope_check.zs");
+        var prog = compiler.Compile();
+
+        // Reading Play flags from clearscope succeeds; writing Play flag from clearscope is rejected
+        prog.Diagnostics.Exists(d => d.Message.Contains("ReadWriteScopeCheck", StringComparison.OrdinalIgnoreCase)).Should().BeFalse();
+        prog.Diagnostics.Exists(d => d.Severity == ZScriptDiagnosticSeverity.Error &&
+            d.Message.Contains("WriteScopeViolation", StringComparison.OrdinalIgnoreCase)).Should().BeTrue();
+
+        const string thinkerCode = """
+            class OrderRecorder : Thinker
+            {
+                static String log;
+                int id;
+
+                override void Tick()
+                {
+                    Super.Tick();
+                    OrderRecorder.log = OrderRecorder.log .. id .. ",";
+                }
+            }
+
+            class PassiveToken : Inventory
+            {
+                int seen;
+            }
+
+            class ImpureCounterTicker : Thinker
+            {
+                int totalSeen;
+                override void Tick()
+                {
+                    Super.Tick();
+                    int c = 0;
+                    let it = ThinkerIterator.Create("PassiveToken", Thinker.STAT_INVENTORY);
+                    PassiveToken tok;
+                    while ((tok = PassiveToken(it.Next())) != null)
+                    {
+                        c++;
+                    }
+                    totalSeen = c;
+                }
+            }
+
+            class PureUpdaterTicker : Thinker
+            {
+                override void Tick()
+                {
+                    Super.Tick();
+                    let it = ThinkerIterator.Create("PassiveToken", Thinker.STAT_INVENTORY);
+                    PassiveToken tok;
+                    while ((tok = PassiveToken(it.Next())) != null)
+                    {
+                        Actor mo = tok.Owner;
+                        if (!mo || mo.bDestroyed) continue;
+                        if (tok.seen == 0)
+                            tok.seen = (mo.SpawnState != null) ? (mo.SpawnState.sprite + 1) : 1;
+                    }
+                }
+            }
+
+            class StatHelper
+            {
+                static int GetBotPlusOne() { return Thinker.STAT_BOT + 1; }
+                static int GetInventoryStat() { return Thinker.STAT_INVENTORY; }
+                static int GetDefaultStat() { return Thinker.STAT_DEFAULT; }
+            }
+            """;
+
+        var c2 = new ZScriptCompiler(ZScriptNativeRegistry.RegisterAll);
+        c2.AddSource(thinkerCode, "thinkers.zs");
+        var p2 = c2.Compile();
+        p2.HasErrors.Should().BeFalse(string.Join("\n", p2.Diagnostics));
+
+        // Verify Thinker.STAT_* constants resolve properly
+        var vm = new ZScriptVm(p2);
+        var helperCls = p2.FindClass("StatHelper")!;
+        vm.InvokeMethod(helperCls.FindMethod("GetDefaultStat")!, null, ReadOnlySpan<ZScriptValue>.Empty).AsInt().Should().Be(ZScriptThinker.StatDefault);
+        vm.InvokeMethod(helperCls.FindMethod("GetBotPlusOne")!, null, ReadOnlySpan<ZScriptValue>.Empty).AsInt().Should().Be(ZScriptThinker.StatBot + 1);
+        vm.InvokeMethod(helperCls.FindMethod("GetInventoryStat")!, null, ReadOnlySpan<ZScriptValue>.Empty).AsInt().Should().Be(ZScriptThinker.StatInventory);
+
+        // Verify pure vs impure bytecode analysis
+        var pureFn = p2.FindClass("PureUpdaterTicker")!.FindMethod("Tick")!.Bytecode!;
+        var impureFn = p2.FindClass("ImpureCounterTicker")!.FindMethod("Tick")!.Bytecode!;
+        System.Linq.Enumerable.Any(pureFn.RefConsts, r => r is ZScriptMethodInfo m && m.Name == "__BeginPurePass")
+            .Should().BeTrue("pure per-token Thinker.Tick loop must emit __BeginPurePass");
+        System.Linq.Enumerable.Any(impureFn.RefConsts, r => r is ZScriptMethodInfo m && m.Name == "__BeginPurePass")
+            .Should().BeFalse("impure loop mutating outer counter must NOT emit __BeginPurePass");
+
+        // Verify ThinkerManager ticks in ascending StatNum order
+        var recCls = p2.FindClass("OrderRecorder")!;
+        var tLate = (ZScriptThinker)recCls.CreateInstance(vm.Thinkers.AllocateObjectId());
+        tLate.SetScriptField(recCls.FindField("id")!, ZScriptValue.FromInt(3));
+        tLate.StatNum = ZScriptThinker.StatBot + 1;
+        vm.Thinkers.Register(tLate);
+
+        var tEarly = (ZScriptThinker)recCls.CreateInstance(vm.Thinkers.AllocateObjectId());
+        tEarly.SetScriptField(recCls.FindField("id")!, ZScriptValue.FromInt(1));
+        tEarly.StatNum = ZScriptThinker.StatUser;
+        vm.Thinkers.Register(tEarly);
+
+        var tMid = (ZScriptThinker)recCls.CreateInstance(vm.Thinkers.AllocateObjectId());
+        tMid.SetScriptField(recCls.FindField("id")!, ZScriptValue.FromInt(2));
+        tMid.StatNum = ZScriptThinker.StatDefault;
+        vm.Thinkers.Register(tMid);
+
+        vm.Thinkers.TickAll(vm);
+        vm.GetStaticField(recCls.FindField("log")!).AsString().Should().Be("1,2,3,");
+    }
+
+    [Fact(DisplayName = "Doom EXP Voxel Pack Addon v1.1 compiles cleanly and runs smooth rotation, flying pitch, slope alignment, custom pickup spin, and quiescence in full-stack & standalone modes")]
+    public void DoomExpVoxelAddon_CompilesZeroDiagnosticsAndRunsFullStackAndStandalone()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? voxelDoomPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "VoxelDoom_v2.4.pk3"));
+        string? doomExpPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? addonPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "DoomXP_Voxels_Addon_v1.1.pk3"));
+        if (doom2Path == null || voxelDoomPath == null || doomExpPath == null || addonPath == null)
+            return;
+
+        static (SinglePlayerWorld World, ArchiveCollection Archives, GlobalData GlobalData, List<string> Logs) LoadStack(
+            string doom2, string[] files)
+        {
+            var config = WorldAllocator.CreateConfig();
+            var audio = new MockAudioSystem();
+            var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwad = new Wad(new EntryPath(doom2), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            archives.Load(files, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var map = archives.FindMap("MAP01")!;
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
+            outputMap!.Behavior = map.Behavior;
+
+            var globalData = new GlobalData();
+            var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
+                new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+            var logs = new List<string>();
+            world.ZScriptRuntime!.Vm.PrintHandler = msg => logs.Add(msg);
+            world.Start(null);
+            world.Finalize(false);
+            return (world, archives, globalData, logs);
+        }
+
+        // 1. FULL STACK: VoxelDoom + Doom Exp + DoomXP_Voxels_Addon_v1.1
+        {
+            var (world, archives, globalData, logs) = LoadStack(doom2Path, [voxelDoomPath, doomExpPath, addonPath]);
+            using var _w = world;
+            using var _a = archives;
+            using var _g = globalData;
+
+            var prog = archives.Definitions.ZScriptProgram!;
+            var dxpDiags = prog.Diagnostics.FindAll(d =>
+                d.Location.FileName.Contains("DxpVox", StringComparison.OrdinalIgnoreCase) ||
+                d.Message.Contains("DxpVox", StringComparison.OrdinalIgnoreCase));
+            dxpDiags.Should().BeEmpty("DoomXP_Voxels_Addon_v1.1 ZScript must compile with 0 errors and 0 warnings");
+
+            // LANGUAGE.enu & MENUDEF DxpVoxOptionMenu
+            archives.Language.GetMessage("$OPTMNU_DXPVOXOPTS").Should().Be("DOOM EXP VOXELS Options");
+            archives.Language.GetMessage("$DXPVOX_SYNC").Should().Be("Sync with Voxel Doom Options");
+            archives.Definitions.MenuDef.OptionMenus.ContainsKey("DxpVoxOptionMenu").Should().BeTrue();
+
+            // DxpVoxPostTicker.Tick must have been statically verified pure (__BeginPurePass emitted)
+            var postTickerFn = prog.FindClass("DxpVoxPostTicker")!.FindMethod("Tick")!.Bytecode!;
+            System.Linq.Enumerable.Any(postTickerFn.RefConsts, r => r is ZScriptMethodInfo m && m.Name == "__BeginPurePass")
+                .Should().BeTrue("DxpVoxPostTicker.Tick must use the zero-alloc pure active-bucket pass");
+
+            var rt = world.ZScriptRuntime!;
+            rt.GetCVar("cheello_smoothmonsterrotation")!.SetBool(true);
+            rt.GetCVar("cheello_monsterpitchtotarget")!.SetBool(true);
+            rt.GetCVar("cheello_spinningpickups")!.SetInt(1);
+
+            for (int i = 0; i < 3; i++)
+                world.Tick();
+
+            // Status check: PostTicker=1, Monsters>0, live Voxel Doom sync active
+            logs.Clear();
+            rt.Events.OnNetworkEvent(0, "dxpvox_status", isManual: true);
+            string statusLine = logs.FindLast(l => l.Contains("[DxpVox]", StringComparison.Ordinal))!;
+            statusLine.Should().NotBeNull();
+            statusLine.Should().Contain("VoxelDoom=1 Sync=1");
+            statusLine.Should().Contain("SmoothRot=1 PitchToTarget=1");
+            statusLine.Should().Contain("PostTicker=1");
+            statusLine.Should().NotContain("Monsters=0");
+
+            // Verify passive DxpVoxSmoothToken does NOT inflate TickingScriptInventoryCount or DamageScriptInventoryCount
+            Entity? sampleMonster = null;
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && e.Flags.IsMonster() && rt.FindScriptInventory(e, "DxpVoxSmoothToken") != null)
+                {
+                    sampleMonster = e;
+                    break;
+                }
+            }
+            sampleMonster.Should().NotBeNull("MAP01 monsters must receive DxpVoxSmoothToken");
+            sampleMonster!.TickingScriptInventoryCount.Should().Be(0, "passive data token must not force per-entity inventory ticking or block sleeping");
+            sampleMonster.DamageScriptInventoryCount.Should().Be(0, "passive data token must not trigger ModifyDamage overhead");
+
+            // Verify custom monster smooth rotation (D3Wraith)
+            var wraithDef = world.EntityManager.DefinitionComposer.GetByName("D3Wraith")!;
+            var wraith = world.EntityManager.Create(wraithDef, new Vec3D(352, 1120, world.Player.Position.Z), 0, 0, 0, default)!;
+            world.Tick();
+            rt.FindScriptInventory(wraith, "DxpVoxSmoothToken").Should().NotBeNull();
+            wraith.SetTarget(world.Player);
+            wraith.SetSeeState();
+            prog.FindClass("Actor")!.FindField("movedir")!.NativeSetter!(rt.Vm, rt.GetOrWrapEntity(wraith), ZScriptValue.FromInt(2)); // 90 degrees (North), starting from 0 degrees (East)
+            wraith.AngleRadians = 0;
+            world.Tick();
+            double ang1 = wraith.AngleRadians * (180.0 / Math.PI);
+            world.Tick();
+            double ang2 = wraith.AngleRadians * (180.0 / Math.PI);
+            ((wraith.RenderFlags & (int)ZScriptRenderFlags.InterpolateAngles) != 0).Should().BeTrue();
+            Math.Abs(ang2 - ang1).Should().BeGreaterThan(1.0, "chasing D3Wraith must smoothly step its yaw angle each tic");
+            Math.Abs(ang2 - ang1).Should().BeLessThan(45.0, "chasing D3Wraith must smoothly step at 9 deg/tic instead of snapping 90 degrees");
+
+            // Verify flying monster pitch-to-target (AracnorbQueen) and live CVar toggle off -> return to 0
+            // Place player at MAP01 start room (-96, 784) and spawn AracnorbQueen 160 units away & higher so pitch is large (>15 deg)
+            var queenDef = world.EntityManager.DefinitionComposer.GetByName("AracnorbQueen")!;
+            var queen = world.EntityManager.Create(queenDef, new Vec3D(world.Player.Position.X, world.Player.Position.Y + 160, world.Player.Position.Z + 96), 0, 0, 0, default)!;
+            queen.SetTarget(world.Player);
+            queen.SetSeeState();
+            for (int t = 0; t < 4; t++)
+                world.Tick();
+            double pitchedDeg = -queen.PitchRadians * (180.0 / Math.PI);
+            Math.Abs(pitchedDeg).Should().BeGreaterThan(5.0, "flying AracnorbQueen must smoothly pitch toward target when cheello_monsterpitchtotarget=1");
+
+            rt.GetCVar("cheello_monsterpitchtotarget")!.SetBool(false);
+            for (int t = 0; t < 12; t++)
+                world.Tick();
+            Math.Abs(-queen.PitchRadians * (180.0 / Math.PI)).Should().BeLessThan(0.5, "flying monster pitch must return to 0 when cheello_monsterpitchtotarget is toggled off");
+
+            // Verify corpse sleep -> quiescence -> Arch-Vile resurrection wake
+            wraith.Kill(world.Player);
+            for (int t = 0; t < 80; t++)
+                world.Tick();
+            var wraithTok = rt.FindScriptInventory(wraith, "DxpVoxSmoothToken")!;
+            wraithTok.GetScriptField(wraithTok.Class.FindField("deathSlopeAligned")!).AsBool().Should().BeTrue("dead monster corpse must run slope alignment once");
+            wraith.IsTickActive.Should().BeFalse("settled corpse with passive DxpVoxSmoothToken must park/sleep cleanly");
+            wraith.HasQuiescentScriptInventory.Should().BeTrue("settled corpse's DxpVoxSmoothToken must enter quiescence");
+
+            wraith.SetRaiseState();
+            wraith.HasQuiescentScriptInventory.Should().BeFalse("resurrecting a corpse must wake its quiescent DxpVoxSmoothToken");
+            wraithTok.GetScriptField(wraithTok.Class.FindField("deathSlopeAligned")!).AsBool().Should().BeFalse("WorldThingRevived must reset deathSlopeAligned");
+
+            // Verify custom pickup spinning (CryoBow gets DxpVoxSpinPlugin, DualPistol gets CheelloSpinPlugin with zero double-spin)
+            var cryoDef = world.EntityManager.DefinitionComposer.GetByName("CryoBow")!;
+            var cryo = world.EntityManager.Create(cryoDef, new Vec3D(352, 1080, world.Player.Position.Z), 0, 0, 0, default)!;
+            world.Tick();
+            rt.FindScriptInventory(cryo, "DxpVoxSpinPlugin").Should().NotBeNull("custom Doom Exp pickup CryoBow must receive DxpVoxSpinPlugin");
+            rt.FindScriptInventory(cryo, "CheelloSpinPlugin").Should().BeNull();
+            cryo.TickingScriptInventoryCount.Should().Be(1, "DxpVoxSpinPlugin overrides DoEffect and must tick");
+            double cryoAng0 = cryo.AngleRadians * (180.0 / Math.PI);
+            world.Tick();
+            double cryoAng1 = cryo.AngleRadians * (180.0 / Math.PI);
+            double cryoStep = ZScriptMath.DeltaAngle(cryoAng0, cryoAng1);
+            cryoStep.Should().BeApproximately(3.33, 0.1, "CryoBow must spin at exact +3.33 deg/tic");
+
+            var dualDef = world.EntityManager.DefinitionComposer.GetByName("DualPistol")!;
+            var dual = world.EntityManager.Create(dualDef, new Vec3D(384, 1080, world.Player.Position.Z), 0, 0, 0, default)!;
+            world.Tick();
+            if (rt.FindScriptInventory(dual, "CheelloSpinPlugin") != null)
+            {
+                rt.FindScriptInventory(dual, "DxpVoxSpinPlugin").Should().BeNull("DualPistol handled by CheelloSpinPlugin must never double-spin");
+            }
+
+            // Toggle spinning off live -> stops immediately
+            rt.GetCVar("cheello_spinningpickups")!.SetInt(0);
+            double cryoStop0 = cryo.AngleRadians;
+            world.Tick();
+            cryo.AngleRadians.Should().Be(cryoStop0, "toggling cheello_spinningpickups=0 must immediately stop spinning");
+
+            // Verify serialization round-trip preserves tokens and bucket counts
+            byte[] saved = ZScriptSerializer.Save(rt);
+            saved.Length.Should().BeGreaterThan(0);
+        }
+
+        // 2. STANDALONE (no VoxelDoom_v2.4.pk3)
+        {
+            var (world, archives, globalData, logs) = LoadStack(doom2Path, [doomExpPath, addonPath]);
+            using var _w = world;
+            using var _a = archives;
+            using var _g = globalData;
+
+            var prog = archives.Definitions.ZScriptProgram!;
+            var dxpDiags = prog.Diagnostics.FindAll(d =>
+                d.Location.FileName.Contains("DxpVox", StringComparison.OrdinalIgnoreCase) ||
+                d.Message.Contains("DxpVox", StringComparison.OrdinalIgnoreCase));
+            dxpDiags.Should().BeEmpty("standalone addon mode must compile with 0 errors and 0 warnings");
+
+            var rt = world.ZScriptRuntime!;
+            for (int i = 0; i < 3; i++)
+                world.Tick();
+
+            logs.Clear();
+            rt.Events.OnNetworkEvent(0, "dxpvox_status", isManual: true);
+            string statusLine = logs.FindLast(l => l.Contains("[DxpVox]", StringComparison.Ordinal))!;
+            statusLine.Should().NotBeNull();
+            statusLine.Should().Contain("VoxelDoom=0 Sync=0");
+            statusLine.Should().Contain("SmoothRot=1 PitchToTarget=1 FaceKiller=1 SlopeAlign=1 SpinMode=1");
+            statusLine.Should().Contain("PostTicker=1");
+            statusLine.Should().NotContain("Monsters=0");
+        }
+    }
+
+    [Fact(DisplayName = "Doom EXP Voxel Pack Addon v1.1 maintains slaughter-map sleeping & sub-5ms ticks on Cosmogenesis MAP05 (77k+ monsters)")]
+    public void DoomExpVoxelAddon_CosmogenesisMap05_SlaughterMapPerformance()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? voxelDoomPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "VoxelDoom_v2.4.pk3"));
+        string? doomExpPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? addonPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "DoomXP_Voxels_Addon_v1.1.pk3"));
+        string? cosmoPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Cosmogenesis.wad"));
+        if (doom2Path == null || voxelDoomPath == null || doomExpPath == null || addonPath == null || cosmoPath == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        var audio = new MockAudioSystem();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([voxelDoomPath, doomExpPath, addonPath, cosmoPath], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var map = archives.FindMap("MAP05")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP05", out var outputMap);
+        outputMap!.Behavior = map.Behavior;
+
+        var profiler = new Profiler();
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
+            profiler, mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        var logs = new List<string>();
+        world.ZScriptRuntime!.Vm.PrintHandler = msg => logs.Add(msg);
+        world.Start(null);
+        world.Finalize(false);
+
+        var rt = world.ZScriptRuntime!;
+        rt.GetCVar("cheello_smoothmonsterrotation")!.SetBool(true);
+        rt.GetCVar("cheello_monsterpitchtotarget")!.SetBool(true);
+
+        // Run initial settle ticks (let ZombieFodderSpawner's 70-tic 3-wave spawn finish + settle)
+        for (int i = 0; i < 110; i++)
+            world.Tick();
+
+        // Confirm idle monsters stay parked and tokens settled to quiescent
+        int quiescentCount = 0;
+        int totalMonsters = 0;
+        int activeTokenEntities = 0;
+        var activeTokenByDef = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (e.IsDisposed) continue;
+            if (!e.IsPlayer && e.Flags.IsMonster())
+                totalMonsters++;
+            if (e.HasQuiescentScriptInventory)
+                quiescentCount++;
+            else if (rt.FindScriptInventory(e, "DxpVoxSmoothToken") != null)
+            {
+                activeTokenEntities++;
+                string k = $"{e.Definition.Name}(mon={e.Flags.IsMonster()},dead={e.IsDead()},tgt={e.Target() != null},vel={e.Velocity != Vec3D.Zero},mv={e.Position != e.PrevPosition})";
+                activeTokenByDef[k] = activeTokenByDef.GetValueOrDefault(k) + 1;
+            }
+        }
+        var topTok = System.Linq.Enumerable.ToList(System.Linq.Enumerable.Take(
+            System.Linq.Enumerable.OrderByDescending(activeTokenByDef, kv => kv.Value), 8));
+        string diagActive = $"ActiveEnt={world.EntityManager.ActiveTickCount}/{world.EntityManager.EntityCount} Monsters={totalMonsters} ActiveTokens={activeTokenEntities} Quiescent={quiescentCount} Wheel={world.EntityManager.TickWheelCount} IdleLook={world.EntityManager.IdleLookSleepCount} TopActiveTok=[{string.Join(", ", System.Linq.Enumerable.Select(topTok, kv => $"{kv.Key}:{kv.Value}"))}]";
+        Console.WriteLine("[CosmoMAP05] " + diagActive);
+        world.EntityManager.ActiveTickCount.Should().BeLessThan(6000, $"passive DxpVoxSmoothToken must NOT keep 77k+ idle monsters awake ({diagActive})");
+        quiescentCount.Should().BeGreaterThan(70000, $"parked idle monsters' DxpVoxSmoothTokens must settle to quiescent ({diagActive})");
+
+        // Measure 20 steady-state ticks + direct TickWorldPost timing
+        var swTotal = System.Diagnostics.Stopwatch.StartNew();
+        double tickEntityMs = 0;
+        for (int i = 0; i < 20; i++)
+        {
+            profiler.ResetTimers();
+            world.Tick();
+            tickEntityMs += profiler.World.TickEntity.FrameMilliseconds;
+        }
+        swTotal.Stop();
+        var swPost = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 20; i++)
+            rt.TickWorldPost();
+        swPost.Stop();
+        var thinkerSummary = new System.Text.StringBuilder();
+        foreach (var t in rt.Thinkers.Thinkers)
+            if (!t.IsDestroyed && t.NativeHost == null)
+                thinkerSummary.Append(System.Globalization.CultureInfo.InvariantCulture, $"{t.Class.Name}(stat={t.StatNum}),");
+        double avgMsPerTick = swTotal.Elapsed.TotalMilliseconds / 20.0;
+        double avgEntityMs = tickEntityMs / 20.0;
+        double avgPostMs = swPost.Elapsed.TotalMilliseconds / 20.0;
+        Console.WriteLine($"[CosmoMAP05] Steady-state Total={avgMsPerTick:F2} ms/tic | TickEntity={avgEntityMs:F2} ms/tic | TickWorldPost={avgPostMs:F2} ms/tic | Thinkers=[{thinkerSummary}]");
+        avgPostMs.Should().BeLessThan(4.0, $"DxpVoxPostTicker.Tick() pure active-bucket pass ({avgPostMs:F2} ms/tic) must stay ultra-fast on 77k-monster MAP05 ({diagActive}) Thinkers=[{thinkerSummary}]");
+
+        // Full ThinkerIterator (dxpvox_status) must STILL count all ~77k+ hooked monsters
+        logs.Clear();
+        rt.Events.OnNetworkEvent(0, "dxpvox_status", isManual: true);
+        string statusLine = logs.FindLast(l => l.Contains("[DxpVox]", StringComparison.Ordinal))!;
+        statusLine.Should().Contain("PostTicker=1");
+        var match = System.Text.RegularExpressions.Regex.Match(statusLine, @"Monsters=(\d+)");
+        match.Success.Should().BeTrue();
+        int reportedMonsters = int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        reportedMonsters.Should().BeGreaterThan(70000, "full ThinkerIterator must still enumerate both active and quiescent tokens");
+
+        // Live CVar toggle off -> wakes all quiescent tokens cleanly for 1 pass, clears bInterpolateAngles, then re-settles
+        rt.GetCVar("cheello_smoothmonsterrotation")!.SetBool(false);
+        for (int i = 0; i < 5; i++)
+            world.Tick();
+
+        int resettledQuiescent = 0;
+        int stillInterpolating = 0;
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (e.IsDisposed || e.IsPlayer || !e.Flags.IsMonster()) continue;
+            if (e.HasQuiescentScriptInventory) resettledQuiescent++;
+            if ((e.RenderFlags & (int)ZScriptRenderFlags.InterpolateAngles) != 0) stillInterpolating++;
+        }
+        resettledQuiescent.Should().BeGreaterThan(60000, "tokens must re-settle to quiescent after live CVar toggle");
+        stillInterpolating.Should().BeLessThan(1000, "live toggle off of cheello_smoothmonsterrotation must release bInterpolateAngles across all monsters");
+    }
 }

@@ -426,7 +426,8 @@ public sealed class ZScriptEventManager
         SetField(ev, "IsSaveGame", ZScriptValue.FromBool(isSaveGame));
         SetField(ev, "IsReopen", ZScriptValue.FromBool(isReopen));
         int prevLimit = m_runtime.Vm.InstructionLimit;
-        m_runtime.Vm.InstructionLimit = Math.Max(prevLimit, WorldLoadedInstructionLimit);
+        int scaledLimit = Math.Max(WorldLoadedInstructionLimit, Math.Min(64_000_000, m_runtime.World.EntityManager.EntityCount * 256));
+        m_runtime.Vm.InstructionLimit = Math.Max(prevLimit, scaledLimit);
         try
         {
             Dispatch("WorldLoaded", ZScriptValue.FromRef(ev));
@@ -544,6 +545,8 @@ public sealed class ZScriptEventManager
 
     public void OnWorldThingDied(Entity entity, Entity? inflictor, Entity? source = null, string? damageType = null)
     {
+        if (!entity.IsDisposed && entity.HasQuiescentScriptInventory)
+            m_runtime.WakeEntityScriptInventory(entity);
         if (!m_hasWorldThingDiedHandlers || m_worldEventClass == null || entity.IsDisposed) return;
         var ev = AcquireWorldEvent(out bool borrowed);
         try

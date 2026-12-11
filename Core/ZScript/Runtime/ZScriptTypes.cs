@@ -82,9 +82,8 @@ public static class ZScriptScopeBarrier
             return true;
         if (callerScope == ZScriptScope.Ui)
             return true; // UI may read Play data (readonly!) and UI data
-        if (callerScope == ZScriptScope.Play)
-            return memberScope != ZScriptScope.Ui;
-        return memberScope == ZScriptScope.Data;
+        // Play, Data (clearscope), and Virtual may read Play and Data fields (only UI is inaccessible)
+        return memberScope != ZScriptScope.Ui;
     }
 
     public static bool CanWrite(ZScriptScope callerScope, ZScriptScope memberScope, bool isReadOnly)

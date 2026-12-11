@@ -1572,6 +1572,24 @@ public abstract partial class WorldBase : IWorld
         // Entities can be disposed after Tick() (rocket explosion, blood spatter etc.)
         if (!entity.IsDisposed)
         {
+            bool trackQuiescent = entity.HasQuiescentScriptInventory;
+            int preHealth = 0, preMoveDir = 0, preFrozenTics = 0, preFlags1 = 0, preFlags2 = 0, preFlags3 = 0;
+            ZDoomEntityFlags preZDoomFlags = default;
+            Entity? preTarget = null;
+            EntityFrame? preFrame = null;
+            if (trackQuiescent)
+            {
+                preHealth = entity.Health;
+                preMoveDir = entity.MoveDirInt;
+                preFrozenTics = entity.FrozenTics;
+                preFlags1 = entity.Flags.Flags1;
+                preFlags2 = entity.Flags.Flags2;
+                preFlags3 = entity.Flags.Flags3;
+                preZDoomFlags = entity.ZDoomFlags;
+                preTarget = entity.Target();
+                preFrame = entity.FrameState.Frame;
+            }
+
             if (!entity.CanSkipStationaryPhysics())
                 PhysicsManager.Move(entity);
 
@@ -1590,10 +1608,37 @@ public abstract partial class WorldBase : IWorld
             {
                 m_fallCheckEntities.Add(entity);
             }
-        }
 
-        if (!entity.IsDisposed)
-            entity.Tick();
+            if (!entity.IsDisposed)
+                entity.Tick();
+
+            if (trackQuiescent && !entity.IsDisposed && entity.HasQuiescentScriptInventory)
+            {
+                bool stateOrHealthChanged =
+                    entity.Health != preHealth ||
+                    !ReferenceEquals(entity.Target(), preTarget) ||
+                    entity.FrozenTics != preFrozenTics ||
+                    entity.Flags.Flags1 != preFlags1 ||
+                    entity.Flags.Flags2 != preFlags2 ||
+                    entity.Flags.Flags3 != preFlags3 ||
+                    entity.ZDoomFlags != preZDoomFlags ||
+                    (preFrame != null && !ReferenceEquals(entity.FrameState.Frame, preFrame) &&
+                     entity.FrameState.Frame.MasterFrameIndex != preFrame.NextFrameIndex);
+
+                if (stateOrHealthChanged)
+                {
+                    ZScriptRuntime?.WakeEntityScriptInventory(entity);
+                }
+                else if (entity.AngleRadians != entity.PrevAngleRadians ||
+                         entity.PitchRadians != entity.PrevPitchRadians ||
+                         entity.RollRadians != entity.PrevRollRadians ||
+                         entity.Position != entity.PrevPosition ||
+                         entity.MoveDirInt != preMoveDir)
+                {
+                    ZScriptRuntime?.WakeEntityScriptInventory(entity);
+                }
+            }
+        }
 
         return WorldState != WorldState.Exit;
     }
@@ -1602,7 +1647,7 @@ public abstract partial class WorldBase : IWorld
     private static bool CanParkBase(Entity entity)
     {
         if (entity.IsPlayer ||
-            (entity.ScriptInventory != null && entity.ScriptInventory.Count > 0) ||
+            entity.TickingScriptInventoryCount > 0 ||
             entity.Definition.HasScriptTickOverride ||
             entity is AmbientSound ||
             entity.Velocity.X != 0 || entity.Velocity.Y != 0 || entity.Velocity.Z != 0 ||
@@ -3019,8 +3064,7 @@ public abstract partial class WorldBase : IWorld
             if (ZScriptRuntime != null)
             {
                 var dmgAttacker = source != null && !source.IsDisposed ? (source.Owner() ?? source) : null;
-                if ((target.ScriptInventory != null && target.ScriptInventory.Count > 0) ||
-                    (dmgAttacker?.ScriptInventory != null && dmgAttacker.ScriptInventory.Count > 0))
+                if (target.DamageScriptInventoryCount > 0 || (dmgAttacker != null && dmgAttacker.DamageScriptInventoryCount > 0))
                 {
                     damage = ZScriptRuntime.ModifyDamage(target, source, dmgAttacker, damage, customDamageType, 0);
                     if (damage <= 0)
