@@ -1635,7 +1635,16 @@ public abstract partial class WorldBase : IWorld
                          entity.Position != entity.PrevPosition ||
                          entity.MoveDirInt != preMoveDir)
                 {
-                    ZScriptRuntime?.WakeEntityScriptInventory(entity);
+                    bool skipDistantIdleVisualWake =
+                        WorldStatic.SlowTickEnabled &&
+                        WorldStatic.SlowTickDistance > 0 &&
+                        entity.Target() == null &&
+                        !entity.IsDead() &&
+                        (entity.LastRenderGametick != Gametick ||
+                         entity.RenderDistanceSquared > (double)WorldStatic.SlowTickDistance * WorldStatic.SlowTickDistance);
+
+                    if (!skipDistantIdleVisualWake)
+                        ZScriptRuntime?.WakeEntityScriptInventory(entity);
                 }
             }
         }

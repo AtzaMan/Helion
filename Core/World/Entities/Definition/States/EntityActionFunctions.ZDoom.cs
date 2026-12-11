@@ -2315,7 +2315,7 @@ public static partial class EntityActionFunctions
         A_NoBlocking(entity);
     }
 
-    private static void ZD_Wander(Entity entity)
+    internal static void ZD_Wander(Entity entity)
     {
         var args = GetActionArgs(entity);
         int flags = args.Count > 0 ? args.EvalInt(0, entity, 0) : 0;

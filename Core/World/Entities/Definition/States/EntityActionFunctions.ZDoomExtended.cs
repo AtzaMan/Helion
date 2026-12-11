@@ -114,7 +114,7 @@ public static partial class EntityActionFunctions
 
     // --- Look / Chase Variants ---
 
-    private static void ZD_LookEx(Entity entity)
+    internal static void ZD_LookEx(Entity entity)
     {
         var args = GetActionArgs(entity);
         if (args.Count == 0)
@@ -172,7 +172,7 @@ public static partial class EntityActionFunctions
         }
     }
 
-    private static void ZD_Look2(Entity entity)
+    internal static void ZD_Look2(Entity entity)
     {
         if (entity.SetNewTarget(false))
             return;
@@ -181,7 +181,7 @@ public static partial class EntityActionFunctions
             entity.AngleRadians = MathHelper.GetPositiveAngle(entity.AngleRadians + (WorldStatic.Random.NextDiff() / 255.0) * MathHelper.HalfPi);
     }
 
-    private static void ZD_TurretLook(Entity entity)
+    internal static void ZD_TurretLook(Entity entity)
     {
         var player = WorldStatic.World.Player;
         if (player == null || player.IsDead() || entity.IsFriend(player))

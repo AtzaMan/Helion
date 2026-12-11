@@ -476,9 +476,10 @@ public struct FrameState
         if (entity.ClosetFlags != ClosetFlags.None || entity.IsPlayer)
             return;
 
+        double slowDistSq = (double)WorldStatic.SlowTickDistance * WorldStatic.SlowTickDistance;
         if (CurrentTick > 0 &&
             (Frame.IsSlowTickTracer || Frame.IsSlowTickChase || Frame.IsSlowTickLook) &&
-            (entity.RenderDistanceSquared > WorldStatic.SlowTickDistance * WorldStatic.SlowTickDistance ||
+            (entity.RenderDistanceSquared > slowDistSq ||
             entity.LastRenderGametick != WorldStatic.World.Gametick))
         {
             // Stagger the frame ticks using SlowTickOffset so they don't all run on the same gametick
@@ -500,7 +501,7 @@ public struct FrameState
                 offset = (SlowTickOffsetTracer++ & 3) - 1;
             }
 
-            CurrentTick *= entity.SlowTickMultiplier + offset;
+            CurrentTick *= Math.Max(1, entity.SlowTickMultiplier + offset);
         }
     }
 

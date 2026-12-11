@@ -86,8 +86,9 @@ public class EntityFrame
             Args = new FrameArgs(frameArgs);
 
         IsSlowTickChase = ActionFunction == EntityActionFunctions.A_Chase || ActionFunction == EntityActionFunctions.A_VileChase ||
-            ActionFunction == EntityActionFunctions.A_HealChase;
-        IsSlowTickLook = ActionFunction == EntityActionFunctions.A_Look;
+            ActionFunction == EntityActionFunctions.A_HealChase || ActionFunction == EntityActionFunctions.ZD_Wander;
+        IsSlowTickLook = ActionFunction == EntityActionFunctions.A_Look || ActionFunction == EntityActionFunctions.ZD_LookEx ||
+            ActionFunction == EntityActionFunctions.ZD_Look2 || ActionFunction == EntityActionFunctions.ZD_TurretLook;
         IsSlowTickTracer = ActionFunction == EntityActionFunctions.A_Tracer || ActionFunction == EntityActionFunctions.A_SeekTracer;
 
         CheckSetInvisible();

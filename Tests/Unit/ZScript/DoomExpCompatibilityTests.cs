@@ -19721,4 +19721,79 @@ actor Wave2Child : Wave2Base {
         resettledQuiescent.Should().BeGreaterThan(60000, "tokens must re-settle to quiescent after live CVar toggle");
         stillInterpolating.Should().BeLessThan(1000, "live toggle off of cheello_smoothmonsterrotation must release bInterpolateAngles across all monsters");
     }
+
+    [Fact(DisplayName = "SlowTick covers A_Wander and A_LookEx/A_Look2 and suppresses distant idle smooth-rotation token wakeups")]
+    public void SlowTickCoversWanderLookExAndDistantIdleTokenWakeups()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? voxelDoomPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "VoxelDoom_v2.4.pk3"));
+        string? doomExpPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? addonPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "DoomXP_Voxels_Addon_v1.1.pk3"));
+        if (doom2Path == null || voxelDoomPath == null || doomExpPath == null || addonPath == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        config.SlowTick.Enabled.Set(true);
+        config.SlowTick.Distance.Set(2000);
+        config.SlowTick.ChaseMultiplier.Set(4);
+        config.SlowTick.LookMultiplier.Set(2);
+        var audio = new MockAudioSystem();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([voxelDoomPath, doomExpPath, addonPath], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var map = archives.FindMap("MAP01")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        var rt = world.ZScriptRuntime!;
+        rt.GetCVar("cheello_smoothmonsterrotation")!.SetBool(true);
+
+        // Verify BlindPinky Spawn frames are flagged for SlowTick (A_LookEx -> Look, A_Wander -> Chase)
+        var bpDef = world.EntityManager.DefinitionComposer.GetByName("BlindPinky")!;
+        var spawnFrame = WorldStatic.Frames[bpDef.SpawnState!.Value];
+        spawnFrame.IsSlowTickLook.Should().BeTrue("BlindPinky Spawn A_LookEx frame must be covered by SlowTickLook");
+        spawnFrame.NextFrame.IsSlowTickChase.Should().BeTrue("BlindPinky Spawn A_Wander frame must be covered by SlowTickChase");
+
+        // Spawn an off-screen BlindPinky (LastRenderGametick != Gametick) in MAP01 corridor
+        var bp = world.EntityManager.Create(bpDef, new Vec3D(352, 1120, world.Player.Position.Z), 0, 0, 0, default)!;
+        bool sawSlowTickWander = false;
+        bool sawQuiescentWhileOffscreen = false;
+        int wokenWhileOffscreen = 0;
+
+        for (int t = 0; t < 40; t++)
+        {
+            bool wasQuiescent = bp.HasQuiescentScriptInventory;
+            world.Tick();
+            if (bp.FrameState.Frame.IsSlowTickChase && bp.SlowTickMultiplier > 1)
+                sawSlowTickWander = true;
+            if (bp.HasQuiescentScriptInventory)
+                sawQuiescentWhileOffscreen = true;
+            else if (wasQuiescent && bp.Target() == null && !bp.IsDead())
+                wokenWhileOffscreen++;
+        }
+
+        sawSlowTickWander.Should().BeTrue("off-screen BlindPinky A_Wander must engage SlowTickMultiplier > 1");
+        sawQuiescentWhileOffscreen.Should().BeTrue("off-screen BlindPinky DxpVoxSmoothToken must settle into quiescence");
+        wokenWhileOffscreen.Should().Be(0, "off-screen idle A_Wander steps under SlowTick must not wake quiescent smooth-rotation tokens");
+
+        // Now mark it visible within SlowTickDistance and give it a target -> must immediately wake and clear SlowTickMultiplier
+        bp.LastRenderGametick = world.Gametick + 1;
+        bp.RenderDistanceSquared = 200 * 200;
+        bp.SetTarget(world.Player);
+        bp.HasQuiescentScriptInventory.Should().BeFalse("acquiring a target must immediately wake quiescent smooth-rotation token");
+    }
 }
+
