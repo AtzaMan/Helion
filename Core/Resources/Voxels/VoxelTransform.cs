@@ -132,49 +132,80 @@ public static class VoxelTransform
             spinRad = turns * (Math.PI * 2.0);
         }
 
-        // Total yaw around +Z: actor yaw + spriteRotation + VOXELDEF angleoffset (+90 deg base) - spin
-        double yaw = actorYawRad + spriteRotationRad + def.AngleOffsetRadians - spinRad;
-
-        // 4. Scale factors (mirroring flips local X)
+        // 4. Scale factors (mirroring flips local KVX X left-right)
         double sx = actorScaleX * def.Scale * (mirrorX ? -1.0 : 1.0);
         double sy = actorScaleX * def.Scale;
         double sz = actorScaleY * def.Scale;
         bool negDet = (sx * sy * sz) < 0.0;
 
-        // 5. Build R = Rz(yaw) * Ry(-pitch) * Rx(roll) * Diag(sx, sy, sz)
-        //    Ry(-pitch) lifts +X toward +Z for positive pitch in Helion's right-handed Z-up frame.
-        double cz = Math.Cos(yaw), szz = Math.Sin(yaw);
+        // 5. Match UZDoom FSpriteModelFrame::ObjectToWorldMatrix rotation order:
+        //      R_actor = Rz(actorYaw + spriteRotation) * Ry(-pitch) * Rx(roll)
+        //      M_model = R_actor * Rz(-spin) * Scale * T(offset) * Rz(angleOffset)
+        //    Applying Rz(angleOffset) INSIDE Ry(-pitch) * Rx(roll) rotates KVX's native front (-Y)
+        //    to actor-forward (+X) before pitch and roll are applied, so pitch tilts nose up/down
+        //    instead of rolling the voxel sideways.
+        double actorYaw = actorYawRad + spriteRotationRad;
+        double cz = Math.Cos(actorYaw), szz = Math.Sin(actorYaw);
         double cy = Math.Cos(-pitch), syy = Math.Sin(-pitch);
         double cx = Math.Cos(roll), sxx = Math.Sin(roll);
 
-        // R_rot = Rz(yaw) * Ry(-pitch) * Rx(roll)
-        double r00 = cz * cy;
-        double r01 = cz * syy * sxx - szz * cx;
-        double r02 = cz * syy * cx + szz * sxx;
+        // R_actor = Rz(actorYaw) * Ry(-pitch) * Rx(roll)
+        double a00 = cz * cy;
+        double a01 = cz * syy * sxx - szz * cx;
+        double a02 = cz * syy * cx + szz * sxx;
 
-        double r10 = szz * cy;
-        double r11 = szz * syy * sxx + cz * cx;
-        double r12 = szz * syy * cx - cz * sxx;
+        double a10 = szz * cy;
+        double a11 = szz * syy * sxx + cz * cx;
+        double a12 = szz * syy * cx - cz * sxx;
 
-        double r20 = -syy;
-        double r21 = cy * sxx;
-        double r22 = cy * cx;
+        double a20 = -syy;
+        double a21 = cy * sxx;
+        double a22 = cy * cx;
+
+        // R_model = R_actor * Rz(angleOffset - spin)
+        double modelYaw = def.AngleOffsetRadians - spinRad;
+        double cm = Math.Cos(modelYaw), sm = Math.Sin(modelYaw);
+
+        double r00 = a00 * cm + a01 * sm;
+        double r01 = -a00 * sm + a01 * cm;
+        double r02 = a02;
+
+        double r10 = a10 * cm + a11 * sm;
+        double r11 = -a10 * sm + a11 * cm;
+        double r12 = a12;
+
+        double r20 = a20 * cm + a21 * sm;
+        double r21 = -a20 * sm + a21 * cm;
+        double r22 = a22;
 
         var row0 = new Vec3F((float)(r00 * sx), (float)(r01 * sy), (float)(r02 * sz));
         var row1 = new Vec3F((float)(r10 * sx), (float)(r11 * sy), (float)(r12 * sz));
         var row2 = new Vec3F((float)(r20 * sx), (float)(r21 * sy), (float)(r22 * sz));
 
-        // VOXELDEF offsets in rotated/scaled space
+        // VOXELDEF offsets live in actor-facing space before model AngleOffset (matching UZDoom models.cpp)
         Vec3F worldOffset = Vec3F.Zero;
         if (def.XOffset != 0 || def.YOffset != 0 || def.ZOffset != 0)
         {
-            float ox = (float)def.XOffset;
-            float oy = (float)def.YOffset;
-            float oz = (float)def.ZOffset;
+            double cs = Math.Cos(-spinRad), ss = Math.Sin(-spinRad);
+            double o00 = (a00 * cs + a01 * ss) * sx;
+            double o01 = (-a00 * ss + a01 * cs) * sy;
+            double o02 = a02 * sz;
+
+            double o10 = (a10 * cs + a11 * ss) * sx;
+            double o11 = (-a10 * ss + a11 * cs) * sy;
+            double o12 = a12 * sz;
+
+            double o20 = (a20 * cs + a21 * ss) * sx;
+            double o21 = (-a20 * ss + a21 * cs) * sy;
+            double o22 = a22 * sz;
+
+            double ox = def.XOffset;
+            double oy = def.YOffset;
+            double oz = def.ZOffset;
             worldOffset = new Vec3F(
-                row0.X * ox + row0.Y * oy + row0.Z * oz,
-                row1.X * ox + row1.Y * oy + row1.Z * oz,
-                row2.X * ox + row2.Y * oy + row2.Z * oz);
+                (float)(o00 * ox + o01 * oy + o02 * oz),
+                (float)(o10 * ox + o11 * oy + o12 * oz),
+                (float)(o20 * ox + o21 * oy + o22 * oz));
         }
 
         return new VoxelTransformResult(row0, row1, row2, worldOffset, negDet);

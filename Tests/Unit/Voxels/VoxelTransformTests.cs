@@ -112,4 +112,80 @@ public class VoxelTransformTests
         xform.WorldOffset.Y.Should().BeApproximately(8f, 1e-5f);
         xform.WorldOffset.Z.Should().BeApproximately(15f, 1e-5f);
     }
+
+    [Fact(DisplayName = "UseActorPitch with default +90 deg AngleOffset pitches KVX front up/down without sideways roll")]
+    public void UseActorPitchTiltsFrontUpDownNotSideways()
+    {
+        var def = CreateDef(angleOffsetDegrees: 90.0, useActorPitch: true, useActorRoll: true);
+        double pitchUp30 = Math.PI / 6.0; // +30 deg looking up (Helion PitchRadians > 0 = up)
+
+        // Actor facing East (yaw = 0): KVX front (0, -1, 0) pitches up toward (+cos30, 0, +sin30),
+        // KVX left (+1, 0, 0) stays completely level at (0, +1, 0), top (0, 0, +1) tilts back (-sin30, 0, +cos30).
+        var east = VoxelTransform.Compute(def, actorYawRad: 0.0, actorPitchRad: pitchUp30, actorRollRad: 0.0,
+            0.0, Vec3D.Zero, 1.0, 1.0, false, false, 0.0);
+
+        var front = east.TransformPoint(new Vec3F(0, -1, 0));
+        front.X.Should().BeApproximately(MathF.Cos(MathF.PI / 6f), 1e-5f);
+        front.Y.Should().BeApproximately(0f, 1e-5f);
+        front.Z.Should().BeApproximately(MathF.Sin(MathF.PI / 6f), 1e-5f);
+
+        var left = east.TransformPoint(new Vec3F(1, 0, 0));
+        left.X.Should().BeApproximately(0f, 1e-5f);
+        left.Y.Should().BeApproximately(1f, 1e-5f);
+        left.Z.Should().BeApproximately(0f, 1e-5f);
+
+        var top = east.TransformPoint(new Vec3F(0, 0, 1));
+        top.X.Should().BeApproximately(-MathF.Sin(MathF.PI / 6f), 1e-5f);
+        top.Y.Should().BeApproximately(0f, 1e-5f);
+        top.Z.Should().BeApproximately(MathF.Cos(MathF.PI / 6f), 1e-5f);
+
+        // Actor facing North (yaw = +90 deg) pitching down -30 deg: KVX front pitches toward (0, +cos30, -sin30),
+        // KVX left stays level at (-1, 0, 0) with Z == 0.
+        var northDown = VoxelTransform.Compute(def, actorYawRad: Math.PI / 2.0, actorPitchRad: -pitchUp30, actorRollRad: 0.0,
+            0.0, Vec3D.Zero, 1.0, 1.0, false, false, 0.0);
+
+        var nFront = northDown.TransformPoint(new Vec3F(0, -1, 0));
+        nFront.X.Should().BeApproximately(0f, 1e-5f);
+        nFront.Y.Should().BeApproximately(MathF.Cos(MathF.PI / 6f), 1e-5f);
+        nFront.Z.Should().BeApproximately(-MathF.Sin(MathF.PI / 6f), 1e-5f);
+
+        var nLeft = northDown.TransformPoint(new Vec3F(1, 0, 0));
+        nLeft.Z.Should().BeApproximately(0f, 1e-5f);
+
+        // Custom AngleOffset = 180 (stored as 270 deg, e.g. Doom EXP Wraith authored facing +Y):
+        // Local front (0, +1, 0) also pitches up cleanly toward (+cos30, 0, +sin30) with zero roll.
+        var def180 = CreateDef(angleOffsetDegrees: 270.0, useActorPitch: true);
+        var wraithUp = VoxelTransform.Compute(def180, actorYawRad: 0.0, actorPitchRad: pitchUp30, actorRollRad: 0.0,
+            0.0, Vec3D.Zero, 1.0, 1.0, false, false, 0.0);
+        var wFront = wraithUp.TransformPoint(new Vec3F(0, 1, 0));
+        wFront.X.Should().BeApproximately(MathF.Cos(MathF.PI / 6f), 1e-5f);
+        wFront.Y.Should().BeApproximately(0f, 1e-5f);
+        wFront.Z.Should().BeApproximately(MathF.Sin(MathF.PI / 6f), 1e-5f);
+        wraithUp.TransformPoint(new Vec3F(-1, 0, 0)).Z.Should().BeApproximately(0f, 1e-5f);
+    }
+
+    [Fact(DisplayName = "UseActorRoll and AlignToPlane slope alignment align KVX up vector to sloped floor normal")]
+    public void UseActorRollAndSlopeAlignmentMatchFloorNormal()
+    {
+        var def = CreateDef(angleOffsetDegrees: 90.0, useActorPitch: true, useActorRoll: true);
+        double slope30 = Math.PI / 6.0;
+        // Floor sloping up toward +X has normal (-sin30, 0, cos30).
+        // Facing North (+90 deg): AlignToPlane sets Pitch = 0, Roll = -30 deg.
+        var sideways = VoxelTransform.Compute(def, actorYawRad: Math.PI / 2.0, actorPitchRad: 0.0, actorRollRad: -slope30,
+            0.0, Vec3D.Zero, 1.0, 1.0, false, false, 0.0);
+        var up = sideways.TransformPoint(new Vec3F(0, 0, 1));
+        up.X.Should().BeApproximately(-MathF.Sin(MathF.PI / 6f), 1e-5f);
+        up.Y.Should().BeApproximately(0f, 1e-5f);
+        up.Z.Should().BeApproximately(MathF.Cos(MathF.PI / 6f), 1e-5f);
+
+        // PitchFromMomentum with default +90 deg AngleOffset also pitches KVX front (0, -1, 0) upward without rolling.
+        var missileDef = CreateDef(angleOffsetDegrees: 90.0, pitchFromMomentum: true);
+        var missileUp = VoxelTransform.Compute(missileDef, actorYawRad: 0.0, 0.0, 0.0, 0.0,
+            new Vec3D(10, 0, 10), 1.0, 1.0, false, false, 0.0);
+        var mFront = missileUp.TransformPoint(new Vec3F(0, -1, 0));
+        mFront.X.Should().BeApproximately(MathF.Cos(MathF.PI / 4f), 1e-5f);
+        mFront.Y.Should().BeApproximately(0f, 1e-5f);
+        mFront.Z.Should().BeApproximately(MathF.Sin(MathF.PI / 4f), 1e-5f);
+        missileUp.TransformPoint(new Vec3F(1, 0, 0)).Z.Should().BeApproximately(0f, 1e-5f);
+    }
 }
