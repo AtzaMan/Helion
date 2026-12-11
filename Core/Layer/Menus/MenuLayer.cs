@@ -1,3 +1,4 @@
+using Helion.ACS;
 using Helion.Audio.Sounds;
 using Helion.Layer.Options;
 using Helion.Menus;
@@ -98,7 +99,7 @@ public partial class MenuLayer : IGameLayer, IAnimationLayer
         return true;
     }
 
-    public void ExecuteModCommand(string rawCommand)
+    public void ExecuteModCommand(string rawCommand, bool keepOpen = false, ModOptionMenu? sourceMenu = null)
     {
         if (rawCommand.Trim().Equals("AutoHUD", StringComparison.OrdinalIgnoreCase))
         {
@@ -107,6 +108,10 @@ public partial class MenuLayer : IGameLayer, IAnimationLayer
         }
 
         var expanded = m_archiveCollection.Definitions.KeyConf.ExpandCommands(rawCommand);
+        bool suppressClose = keepOpen && HasActionableCommand(expanded);
+        var world = suppressClose ? Manager.WorldLayer?.World : null;
+        int msgSeqBefore = world?.AcsExecutor.Hud.LastMessageSequence ?? 0;
+
         foreach (string cmd in expanded)
         {
             if (string.IsNullOrWhiteSpace(cmd))
@@ -118,7 +123,8 @@ public partial class MenuLayer : IGameLayer, IAnimationLayer
 
             if (verb.Equals("CloseMenu", StringComparison.OrdinalIgnoreCase))
             {
-                Manager.RemoveMenu();
+                if (!suppressClose)
+                    Manager.RemoveMenu();
                 continue;
             }
 
@@ -131,8 +137,166 @@ public partial class MenuLayer : IGameLayer, IAnimationLayer
             if (verb.Equals("wait", StringComparison.OrdinalIgnoreCase))
                 continue;
 
+            if (suppressClose && world != null && TryExecuteImmediateAcsCommand(world, verb, arg))
+                continue;
+
             m_console.SubmitInputText(cmd);
         }
+
+        if (suppressClose)
+        {
+            bool playedWorldSound = false;
+            if (world != null && world.SoundManager.HasPendingSounds)
+            {
+                playedWorldSound = true;
+                world.SoundManager.PlayPendingSounds();
+            }
+
+            if (!playedWorldSound)
+            {
+                m_soundManager.PlayStaticSound(Constants.MenuSounds.Choose);
+                m_soundManager.Update();
+            }
+
+            if (sourceMenu != null && world != null && world.AcsExecutor.Hud.LastMessageSequence != msgSeqBefore)
+            {
+                string cleaned = AcsHudState.StripColorCodes(world.AcsExecutor.Hud.LastMessageText);
+                string font = world.AcsExecutor.Hud.LastMessageFont;
+                bool isSingleGlyphOverlay = cleaned.Length <= 1 &&
+                    !string.IsNullOrEmpty(font) &&
+                    !font.Equals("BIGFONT", StringComparison.OrdinalIgnoreCase) &&
+                    !font.Equals("SMALLFONT", StringComparison.OrdinalIgnoreCase) &&
+                    !font.Equals("CONFONT", StringComparison.OrdinalIgnoreCase);
+                if (!string.IsNullOrEmpty(cleaned) && !isSingleGlyphOverlay)
+                    sourceMenu.SetStatusFeedback(cleaned, IsErrorStatusMessage(cleaned));
+            }
+        }
+    }
+
+    private static bool HasActionableCommand(List<string> expanded)
+    {
+        for (int i = 0; i < expanded.Count; i++)
+        {
+            string cmd = expanded[i];
+            if (string.IsNullOrWhiteSpace(cmd))
+                continue;
+
+            int space = cmd.IndexOf(' ');
+            string verb = space >= 0 ? cmd[..space] : cmd;
+            if (!verb.Equals("CloseMenu", StringComparison.OrdinalIgnoreCase) &&
+                !verb.Equals("wait", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryExecuteImmediateAcsCommand(Helion.World.WorldBase world, string verb, string arg)
+    {
+        if (string.IsNullOrWhiteSpace(arg))
+            return false;
+
+        if (verb.Equals("pukename", StringComparison.OrdinalIgnoreCase))
+        {
+            var tokens = SplitCommandArgs(arg);
+            if (tokens.Count == 0)
+                return false;
+
+            string scriptName = tokens[0];
+            int argStart = tokens.Count > 1 && tokens[1].Equals("always", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+            uint[] scriptArgs = ParseAcsScriptArgs(tokens, argStart);
+            var threadInfo = WorldExecutor.CreateThreadInfoData(world.Player, null, true);
+            world.AcsExecutor.ScriptStartResult(scriptName, scriptArgs, threadInfo);
+            return true;
+        }
+
+        if (verb.Equals("puke", StringComparison.OrdinalIgnoreCase))
+        {
+            var tokens = SplitCommandArgs(arg);
+            if (tokens.Count == 0 || !int.TryParse(tokens[0], out int scriptNum))
+                return false;
+
+            uint resolvedNum = unchecked((uint)(scriptNum < 0 ? -scriptNum : scriptNum));
+            uint[] scriptArgs = ParseAcsScriptArgs(tokens, 1);
+            var threadInfo = WorldExecutor.CreateThreadInfoData(world.Player, null, true);
+            world.AcsExecutor.ScriptStartResult(resolvedNum, scriptArgs, threadInfo);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static List<string> SplitCommandArgs(string input)
+    {
+        var result = new List<string>(5);
+        int i = 0;
+        while (i < input.Length)
+        {
+            while (i < input.Length && char.IsWhiteSpace(input[i]))
+                i++;
+            if (i >= input.Length)
+                break;
+
+            if (input[i] == '"')
+            {
+                i++;
+                int start = i;
+                while (i < input.Length && input[i] != '"')
+                    i++;
+                result.Add(input[start..i]);
+                if (i < input.Length && input[i] == '"')
+                    i++;
+            }
+            else
+            {
+                int start = i;
+                while (i < input.Length && !char.IsWhiteSpace(input[i]))
+                    i++;
+                result.Add(input[start..i]);
+            }
+        }
+        return result;
+    }
+
+    private static uint[] ParseAcsScriptArgs(List<string> tokens, int startIndex)
+    {
+        int count = Math.Min(4, Math.Max(0, tokens.Count - startIndex));
+        if (count == 0)
+            return [];
+
+        uint[] scriptArgs = new uint[count];
+        for (int i = 0; i < count; i++)
+        {
+            if (int.TryParse(tokens[startIndex + i], out int parsed))
+                scriptArgs[i] = unchecked((uint)parsed);
+        }
+        return scriptArgs;
+    }
+
+    public static bool IsErrorStatusMessage(string message)
+    {
+        return message.Contains("not enough", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("not needed", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("not available", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("not purchased", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("already", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("max ", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("maxed", StringComparison.OrdinalIgnoreCase) ||
+               message.StartsWith("no ", StringComparison.OrdinalIgnoreCase) ||
+               message.StartsWith("only in ", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("require", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("need ", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("don't have", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("disabled", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("can only", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("cannot", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("can't", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("full", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("locked", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("insufficient", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("failed", StringComparison.OrdinalIgnoreCase);
     }
 
     public void Close()

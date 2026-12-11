@@ -142,12 +142,20 @@ public class SoundManager : IDisposable
         }
     }
 
+    public bool HasPendingSounds => m_soundsToPlay.Head != null;
+
+    public void PlayPendingSounds()
+    {
+        PlaySounds();
+    }
+
     public void Resume()
     {
         var node = PlayingSounds.Head;
         while (node != null)
         {
-            node.Play();
+            if (!node.IsPlaying() && !node.IsFinished())
+                node.Play();
             node = node.Next;
         }
     }

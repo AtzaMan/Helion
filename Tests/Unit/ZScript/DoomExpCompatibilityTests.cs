@@ -19096,5 +19096,176 @@ actor Wave2Child : Wave2Base {
             hasPartialAlphaOut.Should().BeTrue($"'{overlayName}' must preserve partial alpha in Palette color mode instead of collapsing to opaque AlphaFlag");
         }
     }
-}
 
+    [Fact(DisplayName = "Doom EXP Buy Menu Shift+Enter and Shift+Click keep menu open, run ACS immediately, and show status feedback")]
+    public void DoomExpBuyMenu_ShiftConfirmStaysOpenAndExecutesImmediately()
+    {
+        string? pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pk3Path == null || doom2Path == null)
+            return;
+
+        // 1. Verify color code stripping and error classification helpers
+        Helion.ACS.AcsHudState.StripColorCodes(@"\c[Red]Sold!").Should().Be("Sold!");
+        Helion.ACS.AcsHudState.StripColorCodes("\u001cfGold\u001c-  \n  Text").Should().Be("Gold Text");
+        MenuLayer.IsErrorStatusMessage("Sold!").Should().BeFalse();
+        MenuLayer.IsErrorStatusMessage("Not enough Xp!").Should().BeTrue();
+        MenuLayer.IsErrorStatusMessage("You already have this!").Should().BeTrue();
+        MenuLayer.IsErrorStatusMessage("Max Power Nodes!").Should().BeTrue();
+        MenuLayer.IsErrorStatusMessage("Grenade Launcher required!").Should().BeTrue();
+        MenuLayer.IsErrorStatusMessage("Disabled on Low Ammo Capacity!").Should().BeTrue();
+        MenuLayer.IsErrorStatusMessage("Boost Maxed!").Should().BeTrue();
+        MenuLayer.IsErrorStatusMessage("Only in Pay to Win mode!").Should().BeTrue();
+        MenuLayer.IsErrorStatusMessage("You don't have this weapon!").Should().BeTrue();
+
+        var config = WorldAllocator.CreateConfig();
+        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+
+        // 2. Verify CommandSupportsKeepOpen distinguishes purchase aliases from standalone CloseMenu / Back
+        var keyConf = archiveCollection.Definitions.KeyConf;
+        ModOptionMenu.CommandSupportsKeepOpen(keyConf, "BuyPowerNode").Should().BeTrue();
+        ModOptionMenu.CommandSupportsKeepOpen(keyConf, "JumpBoost").Should().BeTrue();
+        ModOptionMenu.CommandSupportsKeepOpen(keyConf, "CloseMenu").Should().BeFalse();
+        ModOptionMenu.CommandSupportsKeepOpen(keyConf, "openmenu BuyMenu").Should().BeFalse();
+
+        // 3. Spin up a real paused world + MenuLayer + BuyMenu submenus
+        var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skill = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var map = archiveCollection.FindMap("MAP01")!;
+        var zdbsp = new Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
+            new Profiler(), mapDef, skill, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+        for (int t = 0; t < 5; t++)
+            world.Tick();
+
+        var inputManager = new InputManager();
+        var window = new MockWindow(inputManager);
+        var console = new HelionConsole(new DataCache(), config);
+        var soundManager = new Helion.Audio.Sounds.SoundManager(new MockAudioSystem(), archiveCollection);
+        var pathsManager = new PathsManager();
+        var saveGameManager = new SaveGameManager(config, pathsManager, archiveCollection, null);
+        var profiler = new Profiler();
+        var screenshotGenerator = new MockScreenshotGenerator();
+        var clipboard = new MockClipboard();
+        var layerManager = new GameLayerManager(config, window, console, new(), archiveCollection,
+            pathsManager, soundManager, saveGameManager, profiler, screenshotGenerator, clipboard);
+        var optionsLayer = new OptionsLayer(layerManager, config, pathsManager, soundManager, window, archiveCollection);
+        var worldLayer = new WorldLayer(layerManager, config, console, new FpsTracker(), world, mapDef, profiler);
+        layerManager.Add(worldLayer);
+
+        var menuLayer = new MenuLayer(layerManager, window, config, console, archiveCollection,
+            soundManager, saveGameManager, optionsLayer, screenshotGenerator);
+        menuLayer.Animation.AnimateIn();
+        layerManager.Add(menuLayer);
+        world.Pause(); // World is paused while MenuLayer is active
+
+        archiveCollection.Definitions.MenuDef.OptionMenus.TryGetValue("BoxMenu", out var boxDef).Should().BeTrue();
+        var boxMenu = new ModOptionMenu(menuLayer, window, config, console, soundManager, archiveCollection, boxDef!);
+        menuLayer.PushMenu(boxMenu);
+
+        // Give player 25,000 XP
+        world.TakeInventory(world.Player, "PointDummy", world.Player.Inventory.Amount("PointDummy"));
+        world.TakeInventory(world.Player, "WeaponToken", world.Player.Inventory.Amount("WeaponToken"));
+        world.GiveInventory(world.Player, "PointDummy", 25000);
+
+        void SelectRowByCommand(ModOptionMenu targetMenu, string rawCmd)
+        {
+            for (int i = 0; i < targetMenu.Components.Count; i++)
+            {
+                if (targetMenu.Components[i] is MenuModRowComponent row &&
+                    string.Equals(row.RawCommand, rawCmd, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetMenu.SetComponentIndex(i);
+                    return;
+                }
+            }
+            throw new InvalidOperationException($"Row '{rawCmd}' not found in menu '{targetMenu.MenuName}'");
+        }
+
+        void PressKey(Key key, Key? modifier = null)
+        {
+            if (modifier.HasValue)
+                inputManager.SetKeyDown(modifier.Value);
+            inputManager.SetKeyDown(key);
+            menuLayer.HandleInput(inputManager.Poll(true));
+            inputManager.SetKeyUp(key);
+            if (modifier.HasValue)
+                inputManager.SetKeyUp(modifier.Value);
+            inputManager.ProcessedKeys();
+        }
+
+        // First ShiftLeft + Enter on BuyPowerNode (10,000 XP -> +1 Power Node)
+        SelectRowByCommand(boxMenu, "BuyPowerNode");
+        (boxMenu.CurrentComponent as MenuModRowComponent)!.SupportsKeepOpen.Should().BeTrue();
+        PressKey(Key.Enter, Key.ShiftLeft);
+
+        menuLayer.Animation.State.Should().NotBe(InterpolationAnimationState.Out, "Shift+Enter must keep the Buy Menu open");
+        world.Player.Inventory.Amount("WeaponToken").Should().Be(1, "ACS purchase must run immediately even while paused");
+        world.Player.Inventory.Amount("PointDummy").Should().Be(15000);
+        boxMenu.GetFormattedResourceSummary().Should().Contain("15,000").And.Contain("Power Nodes: 1");
+        boxMenu.TryGetActiveStatusFeedback(out string fb1, out bool err1).Should().BeTrue();
+        fb1.Should().Be("Sold!");
+        err1.Should().BeFalse();
+
+        // Second ShiftRight + MouseLeft (Shift+Click) on BuyPowerNode -> repeat counter "(x2)"
+        PressKey(Key.MouseLeft, Key.ShiftRight);
+
+        menuLayer.Animation.State.Should().NotBe(InterpolationAnimationState.Out);
+        world.Player.Inventory.Amount("WeaponToken").Should().Be(2);
+        world.Player.Inventory.Amount("PointDummy").Should().Be(5000);
+        boxMenu.TryGetActiveStatusFeedback(out string fb2, out bool err2).Should().BeTrue();
+        fb2.Should().Be("Sold! (x2)");
+        err2.Should().BeFalse();
+
+        // Third ShiftLeft + Enter with only 5,000 XP left -> stays open and reports error feedback
+        PressKey(Key.Enter, Key.ShiftLeft);
+
+        menuLayer.Animation.State.Should().NotBe(InterpolationAnimationState.Out);
+        world.Player.Inventory.Amount("WeaponToken").Should().Be(2);
+        world.Player.Inventory.Amount("PointDummy").Should().Be(5000);
+        boxMenu.TryGetActiveStatusFeedback(out string fb3, out bool err3).Should().BeTrue();
+        fb3.Should().Contain("Not enough");
+        err3.Should().BeTrue();
+
+        // Delayed ACS script (JumpBoost_Xp has delay(40) after upgrading): chained Shift+Enter twice upgrades 0 -> 1 -> 2
+        archiveCollection.Definitions.MenuDef.OptionMenus.TryGetValue("EquipmentMenu", out var equipDef).Should().BeTrue();
+        var equipMenu = new ModOptionMenu(menuLayer, window, config, console, soundManager, archiveCollection, equipDef!);
+        menuLayer.PushMenu(equipMenu);
+        world.GiveInventory(world.Player, "PointDummy", 5000); // 10,000 XP total
+        world.ZScriptRuntime?.GetCVar("sv_maxjumps")?.SetInt(0);
+        SelectRowByCommand(equipMenu, "JumpBoost");
+        PressKey(Key.Enter, Key.ShiftLeft);
+        PressKey(Key.Enter, Key.ShiftLeft);
+
+        menuLayer.Animation.State.Should().NotBe(InterpolationAnimationState.Out);
+        world.Player.Inventory.Amount("PointDummy").Should().Be(0);
+        world.ZScriptRuntime!.GetCVar("sv_maxjumps")!.IntValue.Should().Be(2);
+        equipMenu.TryGetActiveStatusFeedback(out string jbFb, out bool jbErr).Should().BeTrue();
+        jbFb.Should().Be("Sold! (x2)");
+        jbErr.Should().BeFalse();
+
+        // Standalone Exit Store (CloseMenu) STILL closes even if Shift is held
+        SelectRowByCommand(equipMenu, "CloseMenu");
+        (equipMenu.CurrentComponent as MenuModRowComponent)!.SupportsKeepOpen.Should().BeFalse();
+        PressKey(Key.Enter, Key.ShiftLeft);
+        menuLayer.Animation.State.Should().Be(InterpolationAnimationState.Out, "Standalone CloseMenu must still close the menu");
+
+        // Plain Enter (without Shift) on a Buy row closes the menu as before
+        menuLayer.Animation.AnimateIn();
+        SelectRowByCommand(equipMenu, "JumpBoost");
+        PressKey(Key.Enter);
+        menuLayer.Animation.State.Should().Be(InterpolationAnimationState.Out, "Plain Enter must keep the original close-on-select behavior");
+    }
+}

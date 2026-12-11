@@ -29,6 +29,8 @@ public sealed class MenuModRowComponent : IMenuComponent
     public bool IsSubmenu { get; }
     public bool IsSlider { get; }
     public double SliderStepCount { get; }
+    public bool SupportsKeepOpen { get; }
+    public string? RawCommand { get; }
     public bool IsSellItem { get; }
     public int XpCost { get; }
     public int PowerNodeCost { get; }
@@ -51,10 +53,14 @@ public sealed class MenuModRowComponent : IMenuComponent
         bool isSubmenu = false,
         bool isSlider = false,
         double sliderStepCount = 0,
-        string? tooltip = null)
+        string? tooltip = null,
+        string? rawCommand = null,
+        bool supportsKeepOpen = false)
     {
         Label = label;
         Tooltip = tooltip;
+        RawCommand = rawCommand;
+        SupportsKeepOpen = supportsKeepOpen;
         Action = action;
         DeleteAction = deleteAction;
         ValueProvider = valueProvider;

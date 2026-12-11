@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics.CodeAnalysis;
 using Helion.Geometry.Vectors;
 using Helion.Menus;
+using Helion.Menus.Base;
 using Helion.Menus.Impl;
 using Helion.Util;
 using Helion.Util.Extensions;
@@ -98,15 +99,25 @@ public partial class MenuLayer
                 modMenuDown.EnsureSelectedVisible();
         }
 
+        bool shiftHeld = input.Manager.IsKeyDown(Key.ShiftLeft) || input.Manager.IsKeyDown(Key.ShiftRight);
         if ((input.ConsumeKeyPressed(Key.Enter) || input.ConsumeKeyPressed(Key.ButtonA) || input.ConsumeKeyPressed(Key.MouseLeft)) && menu.CurrentComponent?.Action != null)
         {
-            if (menu.CurrentComponent.PlaySelectedSound)
+            if (shiftHeld &&
+                menu is ModOptionMenu modOptionMenu &&
+                menu.CurrentComponent is MenuModRowComponent { SupportsKeepOpen: true, RawCommand: { Length: > 0 } rawCmd })
             {
-                m_soundManager.PlayStaticSound(Constants.MenuSounds.Choose);
-                m_soundManager.Update();
+                modOptionMenu.ExecuteCommand(rawCmd, keepOpen: true);
             }
+            else
+            {
+                if (menu.CurrentComponent.PlaySelectedSound)
+                {
+                    m_soundManager.PlayStaticSound(Constants.MenuSounds.Choose);
+                    m_soundManager.Update();
+                }
 
-            InvokeAndPushMenu(menu.CurrentComponent.Action);
+                InvokeAndPushMenu(menu.CurrentComponent.Action);
+            }
         }
 
         if (input.ConsumeKeyPressed(Key.Delete) && menu.CurrentComponent?.DeleteAction != null)

@@ -491,6 +491,7 @@ public partial class MenuLayer
 
         string footerHint;
         Color footerColor = new Color(176, 172, 168);
+        bool currentSupportsKeepOpen = menu.CurrentComponent is MenuModRowComponent { SupportsKeepOpen: true };
         if (menu.CurrentComponent is MenuModRowComponent { IsControl: true })
         {
             footerHint = menu.IsCapturingKey
@@ -501,9 +502,18 @@ public partial class MenuLayer
             if (menu.IsCapturingKey)
                 footerColor = new Color(245, 210, 88);
         }
+        else if (menu.TryGetActiveStatusFeedback(out string statusMsg, out bool statusIsError))
+        {
+            footerHint = currentSupportsKeepOpen
+                ? $"{statusMsg}   |   Shift + Enter: Stay Open   |   Esc: Back"
+                : statusMsg;
+            footerColor = statusIsError ? new Color(245, 110, 98) : new Color(118, 224, 112);
+        }
         else if (menu.CurrentComponent is MenuModRowComponent { Tooltip: { Length: > 0 } tooltip })
         {
-            footerHint = tooltip;
+            footerHint = currentSupportsKeepOpen
+                ? $"{tooltip}   |   Shift + Enter: Stay Open"
+                : tooltip;
             footerColor = new Color(240, 216, 136);
         }
         else if (menu.CurrentComponent is MenuModRowComponent { IsSlider: true })
@@ -513,6 +523,12 @@ public partial class MenuLayer
         else if (menu.CurrentComponent is MenuModRowComponent { LeftAction: not null })
         {
             footerHint = "Left / Right: Change   |   Up / Down / Wheel: Navigate   |   Esc: Back";
+        }
+        else if (currentSupportsKeepOpen)
+        {
+            footerHint = needsScroll
+                ? "Enter: Select   |   Shift + Enter: Stay Open   |   Wheel: Scroll   |   Esc: Back"
+                : "Enter: Select   |   Shift + Enter: Stay Open   |   Esc: Back";
         }
         else
         {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using Helion.Audio.Sounds;
 using Helion.Layer.Menus;
@@ -37,6 +38,11 @@ public sealed class ModOptionMenu : Menu
     private int m_cachedKeys = -1;
     private int m_cachedExtraLives = -1;
     private string m_cachedResourceText = string.Empty;
+    private const double StatusFeedbackDurationSeconds = 3.0;
+    private string? m_statusFeedbackText;
+    private bool m_statusFeedbackIsError;
+    private int m_statusFeedbackRepeatCount;
+    private long m_statusFeedbackTimestamp;
 
     public string MenuName => m_def.Name;
     public string MenuTitle { get; }
@@ -117,10 +123,13 @@ public sealed class ModOptionMenu : Menu
                     string cmd = item.CommandOrCVar;
                     if (cmd.Contains("BuyMenu", StringComparison.OrdinalIgnoreCase))
                         linksBackToBuyMenu = true;
+                    bool supportsKeepOpen = CommandSupportsKeepOpen(ArchiveCollection.Definitions.KeyConf, cmd);
                     var row = new MenuModRowComponent(
                         label,
                         action: () => ExecuteCommand(cmd),
-                        tooltip: tooltip);
+                        tooltip: tooltip,
+                        rawCommand: cmd,
+                        supportsKeepOpen: supportsKeepOpen);
                     if (row.CostBadge != null)
                         hasPricedRow = true;
                     components.Add(row);
@@ -554,12 +563,84 @@ public sealed class ModOptionMenu : Menu
         return null;
     }
 
-    private Menu? ExecuteCommand(string rawCommand)
+    public static bool CommandSupportsKeepOpen(KeyConfDefinition keyConf, string rawCommand)
+    {
+        if (string.IsNullOrWhiteSpace(rawCommand))
+            return false;
+
+        var expanded = keyConf.ExpandCommands(rawCommand);
+        bool hasCloseMenu = false;
+        bool hasOtherAction = false;
+        for (int i = 0; i < expanded.Count; i++)
+        {
+            string cmd = expanded[i];
+            if (string.IsNullOrWhiteSpace(cmd))
+                continue;
+
+            int space = cmd.IndexOf(' ');
+            string verb = space >= 0 ? cmd[..space] : cmd;
+            if (verb.Equals("CloseMenu", StringComparison.OrdinalIgnoreCase))
+                hasCloseMenu = true;
+            else if (!verb.Equals("wait", StringComparison.OrdinalIgnoreCase))
+                hasOtherAction = true;
+        }
+
+        return hasCloseMenu && hasOtherAction;
+    }
+
+    public void SetStatusFeedback(string message, bool isError)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return;
+
+        long now = Stopwatch.GetTimestamp();
+        bool stillActive = m_statusFeedbackText != null &&
+                           (now - m_statusFeedbackTimestamp) < StatusFeedbackDurationSeconds * Stopwatch.Frequency;
+        if (stillActive &&
+            m_statusFeedbackIsError == isError &&
+            string.Equals(m_statusFeedbackText, message, StringComparison.Ordinal))
+        {
+            m_statusFeedbackRepeatCount++;
+        }
+        else
+        {
+            m_statusFeedbackText = message;
+            m_statusFeedbackIsError = isError;
+            m_statusFeedbackRepeatCount = 1;
+        }
+
+        m_statusFeedbackTimestamp = now;
+    }
+
+    public bool TryGetActiveStatusFeedback(out string message, out bool isError)
+    {
+        if (m_statusFeedbackText != null)
+        {
+            double elapsedSeconds = (Stopwatch.GetTimestamp() - m_statusFeedbackTimestamp) / (double)Stopwatch.Frequency;
+            if (elapsedSeconds < StatusFeedbackDurationSeconds)
+            {
+                message = m_statusFeedbackRepeatCount > 1
+                    ? $"{m_statusFeedbackText} (x{m_statusFeedbackRepeatCount})"
+                    : m_statusFeedbackText;
+                isError = m_statusFeedbackIsError;
+                return true;
+            }
+
+            m_statusFeedbackText = null;
+            m_statusFeedbackRepeatCount = 0;
+        }
+
+        message = string.Empty;
+        isError = false;
+        return false;
+    }
+
+    public Menu? ExecuteCommand(string rawCommand, bool keepOpen = false)
     {
         if (string.IsNullOrWhiteSpace(rawCommand))
             return null;
 
-        m_parent.ExecuteModCommand(rawCommand);
+        m_parent.ExecuteModCommand(rawCommand, keepOpen, this);
         return null;
     }
 

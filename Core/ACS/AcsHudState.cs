@@ -163,6 +163,9 @@ public sealed class AcsHudState
     }
     public IReadOnlyCollection<AcsHudMessage> KeyedMessages => m_keyedMessages.Values;
     public IReadOnlyList<AcsHudMessage> UnkeyedMessages => m_unkeyedMessages;
+    public int LastMessageSequence { get; private set; }
+    public string LastMessageText { get; private set; } = string.Empty;
+    public string LastMessageFont { get; private set; } = string.Empty;
 
     public void Clear()
     {
@@ -226,6 +229,9 @@ public sealed class AcsHudState
 
     public void AddOrUpdateMessage(AcsHudMessage msg)
     {
+        if (!string.IsNullOrEmpty(msg.Text))
+            RecordLastMessage(msg.Text, msg.FontName);
+
         if (msg.Id != 0)
         {
             if (string.IsNullOrEmpty(msg.Text))
@@ -274,6 +280,9 @@ public sealed class AcsHudState
             int visibleChars = CountVisibleCharacters(text);
             typeTotalTics = Math.Max(1, (int)Math.Ceiling(visibleChars * typeTicsPerChar));
         }
+
+        if (!string.IsNullOrEmpty(text))
+            RecordLastMessage(text, fontName);
 
         if (id != 0)
         {
@@ -375,6 +384,57 @@ public sealed class AcsHudState
                 ColorString = colorString
             });
         }
+    }
+
+    private void RecordLastMessage(string text, string? fontName)
+    {
+        LastMessageSequence++;
+        LastMessageText = text;
+        LastMessageFont = fontName ?? string.Empty;
+    }
+
+    public static string StripColorCodes(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+
+        var sb = new System.Text.StringBuilder(text.Length);
+        bool prevSpace = true;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (ch == '\0')
+                break;
+            if (ch == '\x1c' && i + 1 < text.Length)
+            {
+                Color? dummy = null;
+                i = ConsumeColorCode(text, i + 1, ref dummy);
+                continue;
+            }
+            if (ch == '\\' && i + 2 < text.Length && (text[i + 1] == 'c' || text[i + 1] == 'C'))
+            {
+                Color? dummy = null;
+                i = ConsumeColorCode(text, i + 2, ref dummy);
+                continue;
+            }
+            if (ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ')
+            {
+                if (!prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+                continue;
+            }
+
+            sb.Append(ch);
+            prevSpace = false;
+        }
+
+        if (sb.Length > 0 && sb[^1] == ' ')
+            sb.Length--;
+
+        return sb.ToString();
     }
 
     private static int CountVisibleCharacters(string text)
