@@ -1219,6 +1219,7 @@ public partial class Client
         HelionLog.Info($"FloodFillDynamic: {counts.FloodFillDynamic:N0}");
         HelionLog.Info($"Skies:            {counts.Skies:N0}");
         HelionLog.Info($"Sprites:          {counts.Sprites:N0}");
+        HelionLog.Info($"Voxels:           {counts.Voxels:N0}");
         HelionLog.Info($"HudElements:      {counts.HudElements:N0}");
         HelionLog.Info($"Level Total:      {counts.LevelTotal():N0}");
         HelionLog.Info($"Total:            {counts.Total():N0}");

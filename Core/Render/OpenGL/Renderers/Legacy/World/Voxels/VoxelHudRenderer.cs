@@ -182,6 +182,7 @@ public sealed class VoxelHudRenderer
         if (xform.NegativeDeterminant)
             GL.CullFace(TriangleFace.Front);
         mesh.DrawInstances(m_singleInstance);
+        voxelRenderer.RecordHudVoxelDraw(mesh.IndexCount);
         if (xform.NegativeDeterminant)
             GL.CullFace(TriangleFace.Back);
     }

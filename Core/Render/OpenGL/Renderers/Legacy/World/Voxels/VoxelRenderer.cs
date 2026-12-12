@@ -742,18 +742,28 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
 
             if (batch.NormalWinding.Length > 0)
             {
-                mesh.DrawInstances(batch.NormalWinding.Data.AsSpan(0, batch.NormalWinding.Length), batch.NormalWinding, gen);
-                m_renderProfiler.DrawCounts.Sprites++;
+                int count = batch.NormalWinding.Length;
+                mesh.DrawInstances(batch.NormalWinding.Data.AsSpan(0, count), batch.NormalWinding, gen);
+                m_renderProfiler.DrawCounts.Voxels++;
+                m_renderProfiler.VertexCounts.Voxels += (long)mesh.IndexCount * count;
             }
 
             if (batch.FlippedWinding.Length > 0)
             {
+                int count = batch.FlippedWinding.Length;
                 GL.CullFace(TriangleFace.Front);
-                mesh.DrawInstances(batch.FlippedWinding.Data.AsSpan(0, batch.FlippedWinding.Length), batch.FlippedWinding, gen);
+                mesh.DrawInstances(batch.FlippedWinding.Data.AsSpan(0, count), batch.FlippedWinding, gen);
                 GL.CullFace(TriangleFace.Back);
-                m_renderProfiler.DrawCounts.Sprites++;
+                m_renderProfiler.DrawCounts.Voxels++;
+                m_renderProfiler.VertexCounts.Voxels += (long)mesh.IndexCount * count;
             }
         }
+    }
+
+    internal void RecordHudVoxelDraw(int indexCount)
+    {
+        m_renderProfiler.DrawCounts.Voxels++;
+        m_renderProfiler.VertexCounts.Voxels += indexCount;
     }
 
     internal static void SetUniforms(VoxelProgram program, RenderInfo renderInfo)

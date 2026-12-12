@@ -5,6 +5,7 @@ namespace Helion.Util.Profiling.Timers;
 public struct DrawCounts
 {
     public int Sprites;
+    public long Voxels;
     public int GeometryStatic;
     public int GeometryDynamic;
     public int FloodFillStatic;
@@ -12,8 +13,8 @@ public struct DrawCounts
     public int Skies;
     public int HudElements;
 
-    public readonly int Total() => GeometryStatic + GeometryDynamic + FloodFillStatic + FloodFillDynamic + Skies + Sprites + HudElements;
-    public readonly int LevelTotal() => Total() - HudElements;
+    public readonly long Total() => (long)GeometryStatic + GeometryDynamic + FloodFillStatic + FloodFillDynamic + Skies + Sprites + Voxels + HudElements;
+    public readonly long LevelTotal() => Total() - HudElements;
 }
 
 public class RenderProfiler : ProfileComponent<RenderProfiler>

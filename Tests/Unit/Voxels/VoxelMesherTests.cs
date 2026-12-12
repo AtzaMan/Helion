@@ -6,6 +6,7 @@ using Helion.Graphics;
 using Helion.Graphics.Palettes;
 using Helion.Resources.Definitions.ZDoom;
 using Helion.Resources.Voxels;
+using Helion.Util.Profiling.Timers;
 using Helion.World.Entities.Definition;
 using Xunit;
 
@@ -447,5 +448,24 @@ public class VoxelMesherTests
         manager.IsActiveVoxel(ammoCustom).Should().BeTrue();
         manager.IsActiveVoxel(manager.Voxels[0]).Should().BeFalse("implicit CLIPA was overridden by VOXELDEF");
         manager.IsActiveVoxel(manager.Voxels[1]).Should().BeFalse("implicit STIMA was unbound via 'none'");
+    }
+
+    [Fact(DisplayName = "DrawCounts includes Voxels in Total and LevelTotal without 32-bit overflow")]
+    public void DrawCountsIncludesVoxelsWithoutOverflow()
+    {
+        var counts = new DrawCounts
+        {
+            GeometryStatic = 100_000,
+            GeometryDynamic = 25_000,
+            FloodFillStatic = 4_000,
+            FloodFillDynamic = 1_000,
+            Skies = 500,
+            Sprites = 2_500,
+            Voxels = 3_000_000_000L,
+            HudElements = 1_200
+        };
+
+        counts.LevelTotal().Should().Be(3_000_133_000L);
+        counts.Total().Should().Be(3_000_134_200L);
     }
 }
