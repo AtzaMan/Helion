@@ -2549,9 +2549,10 @@ public static partial class EntityActionFunctions
         if (args.Count == 0)
             return;
         double deg = args.EvalDouble(0, entity, 0.0);
+        int flags = args.Count > 1 ? args.EvalInt(1, entity, 0) : 0;
         Entity? target = args.Count > 2 ? ResolveDecoratePointer(entity, args.EvalInt(2, entity, 0)) : entity;
         if (target != null && !target.IsDisposed)
-            target.AngleRadians = MathHelper.GetPositiveAngle(deg * DegToRad);
+            target.SetInterpolatedAngle(MathHelper.GetPositiveAngle(deg * DegToRad), interpolate: (flags & 2) != 0);
     }
 
     private static void ZD_SetPitch(Entity entity)
@@ -2560,9 +2561,10 @@ public static partial class EntityActionFunctions
         if (args.Count == 0)
             return;
         double deg = args.EvalDouble(0, entity, 0.0);
+        int flags = args.Count > 1 ? args.EvalInt(1, entity, 0) : 0;
         Entity? target = args.Count > 2 ? ResolveDecoratePointer(entity, args.EvalInt(2, entity, 0)) : entity;
         if (target != null && !target.IsDisposed)
-            target.PitchRadians = Math.Clamp(-deg * DegToRad, -1.45, 1.45);
+            target.SetInterpolatedPitch(Math.Clamp(-deg * DegToRad, -1.45, 1.45), interpolate: (flags & 2) != 0);
     }
 
     private static void ZD_SetRoll(Entity entity)
@@ -2571,9 +2573,10 @@ public static partial class EntityActionFunctions
         if (args.Count == 0)
             return;
         double deg = args.EvalDouble(0, entity, 0.0);
+        int flags = args.Count > 1 ? args.EvalInt(1, entity, 0) : 0;
         Entity? target = args.Count > 2 ? ResolveDecoratePointer(entity, args.EvalInt(2, entity, 0)) : entity;
         if (target != null && !target.IsDisposed)
-            target.RollRadians = deg * DegToRad;
+            target.SetInterpolatedRoll(deg * DegToRad, interpolate: (flags & 2) != 0);
     }
 
     private static void ZD_SetSize(Entity entity)

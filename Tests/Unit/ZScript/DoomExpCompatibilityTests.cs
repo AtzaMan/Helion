@@ -19892,5 +19892,221 @@ actor Wave2Child : Wave2Base {
         shrunkDim.Width.Should().BeLessThanOrEqualTo(maxTextWidth, "long legacy menu title must fit inside virtual viewport width");
         shrunkOut.Should().NotBeNullOrEmpty();
     }
+
+    [Fact(DisplayName = "High-speed non-FastProjectile missiles like CryoShotCluster (Speed 60) fire straight without MaxMoveXY angle or pitch skew")]
+    public void CryoShotClusterFiresStraightWithoutMaxMoveXYSkew()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? doomExpPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        if (doom2Path == null || doomExpPath == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        config.Game.AutoAim.Set(false);
+        var audio = new MockAudioSystem();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([doomExpPath], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var map = archives.FindMap("MAP01")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
+        outputMap!.Behavior = map.Behavior;
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        // Fire both CryoShotCluster and CryoShotClusterFrost at an off-axis yaw (25 deg) and pitch (+15 deg)
+        // in the open MAP01 starting room; before the fix, MaxMoveXY=30 clamped Velocity.X independently and
+        // skewed yaw by >13 deg and pitch by >6 deg.
+        double fireYaw = 25.0 * (Math.PI / 180.0);
+        double firePitch = 15.0 * (Math.PI / 180.0);
+        Vec3D expectedDir = Vec3D.UnitSphere(fireYaw, firePitch);
+
+        foreach (string projName in new[] { "CryoShotCluster", "CryoShotClusterFrost" })
+        {
+            var def = world.EntityManager.DefinitionComposer.GetByName(projName)!;
+            def.Properties.MissileMovementSpeed.Should().Be(60);
+
+            world.Player.AngleRadians = fireYaw;
+            world.Player.PitchRadians = firePitch;
+            var proj = world.FireProjectile(world.Player, fireYaw, firePitch, Constants.EntityShootDistance, autoAim: false, def, out _);
+            proj.Should().NotBeNull($"{projName} must spawn cleanly in MAP01 start room");
+
+            Vec3D startPos = proj!.Position;
+            world.Tick();
+            world.Tick();
+
+            proj.IsDisposed.Should().BeFalse();
+            Vec3D vel = proj.Velocity;
+            double speed = Math.Sqrt(vel.X * vel.X + vel.Y * vel.Y + vel.Z * vel.Z);
+            speed.Should().BeApproximately(60.0, 1e-4, $"{projName} must preserve full Speed 60 without MaxMoveXY clamping");
+
+            Vec3D actualDir = vel / speed;
+            actualDir.X.Should().BeApproximately(expectedDir.X, 1e-5, $"{projName} X direction must match aim");
+            actualDir.Y.Should().BeApproximately(expectedDir.Y, 1e-5, $"{projName} Y direction must match aim");
+            actualDir.Z.Should().BeApproximately(expectedDir.Z, 1e-5, $"{projName} Z pitch direction must match aim");
+
+            Vec3D disp = proj.Position - startPos;
+            double dispLen = Math.Sqrt(disp.X * disp.X + disp.Y * disp.Y + disp.Z * disp.Z);
+            dispLen.Should().BeApproximately(120.0, 1e-3, $"{projName} must travel 2 full ticks at Speed 60");
+            (disp / dispLen).X.Should().BeApproximately(expectedDir.X, 1e-5);
+            (disp / dispLen).Y.Should().BeApproximately(expectedDir.Y, 1e-5);
+            (disp / dispLen).Z.Should().BeApproximately(expectedDir.Z, 1e-5);
+        }
+    }
+
+    [Fact(DisplayName = "Interpolated voxel monster rotations remain continuous without TickWheel PrevAngle/PrevPitch sawtooth jitter during combat")]
+    public void VoxelSmoothRotation_NoSawtoothJitterDuringCombatWithTickWheel()
+    {
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "doom2.wad"));
+        string? voxelDoomPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "VoxelDoom_v2.4.pk3"));
+        string? doomExpPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Offi_xp_v2.5.1_a.pk3"));
+        string? addonPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "DoomXP_Voxels_Addon_v1.1.pk3"));
+        string? cosmoPath = DoomExpLanguageAndDecorateTests.FindRepoFile(System.IO.Path.Combine("Wads", "Cosmogenesis.wad"));
+        if (doom2Path == null || voxelDoomPath == null || doomExpPath == null || addonPath == null || cosmoPath == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        var audio = new MockAudioSystem();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([voxelDoomPath, doomExpPath, addonPath, cosmoPath], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var map = archives.FindMap("MAP05")!;
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+        zdbsp.RunZdbsp(map.ArchivePath, "MAP05", out var outputMap);
+        outputMap!.Behavior = map.Behavior;
+
+        Helion.Models.WorldModel? saveModel = null;
+        string actualSavePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "Saved Games", "Helion", "quicksave8.hsg");
+        if (File.Exists(actualSavePath))
+        {
+            var save = new SaveGame(Path.GetDirectoryName(actualSavePath)!, Path.GetFileName(actualSavePath));
+            if (save.ReadWorldModel() is { MapName: "MAP05" } loadedModel)
+                saveModel = loadedModel;
+        }
+
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, saveModel, new DoomRandom(), unitTest: true)!;
+        world.Start(saveModel);
+        world.Finalize(false);
+
+        var rt = world.ZScriptRuntime!;
+        rt.GetCVar("cheello_smoothmonsterrotation")!.SetBool(true);
+        rt.GetCVar("cheello_monsterpitchtotarget")!.SetBool(true);
+
+        // Also spawn a ground monster (DoomImp_xp) and a flying monster (Cacodemon_xp) near the player
+        // in combat so the test is deterministic even without quicksave8.hsg on disk.
+        var impDef = world.EntityManager.DefinitionComposer.GetByName("DoomImp_xp")!;
+        var cacoDef = world.EntityManager.DefinitionComposer.GetByName("Cacodemon_xp")!;
+        var testImp = world.EntityManager.Create(impDef, new Vec3D(world.Player.Position.X + 160, world.Player.Position.Y, world.Player.Position.Z), 0, 0, 0, default)!;
+        var testCaco = world.EntityManager.Create(cacoDef, new Vec3D(world.Player.Position.X + 160, world.Player.Position.Y + 96, world.Player.Position.Z + 80), 0, 0, 0, default)!;
+        testImp.SetTarget(world.Player);
+        testImp.SetSeeState();
+        testCaco.SetTarget(world.Player);
+        testCaco.SetSeeState();
+        // Force an initial turn across multi-tic frames (Tics = 3 / 5 / 8)
+        testImp.AngleRadians = 0;
+        testImp.PrevAngleRadians = 0;
+        testCaco.AngleRadians = 0;
+        testCaco.PrevAngleRadians = 0;
+
+        // Warm up 1 tick so DxpVoxPostTicker initializes tokens
+        world.Tick();
+
+        var lastYawById = new Dictionary<int, double>();
+        var lastPitchById = new Dictionary<int, double>();
+        var lastDeltaYawById = new Dictionary<int, double>();
+        int yawDiscontinuities = 0;
+        int pitchDiscontinuities = 0;
+        int yawReversals = 0;
+        int totalRotatingSamples = 0;
+        var sampleLogs = new List<string>();
+
+        for (int t = 0; t < 40; t++)
+        {
+            world.Tick();
+
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.IsDisposed || e.IsPlayer || !e.Flags.IsMonster() || e.IsDead())
+                    continue;
+                if ((e.RenderFlags & (int)ZScriptRenderFlags.InterpolateAngles) == 0)
+                    continue;
+                if (e.Target() == null)
+                    continue;
+
+                double prevYaw = e.PrevAngleRadians * ZScriptMath.RadToDeg;
+                double curYaw = e.AngleRadians * ZScriptMath.RadToDeg;
+                double prevPitch = -e.PrevPitchRadians * ZScriptMath.RadToDeg;
+                double curPitch = -e.PitchRadians * ZScriptMath.RadToDeg;
+                double stepYaw = ZScriptMath.DeltaAngle(prevYaw, curYaw);
+                double stepPitch = curPitch - prevPitch;
+
+                if (Math.Abs(stepYaw) > 0.01 || Math.Abs(stepPitch) > 0.01)
+                    totalRotatingSamples++;
+
+                if (lastYawById.TryGetValue(e.Id, out double prevTickEndYaw))
+                {
+                    double yawGap = ZScriptMath.DeltaAngle(prevTickEndYaw, prevYaw);
+                    if (Math.Abs(yawGap) > 0.05)
+                    {
+                        yawDiscontinuities++;
+                        if (sampleLogs.Count < 25)
+                            sampleLogs.Add($"[t={t}] YAW_GAP {e.Definition.Name}#{e.Id} active={e.IsTickActive} tics={e.FrameState.CurrentTick} prevEnd={prevTickEndYaw:F2} -> prev={prevYaw:F2}..cur={curYaw:F2} (gap={yawGap:F2} step={stepYaw:F2})");
+                    }
+
+                    if (lastDeltaYawById.TryGetValue(e.Id, out double prevStepYaw) &&
+                        Math.Abs(prevStepYaw) > 1.0 && Math.Abs(stepYaw) > 1.0 &&
+                        Math.Sign(prevStepYaw) != Math.Sign(stepYaw) &&
+                        Math.Abs(yawGap) <= 0.05)
+                    {
+                        yawReversals++;
+                        if (sampleLogs.Count < 25)
+                            sampleLogs.Add($"[t={t}] YAW_REV {e.Definition.Name}#{e.Id} prevStep={prevStepYaw:F2} curStep={stepYaw:F2} ang={curYaw:F2}");
+                    }
+                }
+
+                if (lastPitchById.TryGetValue(e.Id, out double prevTickEndPitch))
+                {
+                    double pitchGap = prevPitch - prevTickEndPitch;
+                    if (Math.Abs(pitchGap) > 0.05)
+                    {
+                        pitchDiscontinuities++;
+                        if (sampleLogs.Count < 25)
+                            sampleLogs.Add($"[t={t}] PITCH_GAP {e.Definition.Name}#{e.Id} active={e.IsTickActive} tics={e.FrameState.CurrentTick} prevEnd={prevTickEndPitch:F2} -> prev={prevPitch:F2}..cur={curPitch:F2} (gap={pitchGap:F2} step={stepPitch:F2})");
+                    }
+                }
+
+                lastYawById[e.Id] = curYaw;
+                lastPitchById[e.Id] = curPitch;
+                lastDeltaYawById[e.Id] = stepYaw;
+            }
+        }
+
+        Console.WriteLine($"[SmoothRotTrace] rotatingSamples={totalRotatingSamples} yawGaps={yawDiscontinuities} pitchGaps={pitchDiscontinuities} yawReversals={yawReversals}");
+        foreach (var line in sampleLogs)
+            Console.WriteLine("  " + line);
+
+        totalRotatingSamples.Should().BeGreaterThan(20, "combat monsters must actively rotate during the 40-tick combat trace");
+        yawDiscontinuities.Should().Be(0, $"PrevAngleRadians at tick t must match AngleRadians at tick t-1 (no sawtooth snap-back):\n{string.Join("\n", sampleLogs)}");
+        pitchDiscontinuities.Should().Be(0, $"PrevPitchRadians at tick t must match PitchRadians at tick t-1 (no pitch sawtooth snap-back):\n{string.Join("\n", sampleLogs)}");
+    }
 }
 

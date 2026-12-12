@@ -2786,6 +2786,214 @@ public class WorldIntegrationAndSerializationTests
         }
     }
 
+    [Fact(DisplayName = "Charging LostSoul killed synchronously during Skullfly slam finishes Death instead of resetting to Spawn/See as an invulnerable corpse")]
+    public void ChargingLostSoulKilledDuringSlamFinishesDeath()
+    {
+        const string decorate = """
+            ACTOR SlamInstantBomb
+            {
+                Health 1
+                Radius 20
+                Height 56
+                +SOLID
+                +SHOOTABLE
+                States
+                {
+                Spawn:
+                    BAR1 A -1
+                    Stop
+                Death:
+                    TNT1 A 0 A_Explode(128, 128)
+                    Stop
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(ChargingLostSoulKilledDuringSlamFinishesDeath),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.Decorate.AddDecorateDefinitions(new InMemoryTextEntry("DECORATE", decorate));
+            });
+
+        var soulDef = world.EntityManager.DefinitionComposer.GetByName("LostSoul")!;
+        var bombDef = world.EntityManager.DefinitionComposer.GetByName("SlamInstantBomb")!;
+        var playerPos = world.Player.Position;
+        var soul = world.EntityManager.Create(soulDef, new Vec3D(playerPos.X + 64, playerPos.Y, playerPos.Z), 0, 0, 0, default)!;
+        var bomb = world.EntityManager.Create(bombDef, new Vec3D(playerPos.X + 104, playerPos.Y, playerPos.Z), 0, 0, 0, default)!;
+
+        soul.Health = 1;
+        soul.SetTarget(bomb);
+        soul.Flags.SetSkullfly();
+        soul.Velocity = new Vec3D(20, 0, 0);
+
+        for (int t = 0; t < 70; t++)
+            world.Tick();
+
+        bomb.IsDead().Should().BeTrue("charging LostSoul must kill the 1 HP blocking target on slam");
+        soul.IsDead().Should().BeTrue("0-tic A_Explode on blocking target's Death must kill the charging LostSoul synchronously during Entity.Hit()");
+        soul.Flags.Solid().Should().BeFalse("dead LostSoul must not remain SOLID after slam death");
+        soul.IsDisposed.Should().BeTrue("dead LostSoul must complete its Death state and dispose instead of returning to Spawn/See");
+    }
+
+    [Fact(DisplayName = "Post-entity interpolated angle/pitch rotation wakes TickWheel entities cleanly without PrevAngle/PrevPitch sawtooth jitter and re-parks when settled")]
+    public void PostEntitySmoothRotation_WakesTickWheelAndAvoidsSawtoothJitter()
+    {
+        const string zscript = """
+            version "4.10"
+            class SmoothRotBenchThinker : Thinker
+            {
+                Actor targetActor;
+                int ticksLeft;
+                double curYaw;
+                double curPitch;
+
+                override void Tick()
+                {
+                    Super.Tick();
+                    if (!targetActor || targetActor.bDestroyed)
+                        return;
+
+                    targetActor.bInterpolateAngles = true;
+                    if (ticksLeft > 0)
+                    {
+                        curYaw += 9.0;
+                        curPitch += 3.0;
+                        ticksLeft--;
+                    }
+                    targetActor.A_SetAngle(curYaw, SPF_INTERPOLATE);
+                    targetActor.A_SetPitch(curPitch, SPF_INTERPOLATE);
+                }
+            }
+
+            class SmoothRotBenchHandler : EventHandler
+            {
+                override void WorldLoaded(WorldEvent e)
+                {
+                    let t = new("SmoothRotBenchThinker");
+                    t.ChangeStatNum(Thinker.STAT_BOT + 1);
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(PostEntitySmoothRotation_WakesTickWheelAndAvoidsSawtoothJitter),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(zscript, "smoothrotbench.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+                archives.GameInfo.EventHandlers.Add("SmoothRotBenchHandler");
+            });
+
+        // Populate enough entities so EntityCount >= TickWheelEntityThreshold (256)
+        var colDef = world.EntityManager.DefinitionComposer.GetByName("ShortGreenColumn")!;
+        var impDef = world.EntityManager.DefinitionComposer.GetByName("DoomImp")!;
+        for (int i = 0; i < 270; i++)
+            world.EntityManager.Create(colDef, new Vec3D(world.Player.Position.X + 200 + (i % 16) * 4, world.Player.Position.Y + (i / 16) * 4, world.Player.Position.Z), 0, 0, 0, default);
+
+        var imp = world.EntityManager.Create(impDef, new Vec3D(world.Player.Position.X + 128, world.Player.Position.Y, world.Player.Position.Z), 0, 0, 0, default)!;
+        // Put imp on an 8-tic frame so CanScheduleInTickWheel would park it for 7 ticks
+        imp.FrameState.SetTics(10);
+        imp.AngleRadians = 0;
+        imp.PrevAngleRadians = 0;
+        imp.PitchRadians = 0;
+        imp.PrevPitchRadians = 0;
+
+        var rt = world.ZScriptRuntime!;
+        ZScriptThinker thinker = null!;
+        for (int i = 0; i < rt.Thinkers.Thinkers.Count; i++)
+        {
+            if (rt.Thinkers.Thinkers[i].Class.Name == "SmoothRotBenchThinker")
+            {
+                thinker = rt.Thinkers.Thinkers[i];
+                break;
+            }
+        }
+        thinker.Should().NotBeNull();
+        thinker.SetScriptField(thinker.Class.FindField("targetActor")!, ZScriptValue.FromRef(rt.GetOrWrapEntity(imp)));
+        thinker.SetScriptField(thinker.Class.FindField("ticksLeft")!, ZScriptValue.FromInt(6));
+
+        double expectedYawDeg = 0;
+        double expectedPitchDeg = 0;
+        for (int step = 1; step <= 6; step++)
+        {
+            world.Tick();
+            double prevYawDeg = imp.PrevAngleRadians * ZScriptMath.RadToDeg;
+            double curYawDeg = imp.AngleRadians * ZScriptMath.RadToDeg;
+            double prevPitchDeg = -imp.PrevPitchRadians * ZScriptMath.RadToDeg;
+            double curPitchDeg = -imp.PitchRadians * ZScriptMath.RadToDeg;
+
+            ZScriptMath.DeltaAngle(expectedYawDeg, prevYawDeg).Should().BeApproximately(0.0, 1e-6,
+                $"tick {step}: PrevAngleRadians must equal previous tick's final AngleRadians (no sawtooth snap-back)");
+            ZScriptMath.DeltaAngle(expectedYawDeg + 9.0, curYawDeg).Should().BeApproximately(0.0, 1e-6,
+                $"tick {step}: AngleRadians must advance +9 deg");
+            prevPitchDeg.Should().BeApproximately(expectedPitchDeg, 1e-6,
+                $"tick {step}: PrevPitchRadians must equal previous tick's final PitchRadians");
+            curPitchDeg.Should().BeApproximately(expectedPitchDeg + 3.0, 1e-6,
+                $"tick {step}: PitchRadians must advance +3 deg");
+
+            expectedYawDeg += 9.0;
+            expectedPitchDeg += 3.0;
+        }
+
+        // One settle tick: Entity.Tick() advances PrevAngle/PrevPitch to final values, and A_SetAngle/A_SetPitch
+        // with unchanged angle must NOT keep waking the entity out of TickWheel.
+        world.Tick();
+        ZScriptMath.DeltaAngle(expectedYawDeg, imp.PrevAngleRadians * ZScriptMath.RadToDeg).Should().BeApproximately(0.0, 1e-6);
+        ZScriptMath.DeltaAngle(expectedYawDeg, imp.AngleRadians * ZScriptMath.RadToDeg).Should().BeApproximately(0.0, 1e-6);
+        (-imp.PrevPitchRadians * ZScriptMath.RadToDeg).Should().BeApproximately(expectedPitchDeg, 1e-6);
+        (-imp.PitchRadians * ZScriptMath.RadToDeg).Should().BeApproximately(expectedPitchDeg, 1e-6);
+        imp.IsTickActive.Should().BeFalse("once smooth rotation finishes on a multi-tic frame, entity should re-park in TickWheel");
+
+        // Verify TurnTowardsMovementDirection near 360 deg wraps to 0 deg (MoveDir.East) instead of overshooting to +45 deg
+        imp.SetMoveDirection(Entity.MoveDir.East);
+        imp.AngleRadians = 351.0 * ZScriptMath.DegToRad;
+        imp.TurnTowardsMovementDirection();
+        ZScriptMath.DeltaAngle(0.0, imp.AngleRadians * ZScriptMath.RadToDeg).Should().BeApproximately(0.0, 1e-6,
+            "351 deg turning toward MoveDir.East (0 deg) must snap cleanly to 0 deg without overshooting to +45 deg");
+
+        // Verify ResetInterpolation syncs PrevAngle/PrevPitch/PrevRoll to prevent post-teleport spin whip
+        imp.AngleRadians = Math.PI;
+        imp.PitchRadians = 0.25;
+        imp.RollRadians = -0.3;
+        imp.ResetInterpolation();
+        imp.PrevAngleRadians.Should().Be(imp.AngleRadians);
+        imp.PrevPitchRadians.Should().Be(imp.PitchRadians);
+        imp.PrevRollRadians.Should().Be(imp.RollRadians);
+
+        // Verify repeated +9 deg A_SetAngle calls wrap cleanly modulo 360 without floating-point drift
+        var wrappedImp = rt.GetOrWrapEntity(imp);
+        var setAngleMethod = wrappedImp.Class.FindMethod("A_SetAngle")!;
+        imp.AngleRadians = 0;
+        for (int i = 0; i < 100; i++)
+        {
+            double nextDeg = imp.AngleRadians * ZScriptMath.RadToDeg + 9.0;
+            rt.Vm.InvokeMethod(setAngleMethod, wrappedImp, [ZScriptValue.FromFloat(nextDeg), ZScriptValue.FromInt(1)]);
+        }
+        // 100 * 9 = 900 deg -> 180 deg exact
+        (imp.AngleRadians * ZScriptMath.RadToDeg).Should().Be(180.0, "A_SetAngle must normalize modulo 360 so accumulated +9 deg steps stay exact");
+
+        // Verify O(1) EntityFrame.ContainsInSequence matches See sequence frames and rejects non-contiguous Spawn/Missile frames
+        var seeFrame = WorldStatic.Frames[imp.Definition.SeeState!.Value];
+        var spawnFrame = WorldStatic.Frames[imp.Definition.SpawnState!.Value];
+        seeFrame.ContainsInSequence(seeFrame, WorldStatic.Frames).Should().BeTrue();
+        seeFrame.ContainsInSequence(seeFrame.NextFrame, WorldStatic.Frames).Should().BeTrue();
+        seeFrame.ContainsInSequence(spawnFrame, WorldStatic.Frames).Should().BeFalse();
+        spawnFrame.ContainsInSequence(seeFrame, WorldStatic.Frames).Should().BeFalse();
+    }
+
     private sealed class InMemoryTextEntry(string path, string content)
         : Helion.Resources.Archives.Entries.Entry(new Helion.Resources.Archives.Entries.EntryPath(path), Helion.Resources.ResourceNamespace.Global, 0)
     {

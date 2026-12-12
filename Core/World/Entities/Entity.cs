@@ -86,6 +86,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public double PrevPitchRadians;
     public double RollRadians;
     public double PrevRollRadians;
+    internal int LastInterpolationTick = -1;
     public double SpriteAngleRadians;
     public double SpriteRotationRadians;
     public Vec2D Scale = Vec2D.One;
@@ -520,6 +521,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         PrevPitchRadians = 0;
         RollRadians = 0;
         PrevRollRadians = 0;
+        LastInterpolationTick = -1;
         SpriteAngleRadians = 0;
         SpriteRotationRadians = 0;
         Scale = new Vec2D(definition.Properties.ScaleX ?? definition.Properties.Scale, definition.Properties.ScaleY ?? definition.Properties.Scale);
@@ -668,6 +670,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         PrevPitchRadians = PitchRadians;
         RollRadians = entityModel.RollRadians ?? 0;
         PrevRollRadians = RollRadians;
+        LastInterpolationTick = -1;
         SpriteAngleRadians = entityModel.SpriteAngleRadians ?? 0;
         SpriteRotationRadians = entityModel.SpriteRotationRadians ?? 0;
         Scale = new Vec2D(
@@ -1054,9 +1057,59 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     /// not want any interpolation with the previous spot being done in the
     /// renderer. An example of this would be going through a teleporter.
     /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void EnsureAngleInterpolationCurrent()
+    {
+        if (World != null && LastInterpolationTick != World.Gametick)
+        {
+            PrevAngleRadians = AngleRadians;
+            PrevPitchRadians = PitchRadians;
+            PrevRollRadians = RollRadians;
+            LastInterpolationTick = World.Gametick;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetInterpolatedAngle(double angleRadians, bool interpolate)
+    {
+        EnsureAngleInterpolationCurrent();
+        AngleRadians = angleRadians;
+        if (!interpolate)
+            PrevAngleRadians = angleRadians;
+        else if (AngleRadians != PrevAngleRadians)
+            WakeForTick();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetInterpolatedPitch(double pitchRadians, bool interpolate)
+    {
+        EnsureAngleInterpolationCurrent();
+        PitchRadians = pitchRadians;
+        if (!interpolate)
+            PrevPitchRadians = pitchRadians;
+        else if (PitchRadians != PrevPitchRadians)
+            WakeForTick();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetInterpolatedRoll(double rollRadians, bool interpolate)
+    {
+        EnsureAngleInterpolationCurrent();
+        RollRadians = rollRadians;
+        if (!interpolate)
+            PrevRollRadians = rollRadians;
+        else if (RollRadians != PrevRollRadians)
+            WakeForTick();
+    }
+
     public virtual void ResetInterpolation()
     {
         PrevPosition = Position;
+        PrevAngleRadians = AngleRadians;
+        PrevPitchRadians = PitchRadians;
+        PrevRollRadians = RollRadians;
+        if (World != null)
+            LastInterpolationTick = World.Gametick;
         WakeForTick();
     }
 
@@ -1127,9 +1180,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (IsDisposed)
             return;
 
-        PrevAngleRadians = AngleRadians;
-        PrevPitchRadians = PitchRadians;
-        PrevRollRadians = RollRadians;
+        EnsureAngleInterpolationCurrent();
         Flags.ClearTeleported();
 
         if (!IsDisposed && Definition != null && Definition.HasScriptTickOverride)
@@ -1896,10 +1947,19 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         if (Flags.Skullfly())
         {
+            if (IsDead() || IsDisposed)
+            {
+                Flags.ClearSkullfly();
+                return;
+            }
+
             if (BlockingEntity != null)
             {
                 int damage = Properties.Damage.Get(WorldStatic.Random);
                 WorldStatic.World.DamageEntity(BlockingEntity, this, damage, DamageType.AlwaysApply, Thrust.Horizontal);
+                // The charging monster may have died during the target's damage/death actions (e.g. barrel/explosion/script).
+                if (IsDead() || IsDisposed)
+                    return;
             }
 
             // Bounce off plane if it's the only thing blocking
@@ -2331,6 +2391,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         HighestFloorSector = Sector.Default;
         LowestCeilingSector = Sector.Default;
         SlowTickMultiplier = 1;
+        LastInterpolationTick = -1;
         ChaseFailureSkipCount = 0;
         LastSightBlockerLineIndex = -1;
         LastFailedSightTargetId = -1;

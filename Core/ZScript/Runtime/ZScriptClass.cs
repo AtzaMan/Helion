@@ -24,6 +24,10 @@ public enum ZScriptNativeFieldFastKind : byte
     ActorCurState,
     ActorSpawnState,
     ActorSeeState,
+    ActorZDoomFlagBit,
+    ActorRenderFlagBit,
+    ActorTarget,
+    ActorHeight,
     StateSprite,
     StateFrame,
     StateTics,
@@ -82,6 +86,18 @@ public sealed class ZScriptParamInfo(string name, ZScriptType type, ZScriptModif
     public bool IsOut => Modifiers.HasFlag(ZScriptModifiers.Out);
 }
 
+public enum ZScriptNativeMethodFastKind : byte
+{
+    None = 0,
+    InStateSequence,
+    DeltaAngle,
+    Normalize180,
+    ActorIsFrozen,
+    ActorSetAngle,
+    ActorSetPitch,
+    ObjectGetClassName,
+}
+
 public sealed class ZScriptMethodInfo
 {
     public string Name { get; }
@@ -100,6 +116,7 @@ public sealed class ZScriptMethodInfo
 
     public VmFunction? Bytecode { get; set; }
     public ZScriptNativeMethod? NativeImpl { get; set; }
+    public ZScriptNativeMethodFastKind FastKind { get; set; }
     public bool IsNoOp { get; set; }
     public bool IsTransientSafe { get; set; }
     public ZScriptMethodDecl? AstDecl { get; set; }

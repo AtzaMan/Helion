@@ -155,6 +155,9 @@ public partial class Entity
         ClosetFlags = ClosetFlags.None;
         ChaseFailureSkipCount = 0;
 
+        if (IsDead() || IsDisposed)
+            return;
+
         if ((flags & ClosetFlags.ClosetLook) != 0)
             SetSpawnState();
         if ((flags & ClosetFlags.ClosetChase) != 0)
@@ -449,8 +452,10 @@ public partial class Entity
             return;
 
         AngleRadians = Math.Round(AngleRadians / MathHelper.QuarterPi) * MathHelper.QuarterPi;
-        if (AngleRadians < 0 || AngleRadians > MathHelper.TwoPi)
+        if (AngleRadians < 0 || AngleRadians >= MathHelper.TwoPi)
             AngleRadians = MathHelper.GetPositiveAngle(AngleRadians);
+        if (AngleRadians >= MathHelper.TwoPi - 1e-9)
+            AngleRadians = 0;
         double delta = AngleRadians - (int)m_direction * MathHelper.QuarterPi;
         if (delta != 0)
         {
@@ -530,7 +535,13 @@ public partial class Entity
             return false;
 
         var target = Target();
-        if (target == null || IsFriend(target) || !WorldStatic.World.CheckLineOfSight(this, target))
+        if (target == null || IsFriend(target))
+            return false;
+
+        if (ReactionTime > 0 && !Flags.JustHit())
+            return false;
+
+        if (!WorldStatic.World.CheckLineOfSight(this, target))
             return false;
 
         if (Flags.JustHit())

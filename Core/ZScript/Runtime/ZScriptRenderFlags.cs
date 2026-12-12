@@ -43,6 +43,7 @@ public static class ZScriptMath
     {
         deg %= 360.0;
         if (deg < 0.0) deg += 360.0;
+        if (deg >= 360.0) deg = 0.0;
         return deg;
     }
 

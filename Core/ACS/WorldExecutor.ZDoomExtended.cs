@@ -656,13 +656,9 @@ public partial class WorldExecutor
     private void CF_ChangeActorAngle(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
         int tid = args.Get(0);
-        double rad = args.GetDouble(1) * 2.0 * Math.PI;
+        double rad = MathHelper.GetPositiveAngle(args.GetDouble(1) * 2.0 * Math.PI);
         bool interpolate = args.Length > 2 && args.GetBool(2);
-        ForEachTidOrActivator(thread, tid, e =>
-        {
-            e.AngleRadians = MathHelper.GetPositiveAngle(rad);
-            if (!interpolate) e.PrevAngleRadians = e.AngleRadians;
-        });
+        ForEachTidOrActivator(thread, tid, e => e.SetInterpolatedAngle(rad, interpolate));
     }
 
     private void CF_ChangeActorPitch(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -670,11 +666,7 @@ public partial class WorldExecutor
         int tid = args.Get(0);
         double rad = Math.Clamp(-args.GetDouble(1) * 2.0 * Math.PI, -1.45, 1.45);
         bool interpolate = args.Length > 2 && args.GetBool(2);
-        ForEachTidOrActivator(thread, tid, e =>
-        {
-            e.PitchRadians = rad;
-            if (!interpolate) e.PrevPitchRadians = e.PitchRadians;
-        });
+        ForEachTidOrActivator(thread, tid, e => e.SetInterpolatedPitch(rad, interpolate));
     }
 
     private void CF_SetThingTeleFog(ThreadHandle thread, ReadOnlySpan<uint> args)

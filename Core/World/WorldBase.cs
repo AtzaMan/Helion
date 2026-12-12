@@ -123,6 +123,10 @@ public abstract partial class WorldBase : IWorld
     public WorldState WorldState { get; protected set; } = WorldState.Normal;
     public int Gametick { get; private set; }
     public int GameTicker { get; private set; }
+    public int LastRenderGametick { get; set; } = -1;
+    public double EffectiveSmoothRotationDistanceSquared { get; private set; } = double.PositiveInfinity;
+    public double SmoothedTickMs { get; private set; }
+    private double m_visualBudgetScale = 1.0;
     public int LevelTime { get; private set; }
     public double Gravity { get; private set; } = 1.0;
     public bool Paused { get; protected set; }
@@ -1259,6 +1263,8 @@ public abstract partial class WorldBase : IWorld
         }
 
         Profiler.World.Total.Start();
+        long tickStartTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        UpdateVisualInterpolationBudget();
         OnTick?.Invoke(this, EventArgs.Empty);
 
         if (WorldState == WorldState.Exit)
@@ -1327,7 +1333,50 @@ public abstract partial class WorldBase : IWorld
         GameTicker++;
         ZScriptRuntime?.TickUi();
 
+        double tickMs = (System.Diagnostics.Stopwatch.GetTimestamp() - tickStartTimestamp) * (1000.0 / System.Diagnostics.Stopwatch.Frequency);
+        SmoothedTickMs = SmoothedTickMs <= 0.0 ? tickMs : (SmoothedTickMs * 0.85 + tickMs * 0.15);
+
         Profiler.World.Total.Stop();
+    }
+
+    private void UpdateVisualInterpolationBudget()
+    {
+        double zoomScale = 1.0;
+        var player = Player;
+        if (player != null)
+        {
+            if (player.ScriptZoomFactor > 1.0)
+                zoomScale = Math.Min(4.0, player.ScriptZoomFactor);
+            if (player.ScriptFov > 0 && player.ScriptFov < Config.Render.FieldOfView.Value)
+            {
+                double fovZoom = Config.Render.FieldOfView.Value / Math.Max(10.0, player.ScriptFov);
+                zoomScale = Math.Min(4.0, Math.Max(zoomScale, fovZoom));
+            }
+        }
+
+        // Dynamic budget governor: keep playsim comfortably inside the 35 Hz (28.57 ms) tick budget
+        // by smoothly tightening visual-only interpolation/smooth-rotation distance during mega-horde spikes.
+        if (SmoothedTickMs > 16.0)
+            m_visualBudgetScale = Math.Max(0.40, m_visualBudgetScale * 0.92);
+        else if (SmoothedTickMs > 12.0)
+            m_visualBudgetScale = Math.Max(0.55, m_visualBudgetScale * 0.97);
+        else if (SmoothedTickMs < 10.0)
+            m_visualBudgetScale = Math.Min(1.0, m_visualBudgetScale + 0.02);
+
+        if (WorldStatic.SlowTickEnabled && WorldStatic.SlowTickDistance > 0)
+        {
+            double dist = Math.Max(512.0, WorldStatic.SlowTickDistance * m_visualBudgetScale) * zoomScale;
+            EffectiveSmoothRotationDistanceSquared = dist * dist;
+        }
+        else if (SmoothedTickMs > 20.0)
+        {
+            double dist = Math.Max(640.0, 1600.0 * m_visualBudgetScale) * zoomScale;
+            EffectiveSmoothRotationDistanceSquared = dist * dist;
+        }
+        else
+        {
+            EffectiveSmoothRotationDistanceSquared = double.PositiveInfinity;
+        }
     }
 
     private void TickScrollers()
@@ -1566,6 +1615,7 @@ public abstract partial class WorldBase : IWorld
             entity.PrevAngleRadians = entity.AngleRadians;
             entity.PrevPitchRadians = entity.PitchRadians;
             entity.PrevRollRadians = entity.RollRadians;
+            entity.LastInterpolationTick = Gametick;
             return true;
         }
 

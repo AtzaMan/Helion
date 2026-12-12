@@ -184,6 +184,27 @@ public class EnemyState : IDisposable
         soul.Target().Should().Be(Player);
     }
 
+    [Fact(DisplayName = "Corrupted dead unshootable corpse in See state cleanly finishes death instead of chasing forever")]
+    public void CorruptedDeadLostSoulInSeeStateFinishesDeath()
+    {
+        var soul = GameActions.CreateEntity(World, "LostSoul", (-320, -576, 0), frozen: false);
+        soul.SetTarget(Player);
+        soul.Kill(Player);
+
+        // Simulate pre-fix deserialized save state (dead corpse in See state with SOLID still set, before next A_Chase tick)
+        soul.Flags.SetSolid();
+        soul.FrameState.SetFrameIndexNoAction(soul, soul.Definition.SeeState!.Value);
+        soul.FrameState.SetTics(1);
+        soul.IsDead().Should().BeTrue();
+        soul.Flags.Corpse().Should().BeTrue();
+        soul.Flags.Shootable().Should().BeFalse();
+        soul.Flags.Solid().Should().BeTrue();
+
+        GameActions.TickWorld(World, 70);
+        soul.Flags.Solid().Should().BeFalse();
+        soul.IsDisposed.Should().BeTrue("corrupted dead LostSoul must finish its Death state and dispose");
+    }
+
     [Fact(DisplayName = "Friendly monster targets player and then enemy")]
     public void FriendlyTarget()
     {

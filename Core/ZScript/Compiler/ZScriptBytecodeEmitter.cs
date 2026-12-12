@@ -69,7 +69,7 @@ internal sealed class ZScriptBytecodeEmitter
     private static readonly HashSet<string> PureLocalInstanceMethods = new(StringComparer.OrdinalIgnoreCase)
     {
         // Pure read-only / math / string / vector / sector query helpers
-        "GetClassName", "GetClass", "GetParentClass", "IsFrozen", "InStateSequence",
+        "GetClassName", "GetClass", "GetParentClass", "IsFrozen", "InStateSequence", "ResolveState", "FindState",
         "PitchTo", "AngleTo", "Distance2D", "Distance3D", "Vec2To", "Vec3To",
         "FindInventory", "CountInv", "CheckInventory",
         "GetBool", "GetInt", "GetFloat", "GetString",
@@ -602,7 +602,7 @@ internal sealed class ZScriptBytecodeEmitter
 
         var allowedMutableLocals = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { tokenName };
         var visitedHelpers = new HashSet<ZScriptMethodInfo>(ReferenceEqualityComparer.Instance);
-        if (!IsPurePerTokenStmt(stmt.Body, allowedMutableLocals, tokenName, allowContinue: true, visitedHelpers))
+        if (!IsPurePerTokenStmt(stmt.Body, allowedMutableLocals, tokenName, allowContinue: true, visitedHelpers, m_class))
             return false;
 
         iterLocal = foundIter;
@@ -653,7 +653,8 @@ internal sealed class ZScriptBytecodeEmitter
         HashSet<string> mutableLocals,
         string? tokenVarName,
         bool allowContinue,
-        HashSet<ZScriptMethodInfo> visitedHelpers)
+        HashSet<ZScriptMethodInfo> visitedHelpers,
+        ZScriptClass currentClass)
     {
         switch (stmt)
         {
@@ -667,37 +668,37 @@ internal sealed class ZScriptBytecodeEmitter
                 if (allowContinue)
                     return false; // Disallow early return inside the loop body itself (allowed inside static helpers)
                 foreach (var v in ret.Values)
-                    if (!IsPurePerTokenExpr(v, mutableLocals, tokenVarName, visitedHelpers))
+                    if (!IsPurePerTokenExpr(v, mutableLocals, tokenVarName, visitedHelpers, currentClass))
                         return false;
                 return true;
             case ZScriptBlockStmt block:
             {
                 var scoped = new HashSet<string>(mutableLocals, StringComparer.OrdinalIgnoreCase);
                 foreach (var s in block.Statements)
-                    if (!IsPurePerTokenStmt(s, scoped, tokenVarName, allowContinue, visitedHelpers))
+                    if (!IsPurePerTokenStmt(s, scoped, tokenVarName, allowContinue, visitedHelpers, currentClass))
                         return false;
                 return true;
             }
             case ZScriptIfStmt ifs:
-                return IsPurePerTokenExpr(ifs.Condition, mutableLocals, tokenVarName, visitedHelpers) &&
-                       IsPurePerTokenStmt(ifs.ThenBranch, mutableLocals, tokenVarName, allowContinue, visitedHelpers) &&
-                       (ifs.ElseBranch == null || IsPurePerTokenStmt(ifs.ElseBranch, mutableLocals, tokenVarName, allowContinue, visitedHelpers));
+                return IsPurePerTokenExpr(ifs.Condition, mutableLocals, tokenVarName, visitedHelpers, currentClass) &&
+                       IsPurePerTokenStmt(ifs.ThenBranch, mutableLocals, tokenVarName, allowContinue, visitedHelpers, currentClass) &&
+                       (ifs.ElseBranch == null || IsPurePerTokenStmt(ifs.ElseBranch, mutableLocals, tokenVarName, allowContinue, visitedHelpers, currentClass));
             case ZScriptVarDeclStmt vdecl:
                 foreach (var item in vdecl.Variables)
                 {
-                    if (item.Initializer != null && !IsPurePerTokenExpr(item.Initializer, mutableLocals, tokenVarName, visitedHelpers))
+                    if (item.Initializer != null && !IsPurePerTokenExpr(item.Initializer, mutableLocals, tokenVarName, visitedHelpers, currentClass))
                         return false;
                     mutableLocals.Add(item.Name);
                 }
                 return true;
             case ZScriptMultiVarDeclStmt mvdecl:
-                if (!IsPurePerTokenExpr(mvdecl.Initializer, mutableLocals, tokenVarName, visitedHelpers))
+                if (!IsPurePerTokenExpr(mvdecl.Initializer, mutableLocals, tokenVarName, visitedHelpers, currentClass))
                     return false;
                 foreach (var n in mvdecl.Names)
                     mutableLocals.Add(n);
                 return true;
             case ZScriptExprStmt exprStmt:
-                return IsPurePerTokenExpr(exprStmt.Expression, mutableLocals, tokenVarName, visitedHelpers);
+                return IsPurePerTokenExpr(exprStmt.Expression, mutableLocals, tokenVarName, visitedHelpers, currentClass);
             default:
                 return false;
         }
@@ -707,48 +708,49 @@ internal sealed class ZScriptBytecodeEmitter
         ZScriptExpr expr,
         HashSet<string> mutableLocals,
         string? tokenVarName,
-        HashSet<ZScriptMethodInfo> visitedHelpers)
+        HashSet<ZScriptMethodInfo> visitedHelpers,
+        ZScriptClass currentClass)
     {
         switch (expr)
         {
             case IntLiteralExpr or FloatLiteralExpr or StringLiteralExpr or NameLiteralExpr or BoolLiteralExpr or NullLiteralExpr or IdentifierExpr or DefaultExpr:
                 return true;
             case MemberAccessExpr mem:
-                return IsPurePerTokenExpr(mem.Target, mutableLocals, tokenVarName, visitedHelpers);
+                return IsPurePerTokenExpr(mem.Target, mutableLocals, tokenVarName, visitedHelpers, currentClass);
             case ScopeAccessExpr:
                 return true;
             case CastExpr cast:
-                return IsPurePerTokenExpr(cast.Operand, mutableLocals, tokenVarName, visitedHelpers);
+                return IsPurePerTokenExpr(cast.Operand, mutableLocals, tokenVarName, visitedHelpers, currentClass);
             case IsExpr isExpr:
-                return IsPurePerTokenExpr(isExpr.Operand, mutableLocals, tokenVarName, visitedHelpers);
+                return IsPurePerTokenExpr(isExpr.Operand, mutableLocals, tokenVarName, visitedHelpers, currentClass);
             case VectorLiteralExpr vec:
                 foreach (var c in vec.Components)
-                    if (!IsPurePerTokenExpr(c, mutableLocals, tokenVarName, visitedHelpers))
+                    if (!IsPurePerTokenExpr(c, mutableLocals, tokenVarName, visitedHelpers, currentClass))
                         return false;
                 return true;
             case TernaryExpr tern:
-                return IsPurePerTokenExpr(tern.Condition, mutableLocals, tokenVarName, visitedHelpers) &&
-                       IsPurePerTokenExpr(tern.ThenExpr, mutableLocals, tokenVarName, visitedHelpers) &&
-                       IsPurePerTokenExpr(tern.ElseExpr, mutableLocals, tokenVarName, visitedHelpers);
+                return IsPurePerTokenExpr(tern.Condition, mutableLocals, tokenVarName, visitedHelpers, currentClass) &&
+                       IsPurePerTokenExpr(tern.ThenExpr, mutableLocals, tokenVarName, visitedHelpers, currentClass) &&
+                       IsPurePerTokenExpr(tern.ElseExpr, mutableLocals, tokenVarName, visitedHelpers, currentClass);
             case UnaryExpr un:
                 if (un.Op is ZScriptUnaryOp.PreIncrement or ZScriptUnaryOp.PreDecrement or ZScriptUnaryOp.PostIncrement or ZScriptUnaryOp.PostDecrement)
                     return IsAllowedPureAssignTarget(un.Operand, mutableLocals, tokenVarName);
-                return IsPurePerTokenExpr(un.Operand, mutableLocals, tokenVarName, visitedHelpers);
+                return IsPurePerTokenExpr(un.Operand, mutableLocals, tokenVarName, visitedHelpers, currentClass);
             case BinaryExpr bin:
                 if (bin.Op >= ZScriptBinaryOp.Assign)
                 {
                     if (!IsAllowedPureAssignTarget(bin.Left, mutableLocals, tokenVarName))
                         return false;
                 }
-                return IsPurePerTokenExpr(bin.Left, mutableLocals, tokenVarName, visitedHelpers) &&
-                       IsPurePerTokenExpr(bin.Right, mutableLocals, tokenVarName, visitedHelpers);
+                return IsPurePerTokenExpr(bin.Left, mutableLocals, tokenVarName, visitedHelpers, currentClass) &&
+                       IsPurePerTokenExpr(bin.Right, mutableLocals, tokenVarName, visitedHelpers, currentClass);
             case MultiAssignExpr ma:
                 foreach (var t in ma.Targets)
                     if (!IsAllowedPureAssignTarget(t, mutableLocals, tokenVarName))
                         return false;
-                return IsPurePerTokenExpr(ma.Value, mutableLocals, tokenVarName, visitedHelpers);
+                return IsPurePerTokenExpr(ma.Value, mutableLocals, tokenVarName, visitedHelpers, currentClass);
             case CallExpr call:
-                return IsPurePerTokenCall(call, mutableLocals, tokenVarName, visitedHelpers);
+                return IsPurePerTokenCall(call, mutableLocals, tokenVarName, visitedHelpers, currentClass);
             default:
                 return false;
         }
@@ -779,10 +781,11 @@ internal sealed class ZScriptBytecodeEmitter
         CallExpr call,
         HashSet<string> mutableLocals,
         string? tokenVarName,
-        HashSet<ZScriptMethodInfo> visitedHelpers)
+        HashSet<ZScriptMethodInfo> visitedHelpers,
+        ZScriptClass currentClass)
     {
         foreach (var arg in call.Arguments)
-            if (!IsPurePerTokenExpr(arg.Value, mutableLocals, tokenVarName, visitedHelpers))
+            if (!IsPurePerTokenExpr(arg.Value, mutableLocals, tokenVarName, visitedHelpers, currentClass))
                 return false;
 
         if (call.Callee is IdentifierExpr id)
@@ -790,8 +793,11 @@ internal sealed class ZScriptBytecodeEmitter
             if (PureIntrinsicCalls.Contains(id.Name))
                 return true;
             // Dynamic cast syntax: ClassName(expr)
-            if (call.Arguments.Count == 1 && (m_class.FindNestedStruct(id.Name) ?? m_program.FindClass(id.Name)) != null)
+            if (call.Arguments.Count == 1 && (currentClass.FindNestedStruct(id.Name) ?? m_program.FindClass(id.Name)) != null)
                 return true;
+            // Unqualified static helper method on the current class (or ancestor)
+            if (currentClass.FindMethod(id.Name) is { IsStatic: true } ownHelper)
+                return IsPureStaticHelperMethod(ownHelper, visitedHelpers);
             return false;
         }
 
@@ -810,7 +816,7 @@ internal sealed class ZScriptBytecodeEmitter
             }
 
             // Instance method call on a vector/string/local/token/actor/sector/cvar
-            if (!IsPurePerTokenExpr(mem.Target, mutableLocals, tokenVarName, visitedHelpers))
+            if (!IsPurePerTokenExpr(mem.Target, mutableLocals, tokenVarName, visitedHelpers, currentClass))
                 return false;
             if (!PureLocalInstanceMethods.Contains(mem.MemberName))
                 return false;
@@ -840,7 +846,7 @@ internal sealed class ZScriptBytecodeEmitter
         foreach (var p in method.Parameters)
             paramLocals.Add(p.Name);
 
-        return IsPurePerTokenStmt(method.AstDecl.Body, paramLocals, tokenVarName: null, allowContinue: false, visitedHelpers);
+        return IsPurePerTokenStmt(method.AstDecl.Body, paramLocals, tokenVarName: null, allowContinue: false, visitedHelpers, method.Owner);
     }
 
     private void EmitDoWhile(ZScriptDoWhileStmt stmt)

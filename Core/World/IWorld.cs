@@ -75,6 +75,9 @@ public interface IWorld : IDisposable
     int Gametick { get; }
     // Increments every tick, even if the game is paused;
     int GameTicker { get; }
+    int LastRenderGametick { get; set; }
+    double EffectiveSmoothRotationDistanceSquared { get; }
+    double SmoothedTickMs { get; }
     int LevelTime { get; }
     double Gravity { get; }
     WorldState WorldState { get; }

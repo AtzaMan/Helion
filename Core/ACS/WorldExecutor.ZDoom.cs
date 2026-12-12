@@ -1696,7 +1696,7 @@ public partial class WorldExecutor
     {
         int tid = args.Get(0);
         double rad = MathHelper.GetPositiveAngle(args.GetDouble(1) * 2.0 * Math.PI);
-        ForEachTidOrActivator(thread, tid, e => { e.AngleRadians = rad; e.WakeForTick(); });
+        ForEachTidOrActivator(thread, tid, e => e.SetInterpolatedAngle(rad, interpolate: true));
     }
 
     private void CF_SpawnProjectile(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -1864,7 +1864,7 @@ public partial class WorldExecutor
     private void CF_SetActorPitch(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
         double rad = Math.Clamp(-args.GetDouble(1) * 2.0 * Math.PI, -1.45, 1.45);
-        ForEachTidOrActivator(thread, args.Get(0), ent => ent.PitchRadians = rad);
+        ForEachTidOrActivator(thread, args.Get(0), ent => ent.SetInterpolatedPitch(rad, interpolate: true));
     }
 
     private int CF_SetActorState(ThreadHandle thread, ReadOnlySpan<uint> args)
@@ -2639,11 +2639,7 @@ public partial class WorldExecutor
     {
         double rad = args.GetDouble(1) * 2.0 * Math.PI;
         bool interpolate = args.Length > 2 && args.GetBool(2);
-        ForEachTidOrActivator(thread, args.Get(0), ent =>
-        {
-            ent.RollRadians = rad;
-            if (!interpolate) ent.PrevRollRadians = rad;
-        });
+        ForEachTidOrActivator(thread, args.Get(0), ent => ent.SetInterpolatedRoll(rad, interpolate));
     }
 
     private double CF_GetThingRoll(ThreadHandle thread, ReadOnlySpan<uint> args)

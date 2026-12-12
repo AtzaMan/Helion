@@ -59,6 +59,7 @@ public sealed class ZScriptVm
 
     private readonly string[] m_activeFrameNames = new string[MaxCallDepth + 4];
     private readonly Dictionary<string, Dictionary<int, bool>> m_namedEntityTypeCache = new(StringComparer.Ordinal);
+    private readonly (string? Src, int Len, string? Result)[] m_strLeftCache = new (string?, int, string?)[64];
     private int m_callDepth;
     private int m_instructionCounter;
 
@@ -911,6 +912,23 @@ public sealed class ZScriptVm
                             case ZScriptNativeFieldFastKind.ActorSeeState:
                                 regA[baseA + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity esee } && !esee.IsDisposed && esee.Definition?.SeeState is int seeIdx ? WorldStatic.Frames[seeIdx] : null;
                                 break;
+                            case ZScriptNativeFieldFastKind.ActorZDoomFlagBit:
+                                regD[baseD + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity ezd } && !ezd.IsDisposed && ezd.Definition != null && ((int)ezd.ZDoomFlags & field.FastFlagMask) != 0 ? 1L : 0L;
+                                break;
+                            case ZScriptNativeFieldFastKind.ActorRenderFlagBit:
+                                regD[baseD + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity erf } && !erf.IsDisposed && erf.Definition != null && (erf.RenderFlags & field.FastFlagMask) != 0 ? 1L : 0L;
+                                break;
+                            case ZScriptNativeFieldFastKind.ActorTarget:
+                            {
+                                Entity? tgt = targetObj is { IsDestroyed: false, NativeHost: Entity et } && !et.IsDisposed ? et.Target() : null;
+                                regA[baseA + ins.A] = tgt != null && !tgt.IsDisposed
+                                    ? (tgt.ScriptInstance ?? (WorldContext as ZScriptWorldRuntime)?.GetOrWrapEntity(tgt))
+                                    : null;
+                                break;
+                            }
+                            case ZScriptNativeFieldFastKind.ActorHeight:
+                                regF[baseF + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity eht } && !eht.IsDisposed ? eht.Height : 0.0;
+                                break;
                             case ZScriptNativeFieldFastKind.StateSprite:
                                 regD[baseD + ins.A] = rawTarget is EntityFrame fs ? fs.SpriteIndex : -1L;
                                 break;
@@ -954,6 +972,17 @@ public sealed class ZScriptVm
                     {
                         var field = (ZScriptFieldInfo)refConsts[ins.C]!;
                         var targetObj = regA[baseA + ins.A] as ZScriptObject;
+                        if (field.FastKind == ZScriptNativeFieldFastKind.ActorRenderFlagBit)
+                        {
+                            if (targetObj is { IsDestroyed: false, NativeHost: Entity erf } && !erf.IsDisposed)
+                            {
+                                if (regD[baseD + ins.B] != 0)
+                                    erf.RenderFlags |= field.FastFlagMask;
+                                else
+                                    erf.RenderFlags &= ~field.FastFlagMask;
+                            }
+                            break;
+                        }
                         var val = ReadRegValue(field.Type.RegKind, ins.B, baseD, baseF, baseS, baseA);
                         if (TransientTrackedObject != null && ReferenceEquals(val.RefVal, TransientTrackedObject))
                             TransientObjectEscaped = true;
@@ -1014,6 +1043,14 @@ public sealed class ZScriptVm
                         var callArgs = m_paramStack.AsSpan(argStart, actualCount);
                         if (method.NativeImpl != null)
                         {
+                            if (TransientTrackedObject == null && method.FastKind != ZScriptNativeMethodFastKind.None)
+                            {
+                                if (TryExecuteFastNativeMethod(method.FastKind, receiver, callArgs, m_returnValues, out m_returnCount))
+                                {
+                                    m_paramTop = argStart;
+                                    break;
+                                }
+                            }
                             if (TransientTrackedObject != null && !method.IsTransientSafe &&
                                 (ReferenceEquals(receiver, TransientTrackedObject) || ArgsContainTransient(callArgs)))
                                 TransientObjectEscaped = true;
@@ -1294,7 +1331,81 @@ public sealed class ZScriptVm
         }
     }
 
-    private static int ExecuteStringMethod(string str, byte methodId, ReadOnlySpan<ZScriptValue> args, Span<ZScriptValue> results)
+    private bool TryExecuteFastNativeMethod(
+        ZScriptNativeMethodFastKind fastKind,
+        ZScriptObject? receiver,
+        ReadOnlySpan<ZScriptValue> args,
+        Span<ZScriptValue> results,
+        out int resultCount)
+    {
+        switch (fastKind)
+        {
+            case ZScriptNativeMethodFastKind.InStateSequence:
+                results[0] = ZScriptValue.FromBool(
+                    args.Length >= 2 &&
+                    args[0].RefVal is EntityFrame cur &&
+                    args[1].RefVal is EntityFrame baseSt &&
+                    baseSt.ContainsInSequence(cur, WorldStatic.Frames));
+                resultCount = 1;
+                return true;
+            case ZScriptNativeMethodFastKind.DeltaAngle:
+                results[0] = ZScriptValue.FromFloat(ZScriptMath.DeltaAngle(
+                    args.Length > 0 ? args[0].AsDouble() : 0.0,
+                    args.Length > 1 ? args[1].AsDouble() : 0.0));
+                resultCount = 1;
+                return true;
+            case ZScriptNativeMethodFastKind.Normalize180:
+                results[0] = ZScriptValue.FromFloat(ZScriptMath.Normalize180(
+                    args.Length > 0 ? args[0].AsDouble() : 0.0));
+                resultCount = 1;
+                return true;
+            case ZScriptNativeMethodFastKind.ActorIsFrozen:
+                results[0] = ZScriptValue.FromBool(
+                    receiver is { IsDestroyed: false, NativeHost: Entity ef } && !ef.IsDisposed && ef.IsFrozen());
+                resultCount = 1;
+                return true;
+            case ZScriptNativeMethodFastKind.ActorSetAngle:
+                resultCount = 0;
+                if (receiver is { IsDestroyed: false, NativeHost: Entity ea } && !ea.IsDisposed && args.Length > 0)
+                {
+                    double rad = ZScriptMath.Normalize360(args[0].AsDouble()) * ZScriptMath.DegToRad;
+                    int flags = args.Length > 1 ? args[1].AsInt() : 0;
+                    ea.SetInterpolatedAngle(rad, interpolate: (flags & 1) != 0);
+                }
+                return true;
+            case ZScriptNativeMethodFastKind.ActorSetPitch:
+                resultCount = 0;
+                if (receiver is { IsDestroyed: false, NativeHost: Entity ep } && !ep.IsDisposed && args.Length > 0)
+                {
+                    double rad = -args[0].AsDouble() * ZScriptMath.DegToRad;
+                    int flags = args.Length > 1 ? args[1].AsInt() : 0;
+                    bool interp = (flags & 1) != 0;
+                    bool clamp = (flags & 2) != 0;
+                    if (ep is Helion.World.Entities.Players.Player p)
+                        p.SetScriptPitch(rad, interp, clamp);
+                    else
+                    {
+                        if (clamp) rad = Math.Clamp(rad, -1.55, 1.55);
+                        ep.SetInterpolatedPitch(rad, interp);
+                    }
+                }
+                return true;
+            case ZScriptNativeMethodFastKind.ObjectGetClassName:
+                if (receiver is { NativeHost: Entity ecn } && ecn.Definition != null && WorldContext is ZScriptWorldRuntime rt)
+                {
+                    results[0] = ZScriptValue.FromInt(rt.GetEntityDefNameId(ecn.Definition));
+                    resultCount = 1;
+                    return true;
+                }
+                resultCount = 0;
+                return false;
+            default:
+                resultCount = 0;
+                return false;
+        }
+    }
+
+    private int ExecuteStringMethod(string str, byte methodId, ReadOnlySpan<ZScriptValue> args, Span<ZScriptValue> results)
     {
         switch (methodId)
         {
@@ -1317,7 +1428,26 @@ public sealed class ZScriptVm
             case StrLeft:
             {
                 int len = args.Length > 0 ? Math.Clamp(args[0].AsInt(), 0, str.Length) : 0;
-                results[0] = ZScriptValue.FromString(len == 0 ? string.Empty : (len >= str.Length ? str : str[..len]));
+                if (len == 0)
+                {
+                    results[0] = ZScriptValue.FromString(string.Empty);
+                    return 1;
+                }
+                if (len >= str.Length)
+                {
+                    results[0] = ZScriptValue.FromString(str);
+                    return 1;
+                }
+                int slot = (System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(str) ^ (len * 31)) & 63;
+                ref var entry = ref m_strLeftCache[slot];
+                if (ReferenceEquals(entry.Src, str) && entry.Len == len && entry.Result != null)
+                {
+                    results[0] = ZScriptValue.FromString(entry.Result);
+                    return 1;
+                }
+                string sub = str[..len];
+                entry = (str, len, sub);
+                results[0] = ZScriptValue.FromString(sub);
                 return 1;
             }
             case StrRight:

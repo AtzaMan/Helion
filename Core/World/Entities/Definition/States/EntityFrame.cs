@@ -66,6 +66,7 @@ public class EntityFrame
     public readonly bool IsSlowTickTracer;
 
     private readonly EntityFrameTable m_table;
+    private int m_sequenceEndFrameIndex = -1;
 
     public EntityFrame(EntityFrameTable table, string sprite, int frame, int ticks, in EntityFrameProperties properties,
         ActionFunction? actionFunction, int nextFrameIndex, string vanillaActorName, IList<object>? frameArgs = null)
@@ -105,6 +106,36 @@ public class EntityFrame
 
     private string ActionString =>
         ActionFunction == null ? "none" : ActionFunction.Method.Name;
+
+    public int GetSequenceEndFrameIndex(IList<EntityFrame> frames)
+    {
+        int cached = m_sequenceEndFrameIndex;
+        if (cached >= 0)
+            return cached;
+
+        int idx = MasterFrameIndex;
+        int end = idx;
+        for (int guard = 0; guard < 128 && (uint)idx < (uint)frames.Count; guard++)
+        {
+            var f = frames[idx];
+            end = f.MasterFrameIndex;
+            if (f.IsNullFrame || f.BranchType != ActorStateBranch.None)
+                break;
+            int next = f.NextFrameIndex;
+            if (next != idx + 1)
+                break;
+            idx = next;
+        }
+        m_sequenceEndFrameIndex = end;
+        return end;
+    }
+
+    public bool ContainsInSequence(EntityFrame candidate, IList<EntityFrame> frames)
+    {
+        int curIdx = candidate.MasterFrameIndex;
+        int baseIdx = MasterFrameIndex;
+        return curIdx >= baseIdx && curIdx <= GetSequenceEndFrameIndex(frames);
+    }
 
     private void CheckSetInvisible() =>
         IsInvisible = Sprite.Equals(Constants.InvisibleSprite, StringComparison.OrdinalIgnoreCase);

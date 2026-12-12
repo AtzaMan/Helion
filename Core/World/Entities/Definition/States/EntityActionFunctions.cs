@@ -826,8 +826,26 @@ public static partial class EntityActionFunctions
         A_ChaseCore(entity, meleeState, missileState, chaseFlags);
     }
 
+    private static bool TryFinishCorruptedCorpseDeath(Entity entity)
+    {
+        if (!entity.Flags.IsMonster() || !entity.Flags.Corpse() || entity.Flags.Shootable())
+            return false;
+
+        entity.Flags.ClearSolid();
+        entity.Flags.ClearSkullfly();
+        entity.Velocity = Vec3D.Zero;
+        if (entity.Definition.DeathState.HasValue)
+            entity.FrameState.SetFrameIndex(entity, entity.Definition.DeathState.Value);
+        else
+            WorldStatic.EntityManager.Destroy(entity);
+        return true;
+    }
+
     private static void A_ChaseCore(Entity entity, int? meleeState, int? missileState, int chaseFlags)
     {
+        if (entity.IsDead() && TryFinishCorruptedCorpseDeath(entity))
+            return;
+
         bool allowDirectionTurn = (chaseFlags & (ChfNoDirectionTurn | ChfDontTurn)) == 0;
 
         entity.Flags.ClearAttacking();
@@ -1883,6 +1901,9 @@ public static partial class EntityActionFunctions
 
     public static void A_Look(Entity entity)
     {
+        if (entity.IsDead() && TryFinishCorruptedCorpseDeath(entity))
+            return;
+
         if (CanEnterMonsterCloset(entity))
         {
             entity.SetClosetLook();
@@ -2894,6 +2915,9 @@ public static partial class EntityActionFunctions
 
     public static void A_SkullAttack(Entity entity)
     {
+        if (entity.IsDead() && TryFinishCorruptedCorpseDeath(entity))
+            return;
+
         var target = entity.Target();
         if (target == null)
             return;
