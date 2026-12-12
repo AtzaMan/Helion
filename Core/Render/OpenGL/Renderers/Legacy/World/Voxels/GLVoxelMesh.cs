@@ -23,7 +23,7 @@ public sealed class GLVoxelMesh : IDisposable
     public readonly VertexArrayObject Vao;
     public readonly StaticVertexBuffer<VoxelMeshVertex> MeshVbo;
     public readonly ElementBufferObject MeshIbo;
-    public readonly DynamicVertexBuffer<VoxelInstanceVertex> InstanceVbo;
+    public readonly StreamVertexBuffer<VoxelInstanceVertex> InstanceVbo;
     public readonly int PaletteTextureId;
     public readonly int IndexCount;
     public readonly Vec3F BoundsMin;
@@ -47,7 +47,7 @@ public sealed class GLVoxelMesh : IDisposable
         Vao = new VertexArrayObject($"Voxel VAO: {name}", VertexArrayType.Legacy);
         MeshVbo = new StaticVertexBuffer<VoxelMeshVertex>($"Voxel VBO: {name}", Math.Max(1, mesh.Vertices.Length));
         MeshIbo = new ElementBufferObject($"Voxel IBO: {name}", Math.Max(1, mesh.Indices.Length));
-        InstanceVbo = new DynamicVertexBuffer<VoxelInstanceVertex>($"Voxel InstVBO: {name}", 32);
+        InstanceVbo = new StreamVertexBuffer<VoxelInstanceVertex>($"Voxel InstVBO: {name}", 32);
 
         if (mesh.Vertices.Length > 0)
             MeshVbo.Add(mesh.Vertices);

@@ -41,20 +41,21 @@ public static class VoxelTransform
         VoxelDefinition def,
         int worldGametick,
         double tickFraction,
-        bool worldPaused = false)
+        bool worldPaused = false,
+        bool allowAngleInterpolation = true)
     {
-        bool interpolateAngles = (entity.RenderFlags & (int)ZScriptRenderFlags.InterpolateAngles) != 0;
+        bool interpolateAngles = allowAngleInterpolation && (entity.RenderFlags & (int)ZScriptRenderFlags.InterpolateAngles) != 0;
 
         double actorYaw = interpolateAngles
             ? entity.PrevAngleRadians + ZScriptMath.DeltaAngleRadians(entity.PrevAngleRadians, entity.AngleRadians) * tickFraction
             : entity.AngleRadians;
 
         double actorPitch = interpolateAngles
-            ? entity.PrevPitchRadians + (entity.PitchRadians - entity.PrevPitchRadians) * tickFraction
+            ? entity.PrevPitchRadians + ZScriptMath.DeltaAngleRadians(entity.PrevPitchRadians, entity.PitchRadians) * tickFraction
             : entity.PitchRadians;
 
         double actorRoll = interpolateAngles
-            ? entity.PrevRollRadians + (entity.RollRadians - entity.PrevRollRadians) * tickFraction
+            ? entity.PrevRollRadians + ZScriptMath.DeltaAngleRadians(entity.PrevRollRadians, entity.RollRadians) * tickFraction
             : entity.RollRadians;
 
         double scaleX = entity.Scale.X > 0 ? entity.Scale.X : 1.0;

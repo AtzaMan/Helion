@@ -300,6 +300,63 @@ public class VoxelMesherTests
         far4k.Should().BeGreaterThan(far1440);
     }
 
+    [Fact(DisplayName = "BuildWithLod builds strictly smaller 4x4x4 LOD2 mesh from embedded mip2 and scales effective LOD distances by zoom, crowd, and poly density")]
+    public void BuildWithLod2AndEffectiveLodDistances()
+    {
+        // Build a complex 32x32x32 checkerboard shell with mip0, mip1 (16x16x16), and mip2 (8x8x8)
+        static KvxMipLevel MakeCheckerMip(int size)
+        {
+            var grid = new byte[size, size, size];
+            for (int x = 0; x < size; x++)
+                for (int y = 0; y < size; y++)
+                    for (int z = 0; z < size; z++)
+                    {
+                        bool shell = x == 0 || x == size - 1 || y == 0 || y == size - 1 || z == 0 || z == size - 1;
+                        if (shell)
+                            grid[x, y, z] = (byte)(1 + ((x + y + z) & 3));
+                    }
+            byte[] raw = KvxAndVoxelDefTests.BuildSyntheticKvx(grid, size * 0.5, size * 0.5, size);
+            return KvxParser.Parse(raw, $"mip_{size}")!.PrimaryMip;
+        }
+
+        var mips = new KvxMipLevel?[KvxVoxelData.MaxMips];
+        mips[0] = MakeCheckerMip(32);
+        mips[1] = MakeCheckerMip(16);
+        mips[2] = MakeCheckerMip(8);
+        var kvx = new KvxVoxelData("checker32_3mips", mips, null);
+
+        var lod0 = VoxelMeshBuilder.BuildWithLod(kvx, out var lod1, out var lod2);
+        lod1.Should().NotBeNull("complex 32x32x32 model must build LOD1");
+        lod2.Should().NotBeNull("complex 32x32x32 model with mip2 must build LOD2");
+        lod1!.Indices.Length.Should().BeLessThan(lod0.Indices.Length);
+        lod2!.Indices.Length.Should().BeLessThan(lod1.Indices.Length);
+
+        // Verify ComputeEffectiveLodDistances behavior across sparse, crowded, high-poly, and scoped zoom views
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.ComputeEffectiveLodDistances(
+            1920, zoomFactor: 1.0, voxelWorldSize: 1.0, lod0Triangles: 6000, visibleVoxelCount: 100,
+            out double sparseLod1, out double sparseLod2, out double sparseFar);
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.ComputeEffectiveLodDistances(
+            1920, zoomFactor: 1.0, voxelWorldSize: 1.0, lod0Triangles: 6000, visibleVoxelCount: 2500,
+            out double crowdLod1, out double crowdLod2, out double crowdFar);
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.ComputeEffectiveLodDistances(
+            1920, zoomFactor: 1.0, voxelWorldSize: 0.7, lod0Triangles: 32000, visibleVoxelCount: 2500,
+            out double hiPolyLod1, out double hiPolyLod2, out _);
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.ComputeEffectiveLodDistances(
+            1920, zoomFactor: 4.0, voxelWorldSize: 1.0, lod0Triangles: 6000, visibleVoxelCount: 2500,
+            out double scopedLod1, out double scopedLod2, out double scopedFar);
+
+        sparseLod2.Should().BeGreaterThan(sparseLod1);
+        sparseFar.Should().BeGreaterThan(sparseLod2);
+        crowdLod1.Should().BeLessThan(sparseLod1, "dense slaughter-map crowd should tighten unzoomed LOD1 distance");
+        crowdLod2.Should().BeLessThan(sparseLod2, "dense slaughter-map crowd should tighten unzoomed LOD2 distance");
+        crowdFar.Should().BeLessThan(sparseFar);
+        hiPolyLod1.Should().BeLessThan(crowdLod1, "32k-triangle high-res voxel models should step down to LOD1 earlier");
+        hiPolyLod2.Should().BeLessThan(crowdLod2);
+        scopedLod1.Should().BeGreaterThan(sparseLod1 * 3.5, "4x sniper scope zoom must boost LOD1 distance and ignore crowd degradation");
+        scopedLod2.Should().BeGreaterThan(sparseLod2 * 3.5);
+        scopedFar.Should().BeGreaterThan(sparseFar * 3.5);
+    }
+
     [Fact(DisplayName = "BuildPaletteImage creates valid 16x16 PaletteWithArgb texture for both custom KVX palette and PLAYPAL override")]
     public void PaletteImageBuildBothModes()
     {

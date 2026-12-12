@@ -355,6 +355,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
 
         if (renderTickChange)
         {
+            world.LastRenderGametick = world.Gametick;
             m_renderProfiler.WorldTraversal.Start();
             SetupRenderData(world, renderInfo);
 
@@ -916,7 +917,10 @@ public partial class LegacyWorldRenderer : WorldRenderer
         if (renderTickChange)
         {
             m_entityRenderer.Clear(world);
-            m_voxelRenderer.Clear(renderInfo.Viewport.Width);
+            double defaultFovY = MathHelper.ToRadians(Math.Clamp(renderInfo.Config.FieldOfView.Value - 26.8, 10.0, 150.0));
+            var fovInfo = Renderer.GetFieldOfViewInfo(renderInfo);
+            double zoomFactor = Math.Clamp(Math.Tan(defaultFovY * 0.5) / Math.Max(0.01, Math.Tan(fovInfo.FovY * 0.5)), 1.0, 6.0);
+            m_voxelRenderer.Clear(renderInfo.Viewport.Width, zoomFactor, world.EffectiveSmoothRotationDistanceSquared, world.Gametick);
             m_worldDataManager.Clear();
         }
     }

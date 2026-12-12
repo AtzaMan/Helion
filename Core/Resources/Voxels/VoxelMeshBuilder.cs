@@ -24,6 +24,7 @@ public static class VoxelMeshBuilder
     // Only build a separate LOD1 mesh for detailed voxel models (>= 1,200 triangles / 3,600 indices)
     // and minimum extent >= 16 voxels so small pickups don't pay extra memory for negligible savings.
     private const int MinLodSourceIndices = 3600;
+    private const int MinLod2SourceIndices = 1500;
     private const int MinLodDimension = 16;
 
     private const ushort OccupiedBit = 0x8000;
@@ -39,12 +40,20 @@ public static class VoxelMeshBuilder
     }
 
     /// <summary>
-    /// Builds both the full-detail LOD0 mesh and (for complex models) a half-resolution LOD1 mesh
+    /// Builds the full-detail LOD0 mesh and (for complex models) a half-resolution LOD1 mesh
     /// sharing the same pooled 3D occupancy grid to minimize load-time work and GC pressure.
     /// </summary>
-    public static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh)
+    public static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh) =>
+        BuildWithLod(kvx, out lodMesh, out _);
+
+    /// <summary>
+    /// Builds LOD0 (full detail), LOD1 (2x2x2), and LOD2 (4x4x4 from KVX mip 2 or downsampled mip 1)
+    /// meshes for dense slaughter-map rendering scalability.
+    /// </summary>
+    public static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh, out VoxelMeshData? lod2Mesh)
     {
         lodMesh = null;
+        lod2Mesh = null;
         var mip0 = kvx.PrimaryMip;
         int sx = mip0.SizeX, sy = mip0.SizeY, sz = mip0.SizeZ;
         if (sx <= 0 || sy <= 0 || sz <= 0)
@@ -80,10 +89,50 @@ public static class VoxelMeshBuilder
                 }
 
                 if (candidate.Indices.Length > 0 && candidate.Indices.Length < lod0.Indices.Length)
+                {
                     lodMesh = candidate;
+
+                    if (lodMesh.Indices.Length >= MinLod2SourceIndices && maxDim >= MinLodDimension * 2)
+                    {
+                        VoxelMeshData? candidate2 = null;
+                        if (kvx.Mips.Length > 2 && kvx.Mips[2] != null)
+                        {
+                            var mip2 = kvx.Mips[2]!;
+                            candidate2 = BuildFromMip(mip2, voxelScale: 4.0f, (float)mip2.PivotX, (float)mip2.PivotY, (float)mip2.PivotZ);
+                        }
+                        else if (kvx.Mips.Length > 1 && kvx.Mips[1] != null)
+                        {
+                            candidate2 = BuildDownsampledLodFromMip(kvx.Mips[1]!, voxelScale: 4.0f);
+                        }
+
+                        if (candidate2 != null && candidate2.Indices.Length > 0 && candidate2.Indices.Length < lodMesh.Indices.Length)
+                            lod2Mesh = candidate2;
+                    }
+                }
             }
 
             return lod0;
+        }
+        finally
+        {
+            ArrayPool<ushort>.Shared.Return(grid);
+        }
+    }
+
+    private static VoxelMeshData? BuildDownsampledLodFromMip(KvxMipLevel mip, float voxelScale)
+    {
+        int sx = mip.SizeX, sy = mip.SizeY, sz = mip.SizeZ;
+        if (sx <= 1 || sy <= 1 || sz <= 1)
+            return null;
+
+        int gridLen = sx * sy * sz;
+        ushort[] grid = ArrayPool<ushort>.Shared.Rent(gridLen);
+        Array.Clear(grid, 0, gridLen);
+        try
+        {
+            if (!FillOccupancyGrid(mip, grid, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ))
+                return null;
+            return BuildDownsampledLod(grid, sx, sy, sz, minX, maxX, minY, maxY, minZ, maxZ, mip, voxelScale);
         }
         finally
         {
@@ -185,7 +234,17 @@ public static class VoxelMeshBuilder
         int srcMinX, int srcMaxX,
         int srcMinY, int srcMaxY,
         int srcMinZ, int srcMaxZ,
-        KvxMipLevel mip0)
+        KvxMipLevel mip0) =>
+        BuildDownsampledLod(srcGrid, sx, sy, sz, srcMinX, srcMaxX, srcMinY, srcMaxY, srcMinZ, srcMaxZ, mip0, voxelScale: 2.0f);
+
+    private static VoxelMeshData BuildDownsampledLod(
+        ushort[] srcGrid,
+        int sx, int sy, int sz,
+        int srcMinX, int srcMaxX,
+        int srcMinY, int srcMaxY,
+        int srcMinZ, int srcMaxZ,
+        KvxMipLevel srcMip,
+        float voxelScale)
     {
         int hx = (sx + 1) >> 1;
         int hy = (sy + 1) >> 1;
@@ -297,8 +356,8 @@ public static class VoxelMeshBuilder
             return BuildFromGrid(
                 lodGrid, hx, hy, hz,
                 lMinX, lMaxX, lMinY, lMaxY, lMinZ, lMaxZ,
-                voxelScale: 2.0f,
-                (float)(mip0.PivotX * 0.5), (float)(mip0.PivotY * 0.5), (float)(mip0.PivotZ * 0.5));
+                voxelScale: voxelScale,
+                (float)(srcMip.PivotX * 0.5), (float)(srcMip.PivotY * 0.5), (float)(srcMip.PivotZ * 0.5));
         }
         finally
         {

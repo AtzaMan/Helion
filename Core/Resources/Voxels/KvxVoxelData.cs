@@ -66,6 +66,12 @@ public sealed class KvxVoxelData
     /// </summary>
     public VoxelMeshData? CachedLodMesh { get; internal set; }
 
+    /// <summary>
+    /// Pre-built quarter-resolution LOD2 indexed triangle mesh (from KVX mip 2 or 4x4x4 downsampled geometry),
+    /// used at medium-far distances to slash sub-pixel triangle overdraw in dense slaughter-map crowds.
+    /// </summary>
+    public VoxelMeshData? CachedLod2Mesh { get; internal set; }
+
     public KvxMipLevel PrimaryMip => Mips[0] ?? throw new InvalidOperationException($"KVX '{Name}' has no mip level 0.");
     public bool HasCustomPalette => Palette != null && Palette.Length == 768;
 
@@ -89,7 +95,8 @@ public sealed class KvxVoxelData
         return new KvxVoxelData(Name, copyMips, overridePalette ? null : Palette)
         {
             CachedMesh = CachedMesh,
-            CachedLodMesh = CachedLodMesh
+            CachedLodMesh = CachedLodMesh,
+            CachedLod2Mesh = CachedLod2Mesh
         };
     }
 }

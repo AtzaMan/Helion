@@ -61,7 +61,7 @@ public class StreamVertexBuffer<T> : VertexBufferObject<T> where T : struct
 {
     protected override BufferUsageHint Hint => BufferUsageHint.StreamDraw;
 
-    public StreamVertexBuffer(string label) : base(label)
+    public StreamVertexBuffer(string label, int capacity = DefaultCapacity) : base(label, capacity)
     {
     }
 }
