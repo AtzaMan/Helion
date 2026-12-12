@@ -48,6 +48,7 @@ public sealed partial class PhysicsManager
     private const double MudMoveFactorHigh = MudMoveFactorLow * 4;
 
     public const double MaxMoveXY = 30;
+    private const double MaxMissileVelocity = 5000;
     public static readonly double LowestPossibleZ = Fixed.Lowest().ToDouble();
 
     public BlockmapTraverser BlockmapTraverser;
@@ -2628,10 +2629,22 @@ doneLinkToSectors:
 
         if (EnableMaxMoveXY)
         {
-            if (entity.Velocity.X > MaxMoveXY || entity.Velocity.X < -MaxMoveXY)
-                entity.Velocity.X = MathHelper.Clamp(entity.Velocity.X, -MaxMoveXY, MaxMoveXY);
-            if (entity.Velocity.Y > MaxMoveXY || entity.Velocity.Y < -MaxMoveXY)
-                entity.Velocity.Y = MathHelper.Clamp(entity.Velocity.Y, -MaxMoveXY, MaxMoveXY);
+            if (entity.Flags.Missile())
+            {
+                // Match UZDoom P_XYMovement: missiles are not per-axis clamped to MaxMoveXY (30),
+                // because independent X/Y clamping bends Speed > 30 projectiles (e.g. CryoShotCluster Speed 60)
+                // up to 15+ degrees off-axis and distorts pitch. Cap only at UZDoom's uniform safety limit.
+                double velLenSq = entity.Velocity.LengthSquared();
+                if (velLenSq > MaxMissileVelocity * MaxMissileVelocity)
+                    entity.Velocity *= MaxMissileVelocity / Math.Sqrt(velLenSq);
+            }
+            else
+            {
+                if (entity.Velocity.X > MaxMoveXY || entity.Velocity.X < -MaxMoveXY)
+                    entity.Velocity.X = MathHelper.Clamp(entity.Velocity.X, -MaxMoveXY, MaxMoveXY);
+                if (entity.Velocity.Y > MaxMoveXY || entity.Velocity.Y < -MaxMoveXY)
+                    entity.Velocity.Y = MathHelper.Clamp(entity.Velocity.Y, -MaxMoveXY, MaxMoveXY);
+            }
         }
 
         TryMoveXY(entity, entity.Position.X + entity.Velocity.X, entity.Position.Y + entity.Velocity.Y);
