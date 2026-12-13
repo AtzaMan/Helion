@@ -173,6 +173,7 @@ public class GLHudRenderContext : IHudRenderContext
         Vec2I location = (origin?.X ?? area?.Left ?? 0, origin?.Y ?? area?.Top ?? 0);
         Dimension drawDim = (0, 0);
         
+        bool useLogicalScale = false;
         if (area != null)
         {
             drawDim = area.Value.Dimension;
@@ -183,10 +184,18 @@ public class GLHudRenderContext : IHudRenderContext
         }
         else if (Textures.TryGet(texture, out var handle, resourceNamespace, upscalingFactor))
         {
-            drawDim = handle.Dimension;
+            if (handle.LogicalDimension != handle.Dimension)
+            {
+                drawDim = handle.LogicalDimension;
+                useLogicalScale = true;
+            }
+            else
+            {
+                drawDim = handle.Dimension;
+            }
         }
 
-        drawDim.Scale(scale / upscalingFactor);
+        drawDim.Scale(useLogicalScale ? scale : scale / upscalingFactor);
 
         Vec2I pos = GetDrawingCoordinateFromAlign(location.X, location.Y, drawDim.Width, drawDim.Height,
             window, anchor);
@@ -267,7 +276,7 @@ public class GLHudRenderContext : IHudRenderContext
         if (fontObj == null || fontObj.IsTrueTypeFont)
             return defaultSize;
 
-        return fontObj.MaxHeight / Math.Max(1, fontObj.UpscalingFactor);
+        return fontObj.LogicalMaxHeight;
     }
 
     public Dimension MeasureText(ReadOnlySpan<char> text, string font, int fontSize, int maxWidth = int.MaxValue,

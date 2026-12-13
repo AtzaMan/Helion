@@ -9,6 +9,7 @@ using Helion.World.Entities.Inventories;
 using Helion.World.Entities.Inventories.Powerups;
 using Helion.World.Entities.Players;
 using System;
+using System.Collections.Generic;
 
 namespace Helion.World.StatusBar;
 
@@ -20,6 +21,14 @@ public class StatusBarConditionResolver(LookupArray<EntityDefinition> id24Pickup
     readonly LookupArray<EntityDefinition> Id24AmmoTypeLookup = id24AmmoTypeLookup;
 
     public bool ShouldEvaluate = true;
+    public bool SeparateSlot2AmmoRowActive;
+    public int SeparateExtraAmmoSlotMask;
+    private Weapons? m_cachedSlot2WeaponsRef;
+    private List<EntityDefinition>? m_cachedSlot2CustomAmmoDefs;
+    private Weapons? m_lastSlot2WeaponsRef;
+    private EntityDefinition? m_lastSlot2CustomAmmoDef;
+    private Weapons? m_lastExtraSlotWeaponsRef;
+    private readonly EntityDefinition?[] m_lastExtraSlotAmmoDefs = new EntityDefinition?[10];
 
     public bool Evaluate(StatusBarContext context, StatusBarBaseDef statusBarDef)
     {
@@ -172,19 +181,382 @@ public class StatusBarConditionResolver(LookupArray<EntityDefinition> id24Pickup
 
     private static bool WeaponUsesAmmo(EntityDefinition def)
     {
-        return def.Properties.Weapons.AmmoType.Length > 0 && def.Properties.Weapons.AmmoUse > 0;
+        ref var w = ref def.Properties.Weapons;
+        return w.AmmoType.Length > 0 || w.AmmoType2.Length > 0;
+    }
+
+    /// <summary>
+    /// Returns true when the weapon uses a distinct secondary magazine/clip ammo pool
+    /// (AmmoType2 != AmmoType1) with state-driven consumption (AmmoUse == 0 and AmmoUse2 == 0),
+    /// matching reloadable ZDoom/DECORATE weapons (e.g., Brutal Doom Pistol, SMG, Rifle, Shotgun, Plasma).
+    /// </summary>
+    public static bool HasSecondaryClipAmmo(Weapon? weapon)
+    {
+        if (weapon?.AmmoDefinition == null || weapon.AmmoDefinition2 == null)
+            return false;
+
+        var a1 = Inventory.GetBaseInventoryDefinition(weapon.AmmoDefinition) ?? weapon.AmmoDefinition;
+        var a2 = Inventory.GetBaseInventoryDefinition(weapon.AmmoDefinition2) ?? weapon.AmmoDefinition2;
+        if (ReferenceEquals(a1, a2))
+            return false;
+
+        ref var w = ref weapon.Definition.Properties.Weapons;
+        return w.AmmoUse == 0 && w.AmmoUse2 == 0;
+    }
+
+    /// <summary>
+    /// Returns the ammo definition for the primary "selected weapon ammo" indicator:
+    /// the live clip/magazine pool for reloadable clip weapons, otherwise the primary ammo pool.
+    /// </summary>
+    public static EntityDefinition? GetSelectedAmmoDefinition(Player player)
+    {
+        var weapon = player.Weapon;
+        if (weapon == null)
+            return null;
+
+        if (HasSecondaryClipAmmo(weapon))
+            return weapon.AmmoDefinition2;
+
+        return weapon.AmmoDefinition ?? weapon.Definition.Properties.Weapons.AmmoTypeDef ?? weapon.AmmoDefinition2;
+    }
+
+    private bool IsStandardId24Ammo(EntityDefinition def)
+    {
+        var canonical = Inventory.GetBaseInventoryDefinition(def) ?? def;
+        for (int i = 0; i < 4; i++)
+        {
+            if (Id24AmmoTypeLookup.TryGetValue(i, out var std) && std != null)
+            {
+                var stdCanonical = Inventory.GetBaseInventoryDefinition(std) ?? std;
+                if (ReferenceEquals(canonical, stdCanonical))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static int MapWeaponSlotToId24AmmoBucket(int slot) => slot switch
+    {
+        2 or 4 => 0,      // Bullets (2+4)
+        3 => 1,           // Shells (3)
+        5 or 8 => 3,      // Rockets (5)
+        6 or 7 or 9 => 2, // Cells (6+7)
+        _ => -1
+    };
+
+    private static int GetCustomAmmoId24Bucket(Player player, Weapon weapon, EntityDefinition weaponAmmoDef)
+    {
+        int slot = ResolveEffectiveWeaponSlot(player, weapon, weaponAmmoDef);
+        return MapWeaponSlotToId24AmmoBucket(slot);
+    }
+
+    private static int ResolveEffectiveWeaponSlot(Player player, Weapon weapon, EntityDefinition weaponAmmoDef)
+    {
+        int slot = player.Inventory.Weapons.GetWeaponSlot(weapon.Definition).Slot;
+        if (slot >= 0)
+            return slot;
+
+        // Dual-wield/alternate weapons not directly listed in KEYCONF setslot inherit their shared ammo's weapon slot.
+        var targetCanonical = Inventory.GetBaseInventoryDefinition(weaponAmmoDef) ?? weaponAmmoDef;
+        var ownedWeapons = player.Inventory.Weapons.GetOwnedWeapons();
+        for (int i = 0; i < ownedWeapons.Count; i++)
+        {
+            var other = ownedWeapons[i];
+            if (other.AmmoDefinition == null)
+                continue;
+            var otherCanonical = Inventory.GetBaseInventoryDefinition(other.AmmoDefinition) ?? other.AmmoDefinition;
+            if (!ReferenceEquals(otherCanonical, targetCanonical))
+                continue;
+            slot = player.Inventory.Weapons.GetWeaponSlot(other.Definition).Slot;
+            if (slot >= 0)
+                return slot;
+        }
+
+        return -1;
+    }
+
+    private List<EntityDefinition> GetSlot2CustomAmmoDefs(IWorld world, Player player)
+    {
+        var weapons = player.Inventory.Weapons;
+        if (ReferenceEquals(m_cachedSlot2WeaponsRef, weapons) && m_cachedSlot2CustomAmmoDefs != null)
+            return m_cachedSlot2CustomAmmoDefs;
+
+        var candidates = new List<(int SubSlot, EntityDefinition AmmoDef)>();
+        var composer = world.EntityManager.DefinitionComposer;
+        var names = weapons.GetWeaponDefinitionNames();
+        for (int i = 0; i < names.Count; i++)
+        {
+            var def = composer.GetByName(names[i]);
+            if (def == null)
+                continue;
+            var slotInfo = weapons.GetWeaponSlot(def);
+            if (slotInfo.Slot != 2)
+                continue;
+            var ammoDef = def.Properties.Weapons.AmmoTypeDef;
+            if (ammoDef == null || IsStandardId24Ammo(ammoDef))
+                continue;
+            var canonical = Inventory.GetBaseInventoryDefinition(ammoDef) ?? ammoDef;
+            int existingIndex = -1;
+            for (int j = 0; j < candidates.Count; j++)
+            {
+                var existingCanonical = Inventory.GetBaseInventoryDefinition(candidates[j].AmmoDef) ?? candidates[j].AmmoDef;
+                if (ReferenceEquals(existingCanonical, canonical))
+                {
+                    existingIndex = j;
+                    break;
+                }
+            }
+            if (existingIndex < 0)
+                candidates.Add((slotInfo.SubSlot, ammoDef));
+            else if (slotInfo.SubSlot < candidates[existingIndex].SubSlot)
+                candidates[existingIndex] = (slotInfo.SubSlot, ammoDef);
+        }
+
+        candidates.Sort((a, b) => a.SubSlot.CompareTo(b.SubSlot));
+        var list = new List<EntityDefinition>(candidates.Count);
+        for (int i = 0; i < candidates.Count; i++)
+            list.Add(candidates[i].AmmoDef);
+
+        m_cachedSlot2WeaponsRef = weapons;
+        m_cachedSlot2CustomAmmoDefs = list;
+        return list;
+    }
+
+    private static bool PlayerHasRelevantSlot2Ammo(Player player, EntityDefinition ammoDef)
+    {
+        if (player.Inventory.Amount(ammoDef) > 0)
+            return true;
+
+        var targetCanonical = Inventory.GetBaseInventoryDefinition(ammoDef) ?? ammoDef;
+        var ownedWeapons = player.Inventory.Weapons.GetOwnedWeapons();
+        for (int i = 0; i < ownedWeapons.Count; i++)
+        {
+            var owned = ownedWeapons[i];
+            if (player.Inventory.Weapons.GetWeaponSlot(owned.Definition).Slot != 2)
+                continue;
+            var ownedAmmoDef = owned.AmmoDefinition ?? owned.Definition.Properties.Weapons.AmmoTypeDef;
+            if (ownedAmmoDef == null)
+                continue;
+            var ownedCanonical = Inventory.GetBaseInventoryDefinition(ownedAmmoDef) ?? ownedAmmoDef;
+            if (ReferenceEquals(ownedCanonical, targetCanonical))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns the distinct reserve ammo definition for Slot 2 when Slot 2 weapons use a different
+    /// bullet pool than standard ID24 Bullets / Slot 4 (e.g., Brutal Doom Clip1 for Pistol/SMG or
+    /// Mauser9mm for MP40 vs Clip2 for Rifle/Minigun). Returns null for Vanilla Doom, Doom EXP,
+    /// and mods where Slot 2 and Slot 4 share the same bullet ammo pool.
+    /// </summary>
+    public EntityDefinition? ResolveSeparateSlot2AmmoDef(IWorld world, Player player)
+    {
+        var weapons = player.Inventory.Weapons;
+        var weapon = player.Weapon;
+        if (weapon != null)
+        {
+            var weaponAmmoDef = weapon.AmmoDefinition ?? weapon.Definition.Properties.Weapons.AmmoTypeDef;
+            if (weaponAmmoDef != null && !IsStandardId24Ammo(weaponAmmoDef) &&
+                ResolveEffectiveWeaponSlot(player, weapon, weaponAmmoDef) == 2)
+            {
+                m_lastSlot2WeaponsRef = weapons;
+                m_lastSlot2CustomAmmoDef = weaponAmmoDef;
+                return weaponAmmoDef;
+            }
+        }
+
+        if (m_lastSlot2CustomAmmoDef != null &&
+            ReferenceEquals(m_lastSlot2WeaponsRef, weapons) &&
+            PlayerHasRelevantSlot2Ammo(player, m_lastSlot2CustomAmmoDef))
+        {
+            return m_lastSlot2CustomAmmoDef;
+        }
+
+        EntityDefinition? bestOwnedAmmo = null;
+        int bestSubSlot = int.MaxValue;
+        var ownedWeapons = weapons.GetOwnedWeapons();
+        for (int i = 0; i < ownedWeapons.Count; i++)
+        {
+            var owned = ownedWeapons[i];
+            var slotInfo = weapons.GetWeaponSlot(owned.Definition);
+            if (slotInfo.Slot != 2)
+                continue;
+            var ownedAmmoDef = owned.AmmoDefinition ?? owned.Definition.Properties.Weapons.AmmoTypeDef;
+            if (ownedAmmoDef != null && !IsStandardId24Ammo(ownedAmmoDef) && slotInfo.SubSlot < bestSubSlot)
+            {
+                bestSubSlot = slotInfo.SubSlot;
+                bestOwnedAmmo = ownedAmmoDef;
+            }
+        }
+
+        if (bestOwnedAmmo != null)
+            return bestOwnedAmmo;
+
+        var slot2Defs = GetSlot2CustomAmmoDefs(world, player);
+        for (int i = 0; i < slot2Defs.Count; i++)
+        {
+            if (player.Inventory.Amount(slot2Defs[i]) > 0)
+                return slot2Defs[i];
+        }
+
+        return null;
+    }
+
+    public static bool IsWeaponUsingAmmoDef(Player player, EntityDefinition? ammoDef)
+    {
+        if (ammoDef == null || player.Weapon == null)
+            return false;
+        var weaponAmmoDef = player.Weapon.AmmoDefinition ?? player.Weapon.Definition.Properties.Weapons.AmmoTypeDef;
+        if (weaponAmmoDef == null)
+            return false;
+        var a = Inventory.GetBaseInventoryDefinition(ammoDef) ?? ammoDef;
+        var b = Inventory.GetBaseInventoryDefinition(weaponAmmoDef) ?? weaponAmmoDef;
+        return ReferenceEquals(a, b);
+    }
+
+    private static bool PlayerOwnsWeaponInSlotWithAmmo(Player player, int slot, EntityDefinition ammoDef)
+    {
+        var targetCanonical = Inventory.GetBaseInventoryDefinition(ammoDef) ?? ammoDef;
+        var weapons = player.Inventory.Weapons;
+        var ownedWeapons = weapons.GetOwnedWeapons();
+        for (int i = 0; i < ownedWeapons.Count; i++)
+        {
+            var owned = ownedWeapons[i];
+            var ownedAmmoDef = owned.AmmoDefinition ?? owned.Definition.Properties.Weapons.AmmoTypeDef;
+            if (ownedAmmoDef == null)
+                continue;
+            if (ResolveEffectiveWeaponSlot(player, owned, ownedAmmoDef) != slot)
+                continue;
+            var ownedCanonical = Inventory.GetBaseInventoryDefinition(ownedAmmoDef) ?? ownedAmmoDef;
+            if (ReferenceEquals(ownedCanonical, targetCanonical))
+                return true;
+        }
+
+        return false;
+    }
+
+    private EntityDefinition? ResolveOwnedCustomAmmoForSlot(Player player, int slot)
+    {
+        var weapons = player.Inventory.Weapons;
+        var weapon = player.Weapon;
+        if (weapon != null)
+        {
+            var weaponAmmoDef = weapon.AmmoDefinition ?? weapon.Definition.Properties.Weapons.AmmoTypeDef;
+            if (weaponAmmoDef != null && !IsStandardId24Ammo(weaponAmmoDef) &&
+                ResolveEffectiveWeaponSlot(player, weapon, weaponAmmoDef) == slot)
+            {
+                m_lastExtraSlotAmmoDefs[slot] = weaponAmmoDef;
+                return weaponAmmoDef;
+            }
+        }
+
+        var cached = m_lastExtraSlotAmmoDefs[slot];
+        if (cached != null && PlayerOwnsWeaponInSlotWithAmmo(player, slot, cached))
+            return cached;
+
+        EntityDefinition? bestOwnedAmmo = null;
+        int bestSubSlot = int.MinValue;
+        var ownedWeapons = weapons.GetOwnedWeapons();
+        for (int i = 0; i < ownedWeapons.Count; i++)
+        {
+            var owned = ownedWeapons[i];
+            var ownedAmmoDef = owned.AmmoDefinition ?? owned.Definition.Properties.Weapons.AmmoTypeDef;
+            if (ownedAmmoDef == null || IsStandardId24Ammo(ownedAmmoDef))
+                continue;
+
+            var slotInfo = weapons.GetWeaponSlot(owned.Definition);
+            int effectiveSlot = slotInfo.Slot >= 0 ? slotInfo.Slot : ResolveEffectiveWeaponSlot(player, owned, ownedAmmoDef);
+            if (effectiveSlot != slot)
+                continue;
+
+            int subSlot = slotInfo.Slot >= 0 ? slotInfo.SubSlot : -1;
+            if (subSlot > bestSubSlot)
+            {
+                bestSubSlot = subSlot;
+                bestOwnedAmmo = ownedAmmoDef;
+            }
+        }
+
+        return bestOwnedAmmo;
+    }
+
+    /// <summary>
+    /// Populates dedicated custom reserve ammo rows for owned higher weapon slots (Slots 8 and 9,
+    /// e.g., Brutal Doom's HellishMissileLauncher MiniHellRocketAmmo in Slot 8 and FlameCannon Gas /
+    /// HandGrenades GrenadeAmmo in Slot 9, or ID24 Incinerator Fuel) that do not fit into the four
+    /// standard ID24 ammo rows. Deduplicates shared ammo pools across slots.
+    /// </summary>
+    public void ResolveExtraSlotAmmoRows(Player player, List<(int Slot, EntityDefinition AmmoDef)> rows)
+    {
+        rows.Clear();
+        var weapons = player.Inventory.Weapons;
+        if (!ReferenceEquals(m_lastExtraSlotWeaponsRef, weapons))
+        {
+            Array.Clear(m_lastExtraSlotAmmoDefs);
+            m_lastExtraSlotWeaponsRef = weapons;
+        }
+
+        for (int slot = 8; slot <= 9; slot++)
+        {
+            var ammoDef = ResolveOwnedCustomAmmoForSlot(player, slot);
+            if (ammoDef == null)
+                continue;
+
+            var canonical = Inventory.GetBaseInventoryDefinition(ammoDef) ?? ammoDef;
+            bool duplicate = false;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var existingCanonical = Inventory.GetBaseInventoryDefinition(rows[i].AmmoDef) ?? rows[i].AmmoDef;
+                if (ReferenceEquals(existingCanonical, canonical))
+                {
+                    duplicate = true;
+                    break;
+                }
+            }
+
+            if (!duplicate)
+                rows.Add((slot, ammoDef));
+        }
+    }
+
+    /// <summary>
+    /// Resolves the ammo definition represented by an ID24 ammo slot (0=Bullets, 1=Shells, 2=Cells, 3=Rockets).
+    /// When the active weapon uses a custom reserve ammo class (e.g., Brutal Doom's Clip1 for Pistol/SMG or
+    /// Mauser9mm for MP40), maps it into that weapon's slot row unless a dedicated custom row is already shown.
+    /// </summary>
+    public EntityDefinition? ResolveAmmoDefForId24Type(Player player, int id24AmmoIndex)
+    {
+        var weapon = player.Weapon;
+        var weaponAmmoDef = weapon?.AmmoDefinition ?? weapon?.Definition.Properties.Weapons.AmmoTypeDef;
+        if (weapon != null && weaponAmmoDef != null && !IsStandardId24Ammo(weaponAmmoDef))
+        {
+            int effectiveSlot = ResolveEffectiveWeaponSlot(player, weapon, weaponAmmoDef);
+            bool hasDedicatedRow = (SeparateSlot2AmmoRowActive && id24AmmoIndex == 0 && effectiveSlot == 2) ||
+                (effectiveSlot >= 0 && effectiveSlot < 31 && (SeparateExtraAmmoSlotMask & (1 << effectiveSlot)) != 0);
+            if (!hasDedicatedRow && MapWeaponSlotToId24AmmoBucket(effectiveSlot) == id24AmmoIndex)
+                return weaponAmmoDef;
+        }
+
+        return Id24AmmoTypeLookup.TryGetValue(id24AmmoIndex, out var stdDef) ? stdDef : null;
     }
 
     private bool CheckAmmoMatch(Player player, int param)
     {
-        if (player.Weapon == null)
+        var weapon = player.Weapon;
+        if (weapon == null)
             return false;
-        if (!Id24AmmoTypeLookup.TryGetValue(param, out var ammoDefFromParam))
+        var ammoDefFromParam = ResolveAmmoDefForId24Type(player, param);
+        if (ammoDefFromParam == null)
             return false;
-        var weaponAmmoDef = player.Weapon.Definition.Properties.Weapons.AmmoTypeDef;
+        var weaponAmmoDef = weapon.AmmoDefinition ?? weapon.Definition.Properties.Weapons.AmmoTypeDef;
         if (weaponAmmoDef == null)
-            return false; 
-        return ammoDefFromParam == weaponAmmoDef;
+            return false;
+
+        var a = Inventory.GetBaseInventoryDefinition(ammoDefFromParam) ?? ammoDefFromParam;
+        var b = Inventory.GetBaseInventoryDefinition(weaponAmmoDef) ?? weaponAmmoDef;
+        return ReferenceEquals(a, b);
     }
 
     private static bool CheckSlotOwned(Player player, int slot)
@@ -297,28 +669,22 @@ public class StatusBarConditionResolver(LookupArray<EntityDefinition> id24Pickup
 
     private static bool CheckSelectedAmmo(Player player, int param, bool greaterEqual)
     {
-        if (player.Weapon == null)
+        var ammoDef = GetSelectedAmmoDefinition(player);
+        if (ammoDef == null)
             return false;
 
-        ref var weapons = ref player.Weapon.Definition.Properties.Weapons;
-        if (weapons.AmmoType.Length == 0 || weapons.AmmoTypeDef == null)
-            return false;
-        
-        int amount = player.Inventory.Amount(weapons.AmmoTypeDef);
+        int amount = player.Inventory.Amount(ammoDef);
         return greaterEqual ? amount >= param : amount < param;
     }
 
     private static bool CheckSelectedAmmoPercent(Player player, bool hasBackPack, int param, bool greaterEqual)
     {
-        if (player.Weapon == null)
+        var ammoDef = GetSelectedAmmoDefinition(player);
+        if (ammoDef == null)
             return false;
 
-        ref var weapons = ref player.Weapon.Definition.Properties.Weapons;
-        if (weapons.AmmoType.Length == 0 || weapons.AmmoTypeDef == null)
-            return false;
-        
-        int amount = player.Inventory.Amount(weapons.AmmoTypeDef);
-        int max = GetMaxAmount(player, weapons.AmmoTypeDef, hasBackPack);
+        int amount = player.Inventory.Amount(ammoDef);
+        int max = GetMaxAmount(player, ammoDef, hasBackPack);
         if (max == 0)
             return false;
 
@@ -328,16 +694,18 @@ public class StatusBarConditionResolver(LookupArray<EntityDefinition> id24Pickup
 
     private bool CheckAmmoAmount(Player player, int ammoTypeIndex, int val, bool greaterEqual)
     {
-        if (!Id24AmmoTypeLookup.TryGetValue(ammoTypeIndex, out var def))
+        var def = ResolveAmmoDefForId24Type(player, ammoTypeIndex);
+        if (def == null)
             return false;
-        
+
         int amount = player.Inventory.Amount(def);
         return greaterEqual ? amount >= val : amount < val;
     }
-    
+
     private bool CheckAmmoPercent(Player player, bool hasBackPack, int ammoTypeIndex, int val, bool greaterEqual)
     {
-        if (!Id24AmmoTypeLookup.TryGetValue(ammoTypeIndex, out var def))
+        var def = ResolveAmmoDefForId24Type(player, ammoTypeIndex);
+        if (def == null)
             return false;
 
         int amount = player.Inventory.Amount(def);

@@ -9,6 +9,7 @@ using Helion.Util.Consoles;
 using Helion.Window;
 using NLog;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace Helion.Menus.Impl;
@@ -20,10 +21,30 @@ public class NewGameEpisodeMenu : Menu
     private const int OffsetX = 48;
     private const int EpisodeHeight = 16;
 
+    public static List<EpisodeDef> GetVisibleEpisodes(ArchiveCollection archiveCollection)
+    {
+        var episodes = archiveCollection.Definitions.MapInfoDefinition.MapInfo.Episodes;
+        List<EpisodeDef> visible = new(episodes.Count);
+        foreach (EpisodeDef episode in episodes)
+        {
+            if (episode.Optional)
+            {
+                bool missingMap = archiveCollection.GetMapEntryCollection(episode.StartMap) == null;
+                bool missingPic = !string.IsNullOrEmpty(episode.PicName) && archiveCollection.Entries.FindByName(episode.PicName) == null;
+                if (missingMap || missingPic)
+                    continue;
+            }
+
+            visible.Add(episode);
+        }
+
+        return visible;
+    }
+
     private static int GetTopPixelPadding(ArchiveCollection archiveCollection)
     {
         int topPixelPadding = 31;
-        var episodes = archiveCollection.Definitions.MapInfoDefinition.MapInfo.Episodes;
+        var episodes = GetVisibleEpisodes(archiveCollection);
         int count = episodes.Count - 4;
         if (count <= 0)
             return topPixelPadding;
@@ -33,7 +54,7 @@ public class NewGameEpisodeMenu : Menu
     public NewGameEpisodeMenu(IWindow window, IConfig config, HelionConsole console, SoundManager soundManager, ArchiveCollection archiveCollection) :
         base(window, config, console, soundManager, archiveCollection, GetTopPixelPadding(archiveCollection), true)
     {
-        var episodes = archiveCollection.Definitions.MapInfoDefinition.MapInfo.Episodes;
+        var episodes = GetVisibleEpisodes(archiveCollection);
         if (episodes.Count == 0)
         {
             Log.Error("Expected at least one episode definition");
@@ -44,9 +65,6 @@ public class NewGameEpisodeMenu : Menu
 
         foreach (EpisodeDef episode in episodes)
         {
-            if (episode.Optional && ArchiveCollection.Entries.FindByName(episode.PicName) == null)
-                continue;
-
             IMenuComponent component = MakeMenuComponent(episode);
             Components = Components.Add(component);
         }

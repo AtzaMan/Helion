@@ -56,6 +56,7 @@ public sealed class MenuDefDefinition
     public Dictionary<string, MenuDefOptionMenu> OptionMenus { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, List<(string Value, string Label)>> OptionValues { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, List<MenuDefListMenuItem>> ListMenus { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> ListMenuTitles { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public void PopulateMenuCVars(HashSet<string> target)
     {
@@ -112,8 +113,10 @@ public sealed class MenuDefDefinition
                 {
                     list = [];
                     ListMenus[menuName] = list;
+                    if (!append)
+                        ListMenuTitles.Remove(menuName);
                 }
-                ParseListMenuBody(parser, list);
+                ParseListMenuBody(parser, menuName, list);
             }
             else if (kw.Equals("OptionMenu", StringComparison.OrdinalIgnoreCase) ||
                      kw.Equals("AddOptionMenu", StringComparison.OrdinalIgnoreCase))
@@ -154,7 +157,7 @@ public sealed class MenuDefDefinition
         }
     }
 
-    private static void ParseListMenuBody(SimpleParser parser, List<MenuDefListMenuItem> items)
+    private void ParseListMenuBody(SimpleParser parser, string menuName, List<MenuDefListMenuItem> items)
     {
         if (!parser.ConsumeIf("{"))
             return;
@@ -183,14 +186,27 @@ public sealed class MenuDefDefinition
                 }
                 ConsumeRestOfLine(parser, itemLine);
             }
+            else if (itemKw.Equals("StaticText", StringComparison.OrdinalIgnoreCase) ||
+                     itemKw.Equals("StaticTextCentered", StringComparison.OrdinalIgnoreCase))
+            {
+                // Format: StaticText[Centered] x, y, "text" [, color]
+                _ = ReadArg(parser, itemLine);
+                _ = ReadArg(parser, itemLine);
+                string text = ReadArg(parser, itemLine);
+                if (!string.IsNullOrEmpty(text) && !ListMenuTitles.ContainsKey(menuName))
+                    ListMenuTitles[menuName] = text;
+                ConsumeRestOfLine(parser, itemLine);
+            }
             else if (itemKw.StartsWith("ifOption", StringComparison.OrdinalIgnoreCase) ||
                      itemKw.StartsWith("ifGame", StringComparison.OrdinalIgnoreCase))
             {
-                // Skip conditional header args on same line; take the else branch for SwapMenu (default false)
-                ConsumeRestOfLine(parser, itemLine);
-                bool takeThen = itemKw.Contains("doom", StringComparison.OrdinalIgnoreCase);
+                // Collect conditional header tokens on same line (e.g. IfGame(Doom, Strife, Chex));
+                // for IfOption(SwapMenu), default is false so the else branch is taken.
+                string condText = itemKw + " " + ConsumeRestOfLineText(parser, itemLine);
+                bool takeThen = itemKw.StartsWith("ifGame", StringComparison.OrdinalIgnoreCase) &&
+                                condText.Contains("doom", StringComparison.OrdinalIgnoreCase);
                 if (takeThen)
-                    ParseListMenuBody(parser, items);
+                    ParseListMenuBody(parser, menuName, items);
                 else
                     SkipBraceBlock(parser);
 
@@ -198,14 +214,14 @@ public sealed class MenuDefDefinition
                 {
                     parser.ConsumeString();
                     if (!takeThen)
-                        ParseListMenuBody(parser, items);
+                        ParseListMenuBody(parser, menuName, items);
                     else
                         SkipBraceBlock(parser);
                 }
             }
             else if (itemKw.Equals("else", StringComparison.OrdinalIgnoreCase))
             {
-                ParseListMenuBody(parser, items);
+                ParseListMenuBody(parser, menuName, items);
             }
             else
             {
@@ -483,6 +499,18 @@ public sealed class MenuDefDefinition
     {
         while (!parser.IsDone() && !parser.Peek('}') && parser.GetCurrentLine() == itemLine)
             parser.ConsumeString();
+    }
+
+    private static string ConsumeRestOfLineText(SimpleParser parser, int itemLine)
+    {
+        System.Text.StringBuilder sb = new();
+        while (!parser.IsDone() && !parser.Peek('}') && parser.GetCurrentLine() == itemLine)
+        {
+            if (sb.Length > 0)
+                sb.Append(' ');
+            sb.Append(parser.ConsumeString());
+        }
+        return sb.ToString();
     }
 
     private static void SkipBraceBlock(SimpleParser parser)

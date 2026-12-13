@@ -71,12 +71,12 @@ public partial class MenuLayer
             m_mouseMenu.Render(hud);
     }
 
-    private void PushVirtualResolution(IHudRenderContext hud)
+    private void PushVirtualResolution(IHudRenderContext hud, Menu? menu = null)
     {
         var dimension = new Dimension(320, 200);
         var aspectRatio = Constants.DoomVirtualAspectRatio;
 
-        if (TryPeekMenu(out var menu))
+        if (menu != null || TryPeekMenu(out menu))
         {
             if (menu.CurrentComponent is MenuSaveRowComponent || menu is MessageMenu)
             {
@@ -85,7 +85,7 @@ public partial class MenuLayer
                 dimension = new(320, 240);
                 aspectRatio = dimension.Width / (float)dimension.Height;
             }
-            else if (menu is MainMenu || menu is NewGameEpisodeMenu)
+            else if (menu is MainMenu || menu is NewGamePlayerClassMenu || menu is NewGameEpisodeMenu || menu is NewGameSkillMenu)
             {
                 int requiredHeight = ComputeLegacyMenuRequiredHeight(menu);
                 if (requiredHeight > 200)
@@ -111,7 +111,7 @@ public partial class MenuLayer
                     if (img.AddToOffsetY)
                     {
                         y += img.PaddingTopY;
-                        y += img.OverrideY ?? MainMenu.MenuItemHeight;
+                        y += img.OverrideY ?? (MainMenu.MenuItemHeight + img.PaddingBottomY);
                         if (y > maxBottom)
                             maxBottom = y;
                     }
@@ -178,10 +178,12 @@ public partial class MenuLayer
 
         if (menu is MessageMenu && m_menus.Count > 1)
         {
+            hud.PopVirtualDimension();
+            PushVirtualResolution(hud, m_menus[^2]);
             RenderMenu(hud, m_menus[^2], checkMouse: false);
             hud.PopVirtualDimension();
             DrawDarkBackground(hud);
-            PushVirtualResolution(hud);
+            PushVirtualResolution(hud, menu);
         }
 
         RenderMenu(hud, menu, checkMouse: true);
@@ -197,7 +199,7 @@ public partial class MenuLayer
         var offsetY = menu.TopPixelPadding;
         var detailsEnabled = m_config.Game.ExtendedSaveGameInfo;
         var firstRow = true;
-        var isLegacyMenu = menu is MainMenu || menu is NewGameEpisodeMenu;
+        var isLegacyMenu = menu is MainMenu || menu is NewGamePlayerClassMenu || menu is NewGameEpisodeMenu || menu is NewGameSkillMenu;
         var legacyBaseOffsetX = isLegacyMenu && hud.Dimension.Width > 320
             ? (hud.Dimension.Width - 320) / 2
             : 0;
@@ -753,7 +755,8 @@ public partial class MenuLayer
         {
             int rowHeight = 0;
             var height = hud.MeasureText("0", text.FontName, text.Size).Height;
-            hud.LineWrap(text.Text, text.FontName, text.Size, hud.Dimension.Width, m_lineWrapLines, out addHeight);
+            int maxWrapWidth = Math.Max(64, hud.Dimension.Width - 24);
+            hud.LineWrap(text.Text, text.FontName, text.Size, maxWrapWidth, m_lineWrapLines, out addHeight);
 
             foreach (var line in m_lineWrapLines)
             {
@@ -784,6 +787,17 @@ public partial class MenuLayer
             const int DefaultFontSize = 12;
             const int MinFontSize = 7;
             const int RightMargin = 8;
+            if (image.ImageAlign == Align.TopMiddle)
+            {
+                int headerMaxWidth = Math.Max(40, hud.Dimension.Width - RightMargin * 2);
+                int headerFontSize = FitLegacyMenuTextSize(hud, image.Title, Constants.Fonts.Small, DefaultFontSize, MinFontSize, headerMaxWidth, out string headerText, out Dimension headerDims);
+                int headerRowStep = image.OverrideY ?? (headerDims.Height + 2);
+                int headerDrawY = drawY + Math.Max(0, (headerRowStep - headerDims.Height) / 2);
+                hud.Text(headerText, Constants.Fonts.Small, headerFontSize, (0, headerDrawY), both: Align.TopMiddle, color: new Color(255, 64, 64));
+                offsetY += headerRowStep + image.PaddingBottomY;
+                return;
+            }
+
             int textOffsetX = (isLegacyMenu && image.OffsetX > 0 ? image.OffsetX : 48) + legacyBaseOffsetX;
             int maxWidth = Math.Max(40, hud.Dimension.Width - textOffsetX - RightMargin);
             int fontSize = FitLegacyMenuTextSize(hud, image.Title, Constants.Fonts.Small, DefaultFontSize, MinFontSize, maxWidth, out string displayText, out Dimension textDimensions);

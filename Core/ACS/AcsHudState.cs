@@ -1605,11 +1605,12 @@ public sealed class AcsHudState
         if (customFont != null && customFont.MaxHeight > 0)
         {
             resolvedFontName = customFont.Name;
-            baseHeight = Math.Clamp(customFont.MaxHeight / (double)Math.Max(1, customFont.UpscalingFactor), 6.0, 24.0);
+            baseHeight = Math.Clamp(customFont.LogicalMaxHeight, 6.0, 24.0);
             if (customFont.FixedWidth.HasValue && customFont.FixedWidth.Value > 0)
             {
                 isMonoFont = true;
-                monoBaseWidth = Math.Max(4.0, customFont.FixedWidth.Value / (double)Math.Max(1, customFont.UpscalingFactor));
+                double ratio = customFont.LogicalMaxHeight > 0 ? (double)customFont.MaxHeight / customFont.LogicalMaxHeight : Math.Max(1, customFont.UpscalingFactor);
+                monoBaseWidth = Math.Max(4.0, customFont.FixedWidth.Value / Math.Max(1.0, ratio));
             }
             return;
         }
@@ -1623,7 +1624,7 @@ public sealed class AcsHudState
             if (bigFont != null && bigFont.MaxHeight > 0)
             {
                 resolvedFontName = bigFont.Name;
-                baseHeight = Math.Clamp(bigFont.MaxHeight / (double)Math.Max(1, bigFont.UpscalingFactor), 8.0, 24.0);
+                baseHeight = Math.Clamp(bigFont.LogicalMaxHeight, 8.0, 24.0);
                 return;
             }
             resolvedFontName = Constants.Fonts.SmallGray;

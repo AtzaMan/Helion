@@ -469,6 +469,9 @@ public partial class Client
         if (m_archiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var cvarEntry))
             return ResolveModCVarValue(cvarEntry);
 
+        if (Helion.World.WorldBase.TryGetBuiltInCVarDefault(name, out string builtInDefault))
+            return m_config.TryGetSavedCVarValue(name, out string savedVal) ? savedVal : builtInDefault;
+
         return "0";
     }
 
@@ -513,6 +516,7 @@ public partial class Client
             m_globalData.SessionServerCVars[cvarEntry.Name] = newVal;
         if (cvarEntry.SaveToUserConfig || isMenuCVar)
             m_config.SetSavedCVarValue(cvarEntry.Name, newVal);
+        m_layerManager.WorldLayer?.World.OnModCVarChanged(cvarEntry.Name);
     }
 
     private void ApplyEvalVariable(string name, ConsoleEvalValue value)
@@ -559,8 +563,31 @@ public partial class Client
             return;
         }
 
+        if (Helion.World.WorldBase.TryGetBuiltInCVarDefault(name, out _))
+        {
+            ApplyBuiltInCVarValue(name, value.Text);
+            return;
+        }
+
         var existingCvar = m_layerManager.WorldLayer?.World.ZScriptRuntime?.GetCVar(name);
         existingCvar?.SetString(value.Text);
+    }
+
+    private void ApplyBuiltInCVarValue(string name, string newVal)
+    {
+        var world = m_layerManager.WorldLayer?.World;
+        var rt = world?.ZScriptRuntime;
+        if (rt != null)
+        {
+            var cv = rt.GetCVar(name);
+            if (cv != null)
+                cv.SetString(newVal);
+            else
+                rt.SetOrCreateCVar(name, Helion.Resources.Definitions.ZDoom.CVarInfoType.Int, newVal);
+        }
+
+        m_config.SetSavedCVarValue(name, newVal);
+        world?.OnModCVarChanged(name);
     }
 
     [ConsoleCommand("rebind", "Rebinds the currently triggered key to another command for this session")]
@@ -1353,6 +1380,20 @@ public partial class Client
             }
 
             ApplyModCVarValue(cvarEntry, args.Args[0]);
+            return true;
+        }
+
+        if (Helion.World.WorldBase.TryGetBuiltInCVarDefault(args.Command, out string builtInDefault))
+        {
+            if (args.Args.Empty())
+            {
+                string val = m_layerManager.WorldLayer?.World.ZScriptRuntime?.GetCVar(args.Command)?.StringValue
+                    ?? (m_config.TryGetSavedCVarValue(args.Command, out string savedVal) ? savedVal : builtInDefault);
+                HelionLog.Info($"{args.Command} is {val}");
+                return true;
+            }
+
+            ApplyBuiltInCVarValue(args.Command, args.Args[0]);
             return true;
         }
 

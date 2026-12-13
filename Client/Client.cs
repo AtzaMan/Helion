@@ -168,7 +168,7 @@ public partial class Client : IDisposable, IInputManagement
         m_consoleCommands.RegisterMethodsOrThrow(this);
         m_console.OnConsoleCommandEvent += Console_OnCommand;
         EnsureDefaultAltAttackBinding();
-        m_archiveCollection.Definitions.KeyConf.ApplyDefaultBinds(m_config.Keys);
+        m_archiveCollection.Definitions.KeyConf.ApplyDefaultBinds(m_config.Keys, IsKeyConfCommandActive);
         m_window.RenderFrame += Window_MainLoop;
         m_window.FramebufferResize += Window_FramebufferResize;
 
@@ -197,6 +197,29 @@ public partial class Client : IDisposable, IInputManagement
 
         if (!hasAltAttack && !hasMouseRight)
             m_config.Keys.Add(Helion.Window.Input.Key.MouseRight, Constants.Input.AltAttack);
+    }
+
+    private bool IsKeyConfCommandActive(string segment)
+    {
+        int space = segment.IndexOf(' ');
+        string verb = space >= 0 ? segment[..space] : segment;
+        if (string.IsNullOrEmpty(verb))
+            return false;
+
+        // netevent only applies when the active mod defines ZScript EventHandlers.
+        if (verb.Equals("netevent", StringComparison.OrdinalIgnoreCase))
+            return m_archiveCollection.HasZScriptEventHandlers();
+
+        if (m_archiveCollection.IsModCommandActive(segment))
+            return true;
+
+        if (m_consoleCommands.TryGet(verb, out _))
+            return true;
+
+        if (m_config.TryGetComponent(verb, out _))
+            return true;
+
+        return false;
     }
 
     private void VanillaRender_OnChanged(object? sender, bool e) =>
@@ -580,6 +603,7 @@ public partial class Client : IDisposable, IInputManagement
             return;
 
         m_filesLoaded = false;
+        m_archiveCollection.Definitions.KeyConf.ApplyDefaultBinds(m_config.Keys, IsKeyConfCommandActive);
         m_saveGameManager.LoadCurrentSaveFiles();
         LoadRendererFiles();
     }
@@ -957,9 +981,10 @@ public partial class Client : IDisposable, IInputManagement
         var envAppState = ReadAppState<EnvironmentAppState, EnvironmentAppStateFactory>(pathsManager, new EnvironmentAppStateFactory());
         var installAppState = ReadAppState<InstallAppState, InstallAppStateFactory>(pathsManager, new InstallAppStateFactory());
 
+        ArchiveCollection? archiveCollection = null;
         try
         {
-            ArchiveCollection archiveCollection = new(new FilesystemArchiveLocator(pathsManager, config, []), config, ArchiveCollection.StaticDataCache);
+            archiveCollection = new(new FilesystemArchiveLocator(pathsManager, config, []), config, ArchiveCollection.StaticDataCache);
             using HelionConsole console = new(archiveCollection.DataCache, config, commandLineArgs);
             LogClientInfo();
             InitOpenAL();
@@ -988,6 +1013,7 @@ public partial class Client : IDisposable, IInputManagement
             WriteAppState(envAppState);
             WriteAppState(installAppState);
 
+            archiveCollection?.DisposeArchives();
             TempFileManager.DeleteAllFiles();
         }
     }

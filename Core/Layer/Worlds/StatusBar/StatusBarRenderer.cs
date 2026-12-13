@@ -104,6 +104,10 @@ public class StatusBarRenderer
     private readonly LookupArray<EntityDefinition> m_id24WeaponPickupTypeLookup = new();
     private readonly LookupArray<EntityDefinition> m_id24AmmoTypeLookup = new();
     private readonly StatusBarConditionResolver m_resolver;
+    private readonly StatusBarNumberFontDef? m_automapFontOrange;
+    private readonly StatusBarNumberFontDef? m_automapFontYellow;
+    private readonly StatusBarNumberFontDef? m_automapFontWhite;
+    private readonly StatusBarNumberFontDef? m_automapFontGrey;
 
     private readonly Func<IHudRenderContext, StatusBarHudFontDef, char, string> m_getHudFontPatch;
     private readonly Func<IHudRenderContext, StatusBarNumberFontDef, char, string> m_getFontNumberPatch;
@@ -118,7 +122,16 @@ public class StatusBarRenderer
     private float m_lastUserScale = -1f;
     private bool m_lastAspectScale = true;
 
+    private const int SplitAmmoRowHeight = 7;
+    private const int StandardAmmoClusterHeight = 28;
+    private static readonly StatusBarCropDef AmmoOv3Digit2Crop = new() { Left = 0, Top = 0, Width = 5, Height = 6 };
+    private static readonly StatusBarCropDef AmmoOv3Digit3Crop = new() { Left = 11, Top = 7, Width = 5, Height = 6 };
+    private static readonly StatusBarCropDef AmmoOv3Digit4Crop = new() { Left = 11, Top = 0, Width = 5, Height = 6 };
+    private static readonly StatusBarCropDef AmmoOv3BottomHalfCrop = new() { Left = 0, Top = 14, Width = 16, Height = 13 };
+    private readonly List<(int Slot, EntityDefinition AmmoDef)> m_extraSlotAmmoRows = new(2);
+    private int m_lastAmmoClusterLayoutSignature = -1;
     private bool m_invalidateBounds;
+    private bool m_inSelectedAmmoGroup;
     private float m_userScale;
     private float m_aspectScaleY = 1.2f;
     private float m_vOffset;
@@ -134,7 +147,17 @@ public class StatusBarRenderer
         var sbarDef = archiveCollection.Definitions.StatusBarDefinition;
 
         foreach (StatusBarNumberFontDef f in sbarDef.NumberFonts)
+        {
             m_fontNumberLookup[f.Name] = f;
+            if (f.Stem.Equals("DGT2", StringComparison.OrdinalIgnoreCase))
+                m_automapFontOrange = f;
+            else if (f.Stem.Equals("DGT3", StringComparison.OrdinalIgnoreCase))
+                m_automapFontYellow = f;
+            else if (f.Stem.Equals("DGT6", StringComparison.OrdinalIgnoreCase))
+                m_automapFontWhite = f;
+            else if (f.Stem.Equals("DGT7", StringComparison.OrdinalIgnoreCase))
+                m_automapFontGrey = f;
+        }
 
         foreach (StatusBarHudFontDef f in sbarDef.HudFonts)
             m_hudFontLookup[f.Name] = f;
@@ -614,6 +637,42 @@ public class StatusBarRenderer
             DrawCarousel(hud, wrapper.Carousel, effectiveParentPos, containerHeight, widescreenOffset, rootPos);
     }
 
+    private static bool HasSelectedAmmoChild(StatusBarElementWrapper[]? children)
+    {
+        if (children == null)
+            return false;
+        for (int i = 0; i < children.Length; i++)
+        {
+            var num = children[i].Number ?? children[i].Percent;
+            if (num != null && num.Type == StatusBarNumberType.AmmoSelected)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsDetailedAmmoCluster(StatusBarBaseDef def)
+    {
+        var children = def.Children;
+        if (children == null || children.Length < 10)
+            return false;
+        var firstGraphic = children[0].Graphic;
+        return firstGraphic != null &&
+               firstGraphic.Patch.Equals("AMMO_OV3", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ContainsDetailedAmmoCluster(StatusBarBaseDef def)
+    {
+        var children = def.Children;
+        if (children == null)
+            return false;
+        for (int i = 0; i < children.Length; i++)
+        {
+            if (children[i].Canvas != null && IsDetailedAmmoCluster(children[i].Canvas!))
+                return true;
+        }
+        return false;
+    }
+
     private void DrawBase(IHudRenderContext hud,
         StatusBarCanvasDef def,
         Vec2I parentPos,
@@ -626,38 +685,218 @@ public class StatusBarRenderer
 
         Vec2I currentPos = ResolvePosition(def, parentPos, widescreenOffset);
 
-        bool hAlign = (def.Alignment & (StatusBarAlignment.Right | StatusBarAlignment.HCenter)) != 0;
-        bool vAlign = (def.Alignment & (StatusBarAlignment.Bottom | StatusBarAlignment.VCenter)) != 0;
+        bool prevInSelectedAmmo = m_inSelectedAmmoGroup;
+        if (HasSelectedAmmoChild(def.Children))
+            m_inSelectedAmmoGroup = true;
 
-        if (hAlign || vAlign)
+        bool isDetailedAmmoCluster = IsDetailedAmmoCluster(def);
+        EntityDefinition? slot2AmmoDef = null;
+        int extraSlotMask = 0;
+        if (isDetailedAmmoCluster)
         {
-            var bounds = ElementBounds.Empty;
-            if (def.Children != null)
-            {
-                foreach (StatusBarElementWrapper child in def.Children)
-                {
-                    if (!EvaluateWrapperConditions(child))
-                        continue;
+            slot2AmmoDef = m_resolver.ResolveSeparateSlot2AmmoDef(m_ctx.World, m_ctx.Player);
+            m_resolver.ResolveExtraSlotAmmoRows(m_ctx.Player, m_extraSlotAmmoRows);
+            extraSlotMask = ComputeExtraAmmoSlotMask(m_extraSlotAmmoRows);
+        }
 
-                    ElementBounds.Union(ref bounds, MeasureElement(hud, child, m_scale.X, m_scale.Y));
+        bool prevSeparateSlot2 = m_resolver.SeparateSlot2AmmoRowActive;
+        int prevExtraSlotMask = m_resolver.SeparateExtraAmmoSlotMask;
+        if (slot2AmmoDef != null)
+            m_resolver.SeparateSlot2AmmoRowActive = true;
+        if (extraSlotMask != 0)
+            m_resolver.SeparateExtraAmmoSlotMask = extraSlotMask;
+
+        try
+        {
+            bool hAlign = (def.Alignment & (StatusBarAlignment.Right | StatusBarAlignment.HCenter)) != 0;
+            bool vAlign = (def.Alignment & (StatusBarAlignment.Bottom | StatusBarAlignment.VCenter)) != 0;
+
+            if (hAlign || vAlign)
+            {
+                var bounds = ElementBounds.Empty;
+                if (def.Children != null)
+                {
+                    foreach (StatusBarElementWrapper child in def.Children)
+                    {
+                        if (!EvaluateWrapperConditions(child))
+                            continue;
+
+                        ElementBounds.Union(ref bounds, MeasureElement(hud, child, m_scale.X, m_scale.Y));
+                    }
+                }
+
+                if (bounds.X1 != int.MaxValue)
+                {
+                    if ((def.Alignment & StatusBarAlignment.HCenter) != 0)
+                        currentPos.X -= (bounds.X1 + bounds.X2) / 2;
+                    else if ((def.Alignment & StatusBarAlignment.Right) != 0)
+                        currentPos.X -= bounds.X2;
+
+                    if ((def.Alignment & StatusBarAlignment.VCenter) != 0)
+                        currentPos.Y -= (bounds.Y1 + bounds.Y2) / 2;
+                    else if ((def.Alignment & StatusBarAlignment.Bottom) != 0)
+                        currentPos.Y -= bounds.Y2;
                 }
             }
 
-            if (bounds.X1 != int.MaxValue)
-            {
-                if ((def.Alignment & StatusBarAlignment.HCenter) != 0)
-                    currentPos.X -= (bounds.X1 + bounds.X2) / 2;
-                else if ((def.Alignment & StatusBarAlignment.Right) != 0)
-                    currentPos.X -= bounds.X2;
+            if (isDetailedAmmoCluster && (slot2AmmoDef != null || m_extraSlotAmmoRows.Count > 0))
+                DrawDetailedAmmoCluster(hud, def, currentPos, containerHeight, widescreenOffset, rootPos, slot2AmmoDef, m_extraSlotAmmoRows);
+            else
+                DrawChildren(hud, def, currentPos, containerHeight, widescreenOffset, rootPos);
+        }
+        finally
+        {
+            m_resolver.SeparateSlot2AmmoRowActive = prevSeparateSlot2;
+            m_resolver.SeparateExtraAmmoSlotMask = prevExtraSlotMask;
+            m_inSelectedAmmoGroup = prevInSelectedAmmo;
+        }
+    }
 
-                if ((def.Alignment & StatusBarAlignment.VCenter) != 0)
-                    currentPos.Y -= (bounds.Y1 + bounds.Y2) / 2;
-                else if ((def.Alignment & StatusBarAlignment.Bottom) != 0)
-                    currentPos.Y -= bounds.Y2;
+    private static int ComputeExtraAmmoSlotMask(List<(int Slot, EntityDefinition AmmoDef)> rows)
+    {
+        int mask = 0;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            int slot = rows[i].Slot;
+            if (slot >= 0 && slot < 31)
+                mask |= 1 << slot;
+        }
+        return mask;
+    }
+
+    private void DrawDetailedAmmoCluster(IHudRenderContext hud,
+        StatusBarCanvasDef def,
+        Vec2I origin,
+        int containerHeight,
+        float widescreenOffset,
+        Vec2I rootPos,
+        EntityDefinition? slot2AmmoDef,
+        List<(int Slot, EntityDefinition AmmoDef)> extraSlotAmmoRows)
+    {
+        int rowStepY = (int)(SplitAmmoRowHeight * m_scale.Y);
+        int barOffY = (int)(1 * m_scale.Y);
+        int labelX = origin.X + (int)(-88 * m_scale.X);
+
+        if (slot2AmmoDef != null)
+        {
+            var ammoOv3Handle = def.Children?[0].Graphic?.Handle;
+
+            // Draw split 5-row slot labels cropped directly from AMMO_OV3 in ascending slot order: 2, 3, 4, 5, 6+7
+            DrawSBarTexture(hud, "AMMO_OV3", ammoOv3Handle, new Vec2I(labelX, origin.Y - rowStepY + barOffY),
+                Align.TopLeft, StatusBarAlignment.IgnoreTopOffset, cropDef: AmmoOv3Digit2Crop);
+            DrawSBarTexture(hud, "AMMO_OV3", ammoOv3Handle, new Vec2I(labelX, origin.Y + barOffY),
+                Align.TopLeft, StatusBarAlignment.IgnoreTopOffset, cropDef: AmmoOv3Digit3Crop);
+            DrawSBarTexture(hud, "AMMO_OV3", ammoOv3Handle, new Vec2I(labelX, origin.Y + rowStepY + barOffY),
+                Align.TopLeft, StatusBarAlignment.IgnoreTopOffset, cropDef: AmmoOv3Digit4Crop);
+            DrawSBarTexture(hud, "AMMO_OV3", ammoOv3Handle, new Vec2I(origin.X + (int)(-99 * m_scale.X), origin.Y + (int)(15 * m_scale.Y)),
+                Align.TopLeft, StatusBarAlignment.IgnoreTopOffset, cropDef: AmmoOv3BottomHalfCrop);
+
+            // Draw dedicated Slot 2 ammo row (e.g., Clip1 / Mauser9mm) at y = -7
+            DrawCustomAmmoRow(hud, new Vec2I(origin.X, origin.Y - rowStepY), slot2AmmoDef);
+
+            if (def.Children != null)
+            {
+                // Draw remaining SBARDEF ammo rows, placing Shells (3) at y = 0 and Bullets/Slot 4 (Clip2) at y = +7
+                for (int i = 0; i < def.Children.Length; i++)
+                {
+                    if (i == 0)
+                        continue; // Replaced AMMO_OV3 with split 2 / 3 / 4 / 5 / 6+7 labels above
+
+                    var child = def.Children[i];
+                    Vec2I childParentPos = origin;
+                    if (child.Canvas != null)
+                    {
+                        if (child.Canvas.Y == 0)
+                            childParentPos = new Vec2I(origin.X, origin.Y + rowStepY); // Slot 4 (Bullets / Clip2) -> row 4
+                        else if (child.Canvas.Y == SplitAmmoRowHeight)
+                            childParentPos = new Vec2I(origin.X, origin.Y - rowStepY); // Slot 3 (Shells) -> row 3
+                    }
+
+                    DrawElementWrapper(hud, child, childParentPos, containerHeight, widescreenOffset, rootPos);
+                }
             }
         }
-        
-        DrawChildren(hud, def, currentPos, containerHeight, widescreenOffset, rootPos);
+        else
+        {
+            DrawChildren(hud, def, origin, containerHeight, widescreenOffset, rootPos);
+        }
+
+        // Draw dedicated rows below 6+7 for owned higher custom-ammo weapon slots (e.g., Slot 8 HellishMissileLauncher, Slot 9 FlameCannon/HandGrenades)
+        for (int i = 0; i < extraSlotAmmoRows.Count; i++)
+        {
+            var (slot, ammoDef) = extraSlotAmmoRows[i];
+            int rowY = origin.Y + (int)((StandardAmmoClusterHeight + i * SplitAmmoRowHeight) * m_scale.Y);
+            string slotPatch = slot switch
+            {
+                8 => "DGT6NUM8",
+                9 => "DGT6NUM9",
+                _ => $"DGT6NUM{slot}"
+            };
+            DrawSBarTexture(hud, slotPatch, null, new Vec2I(labelX, rowY),
+                Align.TopLeft, StatusBarAlignment.IgnoreTopOffset);
+            DrawCustomAmmoRow(hud, new Vec2I(origin.X, rowY), ammoDef);
+        }
+    }
+
+    private void DrawCustomAmmoRow(IHudRenderContext hud, Vec2I rowOrigin, EntityDefinition ammoDef)
+    {
+        int amount = GetAmount(m_ctx.Player, ammoDef);
+        int maxAmount = GetMaxAmmoAmount(m_ctx.Player, ammoDef);
+        int percent = maxAmount > 0 ? (int)((amount / (float)maxAmount) * 100) : 0;
+        bool isActive = StatusBarConditionResolver.IsWeaponUsingAmmoDef(m_ctx.Player, ammoDef);
+
+        int barY = rowOrigin.Y + (int)(1 * m_scale.Y);
+        DrawSBarTexture(hud, "PROGBAR7", null, new Vec2I(rowOrigin.X + (int)(-80 * m_scale.X), barY),
+            Align.TopLeft, StatusBarAlignment.IgnoreTopOffset);
+        DrawSBarTexture(hud, "PROGBAR7", null, new Vec2I(rowOrigin.X + (int)(-60 * m_scale.X), barY),
+            Align.TopLeft, StatusBarAlignment.IgnoreTopOffset);
+
+        if (amount >= 1)
+        {
+            string segPatch = isActive ? "PROGBAR2" : (percent >= 100 ? "PROGBAR6" : "PROGBAR3");
+            for (int seg = 0; seg < 20; seg++)
+            {
+                if (seg > 0 && percent < seg * 5)
+                    break;
+                string patch = (seg == 0 && percent < 5) ? "PROGBAR1" : segPatch;
+                DrawSBarTexture(hud, patch, null, new Vec2I(rowOrigin.X + (int)((-80 + seg * 2) * m_scale.X), barY),
+                    Align.TopLeft, StatusBarAlignment.IgnoreTopOffset);
+            }
+        }
+
+        var fontDef = GetCustomAmmoRowFont(amount, percent, isActive);
+        string slashPatch = amount < 1
+            ? "ETM7PRCN"
+            : isActive
+                ? "ETM2PRCN"
+                : percent >= 100
+                    ? "ETM6PRCN"
+                    : "ETM3PRCN";
+
+        const StatusBarAlignment numAlign = StatusBarAlignment.Right | StatusBarAlignment.IgnoreTopOffset;
+        if (fontDef != null)
+        {
+            DrawFormattedNumber(hud, amount, fontDef, new Vec2I(rowOrigin.X + (int)(-22 * m_scale.X), rowOrigin.Y),
+                numAlign, 3, isPercent: false, translation: null, alpha: 1.0f);
+        }
+        DrawSBarTexture(hud, slashPatch, null, new Vec2I(rowOrigin.X + (int)(-17 * m_scale.X), barY),
+            Align.TopRight, numAlign);
+        if (fontDef != null)
+        {
+            DrawFormattedNumber(hud, maxAmount, fontDef, rowOrigin,
+                numAlign, 3, isPercent: false, translation: null, alpha: 1.0f);
+        }
+    }
+
+    public StatusBarNumberFontDef? GetCustomAmmoRowFont(int amount, int percent, bool isActive)
+    {
+        if (amount < 1)
+            return m_automapFontGrey ?? m_automapFontWhite;
+        if (isActive)
+            return m_automapFontOrange ?? m_automapFontYellow;
+        if (percent >= 100)
+            return m_automapFontWhite ?? m_automapFontYellow;
+        return m_automapFontYellow ?? m_automapFontWhite;
     }
 
     private void DrawList(IHudRenderContext hud,
@@ -762,6 +1001,9 @@ public class StatusBarRenderer
 
         float nScaleX = m_userScale;
         float nScaleY = m_userScale * m_aspectScaleY;
+        bool hasSplitSlot2Row = ContainsDetailedAmmoCluster(def) &&
+            m_resolver.ResolveSeparateSlot2AmmoDef(m_ctx.World, m_ctx.Player) != null;
+        int berserkShiftY = hasSplitSlot2Row ? (int)(SplitAmmoRowHeight * nScaleY) : 0;
 
         ElementBounds bounds = ElementBounds.Empty;
         if (def.Children != null)
@@ -771,7 +1013,15 @@ public class StatusBarRenderer
                 if (!EvaluateWrapperConditions(child))
                     continue;
 
-                ElementBounds.Union(ref bounds, MeasureElement(hud, child, nScaleX, nScaleY));
+                var childBounds = MeasureElement(hud, child, nScaleX, nScaleY);
+                if (berserkShiftY > 0 && child.Graphic != null &&
+                    child.Graphic.Patch.Equals("HEL-BERS", StringComparison.OrdinalIgnoreCase) &&
+                    childBounds.X1 != int.MaxValue)
+                {
+                    childBounds = new ElementBounds(childBounds.X1, childBounds.Y1 - berserkShiftY,
+                        childBounds.X2, childBounds.Y2 - berserkShiftY);
+                }
+                ElementBounds.Union(ref bounds, childBounds);
             }
         }
 
@@ -816,7 +1066,21 @@ public class StatusBarRenderer
         try
         {
             m_scale = (nScaleX, nScaleY);
-            DrawChildren(hud, def, nativeRoot, containerHeight, 0, nativeRoot);
+            if (berserkShiftY > 0 && def.Children != null)
+            {
+                foreach (StatusBarElementWrapper child in def.Children)
+                {
+                    Vec2I childPos = (child.Graphic != null &&
+                                      child.Graphic.Patch.Equals("HEL-BERS", StringComparison.OrdinalIgnoreCase))
+                        ? new Vec2I(nativeRoot.X, nativeRoot.Y - berserkShiftY)
+                        : nativeRoot;
+                    DrawElementWrapper(hud, child, childPos, containerHeight, 0, nativeRoot);
+                }
+            }
+            else
+            {
+                DrawChildren(hud, def, nativeRoot, containerHeight, 0, nativeRoot);
+            }
         }
         finally
         {
@@ -1373,13 +1637,29 @@ public class StatusBarRenderer
             return;
 
         var value = ResolveNumberValue(m_ctx.Player, number.Type, number.Param);
+        Vec2I pos = ResolvePosition(number, parentPos, widescreenOffset);
+        float alpha = number.Translucency ? 0.5f : 1.0f;
 
         if (!m_fontNumberLookup.TryGetValue(number.Font, out StatusBarNumberFontDef? fontDef))
+        {
+            DrawChildren(hud, number, pos, containerHeight, 0, (0, 0));
             return;
+        }
 
-        Vec2I pos = ResolvePosition(number, parentPos, widescreenOffset);
+        DrawFormattedNumber(hud, value, fontDef, pos, number.Alignment, number.MaxLength, isPercent, number.Translation, alpha);
+        DrawChildren(hud, number, pos, containerHeight, 0, (0, 0));
+    }
 
-        float alpha = number.Translucency ? 0.5f : 1.0f;
+    private void DrawFormattedNumber(IHudRenderContext hud,
+        int value,
+        StatusBarNumberFontDef fontDef,
+        Vec2I pos,
+        StatusBarAlignment alignment,
+        int maxLength,
+        bool isPercent,
+        string? translation,
+        float alpha)
+    {
         int totalWidth = 0;
         var monoWidth = GetFontMonoWidth(hud, fontDef.Type, fontDef.Name, fontDef, Type0WidthCache, Type1WidthCache, m_getFontNumberPatch);
 
@@ -1437,12 +1717,12 @@ public class StatusBarRenderer
         m_glyphCache.Length = glyphCount;
 
         float fitScale = 1.0f;
-        if (number.MaxLength > 0 && digitGlyphCount > number.MaxLength && totalBaseWidth > 0)
+        if (maxLength > 0 && digitGlyphCount > maxLength && totalBaseWidth > 0)
         {
             double slotDigitBaseWidth = monoWidth > 0
                 ? monoWidth
                 : (digitGlyphCount > 0 ? (double)digitBaseWidthSum / digitGlyphCount : 0.0);
-            double maxSlotBaseWidth = number.MaxLength * slotDigitBaseWidth + percentBaseWidth;
+            double maxSlotBaseWidth = maxLength * slotDigitBaseWidth + percentBaseWidth;
             if (maxSlotBaseWidth > 0 && totalBaseWidth > maxSlotBaseWidth)
             {
                 fitScale = (float)(maxSlotBaseWidth / totalBaseWidth);
@@ -1453,15 +1733,15 @@ public class StatusBarRenderer
         int drawX = pos.X;
         int drawY = pos.Y;
 
-        if ((number.Alignment & StatusBarAlignment.HCenter) != 0)
+        if ((alignment & StatusBarAlignment.HCenter) != 0)
             drawX -= totalWidth / 2;
-        else if ((number.Alignment & StatusBarAlignment.Right) != 0)
+        else if ((alignment & StatusBarAlignment.Right) != 0)
             drawX -= totalWidth;
 
         Align yAnchor = Align.TopLeft;
-        if ((number.Alignment & StatusBarAlignment.Bottom) != 0) 
+        if ((alignment & StatusBarAlignment.Bottom) != 0) 
             yAnchor = Align.BottomLeft;
-        else if ((number.Alignment & StatusBarAlignment.VCenter) != 0) 
+        else if ((alignment & StatusBarAlignment.VCenter) != 0) 
             yAnchor = Align.MiddleLeft;
 
         if (fitScale < 1.0f && maxBaseHeight > 0)
@@ -1483,18 +1763,16 @@ public class StatusBarRenderer
             if (fitScale == 1.0f)
             {
                 drawPos.X = drawX + g.Offset;
-                DrawSBarTexture(hud, g.Patch, g.Handle, drawPos, yAnchor, number.Alignment, number.Translation, alpha);
+                DrawSBarTexture(hud, g.Patch, g.Handle, drawPos, yAnchor, alignment, translation, alpha);
                 drawX += g.Width;
             }
             else
             {
                 drawPos.X = (int)Math.Round(curX) + (int)Math.Round(g.Offset * fitScale);
-                DrawSBarTexture(hud, g.Patch, g.Handle, drawPos, yAnchor, number.Alignment, number.Translation, alpha, scaleMultiplier: fitScale);
+                DrawSBarTexture(hud, g.Patch, g.Handle, drawPos, yAnchor, alignment, translation, alpha, scaleMultiplier: fitScale);
                 curX += g.BaseWidth * m_scale.X * fitScale;
             }
         }
-
-        DrawChildren(hud, number, pos, containerHeight, 0, (0, 0));
     }
 
     private void DrawStatTotals(IHudRenderContext hud,
@@ -1704,33 +1982,83 @@ public class StatusBarRenderer
             Math.Abs(def.LastBoundsScaleX - sX) > 0.001f ||
             Math.Abs(def.LastBoundsScaleY - sY) > 0.001f;
 
+        bool isDetailedAmmoCluster = IsDetailedAmmoCluster(def);
+        bool isSplitAmmoCluster = false;
+        int extraSlotCount = 0;
+        int extraSlotMask = 0;
+        if (isDetailedAmmoCluster)
+        {
+            isSplitAmmoCluster = m_resolver.ResolveSeparateSlot2AmmoDef(m_ctx.World, m_ctx.Player) != null;
+            m_resolver.ResolveExtraSlotAmmoRows(m_ctx.Player, m_extraSlotAmmoRows);
+            extraSlotCount = m_extraSlotAmmoRows.Count;
+            extraSlotMask = ComputeExtraAmmoSlotMask(m_extraSlotAmmoRows);
+            int layoutSig = (isSplitAmmoCluster ? 1 : 0) | (extraSlotMask << 1);
+            if (layoutSig != m_lastAmmoClusterLayoutSignature)
+            {
+                m_lastAmmoClusterLayoutSignature = layoutSig;
+                scaleMismatch = true;
+            }
+        }
+
         if (!m_ctx.HasTicks && !m_invalidateBounds && !scaleMismatch)
             return def.LastBounds;
 
         var contentBounds = ElementBounds.Empty;
-        foreach (StatusBarElementWrapper t in def.Children)
+        bool prevInSelectedAmmo = m_inSelectedAmmoGroup;
+        if (HasSelectedAmmoChild(def.Children))
+            m_inSelectedAmmoGroup = true;
+        bool prevSeparateSlot2 = m_resolver.SeparateSlot2AmmoRowActive;
+        int prevExtraSlotMask = m_resolver.SeparateExtraAmmoSlotMask;
+        if (isSplitAmmoCluster)
+            m_resolver.SeparateSlot2AmmoRowActive = true;
+        if (extraSlotMask != 0)
+            m_resolver.SeparateExtraAmmoSlotMask = extraSlotMask;
+        try
         {
-            if (!EvaluateWrapperConditions(t))
-                continue;
-
-            bool childScaleMismatch = !t.BoundsSet ||
-                Math.Abs(t.BoundsScaleX - sX) > 0.001f ||
-                Math.Abs(t.BoundsScaleY - sY) > 0.001f;
-
-            bool canReuseCachedBounds = !m_invalidateBounds && !childScaleMismatch &&
-                (t.Graphic != null || t.Face != null);
-
-            if (canReuseCachedBounds)
+            foreach (StatusBarElementWrapper t in def.Children)
             {
+                if (!EvaluateWrapperConditions(t))
+                    continue;
+
+                bool childScaleMismatch = !t.BoundsSet ||
+                    Math.Abs(t.BoundsScaleX - sX) > 0.001f ||
+                    Math.Abs(t.BoundsScaleY - sY) > 0.001f;
+
+                bool canReuseCachedBounds = !m_invalidateBounds && !childScaleMismatch &&
+                    (t.Graphic != null || t.Face != null);
+
+                if (canReuseCachedBounds)
+                {
+                    ElementBounds.Union(ref contentBounds, t.Bounds);
+                    continue;
+                }
+
+                t.Bounds = MeasureElement(hud, t, sX, sY);
+                t.BoundsScaleX = sX;
+                t.BoundsScaleY = sY;
+                t.BoundsSet = true;
                 ElementBounds.Union(ref contentBounds, t.Bounds);
-                continue;
             }
 
-            t.Bounds = MeasureElement(hud, t, sX, sY);
-            t.BoundsScaleX = sX;
-            t.BoundsScaleY = sY;
-            t.BoundsSet = true;
-            ElementBounds.Union(ref contentBounds, t.Bounds);
+            if (isSplitAmmoCluster && contentBounds.X1 != int.MaxValue)
+            {
+                int extraTop = -(int)(SplitAmmoRowHeight * sY);
+                if (extraTop < contentBounds.Y1)
+                    contentBounds = new ElementBounds(contentBounds.X1, extraTop, contentBounds.X2, contentBounds.Y2);
+            }
+
+            if (extraSlotCount > 0 && contentBounds.X1 != int.MaxValue)
+            {
+                int extraBottom = (int)((StandardAmmoClusterHeight + extraSlotCount * SplitAmmoRowHeight) * sY);
+                if (extraBottom > contentBounds.Y2)
+                    contentBounds = new ElementBounds(contentBounds.X1, contentBounds.Y1, contentBounds.X2, extraBottom);
+            }
+        }
+        finally
+        {
+            m_resolver.SeparateSlot2AmmoRowActive = prevSeparateSlot2;
+            m_resolver.SeparateExtraAmmoSlotMask = prevExtraSlotMask;
+            m_inSelectedAmmoGroup = prevInSelectedAmmo;
         }
 
         if (contentBounds.X1 == int.MaxValue)
@@ -2155,17 +2483,15 @@ public class StatusBarRenderer
             case StatusBarNumberType.Frags:
                 return 0;
             case StatusBarNumberType.Ammo:
-                return m_id24AmmoTypeLookup.TryGetValue(param, out var ammoDef)
-                    ? GetAmount(player, ammoDef)
-                    : 0;
+                return GetAmount(player, m_resolver.ResolveAmmoDefForId24Type(player, param));
 
             case StatusBarNumberType.AmmoSelected:
-                return GetAmount(player, player.Weapon?.AmmoDefinition);
+                return GetAmount(player, StatusBarConditionResolver.GetSelectedAmmoDefinition(player));
 
             case StatusBarNumberType.MaxAmmo:
-                return m_id24AmmoTypeLookup.TryGetValue(param, out var maxAmmoDef)
-                    ? GetMaxAmmoAmount(player, maxAmmoDef)
-                    : 0;
+                if (m_inSelectedAmmoGroup && StatusBarConditionResolver.HasSecondaryClipAmmo(player.Weapon))
+                    return GetMaxAmmoAmount(player, player.Weapon!.AmmoDefinition2);
+                return GetMaxAmmoAmount(player, m_resolver.ResolveAmmoDefForId24Type(player, param));
 
             case StatusBarNumberType.AmmoWeapon:
                 return m_id24PickupTypeLookup.TryGetValue(param, out var wDef)

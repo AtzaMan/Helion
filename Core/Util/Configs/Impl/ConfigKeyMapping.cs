@@ -18,7 +18,11 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
 
     public bool Changed { get; private set; }
     private readonly List<KeyCommandItem> m_commands = [];
+    private readonly List<KeyCommandItem> m_sessionDefaults = [];
+    private readonly Dictionary<(Key Key, string BaseCommand), string> m_sessionOverrides = new(new TransientRebindKeyComparer());
     private readonly Dictionary<(Key Key, string BaseCommand), string> m_transientRebinds = new(new TransientRebindKeyComparer());
+    private readonly List<KeyCommandItem> m_effectiveCache = [];
+    private bool m_effectiveDirty = true;
     public bool NoKeysBound => m_commands.Count == 0;
 
     private sealed class TransientRebindKeyComparer : IEqualityComparer<(Key Key, string BaseCommand)>
@@ -59,6 +63,9 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
         (Key.Five,          Constants.Input.WeaponSlot5),
         (Key.Six,           Constants.Input.WeaponSlot6),
         (Key.Seven,         Constants.Input.WeaponSlot7),
+        (Key.Eight,         Constants.Input.WeaponSlot8),
+        (Key.Nine,          Constants.Input.WeaponSlot9),
+        (Key.Zero,          Constants.Input.WeaponSlot0),
         (Key.PrintScreen,   Constants.Input.Screenshot),
         (Key.Equals,        Constants.Input.HudIncrease),
         (Key.Minus,         Constants.Input.HudDecrease),
@@ -107,7 +114,10 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
         Log.Trace("Resetting key bindings to defaults");
 
         m_commands.Clear();
+        m_sessionDefaults.Clear();
+        m_sessionOverrides.Clear();
         m_transientRebinds.Clear();
+        m_effectiveDirty = true;
 
         foreach ((Key key, string action) in DefaultBindingsByKey)
         {
@@ -127,6 +137,7 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
                 .First(binding => binding.command == Constants.Input.Menu);
 
             m_commands.Add(new(menuKey, Constants.Input.Menu));
+            m_effectiveDirty = true;
             Changed = true;
         }
     }
@@ -150,7 +161,10 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
 
         Changed = true;
         m_transientRebinds.Remove((key, command));
+        ClearSessionStateForKey(key);
+        m_sessionDefaults.RemoveAll(x => x.Command.Equals(command, StringComparison.OrdinalIgnoreCase));
         m_commands.Add(new(key, command));
+        m_effectiveDirty = true;
         return true;
     }
 
@@ -158,6 +172,8 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
     {
         int removed = m_commands.RemoveAll(x => x.Key == key);
         ClearTransientRebindsForKey(key);
+        ClearSessionStateForKey(key);
+        m_effectiveDirty = true;
         Changed = removed > 0;
         return removed > 0;
     }
@@ -177,6 +193,9 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
         }
 
         m_transientRebinds.Remove((key, command));
+        m_sessionDefaults.RemoveAll(x => x.Key == key && x.Command.Equals(command, StringComparison.OrdinalIgnoreCase));
+        ClearSessionOverridesForEffectiveCommand(key, command);
+        m_effectiveDirty = true;
         if (removed)
             Changed = true;
         return removed;
@@ -185,9 +204,10 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
     public bool ConsumeCommandKeyPress(string command, IConsumableInput input, out int scrollAmount)
     {
         scrollAmount = 0;
-        for (int i = 0; i < m_commands.Count; i++)
+        var commands = GetEffectiveKeyMapping();
+        for (int i = 0; i < commands.Count; i++)
         {
-            var cmd = m_commands[i];
+            var cmd = commands[i];
             if (!cmd.Command.Equals(command, StringComparison.OrdinalIgnoreCase))
                 continue;
 
@@ -217,9 +237,10 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
     public bool ConsumeCommandKeyDown(string command, IConsumableInput input, out int scrollAmount, out Key key)
     {
         scrollAmount = 0;
-        for (int i = 0; i < m_commands.Count; i++)
+        var commands = GetEffectiveKeyMapping();
+        for (int i = 0; i < commands.Count; i++)
         {
-            var cmd = m_commands[i];
+            var cmd = commands[i];
             key = cmd.Key;
             if (!cmd.Command.Equals(command, StringComparison.OrdinalIgnoreCase))
                 continue;
@@ -238,9 +259,10 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
     public bool ConsumeCommandKeyPressOrContinuousHold(string command, IConsumableInput input, out int scrollAmount)
     {
         scrollAmount = 0;
-        for (int i = 0; i < m_commands.Count; i++)
+        var commands = GetEffectiveKeyMapping();
+        for (int i = 0; i < commands.Count; i++)
         {
-            var cmd = m_commands[i];
+            var cmd = commands[i];
             if (!cmd.Command.Equals(command, StringComparison.OrdinalIgnoreCase))
                 continue;
 
@@ -256,9 +278,10 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
 
     public bool IsCommandKeyDown(string command, IConsumableInput input)
     {
-        for (int i = 0; i < m_commands.Count; i++)
+        var commands = GetEffectiveKeyMapping();
+        for (int i = 0; i < commands.Count; i++)
         {
-            var cmd = m_commands[i];
+            var cmd = commands[i];
             if (!cmd.Command.Equals(command, StringComparison.OrdinalIgnoreCase))
                 continue;
 
@@ -290,15 +313,113 @@ public partial class ConfigKeyMapping : IConfigKeyMapping
     {
         int removed = m_commands.RemoveAll(x => x.Key == key);
         ClearTransientRebindsForKey(key);
+        ClearSessionStateForKey(key);
+        m_effectiveDirty = true;
         Changed |= removed > 0;
     }
 
     public IList<KeyCommandItem> GetKeyMapping() => m_commands;
 
+    public IList<KeyCommandItem> GetEffectiveKeyMapping()
+    {
+        if (m_sessionDefaults.Count == 0 && m_sessionOverrides.Count == 0)
+            return m_commands;
+
+        if (!m_effectiveDirty)
+            return m_effectiveCache;
+
+        m_effectiveCache.Clear();
+        for (int i = 0; i < m_commands.Count; i++)
+        {
+            var item = m_commands[i];
+            if (m_sessionOverrides.TryGetValue((item.Key, item.Command), out string? overridden))
+                m_effectiveCache.Add(new(item.Key, overridden));
+            else
+                m_effectiveCache.Add(item);
+        }
+
+        for (int i = 0; i < m_sessionDefaults.Count; i++)
+            m_effectiveCache.Add(m_sessionDefaults[i]);
+
+        m_effectiveDirty = false;
+        return m_effectiveCache;
+    }
+
+    public void AddSessionDefault(Key key, string command)
+    {
+        if (key == Key.Unknown || string.IsNullOrWhiteSpace(command))
+            return;
+
+        for (int i = 0; i < m_sessionDefaults.Count; i++)
+        {
+            if (m_sessionDefaults[i].Key == key && m_sessionDefaults[i].Command.Equals(command, StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+
+        m_sessionDefaults.Add(new(key, command));
+        m_effectiveDirty = true;
+    }
+
+    public void SetSessionOverride(Key key, string baseCommand, string overrideCommand)
+    {
+        if (key == Key.Unknown || string.IsNullOrWhiteSpace(baseCommand) || string.IsNullOrWhiteSpace(overrideCommand))
+            return;
+
+        m_sessionOverrides[(key, baseCommand)] = overrideCommand;
+        m_effectiveDirty = true;
+    }
+
+    private void ClearSessionStateForKey(Key key)
+    {
+        m_sessionDefaults.RemoveAll(x => x.Key == key);
+        if (m_sessionOverrides.Count == 0)
+            return;
+
+        List<(Key, string)>? toRemove = null;
+        foreach (var k in m_sessionOverrides.Keys)
+        {
+            if (k.Key == key)
+            {
+                toRemove ??= [];
+                toRemove.Add(k);
+            }
+        }
+        if (toRemove != null)
+        {
+            foreach (var k in toRemove)
+                m_sessionOverrides.Remove(k);
+        }
+    }
+
+    private void ClearSessionOverridesForEffectiveCommand(Key key, string command)
+    {
+        if (m_sessionOverrides.Count == 0)
+            return;
+
+        List<(Key, string)>? toRemove = null;
+        foreach (var kv in m_sessionOverrides)
+        {
+            if (kv.Key.Key == key &&
+                (kv.Key.BaseCommand.Equals(command, StringComparison.OrdinalIgnoreCase) ||
+                 kv.Value.Equals(command, StringComparison.OrdinalIgnoreCase)))
+            {
+                toRemove ??= [];
+                toRemove.Add(kv.Key);
+            }
+        }
+        if (toRemove != null)
+        {
+            foreach (var k in toRemove)
+                m_sessionOverrides.Remove(k);
+        }
+    }
+
     public void ReloadDefaults(string command)
     {
         m_commands.RemoveAll(x => x.Command == command);
         ClearTransientRebindsForCommand(command);
+        m_sessionDefaults.RemoveAll(x => x.Command.Equals(command, StringComparison.OrdinalIgnoreCase));
+        m_effectiveDirty = true;
         foreach ((Key key, _) in DefaultBindingsByKey.Where(binding => binding.command == command))
         {
             Add(key, command);

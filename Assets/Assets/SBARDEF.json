@@ -2818,17 +2818,12 @@
                                       "translucency": false,
                                       "conditions": [
                                         {
-                                          "condition": 0,
-                                          "param": 7,
-                                          "param2": 0
-                                        },
-                                        {
-                                          "condition": 2,
-                                          "param": 7,
-                                          "param2": 0
-                                        },
-                                        {
                                           "condition": 6,
+                                          "param": 8,
+                                          "param2": 0
+                                        },
+                                        {
+                                          "condition": 9,
                                           "param": 8,
                                           "param2": 0
                                         }
@@ -2847,17 +2842,12 @@
                                       "translucency": false,
                                       "conditions": [
                                         {
-                                          "condition": 0,
-                                          "param": 8,
-                                          "param2": 0
-                                        },
-                                        {
-                                          "condition": 2,
-                                          "param": 8,
-                                          "param2": 0
-                                        },
-                                        {
                                           "condition": 6,
+                                          "param": 9,
+                                          "param2": 0
+                                        },
+                                        {
+                                          "condition": 9,
                                           "param": 9,
                                           "param2": 0
                                         }
@@ -3009,12 +2999,7 @@
                                       "translucency": false,
                                       "conditions": [
                                         {
-                                          "condition": 1,
-                                          "param": 7,
-                                          "param2": 0
-                                        },
-                                        {
-                                          "condition": 6,
+                                          "condition": 8,
                                           "param": 8,
                                           "param2": 0
                                         }
@@ -3033,12 +3018,7 @@
                                       "translucency": false,
                                       "conditions": [
                                         {
-                                          "condition": 1,
-                                          "param": 8,
-                                          "param2": 0
-                                        },
-                                        {
-                                          "condition": 6,
+                                          "condition": 8,
                                           "param": 9,
                                           "param2": 0
                                         }

@@ -47,14 +47,17 @@ public class MainMenu : Menu
             CreateMenuOption("M_NGAME", OffsetX, offsetY, CreateNewGameMenu())
         ];
 
-        // Surface custom MENUDEF MainMenu entries (e.g. Doom EXP's M_BUY -> BuyMenu)
+        // Surface custom MENUDEF MainMenu entries (e.g. Doom EXP's M_BUY -> BuyMenu, Brutal Doom Options)
         if (archiveCollection.Definitions.MenuDef.ListMenus.TryGetValue("MainMenu", out var customMainItems))
         {
+            HashSet<string> seenCustomTargets = new(StringComparer.OrdinalIgnoreCase);
             foreach (var item in customMainItems)
             {
                 if (IsBuiltInMainMenuTarget(item.TargetMenu))
                     continue;
                 if (!archiveCollection.Definitions.MenuDef.OptionMenus.ContainsKey(item.TargetMenu))
+                    continue;
+                if (!seenCustomTargets.Add(item.TargetMenu))
                     continue;
 
                 string target = item.TargetMenu;
@@ -195,19 +198,10 @@ public class MainMenu : Menu
 
     private Func<Menu?> CreateNewGameMenu()
     {
-        var episodes = ArchiveCollection.Definitions.MapInfoDefinition.MapInfo.Episodes;
-        bool hasEpisodes = episodes.Any(e => !e.PicName.Empty());
-        return hasEpisodes ?
-            () => new NewGameEpisodeMenu(Window, Config, Console, SoundManager, ArchiveCollection) :
-            () => new NewGameSkillMenu(Window,Config, Console, SoundManager, ArchiveCollection, GetDefaultEpisode());
-    }
+        if (NewGamePlayerClassMenu.GetSelectablePlayerClasses(ArchiveCollection).Count > 1)
+            return () => new NewGamePlayerClassMenu(Window, Config, Console, SoundManager, ArchiveCollection);
 
-    private string? GetDefaultEpisode()
-    {
-        if (ArchiveCollection.Definitions.MapInfoDefinition.MapInfo.Episodes.Count > 0)
-            return ArchiveCollection.Definitions.MapInfoDefinition.MapInfo.Episodes[0].StartMap;
-
-        return null;
+        return NewGamePlayerClassMenu.CreateNextNewGameMenu(Window, Config, Console, SoundManager, ArchiveCollection);
     }
 
     private Func<Menu?> ShowReadThis()

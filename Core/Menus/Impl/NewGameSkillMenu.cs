@@ -88,7 +88,7 @@ public class NewGameSkillMenu : Menu
                 string[] confirm = ArchiveCollection.Definitions.Language.GetMessages(mustConfirmMessage)
                     .Union(ArchiveCollection.Definitions.Language.GetMessages("$CONFIRM_YN")).ToArray();
 
-                var messageMenu = new MessageMenu(window, config, Console, soundManager, ArchiveCollection, confirm, true);
+                var messageMenu = new MessageMenu(window, config, Console, soundManager, ArchiveCollection, confirm, true, confirmWithEnter: true);
                 messageMenu.Cleared += MessageMenu_Cleared;
                 return messageMenu;
             };

@@ -1096,6 +1096,23 @@ public sealed class SBarInfoDefinition
         int h = hud.Dimension.Height;
         m_lastOccupiedRegions = HudOccupiedRegions.Empty(h);
         LastRenderedVisorOverlay = false;
+
+        if (!FullscreenOffsets)
+        {
+            int virtW = ResolutionWidth > 0 ? ResolutionWidth : 320;
+            int virtH = ResolutionHeight > 0 ? ResolutionHeight : 200;
+            hud.PushVirtualDimension((virtW, virtH), ResolutionScale.Center, Constants.DoomVirtualAspectRatio);
+            try
+            {
+                ExecuteCommandListNormal(FullscreenCommands, hud, world, player, virtW);
+            }
+            finally
+            {
+                hud.PopVirtualDimension();
+            }
+            return;
+        }
+
         double scale = ResolveScale(hudScale, w, h);
 
         int overlayW = ResolutionWidth;
@@ -1484,8 +1501,8 @@ public sealed class SBarInfoDefinition
         if (string.IsNullOrEmpty(imgName) || !hud.Textures.TryGet(imgName, out var handle, ResourceNamespace.Undefined))
             return;
 
-        int srcW = Math.Max(1, cmd.Width > 0 ? cmd.Width : handle.Dimension.Width);
-        int srcH = Math.Max(1, cmd.Height > 0 ? cmd.Height : handle.Dimension.Height);
+        int srcW = Math.Max(1, cmd.Width > 0 ? cmd.Width : handle.LogicalDimension.Width);
+        int srcH = Math.Max(1, cmd.Height > 0 ? cmd.Height : handle.LogicalDimension.Height);
         int vx = cmd.X;
         int vy = cmd.Y;
 
@@ -1520,7 +1537,7 @@ public sealed class SBarInfoDefinition
 
     private void RenderMugShotFullscreen(IHudRenderContext hud, Player player, SBarDrawCmd cmd, int screenW, int screenH, double scale, int overlayW, int overlayH, bool recordBounds = true)
     {
-        if (!TryGetMugShotPatch(hud, player, out string patch, out var handle))
+        if (!TryGetMugShotPatch(hud, player, cmd.ImageOrValue, out string patch, out var handle))
             return;
 
         var offset = RenderDimensions.TranslateDoomOffset(handle.Offset);
@@ -1554,11 +1571,11 @@ public sealed class SBarInfoDefinition
 
     private static void RenderMugShotNormal(IHudRenderContext hud, Player player, SBarDrawCmd cmd)
     {
-        if (!TryGetMugShotPatch(hud, player, out string patch, out var handle))
+        if (!TryGetMugShotPatch(hud, player, cmd.ImageOrValue, out string patch, out var handle))
             return;
 
-        int drawW = Math.Max(1, handle.Dimension.Width);
-        int drawH = Math.Max(1, handle.Dimension.Height);
+        int drawW = Math.Max(1, handle.LogicalDimension.Width);
+        int drawH = Math.Max(1, handle.LogicalDimension.Height);
         // Apply Doom patch / PNG grAb offsets (matching GZDoom DSBarInfo::DrawGraphic and SBARDEF DrawFace)
         // so mugshots (e.g. vanilla 24x29 offset (-5,-2) or 28x32 grAb (-3,-2)) center cleanly in the STBAR frame.
         var offset = RenderDimensions.TranslateDoomOffset(handle.Offset);
@@ -1567,15 +1584,15 @@ public sealed class SBarInfoDefinition
         hud.Image(patch, new HudBox((vx, vy), (vx + drawW, vy + drawH)), resourceNamespace: ResourceNamespace.Undefined);
     }
 
-    private static bool TryGetMugShotPatch(IHudRenderContext hud, Player player, out string patch, out IRenderableTextureHandle handle)
+    private static bool TryGetMugShotPatch(IHudRenderContext hud, Player player, string? facePrefix, out string patch, out IRenderableTextureHandle handle)
     {
-        patch = player.StatusBar.GetFacePatch();
-        if (string.IsNullOrEmpty(patch))
+        string basePatch = player.StatusBar.GetFacePatch();
+        if (string.IsNullOrEmpty(basePatch))
         {
             if (player.Health <= 0)
-                patch = "STFDEAD0";
+                basePatch = "STFDEAD0";
             else if (player.IsInvulnerable)
-                patch = "STFGOD0";
+                basePatch = "STFGOD0";
             else
             {
                 int pain = player.Health >= 80 ? 0
@@ -1583,10 +1600,24 @@ public sealed class SBarInfoDefinition
                     : player.Health >= 40 ? 2
                     : player.Health >= 20 ? 3
                     : 4;
-                patch = player.DamageCount > 0 ? $"STFOUCH{pain}" : $"STFST{pain}1";
+                basePatch = player.DamageCount > 0 ? $"STFOUCH{pain}" : $"STFST{pain}1";
             }
         }
 
+        if (!string.IsNullOrEmpty(facePrefix) &&
+            !facePrefix.Equals("STF", StringComparison.OrdinalIgnoreCase) &&
+            basePatch.Length > 3 &&
+            basePatch.StartsWith("STF", StringComparison.OrdinalIgnoreCase))
+        {
+            string customPatch = facePrefix + basePatch[3..];
+            if (hud.Textures.TryGet(customPatch, out handle!, ResourceNamespace.Undefined))
+            {
+                patch = customPatch;
+                return true;
+            }
+        }
+
+        patch = basePatch;
         if (hud.Textures.TryGet(patch, out handle!, ResourceNamespace.Undefined))
             return true;
         if (hud.Textures.TryGet("STFST01", out handle!, ResourceNamespace.Undefined))
@@ -1735,7 +1766,7 @@ public sealed class SBarInfoDefinition
         {
             var custom = hud.ArchiveCollection.GetFont(requestedFont);
             if (custom != null && custom.MaxHeight > 0)
-                return (custom.Name, custom.MaxHeight / Math.Max(1, custom.UpscalingFactor), false);
+                return (custom.Name, custom.LogicalMaxHeight, false);
 
             if (requestedFont.Equals("HUDFONT_DOOM", StringComparison.OrdinalIgnoreCase) ||
                 requestedFont.Equals("BIGFONT", StringComparison.OrdinalIgnoreCase))

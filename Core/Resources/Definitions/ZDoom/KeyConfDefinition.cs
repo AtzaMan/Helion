@@ -15,6 +15,7 @@ public sealed class KeyConfDefinition
     public Dictionary<string, string> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> PlayerClasses { get; } = [];
     public Dictionary<string, string> DefaultBinds { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<int, List<string>> WeaponSlots { get; } = [];
 
     public void Parse(Entry entry) => Parse(entry.ReadDataAsString());
 
@@ -63,6 +64,35 @@ public sealed class KeyConfDefinition
                 }
                 ConsumeRestOfLine(parser, line);
             }
+            else if (kw.Equals("setslot", StringComparison.OrdinalIgnoreCase) ||
+                     kw.Equals("addslotdefault", StringComparison.OrdinalIgnoreCase))
+            {
+                bool replace = kw.Equals("setslot", StringComparison.OrdinalIgnoreCase);
+                if (!parser.IsDone() && parser.GetCurrentLine() == line &&
+                    int.TryParse(parser.ConsumeString(), out int slotNum))
+                {
+                    if (replace || !WeaponSlots.TryGetValue(slotNum, out var list))
+                    {
+                        list = [];
+                        WeaponSlots[slotNum] = list;
+                    }
+                    while (!parser.IsDone() && parser.GetCurrentLine() == line)
+                    {
+                        string w = parser.ConsumeString();
+                        if (!string.IsNullOrWhiteSpace(w))
+                            list.Add(w);
+                    }
+                }
+                else
+                {
+                    ConsumeRestOfLine(parser, line);
+                }
+            }
+            else if (kw.Equals("clearweaponsections", StringComparison.OrdinalIgnoreCase))
+            {
+                WeaponSlots.Clear();
+                ConsumeRestOfLine(parser, line);
+            }
             else
             {
                 ConsumeRestOfLine(parser, line);
@@ -102,30 +132,111 @@ public sealed class KeyConfDefinition
             parser.ConsumeString();
     }
 
-    public void ApplyDefaultBinds(IConfigKeyMapping keys)
+    public void ApplyDefaultBinds(IConfigKeyMapping keys, Func<string, bool>? isCommandActive = null)
     {
         if (DefaultBinds.Count == 0)
             return;
 
-        var existing = keys.GetKeyMapping();
+        var effective = keys.GetEffectiveKeyMapping();
+        var persistent = keys.GetKeyMapping();
         foreach (var (keyName, command) in DefaultBinds)
         {
             if (string.IsNullOrWhiteSpace(command) || !TryParseZDoomKey(keyName, out Key key))
                 continue;
 
             bool cmdAlreadyBound = false;
-            bool keyAlreadyBound = false;
-            for (int i = 0; i < existing.Count; i++)
+            for (int i = 0; i < effective.Count; i++)
             {
-                if (existing[i].Command.Equals(command, StringComparison.OrdinalIgnoreCase))
+                if (effective[i].Command.Equals(command, StringComparison.OrdinalIgnoreCase))
+                {
                     cmdAlreadyBound = true;
-                if (existing[i].Key == key)
-                    keyAlreadyBound = true;
+                    break;
+                }
+            }
+            if (cmdAlreadyBound)
+                continue;
+
+            bool keyBoundInEffective = false;
+            bool keyHasActiveBinding = false;
+            List<string>? orphanedPersistentCommands = null;
+
+            for (int i = 0; i < persistent.Count; i++)
+            {
+                if (persistent[i].Key != key)
+                    continue;
+
+                keyBoundInEffective = true;
+                string existingCmd = persistent[i].Command;
+                if (IsBindingActive(existingCmd, isCommandActive))
+                {
+                    keyHasActiveBinding = true;
+                }
+                else
+                {
+                    orphanedPersistentCommands ??= [];
+                    orphanedPersistentCommands.Add(existingCmd);
+                }
             }
 
-            if (!cmdAlreadyBound && !keyAlreadyBound)
-                keys.Add(key, command);
+            if (!keyBoundInEffective)
+            {
+                for (int i = 0; i < effective.Count; i++)
+                {
+                    if (effective[i].Key == key)
+                    {
+                        keyBoundInEffective = true;
+                        keyHasActiveBinding = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!keyBoundInEffective)
+            {
+                if (isCommandActive != null)
+                    keys.AddSessionDefault(key, command);
+                else
+                    keys.Add(key, command);
+            }
+            else if (!keyHasActiveBinding && isCommandActive != null && orphanedPersistentCommands != null)
+            {
+                // All persistent bindings on this key are orphaned commands from another mod (e.g. switching from Doom EXP to Brutal Doom).
+                // Apply a session-only override so the active mod's controls work without clobbering the user's saved config.ini bindings.
+                keys.SetSessionOverride(key, orphanedPersistentCommands[0], command);
+            }
+
+            effective = keys.GetEffectiveKeyMapping();
         }
+    }
+
+    private bool IsBindingActive(string rawCommand, Func<string, bool>? isCommandActive)
+    {
+        if (string.IsNullOrWhiteSpace(rawCommand))
+            return false;
+
+        if (Helion.Util.Constants.BaseCommands.Contains(rawCommand) ||
+            rawCommand.Equals("+User1", StringComparison.OrdinalIgnoreCase) ||
+            rawCommand.Equals("+User2", StringComparison.OrdinalIgnoreCase) ||
+            rawCommand.Equals("+User3", StringComparison.OrdinalIgnoreCase) ||
+            rawCommand.Equals("+User4", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (isCommandActive == null)
+            return true;
+
+        foreach (string seg in rawCommand.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int space = seg.IndexOf(' ');
+            string verb = space >= 0 ? seg[..space] : seg;
+            if (Aliases.ContainsKey(verb))
+                return true;
+            if (isCommandActive(seg))
+                return true;
+        }
+
+        return false;
     }
 
     public static bool TryParseZDoomKey(string name, out Key key)

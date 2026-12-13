@@ -44,6 +44,9 @@ public partial class WorldLayer
         (Input.WeaponSlot5,    TickCommands.WeaponSlot5),
         (Input.WeaponSlot6,    TickCommands.WeaponSlot6),
         (Input.WeaponSlot7,    TickCommands.WeaponSlot7),
+        (Input.WeaponSlot8,    TickCommands.WeaponSlot8),
+        (Input.WeaponSlot9,    TickCommands.WeaponSlot9),
+        (Input.WeaponSlot0,    TickCommands.WeaponSlot0),
         (Input.WeaponGroup1,   TickCommands.WeaponGroup1),
         (Input.WeaponGroup2,   TickCommands.WeaponGroup2),
         (Input.WeaponGroup3,   TickCommands.WeaponGroup3),
@@ -130,7 +133,7 @@ public partial class WorldLayer
             m_console.SubmitInputText(Input.PreviousMap);
 
         if (m_parent.LoadingLayer == null && m_parent.TransitionLayer == null)
-            input.IterateCommands(World.Config.Keys.GetKeyMapping(), m_checkCommandAction);
+            input.IterateCommands(World.Config.Keys.GetEffectiveKeyMapping(), m_checkCommandAction);
     }
 
     private bool CheckCommand(IConsumableInput input, KeyCommandItem cmd)

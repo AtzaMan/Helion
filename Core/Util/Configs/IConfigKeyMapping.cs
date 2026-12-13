@@ -84,6 +84,22 @@ public interface IConfigKeyMapping
     IList<KeyCommandItem> GetKeyMapping();
 
     /// <summary>
+    /// Returns the effective key mapping for active gameplay and UI display, including session-only
+    /// mod defaults and session overrides for orphaned bindings from other mods. Never persisted to config.ini.
+    /// </summary>
+    IList<KeyCommandItem> GetEffectiveKeyMapping();
+
+    /// <summary>
+    /// Adds a session-only default mod binding (never persisted to config.ini; cleared if user explicitly rebinds the key).
+    /// </summary>
+    void AddSessionDefault(Key key, string command);
+
+    /// <summary>
+    /// Sets a session-only override for an orphaned binding from another mod (never modifies config.ini; persists across map loads).
+    /// </summary>
+    void SetSessionOverride(Key key, string baseCommand, string overrideCommand);
+
+    /// <summary>
     /// Restore default bindings for specified command
     /// </summary>
     void ReloadDefaults(string command);

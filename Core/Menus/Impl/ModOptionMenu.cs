@@ -78,7 +78,7 @@ public sealed class ModOptionMenu : Menu
         m_parent = parent;
         m_def = def;
         MenuTitle = ResolveLabel(string.IsNullOrEmpty(def.Title) ? def.Name : def.Title);
-        ArchiveCollection.Definitions.KeyConf.ApplyDefaultBinds(Config.Keys);
+        ArchiveCollection.Definitions.KeyConf.ApplyDefaultBinds(Config.Keys, ArchiveCollection.IsModCommandActive);
 
         var components = new List<IMenuComponent>();
         bool hasPricedRow = false;
@@ -490,7 +490,7 @@ public sealed class ModOptionMenu : Menu
         if (m_rebindingCommand != null && m_rebindingCommand.Equals(command, StringComparison.OrdinalIgnoreCase))
             return "Press a key...";
 
-        var mapping = Config.Keys.GetKeyMapping();
+        var mapping = Config.Keys.GetEffectiveKeyMapping();
         List<string>? bound = null;
         for (int i = 0; i < mapping.Count; i++)
         {
@@ -670,6 +670,9 @@ public sealed class ModOptionMenu : Menu
         if (ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var entry))
             return entry.DefaultValue;
 
+        if (World.WorldBase.TryGetBuiltInCVarDefault(name, out string builtInDefault))
+            return builtInDefault;
+
         return "0";
     }
 
@@ -687,6 +690,7 @@ public sealed class ModOptionMenu : Menu
         }
 
         Config.SetSavedCVarValue(name, value);
+        world?.OnModCVarChanged(name);
 
         WriteConfigFile();
     }
