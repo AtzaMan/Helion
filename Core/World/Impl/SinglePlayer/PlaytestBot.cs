@@ -911,6 +911,7 @@ public sealed class PlaytestBot
     private bool m_rushingTimedKey;
     private bool m_pathCrossesHazard;
     private int m_cliffBrakeHoldUntilTick = -100;
+    private bool m_airborneFromUpwardLaunch;
 
     private readonly MemoryStream m_jsonBuffer = new(2048);
     private readonly List<(double Dist, string Kind, int Id, double RelYawDeg, double ZDelta, bool Activated, bool Reachable, string Special, Vec2D Pos)> m_nearbyCache = new(32);
@@ -1462,6 +1463,7 @@ public sealed class PlaytestBot
         m_rushingTimedKey = false;
         m_pathCrossesHazard = false;
         m_cliffBrakeHoldUntilTick = -100;
+        m_airborneFromUpwardLaunch = false;
         m_lastTelemetryTick = -100;
         m_lastPollTick = -100;
         m_exitTelemetryWritten = false;
@@ -3259,6 +3261,13 @@ public sealed class PlaytestBot
         // 7. Project world-space moveGoalDir into player-local Forward/Backward/Left/Right commands,
         //    using precision continuous analog centerline tracking on narrow cliff-bounded tightropes
         //    (e.g. MAP24 8u-32u catwalks over -512 chasms), or quantization-exact WASD cliff protection elsewhere!
+        bool onOrAfterJumpWp = (m_pathIndex < m_path.Count && m_path[m_pathIndex].IsJumpOrGap) ||
+                               (m_pathIndex > 0 && m_pathIndex <= m_path.Count && m_path[m_pathIndex - 1].IsJumpOrGap);
+        if (player.OnGround || inJumpManeuver || onOrAfterJumpWp)
+            m_airborneFromUpwardLaunch = false;
+        else if (player.Velocity.Z > 0.0)
+            m_airborneFromUpwardLaunch = true;
+
         bool usedTightropeController = false;
         bool groundedOrSmallStep = player.OnGround ||
                                    (player.Position.Z - player.Sector.Floor.Z <= MaxStepUpHeight + 0.5 && player.Velocity.Z <= 0.0);
@@ -3281,8 +3290,19 @@ public sealed class PlaytestBot
                 double distToRunway = player.Position.XY.Distance(m_path[m_pathIndex].Position);
                 runwayLookCap = Math.Max(18.0, distToRunway + 8.0);
             }
+            double airControl = world.ScriptAirControl ?? world.MapInfo.AirControl ??
+                                world.ArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GameDefaults?.AirControl ?? Player.AirControl;
+            double airborneFloorZ = !player.OnGround
+                ? world.ToSubsector(player.Position.X, player.Position.Y).Sector.Floor.Z
+                : player.Position.Z;
+            bool enforceLedgeAirborne = combatTarget != null && !player.OnGround && m_airborneFromUpwardLaunch &&
+                                        airControl >= 0.1 &&
+                                        m_liftState == LiftRideState.None && !inJumpManeuver && !onOrAfterJumpWp &&
+                                        player.Position.Z >= airborneFloorZ &&
+                                        player.Position.Z - airborneFloorZ <= 64.0 &&
+                                        (player.Velocity.Z > 0.0 || player.Position.Z - airborneFloorZ > 8.0);
             EmitMovementCommands(world, player, cmd, moveGoalDir,
-                enforceLedgeSafety: protectLedgeDrop && player.OnGround && !inJumpManeuver,
+                enforceLedgeSafety: protectLedgeDrop && (player.OnGround || enforceLedgeAirborne) && !inJumpManeuver,
                 inCombat: combatTarget != null,
                 maxLookDistOverride: runwayLookCap,
                 avoidDamageFloor: !intentionalHazard || combatTarget != null);
@@ -14438,12 +14458,15 @@ public sealed class PlaytestBot
 
         var lockDefs = world.ArchiveCollection.Definitions.LockDefinitions;
         Vec2D pPos = player.Position.XY;
-        double pZ = player.Position.Z;
+        double floorUnderZ = world.ToSubsector(pPos.X, pPos.Y).Sector.Floor.Z;
+        double pZ = (!player.OnGround && player.Position.Z >= floorUnderZ && player.Position.Z - floorUnderZ <= 64.0)
+            ? floorUnderZ
+            : player.Position.Z;
 
         // 0. Cliff-overhang rescue: in Doom, a player's 16u-radius box can keep OnGround==true even after
         //    knockback or momentum pushes their center 1..15u past a cliff edge. Immediately pull straight
         //    back onto the nearest high-ground direction instead of letting normal ray probes reject all 8 moves!
-        if (world.ToSubsector(pPos.X, pPos.Y).Sector.Floor.Z < pZ - MaxStepUpHeight)
+        if (floorUnderZ < pZ - MaxStepUpHeight)
         {
             int rescueChoice = -1;
             double bestRescueScore = double.NegativeInfinity;
@@ -14521,8 +14544,8 @@ public sealed class PlaytestBot
             double brakeDist = inCombat
                 ? Math.Clamp(speed * 5.2 + 16.0, 30.0, 80.0)
                 : Math.Clamp(Math.Min(speed * 3.8, 54.0) + highSpeedExtra, 22.0, 74.0);
-            bool velUnsafe = !IsDirectionCliffSafe(world, player, velDir, brakeDist, useWhiskers: false, maxWhisker, lockDefs, avoidCrossLiftTriggers: avoidLiftCross, avoidTeleports: avoidLiftCross, allowNarrowCrackBridge: !inCombat, avoidDamageFloor: avoidDamageFloor, damageLookCap: inCombat ? double.PositiveInfinity : 24.0) ||
-                             (inCombat && !IsDirectionCliffSafe(world, player, velDir, Math.Min(brakeDist, 38.0), useWhiskers: true, maxWhisker, lockDefs, avoidCrossLiftTriggers: avoidLiftCross, avoidTeleports: avoidLiftCross, allowNarrowCrackBridge: false, avoidDamageFloor: avoidDamageFloor));
+            bool velUnsafe = !IsDirectionCliffSafe(world, player, velDir, brakeDist, useWhiskers: false, maxWhisker, lockDefs, avoidCrossLiftTriggers: avoidLiftCross, avoidTeleports: avoidLiftCross, allowNarrowCrackBridge: !inCombat, avoidDamageFloor: avoidDamageFloor, damageLookCap: inCombat ? double.PositiveInfinity : 24.0, originZOverride: pZ) ||
+                             (inCombat && !IsDirectionCliffSafe(world, player, velDir, Math.Min(brakeDist, 38.0), useWhiskers: true, maxWhisker, lockDefs, avoidCrossLiftTriggers: avoidLiftCross, avoidTeleports: avoidLiftCross, allowNarrowCrackBridge: false, avoidDamageFloor: avoidDamageFloor, originZOverride: pZ));
             if (velUnsafe)
             {
                 brakingCliff = true;
@@ -14568,7 +14591,7 @@ public sealed class PlaytestBot
                 double swy = stdF * sinA - stdR * 0.8 * cosA;
                 double swLen = Math.Sqrt(swx * swx + swy * swy);
                 Vec2D stdDir = new(swx / swLen, swy / swLen);
-                if (IsDirectionCliffSafe(world, player, stdDir, lookDist, useWhiskers: true, maxWhisker, lockDefs, avoidCrossLiftTriggers: avoidLiftCross, avoidTeleports: avoidLiftCross, allowNarrowCrackBridge: !inCombat, avoidDamageFloor: avoidDamageFloor, damageLookCap: inCombat ? double.PositiveInfinity : 26.0))
+                if (IsDirectionCliffSafe(world, player, stdDir, lookDist, useWhiskers: true, maxWhisker, lockDefs, avoidCrossLiftTriggers: avoidLiftCross, avoidTeleports: avoidLiftCross, allowNarrowCrackBridge: !inCombat, avoidDamageFloor: avoidDamageFloor, damageLookCap: inCombat ? double.PositiveInfinity : 26.0, originZOverride: pZ))
                 {
                     if (stdF > 0)
                         cmd.Add(TickCommands.Forward);
@@ -14606,7 +14629,7 @@ public sealed class PlaytestBot
                     continue;
 
                 Vec2D candDir = new(wx / wLen, wy / wLen);
-                if (!IsDirectionCliffSafe(world, player, candDir, probeDist, useWhiskers, maxWhisker, lockDefs, avoidCrossLiftTriggers: avoidLiftCross, avoidTeleports: avoidLiftCross, allowNarrowCrackBridge: !inCombat, avoidDamageFloor: avoidDamageFloor, damageLookCap: inCombat ? double.PositiveInfinity : 26.0))
+                if (!IsDirectionCliffSafe(world, player, candDir, probeDist, useWhiskers, maxWhisker, lockDefs, avoidCrossLiftTriggers: avoidLiftCross, avoidTeleports: avoidLiftCross, allowNarrowCrackBridge: !inCombat, avoidDamageFloor: avoidDamageFloor, damageLookCap: inCombat ? double.PositiveInfinity : 26.0, originZOverride: pZ))
                     continue;
 
                 double dot = candDir.X * desiredDir.X + candDir.Y * desiredDir.Y;
@@ -14668,10 +14691,11 @@ public sealed class PlaytestBot
         bool avoidTeleports = false,
         bool allowNarrowCrackBridge = false,
         bool avoidDamageFloor = true,
-        double damageLookCap = double.PositiveInfinity)
+        double damageLookCap = double.PositiveInfinity,
+        double? originZOverride = null)
     {
         Vec2D origin = player.Position.XY;
-        double originZ = player.Position.Z;
+        double originZ = originZOverride ?? player.Position.Z;
         if (!IsRayCliffSafe(world, player, origin, originZ, dir, lookDist, lockDefs, avoidCrossLiftTriggers, avoidTeleports, allowNarrowCrackBridge, avoidDamageFloor, damageLookCap))
             return false;
 
