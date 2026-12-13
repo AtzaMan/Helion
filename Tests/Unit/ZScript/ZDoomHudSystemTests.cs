@@ -42,6 +42,7 @@ public class ZDoomHudSystemTests
         public Box2I Area => ((0, 0), (dim.Width, dim.Height));
         public Box2F UV => ((0, 0), (1, 1));
         public Dimension Dimension => dim;
+        public Dimension LogicalDimension => dim;
         public Vec2I Offset => offset;
     }
 

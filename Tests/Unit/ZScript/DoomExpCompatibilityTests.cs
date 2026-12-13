@@ -18555,8 +18555,10 @@ actor Wave2Child : Wave2Base {
                     "PlaytestBot must execute HookSwitch after buying UpgradeHook_Xp to avoid Doom EXP's all-3-token hook lockout");
 
                 var ssg = wBot.Player.Inventory.Weapons.GetWeapon("PerkSuperShotgun")!;
+                wBot.SetTickCommand(wBot.Player, new TickCommand());
                 wBot.Player.ChangeWeapon(ssg);
-                for (int t = 0; t < 40; t++) wBot.Tick();
+                for (int t = 0; t < 120 && (wBot.Player.Weapon != ssg || wBot.Player.PendingWeapon != null); t++)
+                    wBot.Tick();
                 FireHook(wBot).Should().BeGreaterThan(0, "upgraded hook must fire right after PlaytestBot purchases UpgradeHook_Xp");
                 KillAndRespawn(wBot);
                 FireHook(wBot).Should().BeGreaterThan(0, "upgraded hook must continue firing after Solo-Net respawn");
@@ -20033,6 +20035,7 @@ actor Wave2Child : Wave2Base {
         var lastYawById = new Dictionary<int, double>();
         var lastPitchById = new Dictionary<int, double>();
         var lastDeltaYawById = new Dictionary<int, double>();
+        var lastSeenTickById = new Dictionary<int, int>();
         int yawDiscontinuities = 0;
         int pitchDiscontinuities = 0;
         int yawReversals = 0;
@@ -20062,7 +20065,8 @@ actor Wave2Child : Wave2Base {
                 if (Math.Abs(stepYaw) > 0.01 || Math.Abs(stepPitch) > 0.01)
                     totalRotatingSamples++;
 
-                if (lastYawById.TryGetValue(e.Id, out double prevTickEndYaw))
+                bool consecutiveTick = lastSeenTickById.TryGetValue(e.Id, out int lastSeenTick) && lastSeenTick == t - 1;
+                if (consecutiveTick && lastYawById.TryGetValue(e.Id, out double prevTickEndYaw))
                 {
                     double yawGap = ZScriptMath.DeltaAngle(prevTickEndYaw, prevYaw);
                     if (Math.Abs(yawGap) > 0.05)
@@ -20083,7 +20087,7 @@ actor Wave2Child : Wave2Base {
                     }
                 }
 
-                if (lastPitchById.TryGetValue(e.Id, out double prevTickEndPitch))
+                if (consecutiveTick && lastPitchById.TryGetValue(e.Id, out double prevTickEndPitch))
                 {
                     double pitchGap = prevPitch - prevTickEndPitch;
                     if (Math.Abs(pitchGap) > 0.05)
@@ -20097,6 +20101,7 @@ actor Wave2Child : Wave2Base {
                 lastYawById[e.Id] = curYaw;
                 lastPitchById[e.Id] = curPitch;
                 lastDeltaYawById[e.Id] = stepYaw;
+                lastSeenTickById[e.Id] = t;
             }
         }
 
