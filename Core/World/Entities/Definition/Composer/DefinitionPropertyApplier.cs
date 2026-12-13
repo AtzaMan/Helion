@@ -29,7 +29,7 @@ public static class DefinitionPropertyApplier
             definition.Properties.ScaleY = properties.YScale.Value;
 
         if (properties.BounceType != null)
-            definition.Properties.BounceType = properties.BounceType.Value;
+            definition.ApplyBounceType(properties.BounceType.Value);
         if (properties.BounceFactor != null)
             definition.Properties.BounceFactor = properties.BounceFactor.Value;
         if (properties.WallBounceFactor != null)
@@ -315,8 +315,31 @@ public static class DefinitionPropertyApplier
         if (properties.Powerup.Type != null)
             definition.Properties.Powerup.Type = properties.Powerup.Type;
 
+        if (properties.Player.DisplayName != null)
+            definition.Properties.Player.DisplayName = properties.Player.DisplayName;
+        if (properties.Player.CrouchSprite != null)
+            definition.Properties.Player.CrouchSprite = properties.Player.CrouchSprite;
+        if (properties.Player.Face != null)
+            definition.Properties.Player.Face = properties.Player.Face;
+        if (properties.Player.SoundClass != null)
+            definition.Properties.Player.SoundClass = properties.Player.SoundClass;
+        if (properties.Player.RunHealth.HasValue)
+            definition.Properties.Player.RunHealth = properties.Player.RunHealth.Value;
+        if (properties.Player.MaxHealth.HasValue)
+            definition.Properties.Player.MaxHealth = properties.Player.MaxHealth.Value;
+        if (properties.Player.JumpZ.HasValue)
+            definition.Properties.Player.JumpZ = properties.Player.JumpZ.Value;
+        if (properties.Player.ViewHeight.HasValue)
+            definition.Properties.Player.ViewHeight = properties.Player.ViewHeight.Value;
+        if (properties.Player.ForwardMove != null)
+            definition.Properties.Player.ForwardMove = new Properties.Components.PlayerMoveProperty(properties.Player.ForwardMove.Walk, properties.Player.ForwardMove.Run);
+        if (properties.Player.SideMove != null)
+            definition.Properties.Player.SideMove = new Properties.Components.PlayerMoveProperty(properties.Player.SideMove.Walk, properties.Player.SideMove.Run);
+
         if (properties.Player.StartItem != null)
         {
+            // ZDoom DECORATE semantics: declaring Player.StartItem on a subclass replaces inherited start items.
+            definition.Properties.Player.StartItem.Clear();
             foreach (var startItem in properties.Player.StartItem)
                 definition.Properties.Player.StartItem.Add(new Properties.Components.PlayerStartItem(startItem.Name, startItem.Amount ?? 0));
         }

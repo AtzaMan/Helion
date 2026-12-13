@@ -107,16 +107,18 @@ public class EntityDefinitionComposer
             m_definitions[actorDefinition.Replaces] = definition;
             if (definition.IsAmmo)
                 m_ammoReplacementDefinitions[actorDefinition.Replaces] = definition;
-            if (definition.EditorId == null)
-            {
-                var replaced = GetByExactName(actorDefinition.Replaces);
-                if (replaced?.EditorId != null)
-                    m_editorNumToDefinition[replaced.EditorId.Value] = definition;
-            }
+            var replaced = GetByExactName(actorDefinition.Replaces);
+            if (replaced != null && (replaced.EditorId != null || replaced.IsMapPlaceable))
+                definition.IsMapPlaceable = true;
+            if (definition.EditorId == null && replaced?.EditorId != null)
+                m_editorNumToDefinition[replaced.EditorId.Value] = definition;
         }
 
         if (definition.EditorId != null)
+        {
+            definition.IsMapPlaceable = true;
             m_editorNumToDefinition[definition.EditorId.Value] = definition;
+        }
 
         return definition;
     }
@@ -193,19 +195,26 @@ public class EntityDefinitionComposer
     public void ChangeEntityEditorID(EntityDefinition definition, int newID)
     {
         definition.EditorId = newID;
+        definition.IsMapPlaceable = true;
         m_editorNumToDefinition[newID] = definition;
     }
 
     public void SetEntityDefinition(EntityDefinition definition)
     {
         if (definition.EditorId.HasValue)
+        {
+            definition.IsMapPlaceable = true;
             m_editorNumToDefinition[definition.EditorId.Value] = definition;
+        }
         m_definitions[definition.Name] = definition;
         m_definitionsByExactName[definition.Name] = definition;
     }
 
     public void RegisterReplacement(string replacesName, EntityDefinition replacement)
     {
+        var replaced = GetByExactName(replacesName);
+        if (replaced != null && (replaced.EditorId != null || replaced.IsMapPlaceable))
+            replacement.IsMapPlaceable = true;
         m_definitions[replacesName] = replacement;
         if (replacement.IsAmmo)
             m_ammoReplacementDefinitions[replacesName] = replacement;

@@ -262,4 +262,5 @@ public interface IWorld : IDisposable
     GameFilesModel GetGameFilesModel();
     Player GetCameraPlayer();
     ListenerParams GetListener();
+    void OnModCVarChanged(string name);
 }

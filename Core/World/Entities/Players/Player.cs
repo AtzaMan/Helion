@@ -256,6 +256,7 @@ public class Player : Entity
         m_previousWeapon = null;
 
         StatusBar = new PlayerStatusBar(this);
+        ScriptCheatsMask = 0;
         ScriptUserButtons = 0;
         PrevScriptUserButtons = 0;
         PendingScriptUserButtons = 0;
@@ -653,7 +654,7 @@ public class Player : Entity
             var def = WorldStatic.EntityManager.DefinitionComposer.GetByName(item.Name);
             if (def == null)
             {
-                Log.Error($"Invalid player start item: {item.Name}");
+                Log.Warn($"Invalid player start item: {item.Name}");
                 continue;
             }
 
@@ -666,6 +667,8 @@ public class Player : Entity
         EntityDefinition? startWeaponDef = null;
         EntityDefinition? forceStartWeaponDef = null;
         int bestSelectionOrder = int.MaxValue;
+        bool isCustomPlayerClass = !WorldStatic.Dehacked &&
+            !Definition.Name.Equals(Constants.PlayerClass, StringComparison.OrdinalIgnoreCase);
         foreach (var (def, forceInitialWeaponRaise) in startWeapons)
         {
             GiveWeapon(def, null, giveDefaultAmmo: false, autoSwitch: false);
@@ -678,6 +681,12 @@ public class Player : Entity
             if (WorldStatic.Dehacked)
             {
                 startWeaponDef = def;
+            }
+            else if (isCustomPlayerClass)
+            {
+                // ZDoom APlayerPawn::GiveDefaultInventory raises the first weapon declared in Player.StartItem
+                // (e.g. Brutal Doom Doomer2 starts with BrutalPistol even though its SelectionOrder is higher than Melee_Attacks).
+                startWeaponDef ??= def;
             }
             else if (def.Properties.Weapons.SelectionOrder <= bestSelectionOrder)
             {
@@ -1346,24 +1355,44 @@ public class Player : Entity
         return interpolatedPos;
     }
 
+    private bool IsInSpawnSequence()
+    {
+        if (!Definition.SpawnState.HasValue)
+            return false;
+
+        int spawnIdx = Definition.SpawnState.Value;
+        if (FrameState.Frame.MasterFrameIndex == spawnIdx)
+            return true;
+
+        var frames = WorldStatic.Frames;
+        return (uint)spawnIdx < (uint)frames.Count &&
+               frames[spawnIdx].ContainsInSequence(FrameState.Frame, frames);
+    }
+
     private void SetRunningFrameState()
     {
         if (!Definition.SeeState.HasValue || IsDead())
             return;
 
+        // Match GZDoom P_MovePlayer: frozen players (CF_FROZEN / CF_TOTALLYFROZEN / FrozenTics) cannot move
+        // and must not transition Spawn -> See while frozen (interrupting Spawn initialization such as Brutal Doom's
+        // brief SetPlayerProperty(0, 1, 0) ... SetPlayerProperty(0, 0, 0) respawn guard leaves the player stuck frozen).
+        if (IsFrozen() || (ScriptCheatsMask & (64 | 2048)) != 0)
+            return;
+
         bool hasMoveSpeed = TickCommand.ForwardMoveSpeed > 0 || TickCommand.SideMoveSpeed > 0;
 
         // Toggle between spawn and see states (stopped and running) based on movement
-        if (hasMoveSpeed && Definition.SpawnState.HasValue &&
-            FrameState.Frame.MasterFrameIndex == Definition.SpawnState.Value &&
-            Definition.SeeState.HasValue)
+        if (hasMoveSpeed && Definition.SpawnState.HasValue && Definition.SeeState.HasValue)
         {
-            FrameState.SetFrameIndex(this, Definition.SeeState.Value);
+            if (IsInSpawnSequence())
+                FrameState.SetFrameIndex(this, Definition.SeeState.Value);
         }
         else if (!hasMoveSpeed && Velocity == Vec3D.Zero && Definition.SpawnState.HasValue &&
             FrameState.Frame.MasterFrameIndex != Definition.SpawnState.Value &&
-            // Doom hard-coded this to check for any of the 4 running states S_PLAY_RUN1 - S_PLAY_RUN4
-            FrameState.Frame.MasterFrameIndex - Definition.SeeState.Value < 4)
+            // Doom hard-coded this to check for any of the 4 running states S_PLAY_RUN1 - S_PLAY_RUN4;
+            // unsigned comparison prevents negative offsets (e.g. states before SeeState) from resetting to Spawn.
+            (uint)(FrameState.Frame.MasterFrameIndex - Definition.SeeState.Value) < 4)
         {
             FrameState.SetFrameIndex(this, Definition.SpawnState.Value);
         }
@@ -1604,8 +1633,20 @@ public class Player : Entity
         return new Vec3D(x, y, 0);
     }
 
-    private static int GetWeaponSlot(TickCommands tickCommand) =>
-        (int)tickCommand - (int)TickCommands.WeaponSlot1 + 1;
+    private static int GetWeaponSlot(TickCommands tickCommand) => tickCommand switch
+    {
+        TickCommands.WeaponSlot1 => 1,
+        TickCommands.WeaponSlot2 => 2,
+        TickCommands.WeaponSlot3 => 3,
+        TickCommands.WeaponSlot4 => 4,
+        TickCommands.WeaponSlot5 => 5,
+        TickCommands.WeaponSlot6 => 6,
+        TickCommands.WeaponSlot7 => 7,
+        TickCommands.WeaponSlot8 => 8,
+        TickCommands.WeaponSlot9 => 9,
+        TickCommands.WeaponSlot0 => 0,
+        _ => -1,
+    };
 
     private static readonly TickCommands[] WeaponSlotCommands =
     [
@@ -1616,6 +1657,9 @@ public class Player : Entity
         TickCommands.WeaponSlot5,
         TickCommands.WeaponSlot6,
         TickCommands.WeaponSlot7,
+        TickCommands.WeaponSlot8,
+        TickCommands.WeaponSlot9,
+        TickCommands.WeaponSlot0,
     ];
 
     private static TickCommands GetWeaponSlotCommand(TickCommand tickCommand)
@@ -1884,16 +1928,17 @@ public class Player : Entity
                 flags = null;
             }
 
-            bool gavePrimary = AddAmmo(ammoDef, definition, ammoGive, flags, autoSwitchWeapon);
+            bool gavePrimary = ammoGive > 0 && AddAmmo(ammoDef, definition, ammoGive, flags, autoSwitchWeapon);
+            bool gaveSecondary = false;
             if (!string.IsNullOrEmpty(definition.Properties.Weapons.AmmoType2) &&
                 definition.Properties.Weapons.AmmoGive2 > 0 &&
                 !definition.Properties.Weapons.AmmoType2.Equals(definition.Properties.Weapons.AmmoType, StringComparison.OrdinalIgnoreCase))
             {
                 var ammoDef2 = WorldStatic.EntityManager.DefinitionComposer.GetAmmoDefinition(definition.Properties.Weapons.AmmoType2);
                 if (ammoDef2 != null)
-                    AddAmmo(ammoDef2, definition, definition.Properties.Weapons.AmmoGive2, flags, autoSwitchWeapon: false);
+                    gaveSecondary = AddAmmo(ammoDef2, definition, definition.Properties.Weapons.AmmoGive2, flags, autoSwitchWeapon: false);
             }
-            return gavePrimary;
+            return gavePrimary || gaveSecondary;
 
         }
 
@@ -1931,7 +1976,8 @@ public class Player : Entity
 
     public double GetForwardMovementSpeed()
     {
-        if (TickCommand.IsFastSpeed(WorldStatic.World.Config.Game.AlwaysRun))
+        bool canRun = Properties.Player.RunHealth <= 0 || Health >= Properties.Player.RunHealth;
+        if (canRun && TickCommand.IsFastSpeed(WorldStatic.World.Config.Game.AlwaysRun))
             return ForwardMovementSpeedRun * GetMoveSpeedFactor();
 
         return ForwardMovementSpeedWalk * GetMoveSpeedFactor();
@@ -1939,7 +1985,8 @@ public class Player : Entity
 
     public double GetSideMovementSpeed()
     {
-        if (TickCommand.IsFastSpeed(WorldStatic.World.Config.Game.AlwaysRun))
+        bool canRun = Properties.Player.RunHealth <= 0 || Health >= Properties.Player.RunHealth;
+        if (canRun && TickCommand.IsFastSpeed(WorldStatic.World.Config.Game.AlwaysRun))
             return SideMovementSpeedRun * GetMoveSpeedFactor();
 
         return SideMovementSpeedWalk * GetMoveSpeedFactor();
@@ -2330,6 +2377,9 @@ public class Player : Entity
         if (Weapon == null)
             return;
 
+        if ((IsFrozen() || (ScriptCheatsMask & (64 | 2048)) != 0) && IsInSpawnSequence())
+            return;
+
         if (Weapon.Definition.Flags.WeaponMeleeWeapon())
         {
             if (Definition.MissileState.HasValue)
@@ -2550,7 +2600,7 @@ public class Player : Entity
         }
 
         bool damageApplied = base.Damage(source, damage, setPainState, damageType, options, customDamageType);
-        if (damageApplied)
+        if (damageApplied && !IsDisposed)
         {
             SetAttacker(source?.Owner() ?? source);
             PlayPainSound(damage);

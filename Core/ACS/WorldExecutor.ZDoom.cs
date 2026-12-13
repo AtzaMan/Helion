@@ -664,7 +664,7 @@ public partial class WorldExecutor
         }
     }
 
-    private void HandleSetPlayerProperty(Entity? activator, int allPlayers, int set, int prop)
+    internal void HandleSetPlayerProperty(Entity? activator, int allPlayers, int set, int prop)
     {
         if (allPlayers != 0)
         {
@@ -729,7 +729,7 @@ public partial class WorldExecutor
         if (string.IsNullOrEmpty(cmd))
             return null;
         string? bound = null;
-        var keys = m_world.Config.Keys.GetKeyMapping();
+        var keys = m_world.Config.Keys.GetEffectiveKeyMapping();
         for (int i = 0; i < keys.Count; i++)
         {
             if (keys[i].Command.Equals(cmd, StringComparison.OrdinalIgnoreCase))
@@ -1287,6 +1287,8 @@ public partial class WorldExecutor
 
     private string? GetDeclaredModPlayerClass()
     {
+        if (!string.IsNullOrEmpty(m_world.Config.Game.SelectedPlayerClass))
+            return m_world.Config.Game.SelectedPlayerClass;
         if (m_world.GameInfo.PlayerClasses.Count > 0)
             return m_world.GameInfo.PlayerClasses[0];
         if (m_world.ArchiveCollection.Definitions.KeyConf.PlayerClasses.Count > 0)
@@ -1543,6 +1545,13 @@ public partial class WorldExecutor
                 return bv ? 1 : 0;
         }
 
+        if (Helion.World.WorldBase.TryGetBuiltInCVarDefault(name, out string builtInDefault))
+        {
+            string val = m_world.Config.TryGetSavedCVarValue(name.ToString(), out string saved) ? saved : builtInDefault;
+            if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int iv))
+                return iv;
+        }
+
         return 0;
     }
 
@@ -1584,6 +1593,12 @@ public partial class WorldExecutor
                 m_world.GlobalData.SessionServerCVars[entry.Name] = strVal;
             if (entry.SaveToUserConfig || isMenuCVar)
                 m_world.Config.SetSavedCVarValue(entry.Name, strVal);
+            m_world.OnModCVarChanged(entry.Name);
+        }
+        else if (Helion.World.WorldBase.TryGetBuiltInCVarDefault(name, out _))
+        {
+            m_world.Config.SetSavedCVarValue(name, strVal);
+            m_world.OnModCVarChanged(name);
         }
     }
 
@@ -1601,6 +1616,8 @@ public partial class WorldExecutor
             .GetAlternateLookup<ReadOnlySpan<char>>()
             .TryGetValue(name, out var entry))
             return Helion.World.WorldBase.ResolveCVarInfoValue(m_world, entry);
+        if (Helion.World.WorldBase.TryGetBuiltInCVarDefault(name, out string builtInDefault))
+            return m_world.Config.TryGetSavedCVarValue(name.ToString(), out string saved) ? saved : builtInDefault;
         return string.Empty;
     }
 
@@ -1637,6 +1654,12 @@ public partial class WorldExecutor
                 m_world.GlobalData.SessionServerCVars[entry.Name] = value;
             if (entry.SaveToUserConfig || isMenuCVar)
                 m_world.Config.SetSavedCVarValue(entry.Name, value);
+            m_world.OnModCVarChanged(entry.Name);
+        }
+        else if (Helion.World.WorldBase.TryGetBuiltInCVarDefault(name, out _))
+        {
+            m_world.Config.SetSavedCVarValue(name, value);
+            m_world.OnModCVarChanged(name);
         }
     }
 
@@ -1816,7 +1839,25 @@ public partial class WorldExecutor
         return ZScriptWorldRuntime.CountScriptInventory(ent, item);
     }
 
-    private static int CF_PlayerClass(ThreadHandle thread, ReadOnlySpan<uint> args) => 0;
+    private int CF_PlayerClass(ThreadHandle thread, ReadOnlySpan<uint> args)
+    {
+        int playerNum = args.Get(0);
+        Player? player = playerNum < 0
+            ? (thread.GetActivator(m_world)?.PlayerObj ?? m_world.Player)
+            : (m_world.EntityManager.GetRealPlayer(playerNum) ?? (playerNum == 0 ? m_world.Player : null));
+        if (player == null)
+            return -1;
+
+        var classes = m_world.GameInfo.PlayerClasses.Count > 0
+            ? m_world.GameInfo.PlayerClasses
+            : m_world.ArchiveCollection.Definitions.KeyConf.PlayerClasses;
+        for (int i = 0; i < classes.Count; i++)
+        {
+            if (player.Definition.Name.Equals(classes[i], StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+        return 0;
+    }
 
     private int CF_GetPlayerProp(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
@@ -2426,6 +2467,9 @@ public partial class WorldExecutor
         if (flag.Equals("CORPSE", StringComparison.OrdinalIgnoreCase)) return ent.Flags.Corpse();
         if (flag.Equals("DONTCORPSE", StringComparison.OrdinalIgnoreCase)) return ent.DontCorpse;
         if (flag.Equals("NOEXPLODEFLOOR", StringComparison.OrdinalIgnoreCase)) return ent.NoExplodeFloor;
+        if (flag.Equals("CEILINGHUGGER", StringComparison.OrdinalIgnoreCase)) return ent.CeilingHugger;
+        if (flag.Equals("FLOORHUGGER", StringComparison.OrdinalIgnoreCase)) return ent.FloorHugger;
+        if (flag.Equals("BOUNCEONCEILINGS", StringComparison.OrdinalIgnoreCase)) return ent.BounceOnCeilings;
         if (flag.Equals("INVULNERABLE", StringComparison.OrdinalIgnoreCase)) return ent.Flags.Invulnerable() || ent.ScriptNoDamage;
         if (flag.Equals("NODAMAGE", StringComparison.OrdinalIgnoreCase)) return ent.ScriptNoDamage;
         if (flag.Equals("NOPAIN", StringComparison.OrdinalIgnoreCase)) return ent.ScriptNoPain;
@@ -2730,8 +2774,10 @@ public partial class WorldExecutor
         switch (flag.ToUpperInvariant())
         {
             case "SOLID": ent.World.PhysicsManager.SetSolidDynamic(ent, set); return true;
-            case "SHOOTABLE": ent.Flags.SetShootable(set); return true;
-            case "NONSHOOTABLE": ent.Flags.SetShootable(!set); return true;
+            case "SHOOTABLE": ent.Flags.SetShootable(set); ent.SyncBlockmapPhysicsState(); return true;
+            case "NONSHOOTABLE": ent.Flags.SetShootable(!set); ent.SyncBlockmapPhysicsState(); return true;
+            case "SPECIAL": ent.Flags.SetSpecial(set); ent.SyncBlockmapPhysicsState(); return true;
+            case "TOUCHY": ent.Flags.SetTouchy(set); ent.SyncBlockmapPhysicsState(); return true;
             case "INVULNERABLE": ent.Flags.SetInvulnerable(set); ent.ScriptNoDamage = set; return true;
             case "NODAMAGE": ent.ScriptNoDamage = set; return true;
             case "NOPAIN":
@@ -2757,6 +2803,9 @@ public partial class WorldExecutor
             case "CORPSE": ent.Flags.SetCorpse(set); return true;
             case "DONTCORPSE": ent.DontCorpse = set; return true;
             case "NOEXPLODEFLOOR": ent.NoExplodeFloor = set; return true;
+            case "CEILINGHUGGER": ent.CeilingHugger = set; return true;
+            case "FLOORHUGGER": ent.FloorHugger = set; return true;
+            case "BOUNCEONCEILINGS": ent.BounceOnCeilings = set; return true;
             case "COUNTKILL": ent.SetCountKillFlag(set); return true;
             case "COUNTITEM": ent.SetCountItemFlag(set); return true;
             case "ISMONSTER": ent.Flags.SetIsMonster(set); return true;

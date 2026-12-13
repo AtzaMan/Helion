@@ -75,6 +75,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public Entity? RenderBlockPrevious;
     public int RenderBlock = -1;
     public BlockRange BlockRange;
+    public bool InPhysicsBlockmap;
 
     public int BlockmapCount;
     public EntityFlags Flags;
@@ -162,7 +163,11 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public bool IsIceCorpse;
     public bool DontCorpse;
     public bool NoExplodeFloor;
+    public bool BounceOnCeilings;
+    public bool CeilingHugger;
+    public bool FloorHugger;
     public bool WasExtremeDeath;
+    public bool InChase;
     public string? LastDeathDamageType;
     public Dictionary<string, int>? ActorInventory;
 
@@ -461,6 +466,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     private Entity? m_tracer;
     private Entity? m_owner;
     private Entity? m_master;
+    internal Entity? MasterChildHead;
+    internal Entity? MasterChildNext;
+    internal Entity? MasterChildPrev;
     private Entity? m_onEntity;
     private Entity? m_overEntity;
 
@@ -485,6 +493,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         SubsectorId = 0;
         Properties = null!;
         BlockRange.StartX = Constants.ClearBlock;
+        InPhysicsBlockmap = false;
         BlockingBlockLineIndex = -1;
     }
 
@@ -492,6 +501,10 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         Sector sector, IWorld world, in SpecialArgs args)
     {
         IsDisposed = false;
+        InPhysicsBlockmap = false;
+        MasterChildHead = null;
+        MasterChildNext = null;
+        MasterChildPrev = null;
         ActiveTickNext = null;
         ActiveTickPrevious = null;
         IsTickActive = false;
@@ -588,6 +601,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         IsIceCorpse = false;
         DontCorpse = definition.DontCorpse;
         NoExplodeFloor = definition.NoExplodeFloor;
+        BounceOnCeilings = definition.BounceOnCeilings;
+        CeilingHugger = definition.CeilingHugger;
+        FloorHugger = definition.FloorHugger;
         WasExtremeDeath = false;
         LastDeathDamageType = null;
         ActorInventory?.Clear();
@@ -642,6 +658,10 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         World = world;
         Index = index;
         IsDisposed = false;
+        InPhysicsBlockmap = false;
+        MasterChildHead = null;
+        MasterChildNext = null;
+        MasterChildPrev = null;
         ActiveTickNext = null;
         ActiveTickPrevious = null;
         IsTickActive = false;
@@ -738,6 +758,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         IsIceCorpse = false;
         DontCorpse = definition.DontCorpse;
         NoExplodeFloor = definition.NoExplodeFloor;
+        BounceOnCeilings = definition.BounceOnCeilings;
+        CeilingHugger = definition.CeilingHugger;
+        FloorHugger = definition.FloorHugger;
         WasExtremeDeath = false;
         LastDeathDamageType = null;
         m_remainingBounces = definition.Properties.BounceCount;
@@ -746,6 +769,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         m_lastReflectTick = int.MinValue / 2;
         m_lastReflectDefId = -1;
         m_lastReflectOwnerId = -1;
+        InPhysicsBlockmap = false;
 
         Position = entityModel.Box.GetCenter();
         Height = entityModel.Box.Height;
@@ -1008,11 +1032,43 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         m_ownerId = entity == null ? 0 : entity.Id;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void UnlinkFromMasterChildren()
+    {
+        var oldMaster = m_master;
+        if (oldMaster != null && oldMaster.Id == m_masterId)
+        {
+            if (MasterChildPrev != null)
+                MasterChildPrev.MasterChildNext = MasterChildNext;
+            else if (ReferenceEquals(oldMaster.MasterChildHead, this))
+                oldMaster.MasterChildHead = MasterChildNext;
+
+            if (MasterChildNext != null)
+                MasterChildNext.MasterChildPrev = MasterChildPrev;
+        }
+        MasterChildPrev = null;
+        MasterChildNext = null;
+    }
+
     public void SetMaster(Entity? entity)
     {
+        int newId = entity == null ? 0 : entity.Id;
+        if (ReferenceEquals(m_master, entity) && m_masterId == newId)
+            return;
+
+        UnlinkFromMasterChildren();
+
         m_master = entity;
-        m_masterId = entity == null ? 0 : entity.Id;
+        m_masterId = newId;
+
+        if (entity != null && !ReferenceEquals(entity, this) && !entity.IsDisposed)
+        {
+            var head = entity.MasterChildHead;
+            MasterChildNext = head;
+            MasterChildPrev = null;
+            if (head != null)
+                head.MasterChildPrev = this;
+            entity.MasterChildHead = this;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1147,10 +1203,29 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         BlockingSector3D = null;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsBlockmapPhysicsEntity() =>
+        (Flags.Flags1 & (EntityFlags.SpecialFlag | EntityFlags.SolidFlag | EntityFlags.ShootableFlag)) != 0 ||
+        (Flags.Flags2 & EntityFlags.TouchyFlag) != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SyncBlockmapPhysicsState()
+    {
+        if (BlockRange.StartX == Constants.ClearBlock)
+            return;
+
+        bool wantPhysics = IsBlockmapPhysicsEntity();
+        if (wantPhysics != InPhysicsBlockmap)
+            World?.Blockmap.UpdatePhysicsLink(this, wantPhysics);
+    }
+
     public void UnlinkBlockMapBlocks()
     {
         if (BlockRange.StartX == Constants.ClearBlock)
             return;
+
+        bool wasInPhysics = InPhysicsBlockmap;
+        InPhysicsBlockmap = false;
 
         for (var by = BlockRange.StartY; by <= BlockRange.EndY; by++)
         {
@@ -1167,6 +1242,21 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
                         if (index < block.EntityIndicesLength)
                             Array.Copy(data, index + 1, data, index, block.EntityIndicesLength - index);
                         break;
+                    }
+                }
+
+                if (wasInPhysics)
+                {
+                    var pdata = block.PhysicsEntityIndices;
+                    for (int index = block.PhysicsEntityIndicesLength - 1; index >= 0; index--)
+                    {
+                        if (pdata[index] == Index)
+                        {
+                            block.PhysicsEntityIndicesLength--;
+                            if (index < block.PhysicsEntityIndicesLength)
+                                Array.Copy(pdata, index + 1, pdata, index, block.PhysicsEntityIndicesLength - index);
+                            break;
+                        }
                     }
                 }
             }
@@ -1365,6 +1455,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public void ExecuteNativeDie(Entity? source, DamageType damageType, string? customDamageType = null)
     {
+        if (IsDisposed)
+            return;
+
         if (Health > 0)
             Health = 0;
 
@@ -1426,36 +1519,49 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public void SetSpawnState()
     {
-        if (Definition.SpawnState != null)
+        if (!IsDisposed && Definition.SpawnState != null)
             FrameState.SetFrameIndex(this, Definition.SpawnState.Value);
+    }
+
+    public void SetIdleState()
+    {
+        if (IsDisposed)
+            return;
+        if (Definition.States.Labels.TryGetValue("Idle", out int idleIdx))
+            FrameState.SetFrameIndex(this, idleIdx);
+        else
+            SetSpawnState();
     }
 
     public void SetSeeState()
     {
-        if (Definition.SeeState != null)
+        if (!IsDisposed && Definition.SeeState != null)
             FrameState.SetFrameIndex(this, Definition.SeeState.Value);
     }
 
     public void SetMissileState()
     {
-        if (Definition.MissileState != null)
+        if (!IsDisposed && Definition.MissileState != null)
             FrameState.SetFrameIndex(this, Definition.MissileState.Value);
     }
 
     public void SetMeleeState()
     {
-        if (Definition.MeleeState != null)
+        if (!IsDisposed && Definition.MeleeState != null)
             FrameState.SetFrameIndex(this, Definition.MeleeState.Value);
     }
 
     public void SetDeathState(Entity? source, DamageType damageType)
     {
+        if (IsDisposed)
+            return;
+
         // Doom didn't check null death states
-        var deathState = Definition.DeathState ?? 0;       
+        var deathState = Definition.DeathState ?? 0;
+        SetDeath(source, damageType, false);
+
         if (!IsDisposed)
-            SetDeath(source, damageType, false);
-                
-        FrameState.SetFrameIndex(this, deathState);
+            FrameState.SetFrameIndex(this, deathState);
 
         if (!IsDisposed)
             SetDeathRandomizeTicks();
@@ -1463,10 +1569,12 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public void SetXDeathState(Entity? source, DamageType damageType)
     {
-        if (!IsDisposed)
-            SetDeath(source, damageType, true);
+        if (IsDisposed)
+            return;
 
-        if (Definition.XDeathState.HasValue)
+        SetDeath(source, damageType, true);
+
+        if (!IsDisposed && Definition.XDeathState.HasValue)
             FrameState.SetFrameIndex(this, Definition.XDeathState.Value);
 
         if (!IsDisposed)
@@ -1501,6 +1609,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             HasCrashed = true;
             Flags.SetDontGib();
             Flags.ClearSolid();
+            SyncBlockmapPhysicsState();
             Height = 0.0;
             return true;
         }
@@ -1542,31 +1651,42 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     }
 
     public virtual void SetRaiseState(bool restoreFlags = true)
-    {        
-        if (Definition.RaiseState != null)
+    {
+        if (IsDisposed || Definition.RaiseState == null)
+            return;
+
+        FrameState.SetFrameIndex(this, Definition.RaiseState.Value);
+        if (IsDisposed)
+            return;
+
+        Health = Definition.Properties.Health;
+        Height = Definition.Properties.Height;
+        HasCrashed = false;
+        IsIceCorpse = false;
+        WasExtremeDeath = false;
+        LastDeathDamageType = null;
+        Flags.ClearCrushGiblets();
+        if (restoreFlags)
         {
-            FrameState.SetFrameIndex(this, Definition.RaiseState.Value);
-            Health = Definition.Properties.Health;
-            Height = Definition.Properties.Height;
-            HasCrashed = false;
-            IsIceCorpse = false;
-            WasExtremeDeath = false;
-            LastDeathDamageType = null;
-            Flags.ClearCrushGiblets();
-            if (restoreFlags)
-            {
-                Flags = Definition.Flags;
-                DontCorpse = Definition.DontCorpse;
-                NoExplodeFloor = Definition.NoExplodeFloor;
-            }
-            if (HasQuiescentScriptInventory)
-                World?.ZScriptRuntime?.WakeEntityScriptInventory(this);
-            World?.ZScriptRuntime?.Events.OnWorldThingRevived(this);
+            Flags = Definition.Flags;
+            DontCorpse = Definition.DontCorpse;
+            NoExplodeFloor = Definition.NoExplodeFloor;
+            BounceOnCeilings = Definition.BounceOnCeilings;
+            CeilingHugger = Definition.CeilingHugger;
+            FloorHugger = Definition.FloorHugger;
         }
+        World?.EntityManager.DeQueueCorpse(this);
+        SyncBlockmapPhysicsState();
+        if (HasQuiescentScriptInventory)
+            World?.ZScriptRuntime?.WakeEntityScriptInventory(this);
+        World?.ZScriptRuntime?.Events.OnWorldThingRevived(this);
     }
 
-    public void SetHealState() =>
-        FrameState.SetState(this, Definition, Constants.FrameStates.Heal);
+    public void SetHealState()
+    {
+        if (!IsDisposed)
+            FrameState.SetState(this, Definition, Constants.FrameStates.Heal);
+    }
 
     public void PlaySeeSound(SoundContext ctx = default)
     {
@@ -1609,6 +1729,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (!string.IsNullOrEmpty(ScriptSpecies))
             return ScriptSpecies;
 
+        if (IsDisposed || Definition == null)
+            return string.Empty;
+
         if (!string.IsNullOrEmpty(Definition.Properties.Species))
             return Definition.Properties.Species;
 
@@ -1631,10 +1754,169 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         return speciesDef.Name;
     }
 
+    public bool CannotHarmSameSpecies()
+    {
+        if ((ZDoomFlags & ZDoomEntityFlags.DontHarmSpecies) != 0)
+            return true;
+
+        sbyte cached = Definition.SameSpeciesBlockedMeleeState;
+        if (cached != 0)
+            return cached > 0;
+
+        bool result = ComputeHasSameSpeciesBlockedMelee(Definition);
+        Definition.SameSpeciesBlockedMeleeState = result ? (sbyte)1 : (sbyte)-1;
+        return result;
+    }
+
+    private static bool ComputeHasSameSpeciesBlockedMelee(EntityDefinition def)
+    {
+        if (!def.Flags.IsMonster() || def.Flags.DoHarmSpecies() || !def.MeleeState.HasValue)
+            return false;
+
+        if (WorldStatic.EntityManager == null || WorldStatic.Frames == null)
+            return false;
+
+        var frames = WorldStatic.Frames;
+        var composer = WorldStatic.EntityManager.DefinitionComposer;
+        int frameCount = frames.Count;
+
+        // Walk Melee state: classify as same-species-blocked only if Melee attacks exclusively via
+        // projectiles that cannot damage same-species (no direct melee/hitscan/splash/ZScript actions).
+        bool hasBlockedMeleeProjectile = false;
+        HashSet<int>? visited = null;
+        int idx = def.MeleeState.Value;
+        int steps = 0;
+        while (idx >= 0 && idx < frameCount && steps < 64)
+        {
+            if (visited != null && !visited.Add(idx))
+                break;
+
+            var frame = frames[idx];
+            if (frame.IsNullFrame)
+                break;
+
+            if (frame.ScriptAction != null)
+                return false;
+
+            if (frame.ActionFunction != null)
+            {
+                if (EntityActionFunctions.IsChaseOrLookAction(frame.ActionFunction))
+                    break;
+
+                if (EntityActionFunctions.IsDirectMeleeOrSameSpeciesDamageAction(frame.ActionFunction))
+                    return false;
+
+                if (EntityActionFunctions.IsCustomMissileAction(frame.ActionFunction) && frame.Args.Count > 0)
+                {
+                    var projDef = frame.Args.GetCachedEntityDefinition(0, composer);
+                    if (projDef != null && projDef.Flags.Missile())
+                    {
+                        bool hasDamage = projDef.Properties.Damage.Value > 0 ||
+                            !string.IsNullOrEmpty(projDef.DamageExpression) ||
+                            projDef.ScriptDamageFunction != null;
+                        bool canSplash = projDef.HasExplodeState &&
+                            (!def.Flags.NoRadiusDmg() || projDef.Flags.ForceRadiusDmg() || (projDef.ZDoomFlags & ZDoomEntityFlags.ForceRadiusDmg) != 0);
+
+                        if ((projDef.ZDoomFlags & (ZDoomEntityFlags.DontHarmSpecies | ZDoomEntityFlags.DontHarmClass)) != 0)
+                        {
+                            if (hasDamage)
+                                hasBlockedMeleeProjectile = true;
+                        }
+                        else if (canSplash || projDef.Flags.DoHarmSpecies())
+                        {
+                            return false;
+                        }
+                        else if (hasDamage)
+                        {
+                            hasBlockedMeleeProjectile = true;
+                        }
+                    }
+                }
+            }
+
+            if (frame.BranchType is Resources.Definitions.Decorate.States.ActorStateBranch.Stop or
+                Resources.Definitions.Decorate.States.ActorStateBranch.Fail or
+                Resources.Definitions.Decorate.States.ActorStateBranch.Wait)
+                break;
+
+            int next = frame.NextFrameIndex;
+            if (next == idx || next == def.SeeState || next == def.SpawnState)
+                break;
+
+            visited ??= [idx];
+            idx = next;
+            steps++;
+        }
+
+        if (!hasBlockedMeleeProjectile)
+            return false;
+
+        // Also check Missile state (if any): if the monster has a ranged hitscan/splash/DoHarmSpecies
+        // attack that can damage same species, keep normal infighting enabled.
+        if (def.MissileState.HasValue)
+        {
+            visited?.Clear();
+            idx = def.MissileState.Value;
+            steps = 0;
+            while (idx >= 0 && idx < frameCount && steps < 96)
+            {
+                if (visited != null && !visited.Add(idx))
+                    break;
+
+                var frame = frames[idx];
+                if (frame.IsNullFrame)
+                    break;
+
+                if (frame.ScriptAction != null)
+                    return false;
+
+                if (frame.ActionFunction != null)
+                {
+                    if (EntityActionFunctions.IsChaseOrLookAction(frame.ActionFunction))
+                        break;
+
+                    if (EntityActionFunctions.IsRangedSameSpeciesDamageAction(frame.ActionFunction))
+                        return false;
+
+                    if (EntityActionFunctions.IsCustomMissileAction(frame.ActionFunction) && frame.Args.Count > 0)
+                    {
+                        var projDef = frame.Args.GetCachedEntityDefinition(0, composer);
+                        if (projDef != null && projDef.Flags.Missile())
+                        {
+                            bool blockedByFlag = (projDef.ZDoomFlags & (ZDoomEntityFlags.DontHarmSpecies | ZDoomEntityFlags.DontHarmClass)) != 0;
+                            bool canSplash = projDef.HasExplodeState &&
+                                (!def.Flags.NoRadiusDmg() || projDef.Flags.ForceRadiusDmg() || (projDef.ZDoomFlags & ZDoomEntityFlags.ForceRadiusDmg) != 0);
+                            if (!blockedByFlag && (canSplash || projDef.Flags.DoHarmSpecies()))
+                                return false;
+                        }
+                    }
+                }
+
+                if (frame.BranchType is Resources.Definitions.Decorate.States.ActorStateBranch.Stop or
+                    Resources.Definitions.Decorate.States.ActorStateBranch.Fail or
+                    Resources.Definitions.Decorate.States.ActorStateBranch.Wait)
+                    break;
+
+                int next = frame.NextFrameIndex;
+                if (next == idx || next == def.SeeState || next == def.SpawnState)
+                    break;
+
+                visited ??= [idx];
+                idx = next;
+                steps++;
+            }
+        }
+
+        return true;
+    }
+
     public virtual bool CanDamage(Entity source, DamageType damageType)
     {
         Entity damageSource = source.Owner() ?? source;
         if (damageSource.IsPlayer)
+            return true;
+
+        if (IsDisposed || damageSource.IsDisposed)
             return true;
 
         if (WorldStatic.World.MapInfo.HasOption(MapOptions.TotalInfighting))
@@ -1648,11 +1930,12 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (Properties.ProjectileGroup.HasValue)
             return !ProjectileGroupEquals(Properties.ProjectileGroup, damageSource.Properties.ProjectileGroup);
 
-        if ((source.ZDoomFlags & ZDoomEntityFlags.DontHarmClass) != 0 &&
+        var combinedZDoomFlags = source.ZDoomFlags | damageSource.ZDoomFlags;
+        if ((combinedZDoomFlags & ZDoomEntityFlags.DontHarmClass) != 0 &&
             Definition.Name.EqualsIgnoreCase(damageSource.Definition.Name))
             return false;
 
-        if ((source.ZDoomFlags & ZDoomEntityFlags.DontHarmSpecies) != 0 &&
+        if ((combinedZDoomFlags & ZDoomEntityFlags.DontHarmSpecies) != 0 &&
             GetSpeciesName().EqualsIgnoreCase(damageSource.GetSpeciesName()))
             return false;
 
@@ -1675,7 +1958,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public virtual bool Damage(Entity? source, int damage, bool setPainState, DamageType damageType, DamageEntityOptions options = DamageEntityOptions.Default, string? customDamageType = null)
     {
-        if (damage <= 0 || Flags.Invulnerable() || ScriptNoDamage)
+        if (IsDisposed || damage <= 0 || Flags.Invulnerable() || ScriptNoDamage)
             return false;
         int painThreshold = ScriptPainThresholdOverride >= 0 ? ScriptPainThresholdOverride : Properties.PainThreshold;
         if (ScriptNoPain || (painThreshold > 0 && damage < painThreshold))
@@ -1742,6 +2025,11 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             }
         }
 
+        // Entering the Pain state can destroy/dispose this entity synchronously (e.g. 0-tic Stop,
+        // A_Explode chain-kill, or A_Remove in DECORATE hitbox actors), which frees it and nulls Definition.
+        if (IsDisposed)
+            return true;
+
         // Skullfly is not turned off here as the original game did not do this
         if (Flags.Skullfly())
             Velocity = Vec3D.Zero;
@@ -1772,9 +2060,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool IsFriend(Entity entity) => Flags.Friendly() && entity.Flags.Friendly();
 
-    public bool CanBlockEntity(Entity other)
+    public bool CanCollideWithEntity(Entity other)
     {
-        if (this == other || Owner() == other || other.Flags.NoClip() || Flags.Ripper() || Flags.ThruActors() || other.Flags.ThruActors())
+        if (this == other || Owner() == other || other.Flags.NoClip() || Flags.ThruActors() || other.Flags.ThruActors())
             return false;
 
         if (m_lastReflectDefId >= 0 && Flags.Missile() && ShouldIgnoreReflectiveSibling(other, World.Gametick))
@@ -1795,9 +2083,20 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
                 return false;
         }
 
+        return true;
+    }
+
+    public bool CanBlockEntity(Entity other)
+    {
+        if (Flags.Ripper() || !CanCollideWithEntity(other))
+            return false;
+
         return Flags.Missile() ? other.Flags.Shootable() || other.Flags.Solid() :
             other.Flags.Solid();
     }
+
+    public bool CanRipEntity(Entity other) =>
+        other.Flags.Shootable() && CanCollideWithEntity(other);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public double GetMaxStepHeight()
@@ -1813,6 +2112,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     {
         return
             !Flags.NoGravity() &
+            !CeilingHugger &
+            !FloorHugger &
             !(WaterSubmersionLevel >= SubmersionLevel.MoreThanHalf & HasMovementZ) &
             !OnGround;
     }
@@ -2072,11 +2373,38 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             or DecorateBounceType.Grenade or DecorateBounceType.Classic;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool HasExplicitBounceSurfaceFlags() =>
+        BounceOnCeilings || (ZDoomFlags & (ZDoomEntityFlags.BounceOnFloors | ZDoomEntityFlags.BounceOnWalls)) != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool CanBounceOnFloor() =>
+        HasExplicitBounceSurfaceFlags()
+            ? (ZDoomFlags & ZDoomEntityFlags.BounceOnFloors) != 0
+            : Properties.BounceType != DecorateBounceType.None;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool CanBounceOnCeiling() =>
+        HasExplicitBounceSurfaceFlags()
+            ? BounceOnCeilings
+            : Properties.BounceType != DecorateBounceType.None;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool CanBounceOnWall() =>
+        HasExplicitBounceSurfaceFlags()
+            ? (ZDoomFlags & ZDoomEntityFlags.BounceOnWalls) != 0
+            : Properties.BounceType is not (DecorateBounceType.None or DecorateBounceType.Heretic or DecorateBounceType.HereticCompat);
+
     private void HandleZDoomBounce(in Vec3D velocity)
     {
         if (BlockingSectorPlane != null)
         {
             if (World.ArchiveCollection.TextureManager.IsSkyTexture(BlockingSectorPlane.TextureHandle))
+                return;
+
+            bool isFloorHit = BlockingSectorPlane.Facing == SectorPlaneFace.Floor ||
+                (BlockingSectorPlane.Facing != SectorPlaneFace.Ceiling && velocity.Z <= 0);
+            if (isFloorHit ? !CanBounceOnFloor() : !CanBounceOnCeiling())
                 return;
 
             if (Properties.BounceCount > 0 && --m_remainingBounces <= 0)
@@ -2093,7 +2421,6 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
                 return;
             }
 
-            bool isFloorHit = velocity.Z <= 0;
             double newVelZ = -velocity.Z * factor;
 
             // GZDoom FloorBounceMissile: BOUNCE_AutoOff (DOOMBOUNCE / Grenade / Classic) stops bouncing
@@ -2116,6 +2443,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         if (BlockingBlockLineIndex != -1)
         {
+            if (!CanBounceOnWall())
+                return;
+
             if (Properties.BounceCount > 0 && --m_remainingBounces <= 0)
             {
                 m_zdoomBounceActive = false;
@@ -2173,12 +2503,22 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         (ReferenceEquals(BlockingSectorPlane, HighestFloorSector.Floor) ||
          (HighestFloorEntity()?.Sector3D is { } floor3D && ReferenceEquals(BlockingSectorPlane, floor3D.ControlTop)));
 
+    public bool IsBlockedOnlyByCeilingPlane() =>
+        BlockingEntity == null &&
+        BlockingBlockLineIndex == -1 &&
+        BlockingSectorPlane != null &&
+        (ReferenceEquals(BlockingSectorPlane, LowestCeilingSector.Ceiling) ||
+         (LowestCeilingEntity()?.Sector3D is { } ceil3D && ReferenceEquals(BlockingSectorPlane, ceil3D.ControlBottom)));
+
     public bool ShouldDieOnCollision()
     {
         if (m_bouncedThisHit)
             return false;
 
-        if (NoExplodeFloor && Flags.Missile() && IsBlockedOnlyByFloorPlane())
+        if ((NoExplodeFloor || FloorHugger) && Flags.Missile() && IsBlockedOnlyByFloorPlane())
+            return false;
+
+        if (CeilingHugger && Flags.Missile() && IsBlockedOnlyByCeilingPlane())
             return false;
 
         if (Flags.MbfBouncer() && Flags.Missile())
@@ -2294,8 +2634,18 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         m_owner = null;
         m_ownerId = 0;
+        UnlinkFromMasterChildren();
         m_master = null;
         m_masterId = 0;
+        var child = MasterChildHead;
+        MasterChildHead = null;
+        while (child != null)
+        {
+            var nextChild = child.MasterChildNext;
+            child.MasterChildPrev = null;
+            child.MasterChildNext = null;
+            child = nextChild;
+        }
         ScriptSpriteIndex = -1;
         ScriptFrame = -1;
         if (ScriptInventory != null && ScriptInventory.Count > 0)
@@ -2348,7 +2698,11 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         IsIceCorpse = false;
         DontCorpse = false;
         NoExplodeFloor = false;
+        BounceOnCeilings = false;
+        CeilingHugger = false;
+        FloorHugger = false;
         WasExtremeDeath = false;
+        InChase = false;
         LastDeathDamageType = null;
         ActorInventory?.Clear();
         m_remainingBounces = 0;
@@ -2446,6 +2800,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             Flags.SetDropoff();
             Flags.ClearSkullfly();
             Flags.ClearShootable();
+            SyncBlockmapPhysicsState();
             if (!Flags.DontFall())
                 Flags.ClearNoGravity();
         }
@@ -2532,6 +2887,14 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     private bool CanRetaliateFrom(Entity source, Entity? damageSource)
     {
         damageSource ??= source;
+        if (!damageSource.IsPlayer &&
+            !WorldStatic.World.MapInfo.HasOption(MapOptions.TotalInfighting) &&
+            !damageSource.Flags.DoHarmSpecies() &&
+            CannotHarmSameSpecies() &&
+            string.Equals(GetSpeciesName(), damageSource.GetSpeciesName(), StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
         return (damageSource.IsPlayer || !Properties.InfightingGroup.NullableEquals(damageSource.Properties.InfightingGroup)) && Threshold <= 0 && !damageSource.IsDead() && damageSource != this;
     }
 

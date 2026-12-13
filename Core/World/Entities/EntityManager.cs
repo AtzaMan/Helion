@@ -16,6 +16,7 @@ using Helion.World.Stats;
 using NLog;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace Helion.World.Entities;
@@ -31,7 +32,7 @@ public class EntityManager : IDisposable
     }
 
     public const int NoTid = 0;
-    private const int CorpseQueueLimit = 64;
+    public const int DefaultCorpseQueueLimit = 500;
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
     public int EntityCount;
@@ -53,6 +54,8 @@ public class EntityManager : IDisposable
     internal Entity? TickNextEntity;
     public Entity? ActiveTickHead;
     internal Entity? ActiveTickNextEntity;
+    internal bool IsTickingEntities;
+    internal readonly List<(Entity Entity, int Id)> FreshSpawnEntities = new(32);
     public LinkedList<Entity> TeleportSpots = new();
     public SpawnLocations SpawnLocations;
     public IWorld World;    
@@ -68,9 +71,11 @@ public class EntityManager : IDisposable
     private readonly LookupArray<Player?> RealPlayersByNumber = new();
     private readonly Dictionary<int, Entity> EntityLookup = new(1024);
     private readonly Dictionary<int, LinkableList<Entity>> TidToEntity = [];
-    private readonly Queue<(Entity Entity, int Id, int Seq)> m_corpseQueue = new(CorpseQueueLimit + 4);
-    private readonly Dictionary<int, int> m_corpseQueueSeq = new(CorpseQueueLimit + 4);
+    private readonly Queue<(Entity Entity, int Id, int Seq)> m_corpseQueue = new(DefaultCorpseQueueLimit + 4);
+    private readonly Dictionary<int, int> m_corpseQueueSeq = new(DefaultCorpseQueueLimit + 4);
     private int m_nextCorpseSeq;
+
+    public int CorpseQueueCount => m_corpseQueueSeq.Count;
 
     public EntityManager(IWorld world)
     {
@@ -101,6 +106,12 @@ public class EntityManager : IDisposable
         if (EntityLookup.TryGetValue(id, out var entity))
             return entity;
         return null;
+    }
+
+    public void QueueFreshSpawn(Entity entity)
+    {
+        if (IsTickingEntities && !entity.IsDisposed && !entity.IsPlayer)
+            FreshSpawnEntities.Add((entity, entity.Id));
     }
 
     public void AddToActiveTickList(Entity entity)
@@ -312,6 +323,14 @@ public class EntityManager : IDisposable
 
     public Entity Create(EntityDefinition definition, Vec3D position, double zHeight, double angle, int tid, in SpecialArgs args, bool initSpawn = false, int editorId = -1)
     {
+        if (World.SkillDefinition.ReplaceActors.Count > 0 &&
+            World.SkillDefinition.ReplaceActors.TryGetValue(definition.Name, out string? skillRepName))
+        {
+            var skillRepDef = DefinitionComposer.GetByName(skillRepName);
+            if (skillRepDef != null)
+                definition = skillRepDef;
+        }
+
         if (World.ZScriptRuntime?.Events.HasCheckReplacementHandlers == true)
         {
             string? replacementName = World.ZScriptRuntime.Events.CheckReplacement(definition.Name);
@@ -487,6 +506,14 @@ public class EntityManager : IDisposable
 
     private EntityDefinition? ResolvePlayerDefinition()
     {
+        var selectedClass = World.Config.Game.SelectedPlayerClass;
+        if (!string.IsNullOrEmpty(selectedClass))
+        {
+            var selectedDef = DefinitionComposer.GetByName(selectedClass);
+            if (selectedDef != null)
+                return selectedDef;
+        }
+
         var mapInfoClasses = World.GameInfo.PlayerClasses;
         for (int i = 0; i < mapInfoClasses.Count; i++)
         {
@@ -917,6 +944,9 @@ public class EntityManager : IDisposable
                 return player;
             }
 
+            if (!playerDefinition.Name.Equals(Constants.PlayerClass, StringComparison.OrdinalIgnoreCase))
+                World.Config.Game.SelectedPlayerClass = playerDefinition.Name;
+
             AddRealPlayer(player);
             return player;
         }
@@ -954,12 +984,19 @@ public class EntityManager : IDisposable
 
     private static void FinalizeEntity(Entity entity, bool checkOnGround, double zHeight = 0, bool initSpawn = true)
     {
-        if (initSpawn && entity.Flags.SpawnCeiling())
+        if (initSpawn)
         {
-            // Need to always use Doom's old height here.
-            double height = entity.GetClampHeight();
-            double offset = ZHeightSet(zHeight) ? -zHeight : 0;
-            entity.Position.Z = entity.Sector.ToCeilingZ(entity.Position) - height + offset;
+            if (entity.Flags.SpawnCeiling() || entity.CeilingHugger)
+            {
+                // Need to always use Doom's old height here.
+                double height = entity.GetClampHeight();
+                double offset = ZHeightSet(zHeight) ? -zHeight : 0;
+                entity.Position.Z = entity.Sector.ToCeilingZ(entity.Position) - height + offset;
+            }
+            else if (entity.FloorHugger)
+            {
+                entity.Position.Z = entity.Sector.ToFloorZ(entity.Position);
+            }
         }
 
         if (checkOnGround)
@@ -1023,9 +1060,30 @@ public class EntityManager : IDisposable
         World.ZScriptRuntime?.OnEntityCreated(entity);
     }
 
+    public int GetCorpseQueueLimit()
+    {
+        if (World.ZScriptRuntime != null &&
+            World.ZScriptRuntime.TryGetCVar("sv_corpsequeuesize", out var cv))
+        {
+            return cv.IntValue;
+        }
+
+        if (World.Config.TryGetSavedCVarValue("sv_corpsequeuesize", out string savedVal) &&
+            int.TryParse(savedVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+        {
+            return parsed;
+        }
+
+        return DefaultCorpseQueueLimit;
+    }
+
     public void QueueCorpse(Entity entity)
     {
         if (entity.IsPlayer || entity.IsDisposed)
+            return;
+
+        int limit = GetCorpseQueueLimit();
+        if (limit <= 0)
             return;
 
         int id = entity.Id;
@@ -1036,6 +1094,37 @@ public class EntityManager : IDisposable
             m_corpseQueue.Enqueue((entity, id, seq));
         }
 
+        TrimCorpseQueue(keepEntity: entity);
+    }
+
+    public void TrimCorpseQueue(Entity? keepEntity = null)
+    {
+        int limit = GetCorpseQueueLimit();
+        if (limit <= 0)
+            return;
+
+        PruneCorpseQueueHead();
+
+        while (m_corpseQueueSeq.Count > limit && m_corpseQueue.Count > 0)
+        {
+            var oldest = m_corpseQueue.Dequeue();
+            if (!m_corpseQueueSeq.TryGetValue(oldest.Id, out int currentSeq) || currentSeq != oldest.Seq)
+                continue;
+
+            m_corpseQueueSeq.Remove(oldest.Id);
+            if (!oldest.Entity.IsDisposed &&
+                oldest.Entity.Id == oldest.Id &&
+                !ReferenceEquals(oldest.Entity, keepEntity) &&
+                (!oldest.Entity.Flags.CountKill() || oldest.Entity.IsDead()) &&
+                !oldest.Entity.IsPlayer)
+            {
+                Destroy(oldest.Entity);
+            }
+        }
+    }
+
+    private void PruneCorpseQueueHead()
+    {
         while (m_corpseQueue.Count > 0)
         {
             var peek = m_corpseQueue.Peek();
@@ -1052,23 +1141,195 @@ public class EntityManager : IDisposable
             }
             break;
         }
+    }
 
-        while (m_corpseQueueSeq.Count > CorpseQueueLimit && m_corpseQueue.Count > 0)
+    public void PopulateCorpseQueueIds(List<int> target)
+    {
+        target.Clear();
+        PruneCorpseQueueHead();
+        if (m_corpseQueueSeq.Count == 0)
+            return;
+
+        target.EnsureCapacity(m_corpseQueueSeq.Count);
+        foreach (var entry in m_corpseQueue)
         {
-            var oldest = m_corpseQueue.Dequeue();
-            if (!m_corpseQueueSeq.TryGetValue(oldest.Id, out int currentSeq) || currentSeq != oldest.Seq)
-                continue;
-
-            m_corpseQueueSeq.Remove(oldest.Id);
-            if (!oldest.Entity.IsDisposed &&
-                oldest.Entity.Id == oldest.Id &&
-                !ReferenceEquals(oldest.Entity, entity) &&
-                oldest.Entity.Flags.Corpse() &&
-                !oldest.Entity.IsPlayer)
+            if (m_corpseQueueSeq.TryGetValue(entry.Id, out int curSeq) &&
+                curSeq == entry.Seq &&
+                !entry.Entity.IsDisposed &&
+                entry.Entity.Id == entry.Id)
             {
-                Destroy(oldest.Entity);
+                target.Add(entry.Id);
             }
         }
+    }
+
+    public void RestoreCorpseQueue(IList<int>? savedCorpseQueueIds, WorldModelPopulateResult result)
+    {
+        m_corpseQueue.Clear();
+        m_corpseQueueSeq.Clear();
+        m_nextCorpseSeq = 0;
+
+        if (savedCorpseQueueIds != null)
+        {
+            for (int i = 0; i < savedCorpseQueueIds.Count; i++)
+            {
+                int id = savedCorpseQueueIds[i];
+                if (m_corpseQueueSeq.ContainsKey(id))
+                    continue;
+                if (!result.Entities.TryGetValue(id, out var pair))
+                    continue;
+
+                var entity = pair.Entity;
+                if (entity.IsDisposed || entity.IsPlayer)
+                    continue;
+
+                int seq = ++m_nextCorpseSeq;
+                m_corpseQueueSeq[id] = seq;
+                m_corpseQueue.Enqueue((entity, id, seq));
+            }
+
+            TrimCorpseQueue();
+            return;
+        }
+
+        // Legacy savegame without persisted CorpseQueueIds: adopt existing resting A_QueueCorpse
+        // gore/corpse entities in ID order (oldest first) so accumulated pre-fix orphans trim cleanly.
+        List<Entity>? orphans = null;
+        for (var entity = Head; entity != null; entity = entity.Next)
+        {
+            if (!IsAdoptableOrphanedQueuedCorpse(entity))
+                continue;
+
+            orphans ??= new List<Entity>(256);
+            orphans.Add(entity);
+        }
+
+        if (orphans == null || orphans.Count == 0)
+            return;
+
+        orphans.Sort(static (a, b) => a.Id.CompareTo(b.Id));
+        for (int i = 0; i < orphans.Count; i++)
+        {
+            var entity = orphans[i];
+            int seq = ++m_nextCorpseSeq;
+            m_corpseQueueSeq[entity.Id] = seq;
+            m_corpseQueue.Enqueue((entity, entity.Id, seq));
+        }
+
+        TrimCorpseQueue();
+    }
+
+    private static bool IsAdoptableOrphanedQueuedCorpse(Entity entity)
+    {
+        if (entity.IsDisposed || entity.IsPlayer || entity.ThingId != NoTid)
+            return false;
+
+        var def = entity.Definition;
+        if (!def.HasQueueCorpseState || def.IsInventory || entity.Flags.Special())
+            return false;
+
+        if (entity.Flags.CountKill() || entity.Flags.IsMonster() || def.IsMapPlaceable)
+            return entity.IsDead();
+
+        // Skip active mid-air projectiles that haven't reached their resting/death state yet.
+        if (entity.Flags.Missile() && entity.FrameState.Frame.Ticks >= 0)
+            return false;
+
+        return true;
+    }
+
+    public bool ShouldSweepPermanentCasings()
+    {
+        if (!TryGetModCVarInt("bd_infinitecasings", out int infiniteCasings))
+            return false;
+
+        if (infiniteCasings == 0)
+            return true;
+
+        if (TryGetModCVarInt("zdoombrutaljanitor", out int serverJanitor) && serverJanitor != 0)
+            return true;
+
+        if (TryGetModCVarInt("bd_lowgraphicsmode", out int clientJanitor) && clientJanitor != 0)
+            return true;
+
+        return false;
+    }
+
+    public int SweepPermanentCasingsIfDisabled()
+    {
+        if (!ShouldSweepPermanentCasings())
+            return 0;
+
+        List<Entity>? toDestroy = null;
+        for (var entity = Head; entity != null; entity = entity.Next)
+        {
+            if (!IsSweepablePermanentCasing(entity))
+                continue;
+
+            toDestroy ??= new List<Entity>(64);
+            toDestroy.Add(entity);
+        }
+
+        if (toDestroy == null || toDestroy.Count == 0)
+            return 0;
+
+        for (int i = 0; i < toDestroy.Count; i++)
+        {
+            var entity = toDestroy[i];
+            if (!entity.IsDisposed)
+                Destroy(entity);
+        }
+
+        return toDestroy.Count;
+    }
+
+    private bool TryGetModCVarInt(string name, out int value)
+    {
+        value = 0;
+        if (!World.ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var entry))
+            return false;
+
+        string raw = WorldBase.ResolveCVarInfoValue(World, entry);
+        if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+        {
+            value = parsed;
+            return true;
+        }
+
+        if (bool.TryParse(raw, out bool b))
+        {
+            value = b ? 1 : 0;
+            return true;
+        }
+
+        return true;
+    }
+
+    private static bool IsSweepablePermanentCasing(Entity entity)
+    {
+        if (entity.IsDisposed || entity.IsPlayer || entity.ThingId != NoTid)
+            return false;
+
+        var def = entity.Definition;
+        if (def.IsInventory || def.IsMapPlaceable || entity.Flags.Special() || entity.Flags.CountKill() || entity.Flags.IsMonster())
+            return false;
+
+        // Skip airborne/bouncing casings that haven't settled into their Death/resting state yet.
+        if (entity.Flags.Missile() && entity.FrameState.Frame.Ticks >= 0)
+            return false;
+
+        if (def.HasCasingCleanupState)
+        {
+            // Newly landed casings spawned while cleanup is active already hold LowGraphicsMode
+            // and will self-destruct on their normal ~200-tic timer; only sweep pre-existing
+            // permanent casings that settled without LowGraphicsMode.
+            return entity.GetActorInventoryCount("LowGraphicsMode") == 0;
+        }
+
+        // Brutal Doom v21's EmptyRocketChamber and EmptyCell omit BDCheckJanitor/BDCheckJanitor2
+        // and loop in Death indefinitely even when bd_infinitecasings is disabled.
+        return def.Name.Equals("EmptyRocketChamber", StringComparison.OrdinalIgnoreCase) ||
+               def.Name.Equals("EmptyCell", StringComparison.OrdinalIgnoreCase);
     }
 
     public void DeQueueCorpse(Entity entity)
@@ -1183,6 +1444,8 @@ public class EntityManager : IDisposable
         ActiveTickHead = null;
         ActiveTickNextEntity = null;
         ActiveTickCount = 0;
+        IsTickingEntities = false;
+        FreshSpawnEntities.Clear();
         Array.Clear(m_tickWheelHeads);
         TickWheelNextEntity = null;
         CurrentTickingWheelEntity = null;

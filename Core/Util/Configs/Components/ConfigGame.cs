@@ -164,4 +164,5 @@ public class ConfigGame : ConfigElement<ConfigGame>
     public readonly ConfigValue<bool> MonsterCloset = new(true);
 
     public SkillDef? SelectedSkillDefinition { get; set; }
+    public string? SelectedPlayerClass { get; set; }
 }

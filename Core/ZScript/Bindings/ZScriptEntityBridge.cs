@@ -163,8 +163,14 @@ public static class ZScriptEntityBridge
         dst.CrashState = src.CrashState;
         dst.XCrashState = src.XCrashState;
         dst.HasTypedCrashStates = src.HasTypedCrashStates;
+        dst.HasQueueCorpseState = src.HasQueueCorpseState;
+        dst.HasCasingCleanupState = src.HasCasingCleanupState;
+        dst.HasExplodeState = src.HasExplodeState;
         dst.DontCorpse = src.DontCorpse;
         dst.NoExplodeFloor = src.NoExplodeFloor;
+        dst.BounceOnCeilings = src.BounceOnCeilings;
+        dst.CeilingHugger = src.CeilingHugger;
+        dst.FloorHugger = src.FloorHugger;
         dst.InventoryNoScreenBlink = src.InventoryNoScreenBlink;
         dst.Type = src.Type;
         dst.IsInventory = src.IsInventory;
@@ -373,7 +379,7 @@ public static class ZScriptEntityBridge
                     case "yscale": def.Properties.ScaleY = v0.AsDouble(); break;
                     case "bouncetype":
                         if (Enum.TryParse<DecorateBounceType>(v0.AsString(), ignoreCase: true, out var bt))
-                            def.Properties.BounceType = bt;
+                            def.ApplyBounceType(bt);
                         break;
                     case "bouncefactor": def.Properties.BounceFactor = v0.AsDouble(); break;
                     case "wallbouncefactor": def.Properties.WallBounceFactor = v0.AsDouble(); break;
@@ -881,6 +887,8 @@ public static class ZScriptEntityBridge
             case "dontgib": flags.SetDontGib(set); break;
             case "dontcorpse": def.DontCorpse = set; break;
             case "noexplodefloor": def.NoExplodeFloor = set; break;
+            case "ceilinghugger": def.CeilingHugger = set; break;
+            case "floorhugger": def.FloorHugger = set; break;
             case "fullvolsee": flags.SetFullVolSee(set); break;
             case "fullvoldeath": flags.SetFullVolDeath(set); break;
             case "quicktoretaliate": flags.SetQuickToRetaliate(set); break;
@@ -947,6 +955,7 @@ public static class ZScriptEntityBridge
             case "inventory.noscreenblink": def.InventoryNoScreenBlink = set; break;
             case "bounceonfloors": SetZDoomFlag(def, ZDoomEntityFlags.BounceOnFloors, set); break;
             case "bounceonwalls": SetZDoomFlag(def, ZDoomEntityFlags.BounceOnWalls, set); break;
+            case "bounceonceilings": def.BounceOnCeilings = set; break;
             case "bounceonactors": SetZDoomFlag(def, ZDoomEntityFlags.BounceOnActors, set); break;
             case "mbfbouncer":
                 flags.SetMbfBouncer(set);

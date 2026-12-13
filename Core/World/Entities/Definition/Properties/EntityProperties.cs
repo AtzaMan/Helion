@@ -99,6 +99,7 @@ public class EntityProperties
     public string? PainType;
     public string? DeathType;
     public string? Decal;
+    public bool NoDecal;
     public string? CrushPainSound;
     public string? HowlSound;
     public List<string>? Translation;

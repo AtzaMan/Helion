@@ -28,6 +28,8 @@ public struct BlockEntities
 {
     public int[] EntityIndices;
     public int EntityIndicesLength;
+    public int[] PhysicsEntityIndices;
+    public int PhysicsEntityIndicesLength;
 }
 
 public struct BlockLineIndices
@@ -79,7 +81,10 @@ public class BlockMap
         Lines = new BlockLineIndices[TotalBlocks];
 
         for (int i = 0; i < TotalBlocks; i++)
+        {
             Entities[i].EntityIndices = new int[8];
+            Entities[i].PhysicsEntityIndices = [];
+        }
 
         AddLinesToBlocks(lines);
     }
@@ -213,16 +218,23 @@ public class BlockMap
         var blockEndX = (short)Math.Min((int)(boxMaxX - Origin.X) >> DimensionShift, Width - 1);
         var blockEndY = (short)Math.Min((int)(boxMaxY - Origin.Y) >> DimensionShift, Height - 1);
 
+        bool wantPhysics = entity.IsBlockmapPhysicsEntity();
+
         // If the block range matches then the entity will link to the same blocks.
         // The block stores entities by id in an array so this saves the array copy to remove the index.
         if (checkLastBlock && entity.BlockRange.StartX == blockStartX && entity.BlockRange.StartY == blockStartY && entity.BlockRange.EndX == blockEndX && entity.BlockRange.EndY == blockEndY)
+        {
+            if (entity.InPhysicsBlockmap != wantPhysics)
+                UpdatePhysicsLink(entity, wantPhysics);
             return;
+        }
 
         entity.UnlinkBlockMapBlocks();
         entity.BlockRange.StartX = blockStartX;
         entity.BlockRange.StartY = blockStartY;
         entity.BlockRange.EndX = blockEndX;
-        entity.BlockRange.EndY =  blockEndY;
+        entity.BlockRange.EndY = blockEndY;
+        entity.InPhysicsBlockmap = wantPhysics;
 
         for (var by = blockStartY; by <= blockEndY; by++)
         {
@@ -233,6 +245,57 @@ public class BlockMap
                     Array.Resize(ref block.EntityIndices, block.EntityIndices.Length * 2);
 
                 block.EntityIndices[block.EntityIndicesLength++] = entity.Index;
+
+                if (wantPhysics)
+                {
+                    if (block.PhysicsEntityIndicesLength == block.PhysicsEntityIndices.Length)
+                    {
+                        int newLen = block.PhysicsEntityIndices.Length == 0 ? 8 : block.PhysicsEntityIndices.Length * 2;
+                        Array.Resize(ref block.PhysicsEntityIndices, newLen);
+                    }
+                    block.PhysicsEntityIndices[block.PhysicsEntityIndicesLength++] = entity.Index;
+                }
+            }
+        }
+    }
+
+    public void UpdatePhysicsLink(Entity entity, bool wantPhysics)
+    {
+        if (entity.BlockRange.StartX == Constants.ClearBlock || entity.InPhysicsBlockmap == wantPhysics)
+            return;
+
+        entity.InPhysicsBlockmap = wantPhysics;
+        int entityIndex = entity.Index;
+
+        for (var by = entity.BlockRange.StartY; by <= entity.BlockRange.EndY; by++)
+        {
+            int rowOffset = by * Width;
+            for (var bx = entity.BlockRange.StartX; bx <= entity.BlockRange.EndX; bx++)
+            {
+                ref var block = ref Entities[rowOffset + bx];
+                if (wantPhysics)
+                {
+                    if (block.PhysicsEntityIndicesLength == block.PhysicsEntityIndices.Length)
+                    {
+                        int newLen = block.PhysicsEntityIndices.Length == 0 ? 8 : block.PhysicsEntityIndices.Length * 2;
+                        Array.Resize(ref block.PhysicsEntityIndices, newLen);
+                    }
+                    block.PhysicsEntityIndices[block.PhysicsEntityIndicesLength++] = entityIndex;
+                }
+                else
+                {
+                    var pdata = block.PhysicsEntityIndices;
+                    for (int index = block.PhysicsEntityIndicesLength - 1; index >= 0; index--)
+                    {
+                        if (pdata[index] == entityIndex)
+                        {
+                            block.PhysicsEntityIndicesLength--;
+                            if (index < block.PhysicsEntityIndicesLength)
+                                Array.Copy(pdata, index + 1, pdata, index, block.PhysicsEntityIndicesLength - index);
+                            break;
+                        }
+                    }
+                }
             }
         }
     }

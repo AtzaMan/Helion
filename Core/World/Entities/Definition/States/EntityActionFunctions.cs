@@ -10,6 +10,7 @@ using Helion.Resources.Definitions.MapInfo;
 using Helion.Util;
 using Helion.Util.Configs.Components;
 using Helion.Util.RandomGenerators;
+using Helion.World.Entities.Definition.Flags;
 using Helion.World.Entities.Inventories;
 using Helion.World.Entities.Inventories.Powerups;
 using Helion.World.Entities.Players;
@@ -35,20 +36,27 @@ public static partial class EntityActionFunctions
 
     public static IReadOnlyDictionary<string, ActionFunction> AllActionFunctions => ActionFunctions;
 
+    private static readonly ActionFunction AcsNamedExecute = static e => ZD_AcsNamedExecute(e, always: false);
+    private static readonly ActionFunction AcsNamedExecuteAlways = static e => ZD_AcsNamedExecute(e, always: true);
+    private static readonly ActionFunction AcsNamedExecuteWithResult = static e => ZD_AcsNamedExecute(e, always: true);
+
     private static readonly Dictionary<string, ActionFunction> ActionFunctions = new(StringComparer.OrdinalIgnoreCase)
     {
         ["__DECORATE_ANON__"] = ExecuteDecorateAnonymousBlock,
         ["ACS_EXECUTE"] = static e => ZD_AcsExecute(e, always: false),
         ["ACS_EXECUTEALWAYS"] = static e => ZD_AcsExecute(e, always: true),
         ["ACS_EXECUTEWITHRESULT"] = static e => ZD_AcsExecute(e, always: true),
-        ["ACS_NAMEDEXECUTE"] = static e => ZD_AcsNamedExecute(e, always: false),
-        ["ACS_NAMEDEXECUTEALWAYS"] = static e => ZD_AcsNamedExecute(e, always: true),
-        ["ACS_NAMEDEXECUTEWITHRESULT"] = static e => ZD_AcsNamedExecute(e, always: true),
+        ["ACS_NAMEDEXECUTE"] = AcsNamedExecute,
+        ["ACS_NAMEDEXECUTEALWAYS"] = AcsNamedExecuteAlways,
+        ["ACS_NAMEDEXECUTEWITHRESULT"] = AcsNamedExecuteWithResult,
         ["ACS_NAMEDLOCKEDEXECUTE"] = static e => ZD_AcsNamedLockedExecute(e, isDoor: false),
         ["ACS_NAMEDLOCKEDEXECUTEDOOR"] = static e => ZD_AcsNamedLockedExecute(e, isDoor: true),
         ["ACS_NAMEDSUSPEND"] = ZD_AcsNamedSuspend,
         ["ACS_NAMEDTERMINATE"] = ZD_AcsNamedTerminate,
         ["RADIUS_QUAKE"] = ZD_RadiusQuake,
+        ["SETPLAYERPROPERTY"] = ZD_SetPlayerProperty,
+        ["THING_CHANGETID"] = ZD_ThingChangeTid,
+        ["THING_DESTROY"] = ZD_ThingDestroy,
         ["THRUSTTHING"] = ZD_ThrustThing,
         ["THRUSTTHINGZ"] = ZD_ThrustThingZ,
         ["A_ACTIVEANDUNBLOCK"] = ZD_ActiveAndUnblock,
@@ -333,7 +341,7 @@ public static partial class EntityActionFunctions
         ["A_SPAWNITEMEX"] = ZD_SpawnItemEx,
         ["A_SPAWNPARTICLE"] = ZD_SpawnParticle,
         ["A_SPAWNPARTICLEEX"] = ZD_SpawnParticle,
-        ["A_SPAWNPROJECTILE"] = ZD_CustomMissile,
+        ["A_SPAWNPROJECTILE"] = ZD_SpawnProjectile,
         ["A_SPAWNSOUND"] = A_SpawnSound,
         ["A_SPIDREFIRE"] = A_SpidRefire,
         ["A_SPOSATTACKUSEATKSOUND"] = A_SPosAttackUseAtkSound,
@@ -537,6 +545,7 @@ public static partial class EntityActionFunctions
     private static void A_BarrelDestroy(Entity entity)
     {
         entity.Flags.ClearSolid();
+        entity.SyncBlockmapPhysicsState();
 
         // GZDoom/UZDoom semantics: destroy the barrel once its explosion finishes unless
         // barrel respawning (sv_barrelrespawn / dmflags2 DF2_BARRELS_RESPAWN) is enabled,
@@ -796,6 +805,7 @@ public static partial class EntityActionFunctions
     private const int ChfNoPlayActive = 2;
     private const int ChfDontMove = 16;
     private const int ChfNoDirectionTurn = 64;
+    private const int ChfDontIdle = 512;
     private const int ChfDontTurn = 1024;
 
     public static void A_Chase(Entity entity)
@@ -832,6 +842,7 @@ public static partial class EntityActionFunctions
             return false;
 
         entity.Flags.ClearSolid();
+        entity.SyncBlockmapPhysicsState();
         entity.Flags.ClearSkullfly();
         entity.Velocity = Vec3D.Zero;
         if (entity.Definition.DeathState.HasValue)
@@ -841,10 +852,55 @@ public static partial class EntityActionFunctions
         return true;
     }
 
+    private static void TryRestoreCorruptedUnshootableMonster(Entity entity, int? meleeState, int? missileState)
+    {
+        if (entity.IsDead() ||
+            entity.Flags.Corpse() ||
+            entity.Flags.Dormant() ||
+            entity.Flags.Shootable() ||
+            (meleeState == null && missileState == null) ||
+            !entity.Flags.IsMonster() ||
+            !entity.Definition.Flags.Shootable() ||
+            !entity.Definition.Flags.CountKill() ||
+            entity.Definition.Flags.Friendly())
+        {
+            return;
+        }
+
+        entity.Flags.SetShootable();
+        entity.SyncBlockmapPhysicsState();
+        if ((entity.Definition.ZDoomFlags & ZDoomEntityFlags.NoPain) == 0)
+        {
+            entity.ScriptNoPain = false;
+            entity.ZDoomFlags &= ~ZDoomEntityFlags.NoPain;
+        }
+    }
+
     private static void A_ChaseCore(Entity entity, int? meleeState, int? missileState, int chaseFlags)
+    {
+        // Match GZDoom's MF7_INCHASE re-entrancy guard in A_DoChase: prevents infinite recursion
+        // when A_Chase -> SetIdle/SetSpawnState (or Missile -> See) re-enters a Spawn/See state
+        // whose 0-tic prefix leads directly back into A_Chase (e.g. Brutal Doom's Marine_*Pathfinder).
+        if (entity.IsDisposed || entity.InChase)
+            return;
+
+        entity.InChase = true;
+        try
+        {
+            A_ChaseCoreInner(entity, meleeState, missileState, chaseFlags);
+        }
+        finally
+        {
+            entity.InChase = false;
+        }
+    }
+
+    private static void A_ChaseCoreInner(Entity entity, int? meleeState, int? missileState, int chaseFlags)
     {
         if (entity.IsDead() && TryFinishCorruptedCorpseDeath(entity))
             return;
+
+        TryRestoreCorruptedUnshootableMonster(entity, meleeState, missileState);
 
         bool allowDirectionTurn = (chaseFlags & (ChfNoDirectionTurn | ChfDontTurn)) == 0;
 
@@ -867,12 +923,39 @@ public static partial class EntityActionFunctions
         if (target == null || target.IsDead())
         {
             if (!entity.SetNewTarget(true))
-                entity.SetSpawnState();
+            {
+                // Never abort to Idle if the actor is already dead (e.g. Brutal Doom dying Demon A_Chase("","")),
+                // or if a live hostile monster temporarily cleared SHOOTABLE during a non-attacking A_Chase("","")
+                // sequence (e.g. Brutal Doom Revenant/Baron FatalityImp/FatalityZombieman/FatalitySergeant),
+                // which would skip its cleanup frames (A_ChangeFlag("SHOOTABLE", 1) / A_ChangeFlag("NOPAIN", 0))
+                // and strand the monster permanently invulnerable.
+                bool suppressIdle = (chaseFlags & ChfDontIdle) != 0 ||
+                    entity.IsDead() ||
+                    (meleeState == null && missileState == null &&
+                     entity.Flags.IsMonster() && !entity.Flags.Friendly() &&
+                     entity.Definition.Flags.Shootable() && !entity.Flags.Shootable());
+                if (!suppressIdle)
+                    entity.SetIdleState();
+            }
             return;
         }
 
         if (target != null && entity.IsFriend(target))
             entity.SetNewTarget(true);
+
+        if (target != null &&
+            !target.IsPlayer &&
+            !WorldStatic.World.MapInfo.HasOption(MapOptions.TotalInfighting) &&
+            entity.CannotHarmSameSpecies() &&
+            !target.Flags.DoHarmSpecies() &&
+            string.Equals(entity.GetSpeciesName(), target.GetSpeciesName(), StringComparison.OrdinalIgnoreCase))
+        {
+            entity.SetTarget(null);
+            entity.Threshold = 0;
+            if (!entity.SetNewTarget(true) && (chaseFlags & ChfDontIdle) == 0 && !entity.IsDead())
+                entity.SetIdleState();
+            return;
+        }
 
         if (entity.Flags.JustAttacked())
         {
@@ -1184,10 +1267,7 @@ public static partial class EntityActionFunctions
         // TODO
     }
 
-    private static void A_DeQueueCorpse(Entity entity)
-    {
-        // TODO
-    }
+    private static void A_DeQueueCorpse(Entity entity) => WorldStatic.EntityManager.DeQueueCorpse(entity);
 
     private static void A_DropInventory(Entity entity)
     {
@@ -1345,6 +1425,7 @@ public static partial class EntityActionFunctions
         if (target == null)
             return;
 
+        entity.EnsureAngleInterpolationCurrent();
         entity.Flags.ClearAmbush();
         double desiredAngle = entity.Position.Angle(target.Position);
         if (target.Flags.Shadow())
@@ -1968,6 +2049,7 @@ public static partial class EntityActionFunctions
     private static void A_NoBlocking(Entity entity)
     {
         entity.Flags.ClearSolid();
+        entity.SyncBlockmapPhysicsState();
     }
 
     private static void A_NoGravity(Entity entity)
@@ -2156,10 +2238,41 @@ public static partial class EntityActionFunctions
         // TODO
     }
 
-    private static void A_QueueCorpse(Entity entity)
-    {
-        // TODO
-    }
+    private static void A_QueueCorpse(Entity entity) => WorldStatic.EntityManager.QueueCorpse(entity);
+
+    internal static bool IsQueueCorpseAction(ActionFunction? func) =>
+        func == ZD_QueueCorpse || func == A_QueueCorpse;
+
+    internal static bool IsAcsNamedExecuteAction(ActionFunction? func) =>
+        func == AcsNamedExecute || func == AcsNamedExecuteAlways || func == AcsNamedExecuteWithResult;
+
+    internal static bool IsExplodeAction(ActionFunction? func) =>
+        func == A_Explode || func == A_Detonate || func == A_RadiusDamage;
+
+    internal static bool IsCustomMissileAction(ActionFunction? func) =>
+        func == ZD_CustomMissile || func == ZD_SpawnProjectile || func == ZD_ThrowGrenade;
+
+    internal static bool IsChaseOrLookAction(ActionFunction? func) =>
+        func == A_Chase || func == ZD_FastChase || func == ZD_ExtChase ||
+        func == A_VileChase || func == A_HealChase ||
+        func == A_Look || func == ZD_Look2 || func == ZD_LookEx ||
+        func == ZD_TurretLook || func == ZD_Wander;
+
+    internal static bool IsRangedSameSpeciesDamageAction(ActionFunction? func) =>
+        func == A_PosAttack || func == A_SPosAttack || func == A_SPosAttackUseAtkSound ||
+        func == A_CPosAttack || func == ZD_CustomBulletAttack || func == ZD_BasicAttack ||
+        func == ZD_WolfAttack || func == ZD_LineAttack || func == ZD_CustomRailgun ||
+        func == ZD_RailAttack || func == A_FireRailGun || func == A_MonsterBulletAttack ||
+        func == A_Explode || func == A_Detonate || func == A_RadiusDamage ||
+        func == A_VileAttack || func == A_SkullAttack || func == A_CyberAttack ||
+        func == ZD_DamageTarget || func == ZD_KillTarget;
+
+    internal static bool IsDirectMeleeOrSameSpeciesDamageAction(ActionFunction? func) =>
+        IsRangedSameSpeciesDamageAction(func) ||
+        func == ZD_CustomMeleeAttack || func == ZD_CustomComboAttack ||
+        func == A_SargAttack || func == A_SkelFist || func == A_TroopAttack ||
+        func == A_HeadAttack || func == A_BruisAttack || func == A_Scratch ||
+        func == A_MonsterMeleeAttack;
 
     private static void A_RadiusDamageSelf(Entity entity)
     {
@@ -3315,7 +3428,7 @@ public static partial class EntityActionFunctions
     private static void HealThing(Entity entity)
     {
         Entity target = entity.World.GetPickupPlayer(entity, out var player) ? player : entity;
-        var args = entity.FrameState.Frame.Args;
+        var args = GetActionArgs(entity);
         int healAmount = args.GetInt(0);
         if (healAmount <= 0)
             return;

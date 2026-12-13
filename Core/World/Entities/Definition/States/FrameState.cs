@@ -39,6 +39,7 @@ public struct FrameState
     internal static EntityFrame? CurrentActionFrame;
     internal static EntityDefinition? CurrentActionDefinition;
     internal static int PendingJumpFrameIndex;
+    internal static bool? LastCustomInventoryActionResult;
     private static int s_setFrameRecursionDepth;
     private static bool s_setFrameRecursionAborted;
 
@@ -350,13 +351,18 @@ public struct FrameState
                 }
             }
 
-            if (entity == null || FrameIndex == Constants.NullFrameIndex)
+            if (entity == null || entity.IsDisposed || FrameIndex == Constants.NullFrameIndex)
                 break;
 
             if (curFrame.BranchType == ActorStateBranch.Stop && curFrame.Ticks >= 0)
             {
-                if (curFrame.Ticks == 0 && (Options & FrameStateOptions.PlayerSprite) != 0)
-                    SetFrameIndexMember(entity, Constants.NullFrameIndex);
+                if (curFrame.Ticks == 0)
+                {
+                    if ((Options & FrameStateOptions.PlayerSprite) != 0)
+                        SetFrameIndexMember(entity, Constants.NullFrameIndex);
+                    else if ((Options & FrameStateOptions.DestroyOnStop) != 0)
+                        WorldStatic.EntityManager.Destroy(entity);
+                }
                 break;
             }
 
@@ -473,7 +479,9 @@ public struct FrameState
         if (!WorldStatic.SlowTickEnabled || WorldStatic.SlowTickDistance <= 0)
             return;
 
-        if (entity.ClosetFlags != ClosetFlags.None || entity.IsPlayer)
+        // Only skip SlowTick for entities actively running dedicated ClosetLook/ClosetChase frames.
+        // Mod monsters tagged MonsterCloset that do not qualify for vanilla closet frames still need SlowTick.
+        if ((entity.ClosetFlags & (ClosetFlags.ClosetLook | ClosetFlags.ClosetChase)) != 0 || entity.IsPlayer)
             return;
 
         double slowDistSq = (double)WorldStatic.SlowTickDistance * WorldStatic.SlowTickDistance;
@@ -482,26 +490,34 @@ public struct FrameState
             (entity.RenderDistanceSquared > slowDistSq ||
             entity.LastRenderGametick != WorldStatic.World.Gametick))
         {
-            // Stagger the frame ticks using SlowTickOffset so they don't all run on the same gametick
-            // Sets to a range of -1 to +2
-            int offset = 0;
+            // Stagger distant/off-screen frame ticks with prime per-tic spreads so monsters that share
+            // identical frame lengths (e.g. 10-tic A_Look or 3-tic A_Chase) do not stay phase-locked
+            // into periodic thundering-herd spikes.
+            int baseTicks = CurrentTick;
+            int stagger = 0;
             if (Frame.IsSlowTickChase && WorldStatic.SlowTickChaseMultiplier > 0)
             {
                 entity.SlowTickMultiplier = WorldStatic.SlowTickChaseMultiplier;
-                offset = (SlowTickOffsetChase++ & 3) - 1;
+                baseTicks = CurrentTick * WorldStatic.SlowTickChaseMultiplier;
+                int spread = baseTicks >= 13 ? 13 : baseTicks >= 7 ? 7 : baseTicks >= 5 ? 5 : 3;
+                stagger = (int)(unchecked((uint)SlowTickOffsetChase++) % (uint)spread) - (spread / 4);
             }
             else if (Frame.IsSlowTickLook && WorldStatic.SlowTickLookMultiplier > 0)
             {
                 entity.SlowTickMultiplier = WorldStatic.SlowTickLookMultiplier;
-                offset = (SlowTickOffsetLook++ & 3) - 1;
+                baseTicks = CurrentTick * WorldStatic.SlowTickLookMultiplier;
+                int spread = baseTicks >= 23 ? 23 : baseTicks >= 19 ? 19 : baseTicks >= 13 ? 13 : baseTicks >= 7 ? 7 : 5;
+                stagger = (int)(unchecked((uint)SlowTickOffsetLook++) % (uint)spread) - (spread / 4);
             }
             else if (Frame.IsSlowTickTracer && WorldStatic.SlowTickTracerMultiplier > 0)
             {
                 entity.SlowTickMultiplier = WorldStatic.SlowTickTracerMultiplier;
-                offset = (SlowTickOffsetTracer++ & 3) - 1;
+                baseTicks = CurrentTick * WorldStatic.SlowTickTracerMultiplier;
+                int spread = baseTicks >= 7 ? 7 : baseTicks >= 5 ? 5 : 3;
+                stagger = (int)(unchecked((uint)SlowTickOffsetTracer++) % (uint)spread) - (spread / 4);
             }
 
-            CurrentTick *= Math.Max(1, entity.SlowTickMultiplier + offset);
+            CurrentTick = Math.Max(CurrentTick, baseTicks + stagger);
         }
     }
 

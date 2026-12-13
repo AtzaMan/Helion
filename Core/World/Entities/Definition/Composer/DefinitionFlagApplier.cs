@@ -162,11 +162,17 @@ public static class DefinitionFlagApplier
         if (flags.ThruActors != null)
             definition.Flags.SetThruActors(flags.ThruActors.Value);
         if (flags.DoomBounce == true)
-            definition.Properties.BounceType = DecorateBounceType.Doom;
+            definition.ApplyBounceType(DecorateBounceType.Doom);
+        else if (flags.DoomBounce == false && definition.Properties.BounceType == DecorateBounceType.Doom)
+            definition.ApplyBounceType(DecorateBounceType.None);
         if (flags.HereticBounce == true)
-            definition.Properties.BounceType = DecorateBounceType.Heretic;
+            definition.ApplyBounceType(DecorateBounceType.Heretic);
+        else if (flags.HereticBounce == false && definition.Properties.BounceType == DecorateBounceType.Heretic)
+            definition.ApplyBounceType(DecorateBounceType.None);
         if (flags.HexenBounce == true)
-            definition.Properties.BounceType = DecorateBounceType.Hexen;
+            definition.ApplyBounceType(DecorateBounceType.Hexen);
+        else if (flags.HexenBounce == false && definition.Properties.BounceType == DecorateBounceType.Hexen)
+            definition.ApplyBounceType(DecorateBounceType.None);
         if (flags.WindThrust != null)
             definition.Flags.SetWindThrust(flags.WindThrust.Value);
         if (flags.Invisible != null)
@@ -233,6 +239,10 @@ public static class DefinitionFlagApplier
             definition.DontCorpse = flags.DontCorpse.Value;
         if (flags.NoExplodeFloor.HasValue)
             definition.NoExplodeFloor = flags.NoExplodeFloor.Value;
+        if (flags.CeilingHugger.HasValue)
+            definition.CeilingHugger = flags.CeilingHugger.Value;
+        if (flags.FloorHugger.HasValue)
+            definition.FloorHugger = flags.FloorHugger.Value;
         ApplyZDoomFlag(definition, flags.FloorClip, ZDoomEntityFlags.FloorClip);
         ApplyZDoomFlag(definition, flags.DontHarmClass, ZDoomEntityFlags.DontHarmClass);
         ApplyZDoomFlag(definition, flags.NoIceDeath, ZDoomEntityFlags.NoIceDeath);
@@ -258,6 +268,8 @@ public static class DefinitionFlagApplier
         ApplyZDoomFlag(definition, flags.ForceRadiusDmg, ZDoomEntityFlags.ForceRadiusDmg);
         ApplyZDoomFlag(definition, flags.CausePain, ZDoomEntityFlags.CausePain);
         ApplyZDoomFlag(definition, flags.DontSplash, ZDoomEntityFlags.DontSplash);
+        if (flags.NoDecal.HasValue)
+            definition.Properties.NoDecal = flags.NoDecal.Value;
         ApplyZDoomFlag(definition, flags.NotAutoaimed, ZDoomEntityFlags.NotAutoaimed);
         ApplyZDoomFlag(definition, flags.AlwaysPuff, ZDoomEntityFlags.AlwaysPuff);
         ApplyZDoomFlag(definition, flags.NoExtremeDeath, ZDoomEntityFlags.NoExtremeDeath);
@@ -294,6 +306,8 @@ public static class DefinitionFlagApplier
         ApplyZDoomFlag(definition, flags.Weapon.DontBob, ZDoomEntityFlags.WeaponDontBob);
         ApplyZDoomFlag(definition, flags.BounceOnFloors, ZDoomEntityFlags.BounceOnFloors);
         ApplyZDoomFlag(definition, flags.BounceOnWalls, ZDoomEntityFlags.BounceOnWalls);
+        if (flags.BounceOnCeilings.HasValue)
+            definition.BounceOnCeilings = flags.BounceOnCeilings.Value;
         ApplyZDoomFlag(definition, flags.BounceOnActors, ZDoomEntityFlags.BounceOnActors);
         if (flags.BounceAutoOff.HasValue)
             definition.Properties.BounceAutoOff = flags.BounceAutoOff.Value;

@@ -40,9 +40,9 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
             {
                 var index = by * it.Width + bx;
                 ref var block = ref Blockmap.Entities[index];
-                for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                for (int i = block.PhysicsEntityIndicesLength - 1; i >= 0; i--)
                 {
-                    var entity = m_dataCache.Entities[block.EntityIndices[i]];
+                    var entity = m_dataCache.Entities[block.PhysicsEntityIndices[i]];
                     if (entity.BlockmapCount == m_checkCounter || !entity.Flags.Solid())
                         continue;
 
@@ -148,9 +148,9 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
             }
 
             ref var blockEntities = ref Blockmap.Entities[blockIndex];
-            for (int i = blockEntities.EntityIndicesLength - 1; i >= 0; i--)
+            for (int i = blockEntities.PhysicsEntityIndicesLength - 1; i >= 0; i--)
             {
-                var entity = m_dataCache.Entities[blockEntities.EntityIndices[i]];
+                var entity = m_dataCache.Entities[blockEntities.PhysicsEntityIndices[i]];
                 if (entity.BlockmapCount == checkCounter)
                     continue;
                 if (!entity.Flags.Shootable())
@@ -186,9 +186,9 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
             for (int bx = it.BlockStartX; bx <= it.BlockEndX; bx++)
             {
                 ref var block = ref Blockmap.Entities[by * it.Width + bx];
-                for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                for (int i = block.PhysicsEntityIndicesLength - 1; i >= 0; i--)
                 {
-                    var entity = m_dataCache.Entities[block.EntityIndices[i]];
+                    var entity = m_dataCache.Entities[block.PhysicsEntityIndices[i]];
                     if (entity.BlockmapCount == checkCounter)
                         continue;
                     if (!entity.Flags.Shootable())
@@ -212,9 +212,9 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
             {
                 var blockIndex = by * it.Width + bx;
                 ref var block = ref Blockmap.Entities[blockIndex];
-                for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                for (int i = block.PhysicsEntityIndicesLength - 1; i >= 0; i--)
                 {
-                    var entity = m_dataCache.Entities[block.EntityIndices[i]];
+                    var entity = m_dataCache.Entities[block.PhysicsEntityIndices[i]];
                     if (entity.BlockmapCount == checkCounter)
                         continue;
                     if (!entity.Flags.Shootable())
@@ -236,6 +236,32 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
                     WorldStatic.CheckedLines[line.LineId] = checkCounter;
                     if (box.Intersects(line.Segment))
                         blockLineAction(i);
+                }
+            }
+        }
+    }
+
+    public void PhysicsEntityTraverse(Box2D box, Func<Entity, GridIterationStatus> action)
+    {
+        int checkCounter = ++WorldStatic.CheckCounter;
+        var it = Blockmap.CreateBoxIteration(box);
+        for (int by = it.BlockStartY; by <= it.BlockEndY; by++)
+        {
+            for (int bx = it.BlockStartX; bx <= it.BlockEndX; bx++)
+            {
+                ref var block = ref Blockmap.Entities[by * it.Width + bx];
+                for (int i = block.PhysicsEntityIndicesLength - 1; i >= 0; i--)
+                {
+                    var entity = m_dataCache.Entities[block.PhysicsEntityIndices[i]];
+                    if (entity.BlockmapCount == checkCounter)
+                        continue;
+
+                    entity.BlockmapCount = checkCounter;
+                    if (!entity.Overlaps2D(box))
+                        continue;
+
+                    if (action(entity) == GridIterationStatus.Stop)
+                        return;
                 }
             }
         }
@@ -268,7 +294,7 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
     }
 
     // Searches for entities starting with the block at (x,y) and searches in a spiral pattern within the radius
-    public void EntityTraverseSpiralBlocks(double x, double y, double radius, Func<Entity, GridIterationStatus> action)
+    public void EntityTraverseSpiralBlocks(double x, double y, double radius, Func<Entity, GridIterationStatus> action, bool physicsOnly = false)
     {
         var startBlockIndex = Blockmap.GetBlockIndex(x, y);
         int checkCounter = ++WorldStatic.CheckCounter;
@@ -294,9 +320,11 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
                         continue;
 
                     ref var block = ref Blockmap.Entities[by * Blockmap.Width + bx];
-                    for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                    var indices = physicsOnly ? block.PhysicsEntityIndices : block.EntityIndices;
+                    int len = physicsOnly ? block.PhysicsEntityIndicesLength : block.EntityIndicesLength;
+                    for (int i = len - 1; i >= 0; i--)
                     {
-                        var entity = m_dataCache.Entities[block.EntityIndices[i]];
+                        var entity = m_dataCache.Entities[indices[i]];
                         if (entity.BlockmapCount == checkCounter)
                             continue;
 
@@ -361,9 +389,9 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
             for (int bx = it.BlockStartX; bx <= it.BlockEndX; bx++)
             {
                 ref var block = ref Blockmap.Entities[by * it.Width + bx];
-                for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                for (int i = block.PhysicsEntityIndicesLength - 1; i >= 0; i--)
                 {
-                    var entity = m_dataCache.Entities[block.EntityIndices[i]];
+                    var entity = m_dataCache.Entities[block.PhysicsEntityIndices[i]];
                     if (entity.BlockmapCount == checkCounter)
                         continue;
                     if (!entity.Flags.Solid())
@@ -392,9 +420,9 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
             for (int bx = it.BlockStartX; bx <= it.BlockEndX; bx++)
             {
                 ref var block = ref Blockmap.Entities[by * it.Width + bx];
-                for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+                for (int i = block.PhysicsEntityIndicesLength - 1; i >= 0; i--)
                 {
-                    var entity = m_dataCache.Entities[block.EntityIndices[i]];
+                    var entity = m_dataCache.Entities[block.PhysicsEntityIndices[i]];
                     if (entity.BlockmapCount == checkCounter)
                         continue;
                     if (!entity.Flags.Solid())

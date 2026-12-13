@@ -220,36 +220,53 @@ public static partial class EntityActionFunctions
             return;
         }
 
-        var target = entity.Target();
-        if (target == null || target.IsDead())
-        {
-            if (!entity.SetNewTarget(true))
-                entity.SetSpawnState();
+        if (entity.IsDisposed || entity.InChase)
             return;
-        }
 
-        if (useMelee && entity.Definition.MeleeState != null && entity.InMeleeRange(target))
+        entity.InChase = true;
+        try
         {
-            entity.Flags.SetAttacking();
-            entity.PlayAttackSound();
-            entity.FrameState.SetFrameIndex(entity, entity.Definition.MeleeState.Value);
-            return;
-        }
+            var target = entity.Target();
+            if (target == null || target.IsDead())
+            {
+                if (!entity.SetNewTarget(true))
+                    entity.SetIdleState();
+                return;
+            }
 
-        if (useMissile && entity.MoveCount <= 0 && entity.Definition.MissileState != null && entity.CheckMissileRange())
+            if (useMelee && entity.Definition.MeleeState != null && entity.InMeleeRange(target))
+            {
+                entity.Flags.SetAttacking();
+                entity.PlayAttackSound();
+                entity.FrameState.SetFrameIndex(entity, entity.Definition.MeleeState.Value);
+                return;
+            }
+
+            if (entity.IsDisposed)
+                return;
+
+            if (useMissile && entity.MoveCount <= 0 && entity.Definition.MissileState != null && entity.CheckMissileRange())
+            {
+                entity.Flags.SetAttacking();
+                entity.Flags.SetJustAttacked();
+                entity.FrameState.SetFrameIndex(entity, entity.Definition.MissileState.Value);
+                return;
+            }
+
+            if (entity.IsDisposed)
+                return;
+
+            if (playActive && WorldStatic.Random.NextByte() < 3)
+                entity.PlayActiveSound();
+
+            entity.MoveCount--;
+            if (entity.MoveCount < 0 || !entity.MoveEnemy(out _))
+                entity.SetNewChaseDirection();
+        }
+        finally
         {
-            entity.Flags.SetAttacking();
-            entity.Flags.SetJustAttacked();
-            entity.FrameState.SetFrameIndex(entity, entity.Definition.MissileState.Value);
-            return;
+            entity.InChase = false;
         }
-
-        if (playActive && WorldStatic.Random.NextByte() < 3)
-            entity.PlayActiveSound();
-
-        entity.MoveCount--;
-        if (entity.MoveCount < 0 || !entity.MoveEnemy(out _))
-            entity.SetNewChaseDirection();
     }
 
     // --- Combat, Movement & Weave Helpers ---
@@ -675,6 +692,7 @@ public static partial class EntityActionFunctions
         entity.Flags.SetCorpse(true);
         entity.IsIceCorpse = true;
         entity.Flags.ClearShootable();
+        entity.SyncBlockmapPhysicsState();
         entity.Velocity.X *= 0.25;
         entity.Velocity.Y *= 0.25;
         entity.ScriptShadeColor = 0x60A8FF;
@@ -857,8 +875,11 @@ public static partial class EntityActionFunctions
 
     private static void ZD_CheckTerrain(Entity entity)
     {
-        // Jump if actor is standing on a damaging sector floor (minimal terrain support)
-        if (entity.OnGround && entity.Sector.DamageAmount > 0)
+        if (!entity.OnGround)
+            return;
+
+        if ((WorldStatic.World is WorldBase wb && wb.TriggerTerrainSplash(entity, entity.Sector, entity.Position.Z)) ||
+            entity.Sector.DamageAmount > 0)
         {
             var args = GetActionArgs(entity);
             if (args.Count > 0)
@@ -935,7 +956,7 @@ public static partial class EntityActionFunctions
     private static List<Entity> EnumerateChildren(Entity master, string filterType)
     {
         var list = new List<Entity>(4);
-        for (var e = WorldStatic.EntityManager.Head; e != null; e = e.Next)
+        for (var e = master.MasterChildHead; e != null; e = e.MasterChildNext)
         {
             if (e.IsDisposed || !ReferenceEquals(e.Master(), master))
                 continue;
@@ -952,7 +973,7 @@ public static partial class EntityActionFunctions
         var master = self.Master();
         if (master == null)
             return list;
-        for (var e = WorldStatic.EntityManager.Head; e != null; e = e.Next)
+        for (var e = master.MasterChildHead; e != null; e = e.MasterChildNext)
         {
             if (e.IsDisposed || ReferenceEquals(e, self) || !ReferenceEquals(e.Master(), master))
                 continue;
@@ -1336,6 +1357,7 @@ public static partial class EntityActionFunctions
 
         var prevTarget = entity.Target();
         entity.Flags = entity.Definition.Flags;
+        entity.SyncBlockmapPhysicsState();
         entity.Health = entity.ScriptSpawnHealthOverride > 0 ? entity.ScriptSpawnHealthOverride : entity.Definition.Properties.Health;
         entity.Height = entity.Definition.Properties.Height;
         entity.Radius = entity.Definition.Properties.Radius;
@@ -1791,6 +1813,12 @@ public static partial class EntityActionFunctions
 
     private static void ZD_SprayDecal(Entity entity)
     {
-        // Wall decal projection (visual-only no-op when decal renderer is inactive)
+        var args = GetActionArgs(entity);
+        string decalName = args.GetString(0);
+        if (string.IsNullOrWhiteSpace(decalName))
+            return;
+        double maxDist = args.EvalDouble(1, entity, 172.0);
+        if (WorldStatic.World is WorldBase wb)
+            wb.Decals.SprayDecal(wb, entity, decalName, maxDist, Vec3D.Zero);
     }
 }

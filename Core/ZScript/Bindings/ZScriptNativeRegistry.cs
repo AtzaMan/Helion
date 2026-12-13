@@ -1235,8 +1235,8 @@ public static class ZScriptNativeRegistry
 
         // Actor boolean flags (`bFLAG`)
         AddActorFlagBit(actorCls, "bSOLID", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag2, (e, v) => e.World.PhysicsManager.SetSolidDynamic(e, v));
-        AddActorFlagBit(actorCls, "bSPECIAL", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag1, (e, v) => e.Flags.SetSpecial(v));
-        AddActorFlagBit(actorCls, "bSHOOTABLE", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag3, (e, v) => e.Flags.SetShootable(v));
+        AddActorFlagBit(actorCls, "bSPECIAL", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag1, (e, v) => { e.Flags.SetSpecial(v); e.SyncBlockmapPhysicsState(); });
+        AddActorFlagBit(actorCls, "bSHOOTABLE", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag3, (e, v) => { e.Flags.SetShootable(v); e.SyncBlockmapPhysicsState(); });
         AddActorFlagBit(actorCls, "bNOSECTOR", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag4, (e, v) => e.Flags.SetNoSector(v));
         AddActorFlagBit(actorCls, "bNOBLOCKMAP", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag5, (e, v) => e.Flags.SetNoBlockmap(v));
         AddActorFlagBit(actorCls, "bAMBUSH", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag6, (e, v) => e.Flags.SetAmbush(v));
@@ -1252,6 +1252,9 @@ public static class ZScriptNativeRegistry
         AddActorFlagBit(actorCls, "bCORPSE", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag19, (e, v) => e.Flags.SetCorpse(v));
         AddActorFlag(actorCls, "bDONTCORPSE", e => e.DontCorpse, (e, v) => e.DontCorpse = v);
         AddActorFlag(actorCls, "bNOEXPLODEFLOOR", e => e.NoExplodeFloor, (e, v) => e.NoExplodeFloor = v);
+        AddActorFlag(actorCls, "bCEILINGHUGGER", e => e.CeilingHugger, (e, v) => e.CeilingHugger = v);
+        AddActorFlag(actorCls, "bFLOORHUGGER", e => e.FloorHugger, (e, v) => e.FloorHugger = v);
+        AddActorFlag(actorCls, "bBOUNCEONCEILINGS", e => e.BounceOnCeilings, (e, v) => e.BounceOnCeilings = v);
         AddActorFlagBit(actorCls, "bCOUNTKILL", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag21, (e, v) => e.SetCountKillFlag(v));
         AddActorFlagBit(actorCls, "bSKULLFLY", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag22, (e, v) => e.Flags.SetSkullfly(v));
         AddActorFlagBit(actorCls, "bCOUNTITEM", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag20, (e, v) => e.SetCountItemFlag(v));
@@ -2370,6 +2373,26 @@ public static class ZScriptNativeRegistry
                 double spawnOfsXy = args.Length > 2 ? args[2].AsDouble() : 0.0;
                 double angleOfs = args.Length > 3 ? args[3].AsDouble() : 0.0;
                 int flags = args.Length > 4 ? args[4].AsInt() : 0;
+                double pitchArg = args.Length > 5 ? args[5].AsDouble() : 0.0;
+
+                var proj = EntityActionFunctions.SpawnCustomMissile(e, type, spawnHeight, spawnOfsXy, angleOfs, flags, pitchArg);
+                if (proj != null)
+                    res[0] = ZScriptValue.FromRef(rt.GetOrWrapEntity(proj));
+            });
+
+        AddMethod(actorCls, "A_CustomMissile", ZScriptType.ForClass(actorCls), ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
+            (vm, self, args, res, out rc) =>
+            {
+                rc = 1;
+                res[0] = ZScriptValue.Null;
+                var rt = GetRuntime(vm);
+                if (rt == null || GetEntity(self) is not Entity e || args.Length == 0) return;
+                string type = ReadStringOrName(vm, args[0]);
+                double defaultH = e.Definition.Properties.MissileHeight > 0 ? e.Definition.Properties.MissileHeight : 32.0;
+                double spawnHeight = args.Length > 1 ? args[1].AsDouble() : defaultH;
+                double spawnOfsXy = args.Length > 2 ? args[2].AsDouble() : 0.0;
+                double angleOfs = args.Length > 3 ? args[3].AsDouble() : 0.0;
+                int flags = (args.Length > 4 ? args[4].AsInt() : 0) | 256; // CMF_BADPITCH
                 double pitchArg = args.Length > 5 ? args[5].AsDouble() : 0.0;
 
                 var proj = EntityActionFunctions.SpawnCustomMissile(e, type, spawnHeight, spawnOfsXy, angleOfs, flags, pitchArg);

@@ -102,53 +102,84 @@ public static partial class EntityActionFunctions
             : 0;
     }
 
-    private static void GiveActorInventory(Entity entity, string itemName, int amount)
+    internal static bool IsCustomInventoryConditionalAction(ActionFunction func) =>
+        func == ZD_JumpIfInventory ||
+        func == ZD_Jump ||
+        func == ZD_JumpIf ||
+        func == ZD_JumpIfInTargetInventory ||
+        func == ZD_JumpIfNoAmmo ||
+        func == ZD_JumpIfCloser ||
+        func == ZD_JumpIfHealthLower ||
+        func == ZD_JumpIfTargetInLOS ||
+        func == ZD_JumpIfTargetInsideMeleeRange ||
+        func == ZD_JumpIfTargetOutsideMeleeRange ||
+        func == ZD_JumpIfMasterCloser ||
+        func == ZD_JumpIfTracerCloser ||
+        func == ZD_JumpIfArmorType ||
+        func == ZD_JumpIfHigherOrLower ||
+        func == ZD_JumpIfInTargetLOS;
+
+    private static bool GiveActorInventory(Entity entity, string itemName, int amount)
     {
         if (string.IsNullOrEmpty(itemName) || amount <= 0)
-            return;
+            return false;
 
         var player = ResolveActionPlayer(entity);
         var def = WorldStatic.EntityManager.DefinitionComposer.ResolveInventoryDefinition(itemName);
         if (player != null)
         {
+            bool gave = false;
             if (def != null)
             {
                 if (def.IsType("CustomInventory"))
                 {
                     for (int i = 0; i < amount; i++)
-                        WorldStatic.World.ExecuteCustomInventoryPickup(player, def);
-                    return;
+                    {
+                        if (WorldStatic.World.ExecuteCustomInventoryPickup(player, def))
+                            gave = true;
+                    }
+                    return gave;
                 }
-                if (def.IsType(EntityDefinitionType.Weapon))
+                if (def.IsType(Inventory.WeaponClassName))
                 {
-                    player.GiveWeapon(def, null, giveDefaultAmmo: true, autoSwitch: false);
+                    gave = player.GiveWeapon(def, null, giveDefaultAmmo: true, autoSwitch: false);
                 }
                 else if (def.IsType(Inventory.HealthClassName) || def.IsType(Inventory.ArmorClassName) || Inventory.IsPowerup(def))
                 {
                     for (int i = 0; i < amount; i++)
-                        player.GiveItem(def, null, pickupFlash: false);
+                    {
+                        if (player.GiveItem(def, null, pickupFlash: false))
+                            gave = true;
+                    }
                 }
                 else
                 {
-                    player.GiveItem(def, null, pickupFlash: false, amount: amount, allowWhenDead: true);
+                    gave = player.GiveItem(def, null, pickupFlash: false, amount: amount, allowWhenDead: true);
                 }
             }
 
-            WorldStatic.World.ZScriptRuntime?.GiveScriptInventory(player, itemName, amount, includeNativePlayerInventory: false);
-            return;
+            bool gaveScript = WorldStatic.World.ZScriptRuntime?.GiveScriptInventory(player, itemName, amount, includeNativePlayerInventory: false) == true;
+            if (def == null || def.ScriptClass != null)
+                gave |= gaveScript;
+            return gave;
         }
 
         if (def != null && def.IsType("CustomInventory"))
         {
+            bool gave = false;
             for (int i = 0; i < amount; i++)
-                WorldStatic.World.ExecuteCustomInventoryPickup(entity, def);
-            return;
+            {
+                if (WorldStatic.World.ExecuteCustomInventoryPickup(entity, def))
+                    gave = true;
+            }
+            return gave;
         }
 
         if (WorldStatic.World.ZScriptRuntime?.GiveScriptInventory(entity, itemName, amount, includeNativePlayerInventory: false) == true)
-            return;
+            return true;
 
         entity.GiveActorInventory(def, itemName, amount);
+        return true;
     }
 
     private static void TakeActorInventory(Entity entity, string itemName, int amount)
@@ -344,7 +375,7 @@ public static partial class EntityActionFunctions
         if (recipient == null || recipient.IsDisposed)
             return;
 
-        GiveActorInventory(recipient, itemName, amount);
+        FrameState.LastCustomInventoryActionResult = GiveActorInventory(recipient, itemName, amount);
     }
 
     private static void ZD_TakeInventory(Entity entity)
@@ -819,7 +850,21 @@ public static partial class EntityActionFunctions
         }
     }
 
+    private const int CmfBadPitch = 256;
+
     private static void ZD_CustomMissile(Entity entity)
+    {
+        // Match GZDoom's DECORATE A_CustomMissile wrapper, which always sets CMF_BADPITCH (256)
+        // so legacy positive pitch aims upward and negative pitch aims downward.
+        InvokeCustomMissileAction(entity, CmfBadPitch);
+    }
+
+    private static void ZD_SpawnProjectile(Entity entity)
+    {
+        InvokeCustomMissileAction(entity, 0);
+    }
+
+    private static void InvokeCustomMissileAction(Entity entity, int extraFlags)
     {
         var args = GetActionArgs(entity);
         string missileType = args.Count > 0 ? args.GetString(0) : (entity.Definition.Properties.MissileType ?? string.Empty);
@@ -830,7 +875,7 @@ public static partial class EntityActionFunctions
         double spawnHeight = args.Count > 1 ? args.EvalDouble(1, entity, defaultMissileHeight) : defaultMissileHeight;
         double spawnOfsXy = args.Count > 2 ? args.EvalDouble(2, entity, 0.0) : 0.0;
         double angleDeg = args.Count > 3 ? args.EvalDouble(3, entity, 0.0) : 0.0;
-        int flags = args.Count > 4 ? args.EvalInt(4, entity, 0) : 0;
+        int flags = (args.Count > 4 ? args.EvalInt(4, entity, 0) : 0) | extraFlags;
         double pitchDeg = args.Count > 5 ? args.EvalDouble(5, entity, 0.0) : 0.0;
 
         SpawnCustomMissile(entity, missileType, spawnHeight, spawnOfsXy, angleDeg, flags, pitchDeg);
@@ -862,6 +907,7 @@ public static partial class EntityActionFunctions
         bool offsetPitch = (flags & 32) != 0;    // CMF_OFFSETPITCH
         bool savePitch = (flags & 64) != 0;      // CMF_SAVEPITCH
         bool absoluteAngle = (flags & 128) != 0; // CMF_ABSOLUTEANGLE
+        bool badPitch = (flags & CmfBadPitch) != 0; // CMF_BADPITCH (legacy A_CustomMissile: +pitch aims up)
 
         var target = entity.Target();
         if (checkTargetDead && (target == null || target.IsDead()))
@@ -897,10 +943,13 @@ public static partial class EntityActionFunctions
         }
 
         double projHalfHeight = projDef.Properties.Height * 0.5;
+        // Helion FireProjectile pitch uses +rad = upward, -rad = downward.
+        // GZDoom A_SpawnProjectile uses +deg = downward unless CMF_BADPITCH (set by A_CustomMissile) is active.
+        double pitchArgRad = (badPitch ? pitchDeg : -pitchDeg) * DegToRad;
         double pitch;
         if (absPitch || aimDirection)
         {
-            pitch = -pitchDeg * DegToRad;
+            pitch = pitchArgRad;
         }
         else if (target != null)
         {
@@ -919,11 +968,11 @@ public static partial class EntityActionFunctions
             }
 
             if (offsetPitch)
-                pitch -= pitchDeg * DegToRad;
+                pitch += pitchArgRad;
         }
         else
         {
-            pitch = offsetPitch ? -pitchDeg * DegToRad : 0.0;
+            pitch = offsetPitch ? pitchArgRad : 0.0;
         }
 
         var proj = WorldStatic.World.FireProjectile(entity, ang, pitch, 0.0, false, projDef, out _, spawnPosOverride: spawnPos);
@@ -1452,8 +1501,18 @@ public static partial class EntityActionFunctions
             entity.Position.Y + Math.Sin(entity.AngleRadians) * dist,
             entity.Position.Z + zheight);
         var spawned = WorldStatic.EntityManager.Create(def, pos, 0, entity.AngleRadians, 0, default);
-        if (spawned != null && !spawned.IsDisposed && !owner.IsDisposed)
-            spawned.SetOwner(owner);
+        if (spawned != null && !spawned.IsDisposed)
+        {
+            ClampZDoomSpawnZ(spawned);
+            if (def.IsInventory &&
+                (entity.Flags.IsMonster() || entity.Flags.Corpse() || entity.IsDead() || entity.Flags.Dropped() || !def.IsMapPlaceable))
+            {
+                spawned.Flags.SetDropped();
+            }
+            if (!owner.IsDisposed)
+                spawned.SetOwner(owner);
+            WorldStatic.EntityManager.QueueFreshSpawn(spawned);
+        }
     }
 
     private static void ZD_SpawnItemEx(Entity entity)
@@ -1521,6 +1580,8 @@ public static partial class EntityActionFunctions
         if (spawned == null || spawned.IsDisposed)
             return;
 
+        ClampZDoomSpawnZ(spawned);
+
         if (!entity.IsDisposed)
         {
             if (!noPointers)
@@ -1578,6 +1639,40 @@ public static partial class EntityActionFunctions
                 ? new Vec3D(xvel * mult, yvel * mult, zvel * mult)
                 : new Vec3D((ca * xvel + sa * yvel) * mult, (sa * xvel - ca * yvel) * mult, zvel * mult);
         }
+
+        WorldStatic.EntityManager.QueueFreshSpawn(spawned);
+    }
+
+    private static void ClampZDoomSpawnZ(Entity spawned)
+    {
+        // Match GZDoom P_SpawnMobj / A_SpawnItemEx: actors without +NOINTERACTION always clamp
+        // their spawn Z within [floorz, ceilingz - height] even when both +NOCLIP and +NOGRAVITY
+        // are set (e.g. Brutal Doom LightShaft spawned at zofs = 999 to anchor to the ceiling).
+        if ((spawned.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0)
+            return;
+        if (!(spawned.Flags.NoClip() && spawned.Flags.NoGravity()))
+            return;
+
+        double floorZ = spawned.Sector.ToFloorZ(spawned.Position);
+        double ceilZ = spawned.Sector.ToCeilingZ(spawned.Position);
+        spawned.HighestFloorZ = floorZ;
+        spawned.LowestCeilingZ = ceilZ;
+        spawned.HighestFloorSector = spawned.Sector;
+        spawned.LowestCeilingSector = spawned.Sector;
+
+        double maxZ = ceilZ - spawned.GetClampHeight();
+        double clampedZ = spawned.Position.Z;
+        if (clampedZ > maxZ)
+            clampedZ = maxZ;
+        if (clampedZ < floorZ)
+            clampedZ = floorZ;
+
+        if (clampedZ != spawned.Position.Z)
+        {
+            spawned.Position.Z = clampedZ;
+            spawned.PrevPosition.Z = clampedZ;
+            spawned.SpawnPoint.Z = clampedZ;
+        }
     }
 
     private static void SetZDFlag(Entity entity, ZDoomEntityFlags flag, bool set)
@@ -1606,6 +1701,8 @@ public static partial class EntityActionFunctions
         "CORPSE" => entity.Flags.Corpse(),
         "DONTCORPSE" => entity.DontCorpse,
         "NOEXPLODEFLOOR" => entity.NoExplodeFloor,
+        "CEILINGHUGGER" => entity.CeilingHugger,
+        "FLOORHUGGER" => entity.FloorHugger,
         "DROPOFF" => entity.Flags.Dropoff(),
         "COUNTKILL" => entity.Flags.CountKill(),
         "COUNTITEM" => entity.Flags.CountItem(),
@@ -1676,6 +1773,7 @@ public static partial class EntityActionFunctions
         "HITTARGET" => (entity.ZDoomFlags & ZDoomEntityFlags.HitTarget) != 0,
         "BOUNCEONWALLS" => (entity.ZDoomFlags & ZDoomEntityFlags.BounceOnWalls) != 0,
         "BOUNCEONFLOORS" => (entity.ZDoomFlags & ZDoomEntityFlags.BounceOnFloors) != 0,
+        "BOUNCEONCEILINGS" => entity.BounceOnCeilings,
         "BOUNCEONACTORS" => (entity.ZDoomFlags & ZDoomEntityFlags.BounceOnActors) != 0,
         "FOILINVUL" => (entity.ZDoomFlags & ZDoomEntityFlags.FoilInvul) != 0,
         "FOILBUDDHA" => (entity.ZDoomFlags & ZDoomEntityFlags.FoilBuddha) != 0,
@@ -1697,8 +1795,8 @@ public static partial class EntityActionFunctions
         switch (flag)
         {
             case "SOLID": entity.World.PhysicsManager.SetSolidDynamic(entity, set); break;
-            case "SHOOTABLE": entity.Flags.SetShootable(set); break;
-            case "NONSHOOTABLE": entity.Flags.SetShootable(!set); break;
+            case "SHOOTABLE": entity.Flags.SetShootable(set); entity.SyncBlockmapPhysicsState(); break;
+            case "NONSHOOTABLE": entity.Flags.SetShootable(!set); entity.SyncBlockmapPhysicsState(); break;
             case "NOGRAVITY": entity.Flags.SetNoGravity(set); break;
             case "NOBLOCKMAP": entity.Flags.SetNoBlockmap(set); break;
             case "NOCLIP": entity.Flags.SetNoClip(set); break;
@@ -1714,6 +1812,8 @@ public static partial class EntityActionFunctions
             case "CORPSE": entity.Flags.SetCorpse(set); break;
             case "DONTCORPSE": entity.DontCorpse = set; break;
             case "NOEXPLODEFLOOR": entity.NoExplodeFloor = set; break;
+            case "CEILINGHUGGER": entity.CeilingHugger = set; break;
+            case "FLOORHUGGER": entity.FloorHugger = set; break;
             case "DROPOFF": entity.Flags.SetDropoff(set); break;
             case "COUNTKILL": entity.SetCountKillFlag(set); break;
             case "COUNTITEM": entity.SetCountItemFlag(set); break;
@@ -1731,7 +1831,8 @@ public static partial class EntityActionFunctions
             case "JUSTATTACKED": entity.Flags.SetJustAttacked(set); break;
             case "PICKUP": entity.Flags.SetPickup(set); break;
             case "DROPPED": entity.Flags.SetDropped(set); break;
-            case "SPECIAL": entity.Flags.SetSpecial(set); break;
+            case "SPECIAL": entity.Flags.SetSpecial(set); entity.SyncBlockmapPhysicsState(); break;
+            case "TOUCHY": entity.Flags.SetTouchy(set); entity.SyncBlockmapPhysicsState(); break;
             case "NOBLOOD": entity.Flags.SetNoBlood(set); break;
             case "DONTFALL": entity.Flags.SetDontFall(set); break;
             case "RANDOMIZE": entity.Flags.SetRandomizeProjectile(set); break;
@@ -1794,6 +1895,7 @@ public static partial class EntityActionFunctions
             case "HITTARGET": SetZDFlag(entity, ZDoomEntityFlags.HitTarget, set); break;
             case "BOUNCEONWALLS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnWalls, set); break;
             case "BOUNCEONFLOORS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnFloors, set); break;
+            case "BOUNCEONCEILINGS": entity.BounceOnCeilings = set; break;
             case "BOUNCEONACTORS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnActors, set); break;
             case "FOILINVUL": SetZDFlag(entity, ZDoomEntityFlags.FoilInvul, set); break;
             case "FOILBUDDHA": SetZDFlag(entity, ZDoomEntityFlags.FoilBuddha, set); break;
@@ -2291,9 +2393,9 @@ public static partial class EntityActionFunctions
             entity.Gravity = args.EvalDouble(0, entity, 1.0);
     }
     private static void ZD_SetSolid(Entity entity) => entity.World.PhysicsManager.SetSolidDynamic(entity, true);
-    private static void ZD_UnSetSolid(Entity entity) => entity.Flags.SetSolid(false);
-    private static void ZD_SetShootable(Entity entity) => entity.Flags.SetShootable(true);
-    private static void ZD_UnSetShootable(Entity entity) => entity.Flags.SetShootable(false);
+    private static void ZD_UnSetSolid(Entity entity) { entity.Flags.SetSolid(false); entity.SyncBlockmapPhysicsState(); }
+    private static void ZD_SetShootable(Entity entity) { entity.Flags.SetShootable(true); entity.SyncBlockmapPhysicsState(); }
+    private static void ZD_UnSetShootable(Entity entity) { entity.Flags.SetShootable(false); entity.SyncBlockmapPhysicsState(); }
     private static void ZD_SetInvulnerable(Entity entity) => entity.Flags.SetInvulnerable(true);
     private static void ZD_UnSetInvulnerable(Entity entity) => entity.Flags.SetInvulnerable(false);
     private static void ZD_SetFloat(Entity entity) => entity.Flags.SetFloat(true);
@@ -2456,7 +2558,7 @@ public static partial class EntityActionFunctions
                         recipients.Add(dolls[i]);
                 }
             }
-            else if (!objects && !missiles && dist > 0.0 && dist <= 4096.0 && WorldStatic.EntityManager.EntityCount > 64)
+            else if (dist > 0.0 && dist <= 4096.0 && WorldStatic.EntityManager.EntityCount > 64)
             {
                 var bm = world.Blockmap;
                 var entities = WorldStatic.DataCache.Entities;
@@ -2467,6 +2569,20 @@ public static partial class EntityActionFunctions
                 {
                     entity.BlockmapCount = checkCounter;
                     recipients.Add(entity);
+                }
+
+                if (players)
+                {
+                    var playerList = WorldStatic.EntityManager.Players;
+                    for (int i = 0; i < playerList.Count; i++)
+                    {
+                        var pl = playerList[i];
+                        if (pl.Flags.NoBlockmap() && pl.BlockmapCount != checkCounter && MatchesRadiusGive(pl))
+                        {
+                            pl.BlockmapCount = checkCounter;
+                            recipients.Add(pl);
+                        }
+                    }
                 }
 
                 for (int by = it.BlockStartY; by <= it.BlockEndY; by++)
@@ -2885,6 +3001,38 @@ public static partial class EntityActionFunctions
         double rad = byteAngle * (2.0 * Math.PI / 256.0);
         entity.Velocity.X += Math.Cos(rad) * force;
         entity.Velocity.Y += Math.Sin(rad) * force;
+    }
+
+    private static void ZD_SetPlayerProperty(Entity entity)
+    {
+        var args = GetActionArgs(entity);
+        int allPlayers = args.EvalInt(0, entity, 0);
+        int set = args.EvalInt(1, entity, 0);
+        int prop = args.EvalInt(2, entity, 0);
+        WorldStatic.World.AcsExecutor.HandleSetPlayerProperty(entity, allPlayers, set, prop);
+    }
+
+    private static void ZD_ThingChangeTid(Entity entity)
+    {
+        var args = GetActionArgs(entity);
+        int oldTid = args.EvalInt(0, entity, 0);
+        int newTid = args.EvalInt(1, entity, 0);
+        Helion.World.Special.Specials.ActionSpecials.ThingChangeTid(entity, WorldStatic.World, new Helion.Maps.Specials.SpecialArgs(oldTid, newTid, 0, 0, 0));
+    }
+
+    private static void ZD_ThingDestroy(Entity entity)
+    {
+        var args = GetActionArgs(entity);
+        int tid = args.EvalInt(0, entity, 0);
+        int extreme = args.EvalInt(1, entity, 0);
+        int tag = args.EvalInt(2, entity, 0);
+        if (tid == 0 && tag == 0)
+        {
+            int dmg = extreme != 0 ? 1000000 : Math.Max(entity.Health, 1);
+            WorldStatic.World.DamageEntity(entity, entity, dmg, DamageType.Normal, Thrust.None);
+            return;
+        }
+        Helion.World.Special.Specials.ActionSpecials.ThingDestroy(WorldStatic.World, new Helion.Maps.Specials.SpecialArgs(tid, extreme, tag, 0, 0));
     }
 
     private static void ZD_ThrustThingZ(Entity entity)

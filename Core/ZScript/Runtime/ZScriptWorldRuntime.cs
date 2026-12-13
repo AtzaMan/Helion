@@ -329,6 +329,9 @@ public sealed class ZScriptWorldRuntime
             case "bcorpse": return ZScriptValue.FromBool(def.Flags.Corpse());
             case "bdontcorpse": return ZScriptValue.FromBool(def.DontCorpse);
             case "bnoexplodefloor": return ZScriptValue.FromBool(def.NoExplodeFloor);
+            case "bceilinghugger": return ZScriptValue.FromBool(def.CeilingHugger);
+            case "bfloorhugger": return ZScriptValue.FromBool(def.FloorHugger);
+            case "bbounceonceilings": return ZScriptValue.FromBool(def.BounceOnCeilings);
             case "bdormant": return ZScriptValue.FromBool(def.Flags.Dormant());
             case "bbright": return ZScriptValue.FromBool(def.Flags.Bright());
             case "bpickup": return ZScriptValue.FromBool(def.Flags.Pickup());
@@ -1686,6 +1689,20 @@ public sealed class ZScriptWorldRuntime
             m_cvars["screenblocks"] = new ZScriptCVar("screenblocks", CVarInfoType.Int, "11");
         if (!m_cvars.ContainsKey("sv_barrelrespawn"))
             m_cvars["sv_barrelrespawn"] = new ZScriptCVar("sv_barrelrespawn", CVarInfoType.Bool, "false");
+        if (!m_cvars.ContainsKey("sv_corpsequeuesize"))
+        {
+            var corpseQueueCvar = new ZScriptCVar("sv_corpsequeuesize", CVarInfoType.Int,
+                EntityManager.DefaultCorpseQueueLimit.ToString(CultureInfo.InvariantCulture));
+            corpseQueueCvar.ValueChanged += OnCVarChanged;
+            m_cvars["sv_corpsequeuesize"] = corpseQueueCvar;
+        }
+        if (!m_cvars.ContainsKey("cl_maxdecals"))
+        {
+            var maxDecalsCvar = new ZScriptCVar("cl_maxdecals", CVarInfoType.Int,
+                Helion.World.Decals.WorldDecalManager.MaxDecals.ToString(CultureInfo.InvariantCulture));
+            maxDecalsCvar.ValueChanged += OnCVarChanged;
+            m_cvars["cl_maxdecals"] = maxDecalsCvar;
+        }
     }
 
     private void OnCVarChanged(ZScriptCVar cvar)
@@ -1693,12 +1710,15 @@ public sealed class ZScriptWorldRuntime
         m_quiescentEnvironmentVersion++;
         bool isMenuCVar = m_menuCVars.Contains(cvar.Name);
         bool hasEntry = World.ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(cvar.Name, out var entry);
+        bool isBuiltIn = WorldBase.TryGetBuiltInCVarDefault(cvar.Name, out _);
 
         if (hasEntry && entry!.IsServerScope && !isMenuCVar)
             World.GlobalData.SessionServerCVars[entry.Name] = cvar.StringValue;
 
-        if ((hasEntry && entry!.SaveToUserConfig) || isMenuCVar)
+        if ((hasEntry && entry!.SaveToUserConfig) || isMenuCVar || isBuiltIn)
             World.Config.SetSavedCVarValue(cvar.Name, cvar.StringValue);
+
+        World.OnModCVarChanged(cvar.Name);
 
         if (isMenuCVar)
             RefreshActiveScriptDynamicLights();
@@ -1790,6 +1810,7 @@ public sealed class ZScriptWorldRuntime
                 World.GlobalData.SessionServerCVars[entry.Name] = cvar.StringValue;
             if ((hasEntry && entry!.SaveToUserConfig) || isMenuCVar)
                 World.Config.SetSavedCVarValue(name, cvar.StringValue);
+            World.OnModCVarChanged(name);
             if (isMenuCVar)
                 RefreshActiveScriptDynamicLights();
         }

@@ -773,7 +773,7 @@ public static class ActionSpecials
 
     public static void SetLineTexture(IWorld world, int lineTag, bool front, WallLocation location, ReadOnlySpan<char> texture)
     {
-        var textureHandle = world.TextureManager.GetTexture(texture, ResourceNamespace.Global, ResourceNamespace.Flats).Index;
+        var textureHandle = world.TextureManager.GetTexture(texture, ResourceNamespace.Global, ResourceNamespace.Textures).Index;
         var lines = world.FindByLineId(lineTag);
         foreach (var line in lines)
         {

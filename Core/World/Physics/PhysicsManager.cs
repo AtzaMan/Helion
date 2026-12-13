@@ -161,8 +161,10 @@ public sealed partial class PhysicsManager
             entity.Flags.ClearIgnoreDropOff();
             return;
         }
+        double preMoveVelZ = entity.Velocity.Z;
+        bool preMoveHadXYVel = entity.Velocity.X != 0 || entity.Velocity.Y != 0;
         MoveXY(entity);
-        MoveZ(entity);
+        MoveZ(entity, preMoveVelZ, preMoveHadXYVel);
         entity.Flags.ClearIgnoreDropOff();
     }
 
@@ -627,7 +629,7 @@ public sealed partial class PhysicsManager
     {
         m_clampIgnoreEntity = entity;
         m_clampIgnoreEntities.Clear();
-        BlockmapTraverser.EntityTraverse(entity.GetBox2D(), m_ignoreClampEntityTraverseAction);
+        BlockmapTraverser.PhysicsEntityTraverse(entity.GetBox2D(), m_ignoreClampEntityTraverseAction);
     }
 
     private GridIterationStatus IgnoreClampEntityTraverse(Entity checkEntity)
@@ -663,7 +665,7 @@ public sealed partial class PhysicsManager
         if (!entity.MoveLinked && isCrusherCompat)
         {
             m_moveLinkData.Init(entity, 0, false);
-            m_world.BlockmapTraverser.EntityTraverse(entity.GetBox2D(), m_sectorMoveLinkClampAction);
+            m_world.BlockmapTraverser.PhysicsEntityTraverse(entity.GetBox2D(), m_sectorMoveLinkClampAction);
             return m_moveLinkData.Success;
         }
 
@@ -673,7 +675,7 @@ public sealed partial class PhysicsManager
             return true;
 
         m_moveLinkData.Init(entity, highestFloor.ToFloorZ(entity.Position) + entity.Height, true);
-        m_world.BlockmapTraverser.EntityTraverse(entity.GetBox2D(), m_sectorMoveLinkClampAction);
+        m_world.BlockmapTraverser.PhysicsEntityTraverse(entity.GetBox2D(), m_sectorMoveLinkClampAction);
         return m_moveLinkData.Success;
     }
 
@@ -1220,43 +1222,56 @@ public sealed partial class PhysicsManager
         double lowestCeil = entity.LowestCeilingZ;
         double highestFloor = entity.HighestFloorZ;
 
-        // short.MinValue checks are to emulate the fixed point overflow required for mikoportals.
-        if (entity.Position.Z + entity.Height > lowestCeil || highestFloor <= short.MinValue)
+        if (entity.CeilingHugger && highestFloor > short.MinValue)
         {
-            if (entity.Velocity.Z > 0)
-                entity.Velocity.Z = 0;
-
             entity.Position.Z = lowestCeil - entity.GetClampHeight();
-
-            if (highestFloor > short.MinValue)
-                SetBlockingCeiling(entity);
+            entity.Velocity.Z = 0;
         }
-
-        if (entity.Position.Z <= highestFloor && highestFloor < short.MaxValue)
+        else if (entity.FloorHugger && highestFloor < short.MaxValue)
         {
-            var highestEntity = entity.HighestFloorEntity();
-            if (highestEntity != null &&
-                highestEntity.Position.Z + highestEntity.Height <= entity.Position.Z + entity.GetMaxStepHeight())
+            entity.Position.Z = highestFloor;
+            entity.Velocity.Z = 0;
+        }
+        else
+        {
+            // short.MinValue checks are to emulate the fixed point overflow required for mikoportals.
+            if (entity.Position.Z + entity.Height > lowestCeil || highestFloor <= short.MinValue)
             {
-                entity.SetOnEntity(highestEntity);
+                if (entity.Velocity.Z > 0)
+                    entity.Velocity.Z = 0;
+
+                entity.Position.Z = lowestCeil - entity.GetClampHeight();
+
+                if (highestFloor > short.MinValue)
+                    SetBlockingCeiling(entity);
             }
 
-            for (int i = m_onEntities.Length - 1; i >= 0; i--)
-                m_onEntities[i].SetOverEntity(entity);
+            if (entity.Position.Z <= highestFloor && highestFloor < short.MaxValue)
+            {
+                var highestEntity = entity.HighestFloorEntity();
+                if (highestEntity != null &&
+                    highestEntity.Position.Z + highestEntity.Height <= entity.Position.Z + entity.GetMaxStepHeight())
+                {
+                    entity.SetOnEntity(highestEntity);
+                }
 
-            SetBlockingFloor(entity);
+                for (int i = m_onEntities.Length - 1; i >= 0; i--)
+                    m_onEntities[i].SetOverEntity(entity);
 
-            // Additionally check to smooth camera when stepping up to an entity
-            if (entity.PlayerObj != null && smoothZ && prevHighestFloorZ != entity.HighestFloorZ)
-                entity.PlayerObj.SetAndSmoothZ(highestFloor);
-            else
-                entity.Position.Z = highestFloor;
+                SetBlockingFloor(entity);
 
-            // For now we remove any negative velocity. If upward velocity is
-            // reset to zero then the jump we apply to players is lost and they
-            // can never jump. Maybe we want to fix this in the future by doing
-            // application of jumping after the XY movement instead of before?
-            entity.Velocity.Z = MathHelper.Max(0, entity.Velocity.Z);
+                // Additionally check to smooth camera when stepping up to an entity
+                if (entity.PlayerObj != null && smoothZ && prevHighestFloorZ != entity.HighestFloorZ)
+                    entity.PlayerObj.SetAndSmoothZ(highestFloor);
+                else
+                    entity.Position.Z = highestFloor;
+
+                // For now we remove any negative velocity. If upward velocity is
+                // reset to zero then the jump we apply to players is lost and they
+                // can never jump. Maybe we want to fix this in the future by doing
+                // application of jumping after the XY movement instead of before?
+                entity.Velocity.Z = MathHelper.Max(0, entity.Velocity.Z);
+            }
         }
 
         if (prevOnEntity != null && prevOnEntity != entity.OnEntity())
@@ -1350,7 +1365,7 @@ public sealed partial class PhysicsManager
             {
                 // Get intersecting entities here - They are not stored in the entity because other entities can move around after this entity has linked
                 if (canPass)
-                    m_world.BlockmapTraverser.EntityTraverse(entity.GetBox2D(), m_canPassTraverseFunc);
+                    m_world.BlockmapTraverser.PhysicsEntityTraverse(entity.GetBox2D(), m_canPassTraverseFunc);
 
                 for (int i = entity.IntersectMidTexLines.Length - 1; i >= 0; i--)
                     CanPassTraverse(GetMidTexEntity(entity.IntersectMidTexLines.Data[i]));
@@ -1883,11 +1898,11 @@ doneLinkToSectors:
                 if (checkEntities)
                 {
                     ref var blockEntities = ref m_blockmap.Entities[index];
-                    var entityIndices = blockEntities.EntityIndices;
+                    var entityIndices = blockEntities.PhysicsEntityIndices;
 
-                    tryMove.IntersectEntities2D.EnsureCapacity(tryMove.IntersectEntities2D.Length + blockEntities.EntityIndicesLength);
+                    tryMove.IntersectEntities2D.EnsureCapacity(tryMove.IntersectEntities2D.Length + blockEntities.PhysicsEntityIndicesLength);
 
-                    for (int i = blockEntities.EntityIndicesLength - 1; i >= 0; i--)
+                    for (int i = blockEntities.PhysicsEntityIndicesLength - 1; i >= 0; i--)
                     {
                         nextEntity = m_dataCache.Entities[entityIndices[i]];
                         if (nextEntity.BlockmapCount == checkCounter)
@@ -2085,6 +2100,7 @@ doneLinkToSectors:
     {
         bool wasSolid = entity.Flags.Solid();
         entity.Flags.SetSolid(solid);
+        entity.SyncBlockmapPhysicsState();
         if (!solid)
         {
             entity.AllowOverlapEscape = false;
@@ -2723,7 +2739,7 @@ doneLinkToSectors:
         return onEntity == null || onEntity.Sector3D == null || !onEntity.Sector3D.ControlSector.IsMoving;
     }
 
-    public void MoveZ(Entity entity)
+    public void MoveZ(Entity entity, double preMoveXYVelZ = 0.0, bool preMoveHadXYVel = false)
     {
         if (entity.IsDisposed || m_world.WorldState == WorldState.Exit)
             return;
@@ -2736,17 +2752,34 @@ doneLinkToSectors:
             {
                 if (entity.HasPendingCorpseCrash())
                     entity.TryEnterCorpseCrash();
-                else if (entity.MoveLinked &&
-                         entity.Velocity.X == 0 &&
-                         entity.Velocity.Y == 0 &&
-                         entity.Flags.Missile() &&
+                else if (entity.Flags.Missile() &&
                          !entity.Flags.NoGravity() &&
+                         !entity.Flags.NoClip() &&
+                         !entity.Flags.MbfBouncer() &&
                          !entity.NoExplodeFloor &&
-                         entity.HasZDoomBounceAutoOff())
+                         !entity.FloorHugger &&
+                         !entity.CeilingHugger &&
+                         (preMoveXYVelZ < 0 ||
+                          preMoveHadXYVel ||
+                          entity.Velocity.X != 0 ||
+                          entity.Velocity.Y != 0 ||
+                          (entity.MoveLinked && entity.HasZDoomBounceAutoOff())))
                 {
-                    entity.BlockingSectorPlane = entity.HighestFloorSector.Floor;
-                    entity.DisableZDoomBounce();
-                    m_world.HandleEntityHit(entity, Vec3D.Zero, null);
+                    // Match GZDoom P_ZMovement: any gravity-affected missile resting or sliding on the floor
+                    // (including when MoveXY -> LinkToWorld -> ClampBetweenFloorAndCeiling zeroed Velocity.Z
+                    // on a floor/step contact) must process floor bounce/death instead of skating endlessly.
+                    entity.BlockingSectorPlane ??= entity.HighestFloorEntity()?.Sector3D is { } floor3D
+                        ? floor3D.ControlTop
+                        : entity.HighestFloorSector.Floor;
+                    if (preMoveXYVelZ < 0)
+                    {
+                        m_world.HandleEntityHit(entity, new Vec3D(entity.Velocity.X, entity.Velocity.Y, preMoveXYVelZ), null);
+                    }
+                    else
+                    {
+                        entity.DisableZDoomBounce();
+                        m_world.HandleEntityHit(entity, Vec3D.Zero, null);
+                    }
                 }
             }
             return;
@@ -2856,8 +2889,8 @@ doneLinkToSectors:
             for (int bx = blockStartX; bx <= blockEndX; bx++)
             {
                 ref var blockEntities = ref m_blockmap.Entities[by * m_blockmap.Width + bx];
-                var entityIndices = blockEntities.EntityIndices;
-                for (int i = blockEntities.EntityIndicesLength - 1; i >= 0; i--)
+                var entityIndices = blockEntities.PhysicsEntityIndices;
+                for (int i = blockEntities.PhysicsEntityIndicesLength - 1; i >= 0; i--)
                 {
                     var nextEntity = m_dataCache.Entities[entityIndices[i]];
                     if (nextEntity.BlockmapCount == checkCounter)

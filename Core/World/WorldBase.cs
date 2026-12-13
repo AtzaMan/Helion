@@ -166,6 +166,7 @@ public abstract partial class WorldBase : IWorld
     public abstract ListenerParams GetListener();
     public int CurrentBossTarget { get; set; }
     public MarkSpecials MarkSpecials { get; } = new();
+    public Helion.World.Decals.WorldDecalManager Decals { get; } = new();
 
     public GameInfoDef GameInfo => ArchiveCollection.Definitions.MapInfoDefinition.GameDefinition;
     public TextureManager TextureManager => ArchiveCollection.TextureManager;
@@ -1009,6 +1010,48 @@ public abstract partial class WorldBase : IWorld
         return entry.DefaultValue;
     }
 
+    public static bool TryGetBuiltInCVarDefault(ReadOnlySpan<char> name, out string defaultValue)
+    {
+        if (name.Equals("sv_corpsequeuesize", StringComparison.OrdinalIgnoreCase))
+        {
+            defaultValue = EntityManager.DefaultCorpseQueueLimit.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return true;
+        }
+
+        if (name.Equals("cl_maxdecals", StringComparison.OrdinalIgnoreCase))
+        {
+            defaultValue = Helion.World.Decals.WorldDecalManager.MaxDecals.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return true;
+        }
+
+        defaultValue = string.Empty;
+        return false;
+    }
+
+    public void OnModCVarChanged(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return;
+
+        if (ZScriptRuntime != null &&
+            Config.TryGetSavedCVarValue(name, out string savedVal) &&
+            ZScriptRuntime.TryGetCVar(name, out var existingCvar) &&
+            !string.Equals(existingCvar.StringValue, savedVal, StringComparison.Ordinal))
+        {
+            existingCvar.SetString(savedVal);
+            return;
+        }
+
+        if (name.Equals("sv_corpsequeuesize", StringComparison.OrdinalIgnoreCase))
+            EntityManager.TrimCorpseQueue();
+        else if (name.Equals("cl_maxdecals", StringComparison.OrdinalIgnoreCase))
+            Decals.TrimDecals(this);
+        else if (name.Equals("bd_infinitecasings", StringComparison.OrdinalIgnoreCase) ||
+                 name.Equals("zdoombrutaljanitor", StringComparison.OrdinalIgnoreCase) ||
+                 name.Equals("bd_lowgraphicsmode", StringComparison.OrdinalIgnoreCase))
+            EntityManager.SweepPermanentCasingsIfDisabled();
+    }
+
     private void RecoverOrphanedFlashlightAcsState()
     {
         if (!m_hasAcsModules || ZScriptRuntime == null || Player == null)
@@ -1460,6 +1503,7 @@ public abstract partial class WorldBase : IWorld
         {
             if (useActiveTickList)
             {
+                EntityManager.IsTickingEntities = true;
                 bool allowTickWheel = !globalFreeze && EntityManager.EntityCount >= EntityManager.TickWheelEntityThreshold;
                 bool allowIdleLookSleep = false;
                 int currentWheelTick = !globalFreeze ? EntityManager.AdvanceWheelTick() : EntityManager.WheelTick;
@@ -1575,6 +1619,58 @@ public abstract partial class WorldBase : IWorld
                         wheelEnt = EntityManager.TickWheelNextEntity;
                     }
                 }
+
+                // 3. Tick entities newly spawned during Phase 1/2 on their spawn tick (matches vanilla Doom
+                //    P_AddThinker tail-append and GZDoom FreshThinkers, preventing +1-tic lifetime drift on
+                //    periodic flare/effect spawners such as Brutal Doom lamps and items).
+                int freshIndex = 0;
+                int freshWave = 0;
+                const int MaxFreshWaves = 8;
+                while (freshIndex < EntityManager.FreshSpawnEntities.Count && freshWave < MaxFreshWaves)
+                {
+                    int waveEnd = EntityManager.FreshSpawnEntities.Count;
+                    freshWave++;
+                    for (; freshIndex < waveEnd; freshIndex++)
+                    {
+                        var (fresh, expectedId) = EntityManager.FreshSpawnEntities[freshIndex];
+                        if (fresh.IsDisposed || fresh.Id != expectedId || fresh.IsPlayer)
+                            continue;
+
+                        if (!TickEntityStep(fresh, globalFreeze))
+                            goto DoneTickEntities;
+
+                        if (!globalFreeze && !fresh.IsDisposed)
+                        {
+                            int curTick = fresh.FrameState.CurrentTick;
+                            if (curTick == -1 || IsStaticSelfLoopFrame(fresh))
+                            {
+                                if (CanSleepForTick(fresh))
+                                {
+                                    if (fresh.StaticSleepTicks >= 2)
+                                        EntityManager.RemoveFromActiveTickList(fresh);
+                                    else
+                                        fresh.StaticSleepTicks++;
+                                }
+                                else
+                                {
+                                    fresh.StaticSleepTicks = 0;
+                                }
+                            }
+                            else if (allowTickWheel && curTick > 1 && CanScheduleInTickWheel(fresh))
+                            {
+                                EntityManager.ScheduleInTickWheel(fresh, curTick);
+                            }
+                            else if (allowIdleLookSleep && curTick == 1 && CanParkInIdleLookSleep(fresh))
+                            {
+                                EntityManager.AddToIdleLookSleep(fresh);
+                            }
+                            else
+                            {
+                                fresh.StaticSleepTicks = 0;
+                            }
+                        }
+                    }
+                }
             }
             else
             {
@@ -1592,6 +1688,8 @@ public abstract partial class WorldBase : IWorld
         }
         finally
         {
+            EntityManager.IsTickingEntities = false;
+            EntityManager.FreshSpawnEntities.Clear();
             EntityManager.TickNextEntity = null;
             EntityManager.ActiveTickNextEntity = null;
             EntityManager.TickWheelNextEntity = null;
@@ -1771,11 +1869,19 @@ public abstract partial class WorldBase : IWorld
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool CanScheduleInTickWheel(Entity entity)
     {
-        if (entity.Flags.Missile() ||
-            entity.Flags.Dormant() ||
+        if (entity.Flags.Dormant() ||
             (entity.ZDoomFlags & ZDoomEntityFlags.NoTimeFreeze) != 0 ||
-            m_sectorDamageSpecials[entity.SectorId] != null ||
             !CanParkBase(entity))
+            return false;
+
+        if (entity.Flags.Missile() &&
+            ((!entity.Flags.NoBlockmap() && !entity.Flags.NoClip()) ||
+             (entity.ZDoomFlags & ZDoomEntityFlags.FastProjectile) != 0 ||
+             entity.HasZDoomBounceAutoOff()))
+            return false;
+
+        var dmg = m_sectorDamageSpecials[entity.SectorId];
+        if (dmg != null && (dmg.InstantKillEffect & InstantKillEffect.KillMonsters) != 0 && !entity.IsDead())
             return false;
 
         return true;
@@ -2529,26 +2635,38 @@ public abstract partial class WorldBase : IWorld
         Vec3D testPos = projectile.Position;
         if (projectile.Properties.MissileMovementSpeed > 0)
         {
-            // When spawned already offset laterally beyond the shooter's radius (e.g. ZDoom A_CustomMissile
-            // spawnofs_xy), advance by GZDoom's half-tic P_CheckMissileSpawn step rather than jumping an
-            // extra shooter.Radius forward into nearby walls or past close targets.
-            double forwardStep = spawnPosOverride.HasValue && start.XY.Distance(shooter.Position.XY) >= shooter.Radius
+            // GZDoom A_CustomMissile / A_SpawnProjectile (which pass spawnPosOverride) use
+            // P_CheckMissileSpawn's half-tic forward step (vel * 0.5) rather than advancing
+            // by shooter.Radius - 2, so slow gore/geyser projectiles (e.g. Speed 3) erupt from
+            // the actor instead of teleporting 28+ units off the body or straight into corridor walls.
+            double forwardStep = spawnPosOverride.HasValue
                 ? speed * 0.5
                 : Math.Max(0.0, shooter.Radius - 2.0);
             testPos += Vec3D.UnitSphere(angle, pitch) * forwardStep;
         }
 
-        if (projectile.NoExplodeFloor && projectile.IsBlockedOnlyByFloorPlane())
+        if ((projectile.NoExplodeFloor || projectile.FloorHugger) && projectile.IsBlockedOnlyByFloorPlane())
+            projectile.BlockingSectorPlane = null;
+        if (projectile.CeilingHugger && projectile.IsBlockedOnlyByCeilingPlane())
             projectile.BlockingSectorPlane = null;
 
         // TryMoveXY will use the velocity of the projectile
         // A projectile spawned where it can't fit can cause BlockingSectorPlane or BlockingEntity (IsBlocked = true)
-        if (!projectile.IsBlocked() && PhysicsManager.TryMoveXY(projectile, testPos.X, testPos.Y).Success)
+        if (!projectile.IsBlocked())
         {
-            projectile.Position = testPos;
-            projectile.PrevPosition = testPos;
-            projectile.Velocity = velocity;
-            return projectile;
+            if (PhysicsManager.TryMoveXY(projectile, testPos.X, testPos.Y).Success)
+            {
+                projectile.Position = testPos;
+                projectile.PrevPosition = testPos;
+                projectile.Velocity = velocity;
+                return projectile;
+            }
+
+            if (projectile.BouncedThisHit)
+            {
+                projectile.PrevPosition = projectile.Position;
+                return projectile;
+            }
         }
 
         projectile.Position = testPos;
@@ -2815,6 +2933,8 @@ public abstract partial class WorldBase : IWorld
             if (!isLine && shooter.Index != index)
             {
                 var entity = DataCache.Entities[index];
+                if (entity.IsDisposed)
+                    continue;
                 if (entity.BoxIntersects(start, end, ref intersect))
                 {
                     if (WorldStatic.Sector3D)
@@ -2913,7 +3033,7 @@ public abstract partial class WorldBase : IWorld
                     hitEntity = false;
                 }
 
-                if (hitEntity)
+                if (hitEntity && !hitValues3D.ValidateEntity3D.IsDisposed)
                 {
                     string? dmgType = customDamageType ?? customPuff?.Properties.DamageType;
                     DamageEntity(hitValues3D.ValidateEntity3D, shooter, damage, DamageType.AlwaysApply, Thrust.Horizontal, customDamageType: dmgType);
@@ -2949,7 +3069,12 @@ public abstract partial class WorldBase : IWorld
             // Only move closer on a line hit
             bool isLine = returnValue.Value.GetIndex(out var index) == IntersectType.Line;
             if (isLine && hitSector == null && hitValues3D.MinHitSectorPlane3D == null)
+            {
+                int hitLineId = Blockmap.BlockLines[index].LineId;
+                if ((uint)hitLineId < (uint)Lines.Count)
+                    Decals.SpawnFromHitscanWall(this, Lines[hitLineId], start, intersect, shooter, customPuff);
                 MoveIntersectCloser(start, ref intersect, angle, returnValue.Value.SegTime * distance);
+            }
             else if (isLine && hitPlane3D == null && hitSector?.Sector3D != null && hitValues3D.MinReturnValue3D.HasValue)
                 MoveIntersectCloser(start, ref intersect, angle, hitValues3D.MinReturnValue3D.Value.SegTime * distance);
 
@@ -3094,13 +3219,16 @@ public abstract partial class WorldBase : IWorld
         Thrust thrust = Thrust.HorizontalAndVertical, Sector? sectorSource = null, DamageEntityOptions options = DamageEntityOptions.Default,
         string? customDamageType = null)
     {
-        if (source != null && source.Owner() == target)
-            damage = (int)(damage * source.Properties.SelfDamageFactor);
-
-        if (!target.Flags.Shootable() || target.Flags.Dormant() || damage == 0 || target.IsDead())
+        if (target.IsDisposed || !target.Flags.Shootable() || target.Flags.Dormant() || damage == 0 || target.IsDead())
             return false;
 
-        if (string.IsNullOrEmpty(customDamageType) && source != null)
+        if (source != null && !source.IsDisposed && source.Owner() == target)
+            damage = (int)(damage * source.Properties.SelfDamageFactor);
+
+        if (damage == 0)
+            return false;
+
+        if (string.IsNullOrEmpty(customDamageType) && source != null && !source.IsDisposed)
         {
             if (!string.IsNullOrEmpty(source.ScriptDamageType))
                 customDamageType = source.ScriptDamageType;
@@ -3126,11 +3254,11 @@ public abstract partial class WorldBase : IWorld
                 if (target.DamageScriptInventoryCount > 0 || (dmgAttacker != null && dmgAttacker.DamageScriptInventoryCount > 0))
                 {
                     damage = ZScriptRuntime.ModifyDamage(target, source, dmgAttacker, damage, customDamageType, 0);
-                    if (damage <= 0)
+                    if (damage <= 0 || target.IsDisposed)
                         return false;
                 }
             }
-            if (source != null)
+            if (source != null && !source.IsDisposed)
             {
                 var attacker = source.Owner() ?? source;
                 if (attacker.PlayerObj is { } attackerPlayer && attacker != target)
@@ -3274,7 +3402,7 @@ public abstract partial class WorldBase : IWorld
             target.WakeForTick();
         }
 
-        if (success && source != null && damage > 0 && damage < Entity.KillDamage)
+        if (success && source != null && !source.IsDisposed && damage > 0 && damage < Entity.KillDamage)
         {
             var drainAttacker = source.Owner() ?? source;
             if (drainAttacker != target && drainAttacker.PlayerObj is { } drainPlayer && !drainPlayer.IsDead() &&
@@ -3371,6 +3499,14 @@ public abstract partial class WorldBase : IWorld
             return ZScriptRuntime.GiveScriptInventory(player, pickupDef.Name, amount > 0 ? amount : 1);
         }
 
+        if (pickupDef.IsType("CustomInventory"))
+        {
+            bool pickedUp = ExecuteCustomInventoryPickup(player, pickupDef);
+            if (pickedUp && pickupFlash && !player.IsDead())
+                player.BonusCount = pickupDef.Properties.Inventory.PickupBonusCount;
+            return pickedUp;
+        }
+
         return player.GiveItem(pickupDef, flags, pickupFlash, amount);
     }
 
@@ -3391,6 +3527,9 @@ public abstract partial class WorldBase : IWorld
         var frames = WorldStatic.Frames;
         int idx = startIdx;
         bool succeeded = true;
+        bool sawResultAction = false;
+        bool anyResultActionSucceeded = false;
+        bool sawOtherAction = false;
         for (int guard = 0; guard < 256 && (uint)idx < (uint)frames.Count && !recipient.IsDisposed; guard++)
         {
             var f = frames[idx];
@@ -3402,20 +3541,36 @@ public abstract partial class WorldBase : IWorld
                 var prevFrame = FrameState.CurrentActionFrame;
                 var prevDef = FrameState.CurrentActionDefinition;
                 int prevJump = FrameState.PendingJumpFrameIndex;
+                bool? prevResult = FrameState.LastCustomInventoryActionResult;
                 FrameState.CurrentActionFrame = f;
                 FrameState.CurrentActionDefinition = def;
                 FrameState.PendingJumpFrameIndex = -1;
+                FrameState.LastCustomInventoryActionResult = null;
                 int jumpIdx;
+                bool? actionResult;
                 try
                 {
                     f.ActionFunction.Invoke(recipient);
                     jumpIdx = FrameState.PendingJumpFrameIndex;
+                    actionResult = FrameState.LastCustomInventoryActionResult;
                 }
                 finally
                 {
                     FrameState.CurrentActionFrame = prevFrame;
                     FrameState.CurrentActionDefinition = prevDef;
                     FrameState.PendingJumpFrameIndex = prevJump;
+                    FrameState.LastCustomInventoryActionResult = prevResult;
+                }
+
+                if (actionResult.HasValue)
+                {
+                    sawResultAction = true;
+                    if (actionResult.Value)
+                        anyResultActionSucceeded = true;
+                }
+                else if (jumpIdx < 0 && !EntityActionFunctions.IsCustomInventoryConditionalAction(f.ActionFunction))
+                {
+                    sawOtherAction = true;
                 }
 
                 if (jumpIdx >= 0 && jumpIdx < frames.Count && !recipient.IsDisposed)
@@ -3427,6 +3582,7 @@ public abstract partial class WorldBase : IWorld
 
             if (f.ScriptAction != null && ZScriptRuntime != null && !recipient.IsDisposed)
             {
+                sawOtherAction = true;
                 var jumpTarget = ZScriptRuntime.ExecuteStateAction(recipient, f.ScriptAction, null, stateFrameIndex: idx);
                 if (jumpTarget != null && !recipient.IsDisposed)
                 {
@@ -3446,6 +3602,9 @@ public abstract partial class WorldBase : IWorld
 
             idx = f.NextFrameIndex;
         }
+
+        if (succeeded && !def.Flags.InventoryAlwaysPickup() && sawResultAction && !sawOtherAction && !anyResultActionSucceeded)
+            return false;
 
         return succeeded;
     }
@@ -3470,7 +3629,7 @@ public abstract partial class WorldBase : IWorld
         }
 
         bool succeeded = ExecuteCustomInventoryState(recipient, def, pickupIdx);
-        if (succeeded && useIdx >= 0 && recipient.PlayerObj != null)
+        if (succeeded && recipient.PlayerObj != null && (useIdx >= 0 || def.IsType("Berserk")))
             recipient.PlayerObj.Inventory.Add(def, 1);
 
         return succeeded;
@@ -3596,7 +3755,10 @@ public abstract partial class WorldBase : IWorld
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool ShouldItemStayMultiplayer(Entity item) =>
-        item.Definition.IsType(Inventory.KeyClassName) || (item.Definition.IsType(Inventory.WeaponClassName) && !item.Flags.Dropped());
+        item.Definition.IsType(Inventory.KeyClassName) ||
+        (item.Definition.IsType(Inventory.WeaponClassName) &&
+         !item.Flags.Dropped() &&
+         item.Definition.IsMapPlaceable);
 
     private void PlayerPickedUpItem(Player player, Entity item, int previousHealth, EntityDefinition definition)
     {
@@ -3608,7 +3770,7 @@ public abstract partial class WorldBase : IWorld
             player = findPlayer;
         }
 
-        if (definition.ScriptClass == null || !definition.ScriptClass.IsCustomInventory)
+        if (!definition.IsType("CustomInventory"))
         {
             m_itemPickupIndexToPlayers[item.Index] = player;
             item.FrameState.SetState(item, item.Definition, Constants.FrameStates.Pickup, warn: false);
@@ -3644,12 +3806,71 @@ public abstract partial class WorldBase : IWorld
         }
     }
 
+    public bool TriggerTerrainSplash(Entity entity, Sector sector, double floorZ)
+    {
+        if (entity.IsDisposed ||
+            (entity.ZDoomFlags & (ZDoomEntityFlags.DontSplash | ZDoomEntityFlags.NoInteraction)) != 0)
+            return false;
+
+        var terrainDefs = ArchiveCollection.Definitions.Terrain;
+        if (!terrainDefs.HasAnyTerrains)
+            return false;
+
+        string flatName = TextureManager.GetTexture(sector.Floor.TextureHandle).Name;
+        if (!terrainDefs.TryGetTerrainForFlat(flatName, out var terrain))
+            return false;
+
+        if (!terrainDefs.TryGetSplash(terrain.SplashName, out var splash))
+            return terrain.Liquid;
+
+        bool isSmall = entity.Properties.Mass < 10;
+        Vec3D spawnPos = new(entity.Position.X, entity.Position.Y, floorZ);
+        string? splashClass = isSmall ? splash.SmallClass : splash.BaseClass;
+        string? splashSound = isSmall ? (splash.SmallSound ?? splash.Sound) : splash.Sound;
+
+        if (!string.IsNullOrEmpty(splashClass))
+        {
+            var splashEnt = EntityManager.Create(splashClass, spawnPos);
+            if (splashEnt != null)
+            {
+                splashEnt.ZDoomFlags |= ZDoomEntityFlags.DontSplash;
+                if (isSmall && splash.SmallClip != 0)
+                    splashEnt.Position.Z -= splash.SmallClip;
+            }
+        }
+
+        if (!isSmall && !string.IsNullOrEmpty(splash.ChunkClass))
+        {
+            var chunkEnt = EntityManager.Create(splash.ChunkClass, spawnPos);
+            if (chunkEnt != null)
+            {
+                chunkEnt.ZDoomFlags |= ZDoomEntityFlags.DontSplash;
+                double vx = (Decals.NextVisualDiff() << Math.Clamp(splash.ChunkXVelShift, 0, 12)) / 65536.0;
+                double vy = (Decals.NextVisualDiff() << Math.Clamp(splash.ChunkYVelShift, 0, 12)) / 65536.0;
+                double vz = splash.ChunkBaseZVel + ((Decals.NextVisualByte() << Math.Clamp(splash.ChunkZVelShift, 0, 12)) / 65536.0);
+                chunkEnt.Velocity = new Vec3D(vx, vy, vz);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(splashSound))
+            SoundManager.CreateSoundOn(entity, splashSound, new SoundParams(entity));
+
+        return true;
+    }
+
     public virtual void HandleEntityHit(Entity entity, in Vec3D previousVelocity, TryMoveData? tryMove)
     {
         if (entity.IsDisposed)
             return;
 
         entity.Hit(previousVelocity);
+
+        if (entity.BlockingSectorPlane != null &&
+            entity.BlockingSectorPlane.Facing == SectorPlaneFace.Floor &&
+            (previousVelocity.Z < -1.0 || entity.Flags.Missile()))
+        {
+            TriggerTerrainSplash(entity, entity.Sector, entity.BlockingSectorPlane.Z);
+        }
 
         if (tryMove != null && (entity.Flags.Missile() || entity.Flags.CountKill() || entity.IsPlayer))
         {
@@ -3737,8 +3958,8 @@ public abstract partial class WorldBase : IWorld
             if (hitEntity != null || (tryMove != null && tryMove.ImpactSpecialLines.Length > 0))
             {
                 int damage = GetProjectileDamage(entity);
-                if (hitEntity != null)
-                    DamageEntity(hitEntity, entity, damage, DamageType.Normal);
+                if (hitEntity != null && !DamageEntity(hitEntity, entity, damage, DamageType.Normal) && damage > 0)
+                    ClearFutileSameSpeciesTarget(entity, hitEntity);
 
                 if (tryMove != null)
                 {
@@ -3753,9 +3974,11 @@ public abstract partial class WorldBase : IWorld
             }
 
             bool skyClip = false;
+            int hitWallLineId = -1;
             if (entity.BlockingBlockLineIndex != -1)
             {
                 ref var line = ref Blockmap.BlockLines[entity.BlockingBlockLineIndex];
+                hitWallLineId = line.LineId;
                 if (line.BackSector != null)
                 {
                     GetOrderedSectors(line, entity.Position, out var front, out var back);
@@ -3763,6 +3986,9 @@ public abstract partial class WorldBase : IWorld
                         skyClip = true;
                 }
             }
+
+            if (!skyClip && hitEntity == null && (uint)hitWallLineId < (uint)Lines.Count)
+                Decals.SpawnFromProjectileWallHit(this, entity, Lines[hitWallLineId]);
 
             if (entity.BlockingSectorPlane != null && ArchiveCollection.TextureManager.IsSkyTexture(entity.BlockingSectorPlane.TextureHandle))
                 skyClip = true;
@@ -3836,8 +4062,17 @@ public abstract partial class WorldBase : IWorld
             if (!entity.OverlapsZ(intersectEntity) || entity == intersectEntity)
                 continue;
 
-            if (entity.Owner() != intersectEntity)
-                RipDamage(entity, intersectEntity);
+            if (!entity.CanRipEntity(intersectEntity))
+                continue;
+
+            if ((entity.Definition.HasScriptCanCollideWith || intersectEntity.Definition.HasScriptCanCollideWith) &&
+                ZScriptRuntime != null &&
+                !ZScriptRuntime.InvokeCanCollideWith(entity, intersectEntity))
+            {
+                continue;
+            }
+
+            RipDamage(entity, intersectEntity);
         }
     }
 
@@ -3862,6 +4097,31 @@ public abstract partial class WorldBase : IWorld
             if (source.Properties.RipSound.Length > 0)
                 sound = source.Properties.RipSound;
             SoundManager.CreateSoundOn(source, sound, new SoundParams(source));
+        }
+        else if (damage > 0)
+        {
+            ClearFutileSameSpeciesTarget(source, target);
+        }
+    }
+
+    private void ClearFutileSameSpeciesTarget(Entity projectile, Entity hitEntity)
+    {
+        var owner = projectile.Owner();
+        if (owner == null || owner.IsDisposed || owner.IsPlayer || hitEntity.IsPlayer || hitEntity.IsDead())
+            return;
+
+        if (!ReferenceEquals(owner.Target(), hitEntity) || MapInfo.HasOption(MapOptions.TotalInfighting))
+            return;
+
+        if (hitEntity.Flags.DoHarmSpecies() || !hitEntity.GetSpeciesName().EqualsIgnoreCase(owner.GetSpeciesName()))
+            return;
+
+        if ((projectile.ZDoomFlags & (ZDoomEntityFlags.DontHarmSpecies | ZDoomEntityFlags.DontHarmClass)) != 0 ||
+            owner.CannotHarmSameSpecies())
+        {
+            owner.SetTarget(null);
+            owner.Threshold = 0;
+            owner.SetNewTarget(true);
         }
     }
 
@@ -3933,7 +4193,9 @@ public abstract partial class WorldBase : IWorld
                 }
             }
 
-            // Fast-path 2: stationary exact-position cache across ticks (covers 2-sided height-slope & 3D-floor occlusion).
+            // Fast-path 2: stationary exact-position cache across ticks (skipping same-tick reuse so direct
+            // SectorPlane.Z mutations between back-to-back calls cannot hit stale results; Fast-path 1 above
+            // already handles same-tick solid/closed-door blockers by reading live plane heights).
             if (from.LastFailedSightTargetId == to.Id &&
                 from.LastFailedSightGametick != Gametick &&
                 from.LastFailedSightGeometryVersion == geomVersion &&
@@ -4226,7 +4488,7 @@ public abstract partial class WorldBase : IWorld
             (ReferenceEquals(entity, m_radiusExplosion.AttackSource) || ReferenceEquals(entity, m_radiusExplosion.DamageSource)))
             return;
 
-        if (!ShouldApplyExplosionDamage(entity, m_radiusExplosion.DamageSource))
+        if (!ShouldApplyExplosionDamage(entity, m_radiusExplosion.DamageSource, m_radiusExplosion.AttackSource))
             return;
 
         bool checkZ = !m_radiusExplosion.DamageSource.Flags.OldRadiusDmg();
@@ -4255,7 +4517,7 @@ public abstract partial class WorldBase : IWorld
             DamageMapObject(m_radiusExplosion.DamageSource, line, applyDamage);
     }
 
-    private bool ShouldApplyExplosionDamage(Entity entity, Entity damageSource)
+    private bool ShouldApplyExplosionDamage(Entity entity, Entity damageSource, Entity? attackSource)
     {
         bool noRadiusDmg = entity.Flags.NoRadiusDmg() ||
             (HasDehacked && entity.Flags.Boss() && !entity.Definition.ExplicitAllowRadiusDmg);
@@ -4263,6 +4525,28 @@ public abstract partial class WorldBase : IWorld
             (damageSource.ZDoomFlags & ZDoomEntityFlags.ForceRadiusDmg) != 0;
         if (noRadiusDmg && !forceRadiusDmg)
             return false;
+
+        Entity? attacker = attackSource ?? damageSource.Owner();
+        if (attacker != null &&
+            !attacker.IsDisposed &&
+            !ReferenceEquals(entity, attacker) &&
+            !MapInfo.HasOption(MapOptions.TotalInfighting) &&
+            (!attacker.IsPlayer || WorldType == WorldType.Cooperative))
+        {
+            var combinedFlags = damageSource.ZDoomFlags | attacker.ZDoomFlags;
+            if ((combinedFlags & ZDoomEntityFlags.DontHarmSpecies) != 0 &&
+                !entity.Flags.DoHarmSpecies() &&
+                entity.GetSpeciesName().EqualsIgnoreCase(attacker.GetSpeciesName()))
+            {
+                return false;
+            }
+
+            if ((combinedFlags & ZDoomEntityFlags.DontHarmClass) != 0 &&
+                entity.Definition.Name.EqualsIgnoreCase(attacker.Definition.Name))
+            {
+                return false;
+            }
+        }
 
         if (!entity.CanApplyRadiusExplosionDamage(damageSource) || !CheckLineOfSight(entity, damageSource))
             return false;
@@ -5804,6 +6088,7 @@ public abstract partial class WorldBase : IWorld
         {
             entity.Flags.SetShootable(entity.Definition.Flags.Shootable());
             entity.Flags.ClearSolid();
+            entity.SyncBlockmapPhysicsState();
             entity.Height = 0;
             entity.Radius = 0;
         }
@@ -5837,7 +6122,7 @@ public abstract partial class WorldBase : IWorld
         m_newTracerTargetData.Owner = entity.Owner() ?? entity;
         m_newTracerTargetData.FieldOfViewRadians = fieldOfViewRadians;
         m_newTracerTargetData.TargetEntity = null;
-        BlockmapTraverser.EntityTraverseSpiralBlocks(entity.Position.X, entity.Position.Y, radius, m_setNewTracerTargetAction);
+        BlockmapTraverser.EntityTraverseSpiralBlocks(entity.Position.X, entity.Position.Y, radius, m_setNewTracerTargetAction, physicsOnly: true);
 
         if (m_newTracerTargetData.TargetEntity != null)
             entity.SetTracer(m_newTracerTargetData.TargetEntity);
@@ -6243,14 +6528,10 @@ public abstract partial class WorldBase : IWorld
     private bool GiveVooDooItem(Player player, EntityDefinition pickupDef, EntityFlags? flags, bool pickupFlash)
     {
         Player? updatePlayer = EntityManager.GetRealPlayer(player.PlayerNumber);
-        if (updatePlayer == null)
+        if (updatePlayer == null || updatePlayer.IsVooDooDoll)
             return false;
 
-        bool success = updatePlayer.GiveItem(pickupDef, flags, pickupFlash);
-        if (!success)
-            return false;
-
-        return true;
+        return GiveItemInternal(updatePlayer, pickupDef, flags, pickupFlash);
     }
 
     private void SyncVooDooDollWithPlayer(Player voodooDoll)

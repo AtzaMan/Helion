@@ -24,6 +24,7 @@ public partial class WorldBase
     private static readonly DynamicArray<string> s_visitedMaps = [];
     private static readonly Dictionary<string, string> s_serverCVars = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> s_serializeMenuCVars = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly List<int> s_corpseQueueIds = [];
     private static readonly SpecialModelData s_specialModelData = new();
     private static readonly WorldModel s_worldModel = new();
     private static int s_entityModelAlloc;
@@ -39,11 +40,13 @@ public partial class WorldBase
         s_fileModels.Clear();
         s_visitedMaps.Clear();
         s_serverCVars.Clear();
+        s_corpseQueueIds.Clear();
         s_specialModelData.Clear();
         s_worldModel.AcsState = ReadOnlyMemory<byte>.Empty;
         s_worldModel.AcsHudState = ReadOnlyMemory<byte>.Empty;
         s_worldModel.ZScriptState = ReadOnlyMemory<byte>.Empty;
         s_worldModel.ServerCVars = null;
+        s_worldModel.CorpseQueueIds = null;
 
         // This may need to change later but don't waste time on maps that don't have ACS
         if (m_hasAcsModules)
@@ -58,6 +61,9 @@ public partial class WorldBase
         PopulateServerCVarsModel(s_serverCVars);
         if (s_serverCVars.Count > 0)
             s_worldModel.ServerCVars = s_serverCVars;
+
+        EntityManager.PopulateCorpseQueueIds(s_corpseQueueIds);
+        s_worldModel.CorpseQueueIds = s_corpseQueueIds;
 
         SetSectorModels(s_sectorModels, s_specialModelData.SectorDamageSpecials, s_sectorLinks);
         SpecialManager.GetSpecialModels(s_specialModelData);

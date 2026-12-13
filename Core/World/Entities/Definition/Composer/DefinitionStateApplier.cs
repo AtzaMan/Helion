@@ -24,7 +24,7 @@ public class DefinitionStateApplier
         public FrameLabel(int index, int localIndex)
         {
             Index = index;
-            LocalIndex = index;
+            LocalIndex = localIndex;
         }
 
         public int Index { get; set; }
@@ -60,7 +60,7 @@ public class DefinitionStateApplier
         // the user has done something critically wrong.
         int offset = 0;
         ActorDefinition baseActor = actorDefinitions[0];
-        ApplyActorDefinition(entityFrameTable, definition, baseActor, baseActor, masterLabelTable, offset, vanillaActorName, true);
+        ApplyActorDefinition(entityFrameTable, definition, baseActor, baseActor, masterLabelTable, offset, vanillaActorName, true, actorDefinitions, 0);
         offset += baseActor.States.Frames.Count;
 
         HashSet<ActorDefinition> skipActors = new();
@@ -80,7 +80,7 @@ public class DefinitionStateApplier
             bool includeGenericLabels = !skipActors.Contains(current);
 
             ApplyActorDefinition(entityFrameTable, definition, current, parent, masterLabelTable, offset, vanillaActorName,
-                includeGenericLabels);
+                includeGenericLabels, actorDefinitions, i + 1);
 
             offset += current.States.Frames.Count;
         }
@@ -126,11 +126,78 @@ public class DefinitionStateApplier
             }
         }
 
+        ScanReachableStateActions(entityFrameTable, definition);
+
         if (definition.SpawnState.HasValue)
             ValidateSpawnStateForMonsterCloset(entityFrameTable, entityFrameTable.Frames[definition.SpawnState.Value], definition);
 
         if (definition.HealState.HasValue && definition.HealState.Value < entityFrameTable.Frames.Count)
             definition.HealFrame = entityFrameTable.Frames[definition.HealState.Value];
+    }
+
+    private static void ScanReachableStateActions(EntityFrameTable entityFrameTable, EntityDefinition definition)
+    {
+        definition.HasQueueCorpseState = false;
+        definition.HasCasingCleanupState = false;
+        definition.HasExplodeState = false;
+
+        if (definition.States.Labels.Count == 0)
+            return;
+
+        int frameCount = entityFrameTable.Frames.Count;
+        bool hasQueueCorpse = false;
+        bool hasCasingCleanup = false;
+        bool hasExplode = false;
+        HashSet<int>? visited = null;
+        foreach (int startIdx in definition.States.Labels.Values)
+        {
+            int idx = startIdx;
+            int steps = 0;
+            while (idx >= 0 && idx < frameCount && steps < 256)
+            {
+                if (visited != null && !visited.Add(idx))
+                    break;
+
+                var frame = entityFrameTable.Frames[idx];
+                if (frame.IsNullFrame)
+                    break;
+
+                if (!hasQueueCorpse && EntityActionFunctions.IsQueueCorpseAction(frame.ActionFunction))
+                    hasQueueCorpse = true;
+
+                if (!hasCasingCleanup &&
+                    EntityActionFunctions.IsAcsNamedExecuteAction(frame.ActionFunction) &&
+                    frame.Args.Count > 0 &&
+                    frame.Args.GetString(0).Equals("BDCheckJanitor2", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasCasingCleanup = true;
+                }
+
+                if (!hasExplode && EntityActionFunctions.IsExplodeAction(frame.ActionFunction))
+                    hasExplode = true;
+
+                if (hasQueueCorpse && hasCasingCleanup && hasExplode)
+                    break;
+
+                if (frame.BranchType is ActorStateBranch.Stop or ActorStateBranch.Fail or ActorStateBranch.Wait)
+                    break;
+
+                int next = frame.NextFrameIndex;
+                if (next == idx)
+                    break;
+
+                visited ??= [idx];
+                idx = next;
+                steps++;
+            }
+
+            if (hasQueueCorpse && hasCasingCleanup && hasExplode)
+                break;
+        }
+
+        definition.HasQueueCorpseState = hasQueueCorpse;
+        definition.HasCasingCleanupState = hasCasingCleanup;
+        definition.HasExplodeState = hasExplode;
     }
 
     private static void ValidateSpawnStateForMonsterCloset(EntityFrameTable entityFrameTable, EntityFrame entityFrame, EntityDefinition definition)
@@ -339,10 +406,11 @@ public class DefinitionStateApplier
     {
         foreach (var pair in definition.States.Labels)
         {
+            int frameOffset = pair.Value + offset;
             if (includeGenericLabels)
-                masterLabelTable[pair.Key] = new FrameLabel(pair.Value + offset, 0);
+                masterLabelTable[pair.Key] = new FrameLabel(frameOffset, frameOffset);
             string key = string.Intern($"{upperActorName}::{pair.Key}");
-            masterLabelTable[key] = new FrameLabel(pair.Value + offset, 0);
+            masterLabelTable[key] = new FrameLabel(frameOffset, frameOffset);
         }
     }
 
@@ -374,7 +442,7 @@ public class DefinitionStateApplier
     }
 
     private int FindGotoOverrideOffset(IDictionary<string, FrameLabel> masterLabelTable, ActorFlowOverride flowOverride,
-      string immediateParentName)
+        string immediateParentName, IList<ActorDefinition> actorDefinitions, int currentIndex)
     {
         if (flowOverride.Label == null)
         {
@@ -388,16 +456,34 @@ public class DefinitionStateApplier
         {
             if (!masterLabelTable.TryGetValue(flowOverride.Label, out var target))
                 return 0;
+            if (target.Resolved)
+                return target.Index + offset;
             key = GetProcessedFrameKey(immediateParentName, target.LocalIndex);
             return GetProcessedFrameMasterIndex(key) + offset;
         }
 
-        string ownerName = flowOverride.Parent.Equals("SUPER", StringComparison.OrdinalIgnoreCase)
-            ? immediateParentName
-            : flowOverride.Parent;
+        if (flowOverride.Parent.Equals("SUPER", StringComparison.OrdinalIgnoreCase))
+        {
+            for (int a = currentIndex - 1; a >= 0; a--)
+            {
+                string ancestorName = actorDefinitions[a].Name;
+                if (masterLabelTable.TryGetValue($"{ancestorName}::{flowOverride.Label}", out var superTarget))
+                {
+                    if (superTarget.Resolved)
+                        return superTarget.Index + offset;
+                    key = GetProcessedFrameKey(ancestorName, superTarget.LocalIndex);
+                    return GetProcessedFrameMasterIndex(key) + offset;
+                }
+            }
+            return 0;
+        }
+
+        string ownerName = flowOverride.Parent;
         string label = $"{ownerName}::{flowOverride.Label}";
         if (!masterLabelTable.TryGetValue(label, out var qualifiedTarget))
             return 0;
+        if (qualifiedTarget.Resolved)
+            return qualifiedTarget.Index + offset;
 
         key = GetProcessedFrameKey(ownerName, qualifiedTarget.LocalIndex);
         return GetProcessedFrameMasterIndex(key) + offset;
@@ -415,23 +501,30 @@ public class DefinitionStateApplier
     }
 
     private void HandleGotoFlowOverrides(ActorDefinition current, string upperImmediateParentName,
-        IDictionary<string, FrameLabel> masterLabelTable)
+        IDictionary<string, FrameLabel> masterLabelTable, IList<ActorDefinition> actorDefinitions, int currentIndex)
     {
         foreach ((string label, ActorFlowOverride flowOverride) in current.States.FlowOverrides)
         {
             if (flowOverride.BranchType != ActorStateBranch.Goto)
                 continue;
 
-            int index = FindGotoOverrideOffset(masterLabelTable, flowOverride, upperImmediateParentName);
-            masterLabelTable[label].Index = index;
-            masterLabelTable[label].Resolved = true;
-            masterLabelTable[$"{current.Name}::{label}"].Index = index;
-            masterLabelTable[$"{current.Name}::{label}"].Resolved = true;
+            int index = FindGotoOverrideOffset(masterLabelTable, flowOverride, upperImmediateParentName, actorDefinitions, currentIndex);
+            if (masterLabelTable.TryGetValue(label, out var genericEntry))
+            {
+                genericEntry.Index = index;
+                genericEntry.Resolved = true;
+            }
+            if (masterLabelTable.TryGetValue($"{current.Name}::{label}", out var qualifiedEntry))
+            {
+                qualifiedEntry.Index = index;
+                qualifiedEntry.Resolved = true;
+            }
         }
     }
 
     private static void ApplyGotoOffsets(EntityFrameTable entityFrameTable, IEnumerable<UnresolvedGotoFrame> unresolvedGotoFrames,
-        Dictionary<string, FrameLabel> masterLabelTable, string upperImmediateParentName, EntityDefinition definition)
+        Dictionary<string, FrameLabel> masterLabelTable, string upperImmediateParentName, EntityDefinition definition,
+        IList<ActorDefinition> actorDefinitions, int currentIndex)
     {
         foreach (UnresolvedGotoFrame unresolved in unresolvedGotoFrames)
         {
@@ -461,10 +554,22 @@ public class DefinitionStateApplier
                 continue;
             }
 
-            string targetLabel = $"{flowControl.Parent}::{flowControl.Label}";
             if (flowControl.Parent.Equals("SUPER", StringComparison.OrdinalIgnoreCase))
-                targetLabel = $"{upperImmediateParentName}::{flowControl.Label}";
+            {
+                FrameLabel? foundSuper = null;
+                for (int a = currentIndex - 1; a >= 0; a--)
+                {
+                    if (masterLabelTable.TryGetValue($"{actorDefinitions[a].Name}::{flowControl.Label}", out foundSuper))
+                        break;
+                }
+                if (foundSuper != null)
+                    entityFrame.NextFrameIndex = foundSuper.Index + flowControl.Offset;
+                else
+                    Log.Error("Unable to resolve inheritance goto label '{0}::{1}' in actor '{2}', actor is likely malformed", upperImmediateParentName, flowControl.Label, definition.Name);
+                continue;
+            }
 
+            string targetLabel = $"{flowControl.Parent}::{flowControl.Label}";
             if (masterLabelTable.TryGetValue(targetLabel, out FrameLabel? parentFrameLabel))
                 entityFrame.NextFrameIndex = parentFrameLabel.Index + flowControl.Offset;
             else
@@ -473,7 +578,8 @@ public class DefinitionStateApplier
     }
 
     private void ApplyActorDefinition(EntityFrameTable entityFrameTable, EntityDefinition definition, ActorDefinition current,
-        ActorDefinition parent, Dictionary<string, FrameLabel> masterLabelTable, int offset, string vanillaActorName, bool includeGenericLabels)
+        ActorDefinition parent, Dictionary<string, FrameLabel> masterLabelTable, int offset, string vanillaActorName, bool includeGenericLabels,
+        IList<ActorDefinition> actorDefinitions, int currentIndex)
     {
         UnresolvedGotoFrames.Clear();
 
@@ -497,7 +603,7 @@ public class DefinitionStateApplier
         // Any modifications to offsetMasterTable will be automatically applied to masterLabelTable
         AddFrameAndNonGotoFlowControl(entityFrameTable, current, definition, UnresolvedGotoFrames, offsetMasterTable, offset, vanillaActorName);
         PurgeAnyControlFlowStopOverride(current, offsetMasterTable);
-        HandleGotoFlowOverrides(current, parent.Name, offsetMasterTable);
-        ApplyGotoOffsets(entityFrameTable, UnresolvedGotoFrames, offsetMasterTable, parent.Name, definition);
+        HandleGotoFlowOverrides(current, parent.Name, offsetMasterTable, actorDefinitions, currentIndex);
+        ApplyGotoOffsets(entityFrameTable, UnresolvedGotoFrames, offsetMasterTable, parent.Name, definition, actorDefinitions, currentIndex);
     }
 }

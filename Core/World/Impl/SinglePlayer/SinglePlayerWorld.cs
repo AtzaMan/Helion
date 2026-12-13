@@ -127,6 +127,8 @@ public class SinglePlayerWorld : WorldBase
             EntityManager.FinalizeFromWorldLoad(result);
             ReconcileLoadedLevelStats();
             LoadZScriptState(worldModel);
+            EntityManager.RestoreCorpseQueue(worldModel.CorpseQueueIds, result);
+            EntityManager.SweepPermanentCasingsIfDisabled();
             SpecialManager.AddSpecialModels(worldModel);
         }
 
@@ -374,6 +376,8 @@ public class SinglePlayerWorld : WorldBase
     {
         lookup = ArchiveCollection.Definitions.Language.GetMessage(name);
         entry = ArchiveCollection.Entries.FindByName(lookup);
+        if (entry == null && !string.IsNullOrEmpty(lookup) && !lookup.StartsWith("D_", StringComparison.OrdinalIgnoreCase))
+            entry = ArchiveCollection.Entries.FindByName("D_" + lookup);
     }
 
     private bool PlayMusic(Entry entry, MusicFlags flags)

@@ -971,6 +971,12 @@ public sealed class Inventory
                 foreach (string w in playerSlot.Weapons)
                     AddToSlot(slotNum, w);
             }
+
+            foreach (var kv in WorldStatic.World.ArchiveCollection.Definitions.KeyConf.WeaponSlots)
+            {
+                foreach (string w in kv.Value)
+                    AddToSlot(kv.Key, w);
+            }
         }
 
         // Merge GameInfo default / Dehacked slots
@@ -988,6 +994,12 @@ public sealed class Inventory
                     continue;
                 foreach (string w in playerSlot.Weapons)
                     AddToSlot(slotNum, w);
+            }
+
+            foreach (var kv in WorldStatic.World.ArchiveCollection.Definitions.KeyConf.WeaponSlots)
+            {
+                foreach (string w in kv.Value)
+                    AddToSlot(kv.Key, w);
             }
         }
 

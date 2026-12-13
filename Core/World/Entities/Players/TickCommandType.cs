@@ -36,4 +36,7 @@ public enum TickCommands
     User2,
     User3,
     User4,
+    WeaponSlot8,
+    WeaponSlot9,
+    WeaponSlot0,
 }

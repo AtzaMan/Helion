@@ -1338,6 +1338,7 @@ namespace Helion.World.Entities.Definition.States
             "CMF_OFFSETPITCH" => 32,
             "CMF_SAVEPITCH" => 64,
             "CMF_ABSOLUTEANGLE" => 128,
+            "CMF_BADPITCH" => 256,
             "FPF_AIMATANGLE" => 1,
             "FPF_TRANSFERTRANSLATION" => 2,
             "FPF_NOAUTOAIM" => 4,
@@ -2201,6 +2202,7 @@ namespace Helion.World.Entities.Definition.States
                     "CMF_OFFSETPITCH" => 32,
                     "CMF_SAVEPITCH" => 64,
                     "CMF_ABSOLUTEANGLE" => 128,
+                    "CMF_BADPITCH" => 256,
                     // A_FireProjectile flags
                     "FPF_AIMATANGLE" => 1,
                     "FPF_TRANSFERTRANSLATION" => 2,

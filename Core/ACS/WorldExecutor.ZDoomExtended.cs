@@ -769,13 +769,18 @@ public partial class WorldExecutor
         bool skipCeil = (flags & 16) != 0;
 
         var texMgr = m_world.TextureManager;
-        int oldWall = texMgr.GetTexture(oldName, ResourceNamespace.Textures).Index;
-        int newWall = texMgr.GetTexture(newName, ResourceNamespace.Textures).Index;
-        int oldFlat = texMgr.GetTexture(oldName, ResourceNamespace.Flats).Index;
-        int newFlat = texMgr.GetTexture(newName, ResourceNamespace.Flats).Index;
+        int oldWall = texMgr.GetTexture(oldName, ResourceNamespace.Global, ResourceNamespace.Textures).Index;
+        int newWall = texMgr.GetTexture(newName, ResourceNamespace.Global, ResourceNamespace.Textures).Index;
+        int oldFlat = texMgr.GetTexture(oldName, ResourceNamespace.Global, ResourceNamespace.Flats).Index;
+        int newFlat = texMgr.GetTexture(newName, ResourceNamespace.Global, ResourceNamespace.Flats).Index;
+        bool newIsNoTex = newName.Equals(Constants.NoTexture, StringComparison.OrdinalIgnoreCase);
 
-        if (!skipUpper || !skipMid || !skipLower)
+        if ((!skipUpper || !skipMid || !skipLower) &&
+            oldWall > Constants.NoTextureIndex &&
+            (newWall > Constants.NoTextureIndex || newIsNoTex))
         {
+            if (newWall > Constants.NoTextureIndex)
+                texMgr.EnsureTextureImageLoaded(newWall);
             for (int i = 0; i < m_world.Lines.Count; i++)
             {
                 var line = m_world.Lines[i];
@@ -785,8 +790,12 @@ public partial class WorldExecutor
             }
         }
 
-        if (!skipFloor || !skipCeil)
+        if ((!skipFloor || !skipCeil) &&
+            oldFlat > Constants.NoTextureIndex &&
+            (newFlat > Constants.NoTextureIndex || newIsNoTex))
         {
+            if (newFlat > Constants.NoTextureIndex)
+                texMgr.EnsureTextureImageLoaded(newFlat);
             for (int i = 0; i < m_world.Sectors.Count; i++)
             {
                 var s = m_world.Sectors[i];

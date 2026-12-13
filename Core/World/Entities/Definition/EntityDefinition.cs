@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Helion.Resources.Definitions.Decorate.Properties.Enums;
 using Helion.Util;
 using Helion.World.Entities.Definition.Flags;
 using Helion.World.Entities.Definition.Properties;
@@ -35,6 +36,7 @@ public class EntityDefinition
     public readonly IList<string> ParentClassNames;
     public bool IsInventory;
     public bool IsAmmo;
+    public bool IsMapPlaceable;
     public readonly bool IsPlayerPawn;
     public readonly bool IsRandomSpawner;
     public EntityType Type;
@@ -50,8 +52,15 @@ public class EntityDefinition
     public int? CrashState;
     public int? XCrashState;
     public bool HasTypedCrashStates;
+    public bool HasQueueCorpseState;
+    public bool HasCasingCleanupState;
+    public bool HasExplodeState;
+    internal sbyte SameSpeciesBlockedMeleeState;
     public bool DontCorpse;
     public bool NoExplodeFloor;
+    public bool BounceOnCeilings;
+    public bool CeilingHugger;
+    public bool FloorHugger;
     public bool InventoryNoScreenBlink;
     public string? BaseInventoryName;
     public EntityDefinition? BaseInventoryDefinition;
@@ -107,6 +116,7 @@ public class EntityDefinition
             ParentClassLookup.Add(parentClass);
         IsInventory = IsType(EntityDefinitionType.Inventory);
         IsAmmo = IsType(Inventory.AmmoClassName);
+        IsMapPlaceable = editorId.HasValue;
         IsPlayerPawn = IsType("PlayerPawn");
         IsRandomSpawner = IsType("RandomSpawner");
         IsSpotlight = IsType("Spotlight");
@@ -123,6 +133,27 @@ public class EntityDefinition
     /// insensitive.</param>
     /// <returns>True if it is the type, false if not.</returns>
     public bool IsType(string className) => ParentClassLookup.Contains(className);
+
+    public void ApplyBounceType(DecorateBounceType bounceType)
+    {
+        Properties.BounceType = bounceType;
+        switch (bounceType)
+        {
+            case DecorateBounceType.None:
+                ZDoomFlags &= ~(ZDoomEntityFlags.BounceOnFloors | ZDoomEntityFlags.BounceOnWalls);
+                BounceOnCeilings = false;
+                break;
+            case DecorateBounceType.Heretic:
+            case DecorateBounceType.HereticCompat:
+                ZDoomFlags = (ZDoomFlags | ZDoomEntityFlags.BounceOnFloors) & ~ZDoomEntityFlags.BounceOnWalls;
+                BounceOnCeilings = true;
+                break;
+            default:
+                ZDoomFlags |= ZDoomEntityFlags.BounceOnFloors | ZDoomEntityFlags.BounceOnWalls;
+                BounceOnCeilings = true;
+                break;
+        }
+    }
 
     public override string ToString() => $"{(string.IsNullOrEmpty(DehackedName) ? Name : DehackedName)} (id = {Id}, editorId = {EditorId})";
 }
