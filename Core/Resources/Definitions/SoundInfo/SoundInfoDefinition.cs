@@ -168,8 +168,6 @@ public class SoundInfoDefinition
             ParseArchivePath(parser);
         else if (type.EqualsIgnoreCase("$attenuation"))
             ParseAttenuation(parser);
-        else if (type.EqualsIgnoreCase("$attenuation"))
-            ParseAttenuation(parser);
         else if (type.EqualsIgnoreCase("$edfoverride"))
             ParseIgnore(parser);
         else if (type.EqualsIgnoreCase("$ifdoom"))
@@ -312,14 +310,31 @@ public class SoundInfoDefinition
 
     private static void ParseRolloff(SimpleParser parser)
     {
-        var sound = parser.ConsumeStringSpan();
-        if (parser.PeekInteger(out int i))
+        // ZDoom $rolloff forms:
+        //   $rolloff [soundname] [linear|log|custom] <mindist> <maxdist_or_factor>
+        int line = parser.GetCurrentLine();
+        if (!parser.IsDone() && parser.GetCurrentLine() == line && !parser.PeekDouble(out _))
         {
-            parser.ConsumeInteger();
-            return;
+            var first = parser.ConsumeStringSpan();
+            if (!first.EqualsIgnoreCase("linear") &&
+                !first.EqualsIgnoreCase("log") &&
+                !first.EqualsIgnoreCase("custom"))
+            {
+                if (!parser.IsDone() && parser.GetCurrentLine() == line && !parser.PeekDouble(out _))
+                {
+                    var maybeType = parser.PeekString();
+                    if (maybeType.EqualsIgnoreCase("linear") ||
+                        maybeType.EqualsIgnoreCase("log") ||
+                        maybeType.EqualsIgnoreCase("custom"))
+                        parser.ConsumeStringSpan();
+                }
+            }
         }
 
-        parser.ConsumeStringSpan();
+        if (!parser.IsDone() && parser.GetCurrentLine() == line && parser.PeekDouble(out _))
+            parser.ConsumeDouble();
+        if (!parser.IsDone() && parser.GetCurrentLine() == line && parser.PeekDouble(out _))
+            parser.ConsumeDouble();
     }
 
     private void ParsePitchShift(SimpleParser parser)
@@ -333,8 +348,12 @@ public class SoundInfoDefinition
 
     private void ParseLimit(SimpleParser parser)
     {
+        int line = parser.GetCurrentLine();
         var key = parser.ConsumeString();
         var limit = parser.ConsumeInteger();
+        // ZDoom allows an optional third <distance> argument on the same line: $limit <sound> <max> [distance]
+        if (!parser.IsDone() && parser.GetCurrentLine() == line && parser.PeekDouble(out _))
+            parser.ConsumeDouble();
 
         if (m_lookup.TryGetValue(key, out SoundInfo? soundInfo))
             soundInfo.Limit = limit;

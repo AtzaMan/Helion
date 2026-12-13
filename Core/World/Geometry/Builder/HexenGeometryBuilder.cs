@@ -40,7 +40,7 @@ public static class HexenGeometryBuilder
     {
         double z = (face == SectorPlaneFace.Floor ? doomSector.FloorZ : doomSector.CeilingZ);
         string texture = (face == SectorPlaneFace.Floor ? doomSector.FloorTexture : doomSector.CeilingTexture);
-        int textureHandle = textureManager.GetTexture(texture, ResourceNamespace.Flats).Index;
+        int textureHandle = textureManager.GetTexture(texture, ResourceNamespace.Global, ResourceNamespace.Flats).Index;
         return new(face, z, textureHandle, doomSector.LightLevel);
     }
 
@@ -68,15 +68,15 @@ public static class HexenGeometryBuilder
         Sector facingSector = builder.Sectors[facingSide.Sector.Id];
 
         string middleTexture = facingSide.MiddleTexture;
-        int middleTextureHandle = textureManager.GetTexture(middleTexture, ResourceNamespace.Textures).Index;
+        int middleTextureHandle = textureManager.GetTexture(middleTexture, ResourceNamespace.Global, ResourceNamespace.Textures).Index;
         Wall middle = new( middleTextureHandle, WallLocation.Middle);
 
         string upperTexture = facingSide.UpperTexture;
-        int upperTextureHandle = textureManager.GetTexture(upperTexture, ResourceNamespace.Textures).Index;
+        int upperTextureHandle = textureManager.GetTexture(upperTexture, ResourceNamespace.Global, ResourceNamespace.Textures).Index;
         Wall upper = new(upperTextureHandle, WallLocation.Upper);
 
         string lowerTexture = facingSide.LowerTexture;
-        int lowerTextureHandle = textureManager.GetTexture(lowerTexture, ResourceNamespace.Textures).Index;
+        int lowerTextureHandle = textureManager.GetTexture(lowerTexture, ResourceNamespace.Global, ResourceNamespace.Textures).Index;
         Wall lower = new(lowerTextureHandle, WallLocation.Lower);
 
         Side side = new(nextSideId, facingSide.Offset, upper, middle, lower, facingSector);
@@ -98,15 +98,15 @@ public static class HexenGeometryBuilder
         Invariant(doomSide.Sector.Id < builder.Sectors.Count, "Sector ID mapping broken");
         Sector sector = builder.Sectors[doomSide.Sector.Id];
         string middleTexture = doomSide.MiddleTexture;
-        int middleTextureHandle = textureManager.GetTexture(middleTexture, ResourceNamespace.Textures).Index;
+        int middleTextureHandle = textureManager.GetTexture(middleTexture, ResourceNamespace.Global, ResourceNamespace.Textures).Index;
         Wall middle = new(middleTextureHandle, WallLocation.Middle);
 
         string upperTexture = doomSide.UpperTexture;
-        int upperTextureHandle = textureManager.GetTexture(upperTexture, ResourceNamespace.Textures).Index;
+        int upperTextureHandle = textureManager.GetTexture(upperTexture, ResourceNamespace.Global, ResourceNamespace.Textures).Index;
         Wall upper = new( upperTextureHandle, WallLocation.Upper);
 
         string lowerTexture = doomSide.LowerTexture;
-        int lowerTextureHandle = textureManager.GetTexture(lowerTexture, ResourceNamespace.Textures).Index;
+        int lowerTextureHandle = textureManager.GetTexture(lowerTexture, ResourceNamespace.Global, ResourceNamespace.Textures).Index;
         Wall lower = new(lowerTextureHandle, WallLocation.Lower);
 
         Side front = new(nextSideId, doomSide.Offset, upper, middle, lower, sector);

@@ -26,6 +26,7 @@ public abstract class GLTexture : IRenderableTextureHandle, IDisposable
     public Box2I Area => (Vec2I.Zero, Dimension.Vector);
     public Box2F UV => (Vec2F.Zero, Vec2F.One);
     public Dimension Dimension { get; }
+    public Dimension LogicalDimension { get; set; }
     public Vec2I Offset { get; }
     public readonly int TextureId;
     public string Name;
@@ -90,6 +91,7 @@ public abstract class GLTexture : IRenderableTextureHandle, IDisposable
         TextureId = textureId;
         Name = name;
         Dimension = dimension;
+        LogicalDimension = dimension;
         Offset = offset;
         Namespace = ns;
         UVInverse = Vec2F.One / dimension.Vector.Float;

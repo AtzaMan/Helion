@@ -31,23 +31,33 @@ public static class BitmapFont
         try
         {
             var charImages = GetCharacterImages(definition, archiveCollection,
-                out int maxHeight, out int? numberFixedWidth, out ImageType imageType);
+                out int maxHeight, out int logicalMaxHeight, out double hiresRatio, out int? numberFixedWidth, out ImageType imageType);
 
             if (charImages.Empty())
                 return null;
 
-            AddSpaceGlyphIfMissing(charImages, definition, maxHeight, imageType);
+            bool isHiRes = hiresRatio > 1.001;
+            int effectiveUpscalingFactor = isHiRes ? 1 : upscalingFactor;
+            int? effectiveFixedWidth = definition.FixedWidth.HasValue
+                ? Math.Max(1, (int)Math.Round(definition.FixedWidth.Value * hiresRatio))
+                : null;
+            int? effectiveFixedHeight = definition.FixedHeight.HasValue
+                ? Math.Max(maxHeight, (int)Math.Round(definition.FixedHeight.Value * hiresRatio))
+                : null;
 
-            var (glyphs, image) = CreateGlyphs(definition, charImages, maxHeight, numberFixedWidth, imageType, upscalingFactor);
+            AddSpaceGlyphIfMissing(charImages, definition, maxHeight, hiresRatio, imageType);
+
+            var (glyphs, image) = CreateGlyphs(definition, charImages, maxHeight, effectiveFixedWidth, effectiveFixedHeight, numberFixedWidth, imageType, effectiveUpscalingFactor, hiresRatio);
 
             // SmallGrayscaleFont has colors applied and needs to be full color to support different colors.
-            // Upscaling a bitmapped font will add interpolated colors that may not fit the palette.
-            if (definition.Grayscale || upscalingFactor > 1)
+            // Upscaling a bitmapped font (or loading true-color HIRES PNG glyphs) adds colors that may not fit the palette.
+            if (definition.Grayscale || effectiveUpscalingFactor > 1 || isHiRes)
             {
                 image.DisableIndexedUpload();
             }
 
-            return new Font(definition.Name, glyphs, image, fixedWidth: definition.FixedWidth, fixedHeight: definition.FixedHeight, fixedWidthChar: definition.FixedWidthChar, upscalingFactor: upscalingFactor);
+            return new Font(definition.Name, glyphs, image, fixedWidth: effectiveFixedWidth, fixedHeight: effectiveFixedHeight,
+                fixedWidthChar: definition.FixedWidthChar, upscalingFactor: effectiveUpscalingFactor, logicalMaxHeight: logicalMaxHeight);
         }
         catch
         {
@@ -66,23 +76,25 @@ public static class BitmapFont
     }
 
     private static void AddSpaceGlyphIfMissing(Dictionary<char, Image> charImages, FontDefinition definition,
-        int maxHeight, ImageType imageType)
+        int maxHeight, double hiresRatio, ImageType imageType)
     {
         if (charImages.ContainsKey(' '))
             return;
 
         Precondition(definition.SpaceWidth != null, "Invalid definition detected, has no space image nor spacing attribute");
-        int width = definition.SpaceWidth ?? 1;
-        int height = definition.FixedHeight ?? maxHeight;
+        int width = Math.Max(1, (int)Math.Round((definition.SpaceWidth ?? 1) * hiresRatio));
+        int height = maxHeight;
 
         charImages[' '] = new Image(width, height, imageType);
     }
 
     private static Dictionary<char, Image> GetCharacterImages(FontDefinition definition,
-        ArchiveCollection archiveCollection, out int maxHeight, out int? numberFixedWidth, out ImageType imageType)
+        ArchiveCollection archiveCollection, out int maxHeight, out int logicalMaxHeight, out double hiresRatio, out int? numberFixedWidth, out ImageType imageType)
     {
         imageType = ImageType.Argb;
         maxHeight = 0;
+        logicalMaxHeight = 0;
+        hiresRatio = 1.0;
         numberFixedWidth = null;
         Dictionary<char, Image> charImages = new();
 
@@ -102,7 +114,15 @@ public static class BitmapFont
         if (charImages.Empty())
             return new Dictionary<char, Image>();
 
-        maxHeight = definition.FixedHeight ?? CalculateMaxHeight(charImages);
+        int rawPixelMaxHeight = CalculateMaxHeight(charImages);
+        int rawLogicalMaxHeight = charImages.Values.Select(i => i.LogicalDimension.Height).Max();
+        if (rawLogicalMaxHeight > 0 && rawPixelMaxHeight > rawLogicalMaxHeight)
+            hiresRatio = (double)rawPixelMaxHeight / rawLogicalMaxHeight;
+
+        logicalMaxHeight = definition.FixedHeight ?? (rawLogicalMaxHeight > 0 ? rawLogicalMaxHeight : rawPixelMaxHeight);
+        maxHeight = definition.FixedHeight.HasValue
+            ? Math.Max(rawPixelMaxHeight, (int)Math.Round(definition.FixedHeight.Value * hiresRatio))
+            : rawPixelMaxHeight;
 
         imageType = charImages.Values.First().ImageType;
         if (NotAllSameImageType(imageType, charImages))
@@ -125,16 +145,16 @@ public static class BitmapFont
     }
 
     private static (Dictionary<char, Glyph>, Image) CreateGlyphs(FontDefinition definition, Dictionary<char, Image> charImages,
-        int maxHeight, int? numberFixedWidth, ImageType imageType, int upscalingFactor)
+        int maxHeight, int? fixedWidth, int? fixedHeight, int? numberFixedWidth, ImageType imageType, int upscalingFactor, double hiresRatio)
     {
         Dictionary<char, Glyph> glyphs = new();
         int atlasOffsetX = 0;
         const int padding = 1;
         int width = 0;
-        if (definition.FixedWidth != null)
+        if (fixedWidth != null)
         {
             // All chars are fixed width
-            width = (charImages.Count * definition.FixedWidth.Value) + (padding * charImages.Count * 2);
+            width = (charImages.Count * fixedWidth.Value) + (padding * charImages.Count * 2);
         }
         else if (numberFixedWidth != null)
         {
@@ -149,8 +169,8 @@ public static class BitmapFont
             width = charImages.Values.Select(i => i.Width).Sum() + padding * charImages.Count * 2;
         }
 
-        if (definition.FixedHeight != null)
-            maxHeight = definition.FixedHeight.Value;
+        if (fixedHeight != null)
+            maxHeight = fixedHeight.Value;
 
         width = width * upscalingFactor;
         maxHeight = maxHeight * upscalingFactor;
@@ -178,7 +198,7 @@ public static class BitmapFont
                 ? numberFixedWidth * upscalingFactor
                 : null;
 
-            int charWidth = definition.FixedWidth * upscalingFactor ?? numberWidth ?? charImage.Width;
+            int charWidth = fixedWidth * upscalingFactor ?? numberWidth ?? charImage.Width;
             if (numberWidth != null)
             {
                 // Center-align within a fixed-width cell
@@ -191,10 +211,12 @@ public static class BitmapFont
 
             var glyphDimension = charImage.Dimension;
             glyphDimension.Width = charWidth;
-            var offset = definition.UseOffset ? new Vec2I(charImage.Offset.X, -charImage.Offset.Y) : Vec2I.Zero;
+            var offset = definition.UseOffset
+                ? new Vec2I((int)Math.Round(charImage.Offset.X * hiresRatio), -(int)Math.Round(charImage.Offset.Y * hiresRatio))
+                : Vec2I.Zero;
 
-            if (definition.FixedWidth != null && charImage.Width < definition.FixedWidth.Value)
-                offset.X += definition.FixedWidth.Value - charImage.Width;
+            if (fixedWidth != null && charImage.Width < fixedWidth.Value)
+                offset.X += fixedWidth.Value - charImage.Width;
             // Offsets need to handled in the renderer as they can be drawn off atlas.
             glyphs[c] = new Glyph(c, (atlasOffsetX, 0), glyphDimension, atlasDimension, offset);
             atlasOffsetX += charWidth + padding;

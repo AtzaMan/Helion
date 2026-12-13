@@ -89,6 +89,10 @@ public class DefinitionEntries
     public readonly SBarInfoDefinition SBarInfo = new();
     public readonly AltHudCfDefinition AltHudCf = new();
     public readonly VoxelDefDefinition VoxelDef = new();
+    public readonly ModelDefDefinition ModelDef = new();
+    public readonly DecalDefDefinition DecalDef = new();
+    public readonly TerrainDefinition Terrain = new();
+    public readonly Dictionary<int, byte[]> DecorateTranslationTables = [];
     public ZScriptCompiledProgram? ZScriptProgram { get; private set; }
     private readonly List<Entry> m_zscriptEntries = [];
     private readonly List<(string Source, string FileName)> m_extraZScriptSources = [];
@@ -161,6 +165,9 @@ public class DefinitionEntries
         m_entryNameToAction["SBARINFO"] = entry => SBarInfo.Parse(entry);
         m_entryNameToAction["ALTHUDCF"] = entry => AltHudCf.Parse(entry);
         m_entryNameToAction["VOXELDEF"] = entry => VoxelDef.Parse(entry);
+        m_entryNameToAction["MODELDEF"] = entry => ModelDef.Parse(entry);
+        m_entryNameToAction["DECALDEF"] = entry => DecalDef.Parse(entry);
+        m_entryNameToAction["TERRAIN"] = entry => Terrain.Parse(entry);
     }
 
     public void CompileZScript(EntityDefinitionComposer composer)
@@ -342,6 +349,7 @@ public class DefinitionEntries
         }
         catch (ParserException e)
         {
+            Log.Error($"Parse error in entry '{entry.Path.FullPath}':");
             var logMessages = e.LogToReadableMessage(text);
             foreach (var message in logMessages)
                 Log.Error(message);
@@ -381,7 +389,7 @@ public class DefinitionEntries
 
         foreach (var entry in archive.Entries)
         {
-            if (m_entryNameToAction.TryGetValue(entry.Path.Name, out var action))
+            if (TryGetDefinitionAction(entry, out var action))
                 action(entry);
             if (entry.Namespace == ResourceNamespace.Colormaps)
                 AddColormap(entry);
@@ -391,6 +399,23 @@ public class DefinitionEntries
         ConfigCompatibility.VanillaShortestTexture.Set(archive.IWadInfo.VanillaCompatibility);
 
         GldefsDefinition.AddAutoBrightmaps(archive);
+    }
+
+    private bool TryGetDefinitionAction(Entry entry, [NotNullWhen(true)] out Action<Entry>? action)
+    {
+        if (m_entryNameToAction.TryGetValue(entry.Path.Name, out action))
+            return true;
+
+        // ZDoom PK3 root definition lumps frequently carry both a suffix and an extension
+        // (e.g., DECORATE.DemonRuneBaron.txt, modeldef.blood.txt, DECALDEF.Bloodsplatters.txt).
+        if (!entry.Path.FullPath.Contains('/'))
+        {
+            int dot = entry.Path.Name.IndexOf('.');
+            if (dot > 0 && m_entryNameToAction.TryGetValue(entry.Path.Name[..dot], out action))
+                return true;
+        }
+
+        return false;
     }
 
     public void Finalize(ArchiveCollection archiveCollection)
@@ -472,6 +497,8 @@ public class DefinitionEntries
 
         if (DehackedDefinition != null)
             SetEntityTranslations(DehackedDefinition);
+
+        SetDecorateEntityTranslations(dataEntries);
 
         m_processedTranslationColormaps.Clear();
     }
@@ -610,6 +637,176 @@ public class DefinitionEntries
             if (wadFiles.Contains(archive.Path.NameWithExtension))
                 archive.TranslationPalette = palette;
         }
+    }
+
+    private void SetDecorateEntityTranslations(DataEntries dataEntries)
+    {
+        DecorateTranslationTables.Clear();
+        if (dataEntries.ColormapData.Length == 0)
+            return;
+
+        var palette = dataEntries.Palette;
+        var colorLookup = dataEntries.PaletteColorLookup;
+        var colormapBytes = dataEntries.ColormapData;
+        var cache = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entityDef in m_archiveCollection.EntityDefinitionComposer.GetEntityDefinitions())
+        {
+            if (entityDef.Properties.ColormapIndex.HasValue)
+                continue;
+
+            var specs = entityDef.Properties.Translation;
+            if (specs == null || specs.Count == 0)
+                continue;
+
+            string key = string.Join('|', specs);
+            if (cache.TryGetValue(key, out int cachedIdx))
+            {
+                if (cachedIdx > 0)
+                    entityDef.Properties.ColormapIndex = cachedIdx;
+                continue;
+            }
+
+            if (!TryBuildDecorateTranslationTable(specs, colorLookup, out byte[]? table))
+            {
+                cache[key] = 0;
+                continue;
+            }
+
+            var colormap = Colormap.CreateTranslatedColormap(palette, colormapBytes, table);
+            if (colormap == null)
+            {
+                cache[key] = 0;
+                continue;
+            }
+
+            colormap.Index = Colormaps.Count;
+            Colormaps.Add(colormap);
+            DecorateTranslationTables[colormap.Index] = table;
+            cache[key] = colormap.Index;
+            entityDef.Properties.ColormapIndex = colormap.Index;
+        }
+    }
+
+    private static bool TryBuildDecorateTranslationTable(List<string> specs, PaletteColorLookup colorLookup, [NotNullWhen(true)] out byte[]? table)
+    {
+        table = null;
+        byte[] map = new byte[256];
+        for (int i = 0; i < 256; i++)
+            map[i] = (byte)i;
+
+        bool anyApplied = false;
+        foreach (string rawSpec in specs)
+        {
+            string spec = rawSpec.Trim();
+            if (spec.Length == 0)
+                continue;
+
+            if (spec.Equals("Ice", StringComparison.OrdinalIgnoreCase))
+            {
+                for (int i = 0; i < 256; i++)
+                    map[i] = (byte)(192 + (i % 16));
+                anyApplied = true;
+                continue;
+            }
+
+            int eq = spec.IndexOf('=');
+            if (eq <= 0 || eq >= spec.Length - 1)
+                continue;
+
+            string left = spec[..eq].Trim();
+            string right = spec[(eq + 1)..].Trim();
+            if (!TryParseIndexRange(left, out int srcStart, out int srcEnd))
+                continue;
+
+            int srcStep = srcStart <= srcEnd ? 1 : -1;
+            int srcSpan = Math.Abs(srcEnd - srcStart);
+
+            if (right.StartsWith('['))
+            {
+                if (!TryParseRgbRange(right, out Color c0, out Color c1))
+                    continue;
+
+                for (int step = 0; step <= srcSpan; step++)
+                {
+                    int idx = srcStart + step * srcStep;
+                    double t = srcSpan == 0 ? 0.0 : (double)step / srcSpan;
+                    int r = Math.Clamp((int)Math.Round(c0.R + (c1.R - c0.R) * t), 0, 255);
+                    int g = Math.Clamp((int)Math.Round(c0.G + (c1.G - c0.G) * t), 0, 255);
+                    int b = Math.Clamp((int)Math.Round(c0.B + (c1.B - c0.B) * t), 0, 255);
+                    map[idx] = (byte)colorLookup.GetIndex(Color.FromInts(255, r, g, b));
+                }
+                anyApplied = true;
+            }
+            else if (TryParseIndexRange(right, out int dstStart, out int dstEnd))
+            {
+                for (int step = 0; step <= srcSpan; step++)
+                {
+                    int idx = srcStart + step * srcStep;
+                    double t = srcSpan == 0 ? 0.0 : (double)step / srcSpan;
+                    int dst = Math.Clamp((int)Math.Round(dstStart + (dstEnd - dstStart) * t), 0, 255);
+                    map[idx] = (byte)dst;
+                }
+                anyApplied = true;
+            }
+        }
+
+        if (!anyApplied)
+            return false;
+
+        table = map;
+        return true;
+    }
+
+    private static bool TryParseIndexRange(string text, out int start, out int end)
+    {
+        start = end = 0;
+        int colon = text.IndexOf(':');
+        if (colon < 0)
+        {
+            if (!int.TryParse(text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out start))
+                return false;
+            start = Math.Clamp(start, 0, 255);
+            end = start;
+            return true;
+        }
+
+        if (!int.TryParse(text[..colon].Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out start) ||
+            !int.TryParse(text[(colon + 1)..].Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out end))
+            return false;
+
+        start = Math.Clamp(start, 0, 255);
+        end = Math.Clamp(end, 0, 255);
+        return true;
+    }
+
+    private static bool TryParseRgbRange(string text, out Color c0, out Color c1)
+    {
+        c0 = c1 = default;
+        int colon = text.IndexOf(':');
+        if (colon < 0)
+        {
+            if (!TryParseRgbBracket(text, out c0))
+                return false;
+            c1 = c0;
+            return true;
+        }
+        return TryParseRgbBracket(text[..colon], out c0) && TryParseRgbBracket(text[(colon + 1)..], out c1);
+    }
+
+    private static bool TryParseRgbBracket(string text, out Color color)
+    {
+        color = default;
+        string trimmed = text.Trim().Trim('[', ']');
+        string[] parts = trimmed.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length < 3)
+            return false;
+        if (!int.TryParse(parts[0], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int r) ||
+            !int.TryParse(parts[1], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int g) ||
+            !int.TryParse(parts[2], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int b))
+            return false;
+        color = Color.FromInts(255, Math.Clamp(r, 0, 255), Math.Clamp(g, 0, 255), Math.Clamp(b, 0, 255));
+        return true;
     }
 
     private void SetEntityTranslations(DehackedDefinition dehacked)
@@ -757,19 +954,48 @@ public class DefinitionEntries
             }
         }
 
-        var processedTx = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string>? explicitTexturesLump = null;
+        if (TexturesDef.Textures.Count > 0)
+        {
+            explicitTexturesLump = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var td in TexturesDef.Textures)
+                explicitTexturesLump.Add(td.Name);
+        }
+
         foreach (var archive in archiveCollection.Archives)
         {
-            if (archive is not Wad wadArchive)
-                continue;
-
             var ns = ResourceNamespace.Textures;
-            foreach (var textureEntry in wadArchive.TxEntries)
+            var processedTx = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (archive is Wad wadArchive)
             {
-                var name = textureEntry.Path.Name;
-                var component = new TextureDefinitionComponent(name, Vec2I.Zero);
-                var def = new TextureDefinition(name, (0, 0), ns, [component], isAutoImageTexture: true);
-                ProcessTextureDefinition(archiveCollection, processedTx, def);
+                foreach (var textureEntry in wadArchive.TxEntries)
+                {
+                    var name = textureEntry.Path.Name;
+                    var component = new TextureDefinitionComponent(name, Vec2I.Zero);
+                    var def = new TextureDefinition(name, (0, 0), ns, [component], isAutoImageTexture: true);
+                    ProcessTextureDefinition(archiveCollection, processedTx, def);
+                }
+            }
+            else
+            {
+                foreach (var textureEntry in archive.Entries)
+                {
+                    if (textureEntry.Namespace != ResourceNamespace.Textures)
+                        continue;
+                    if (!textureEntry.Path.FullPath.StartsWith("textures/", StringComparison.OrdinalIgnoreCase) &&
+                        !textureEntry.Path.FullPath.StartsWith("textures\\", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var name = textureEntry.Path.Name;
+                    if (string.IsNullOrEmpty(name))
+                        continue;
+                    if (explicitTexturesLump != null && explicitTexturesLump.Contains(name))
+                        continue;
+
+                    var component = new TextureDefinitionComponent(name, Vec2I.Zero);
+                    var def = new TextureDefinition(name, (0, 0), ns, [component], isAutoImageTexture: true);
+                    ProcessTextureDefinition(archiveCollection, processedTx, def);
+                }
             }
         }
     }

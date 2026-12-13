@@ -36,6 +36,12 @@ public interface IRenderableTextureHandle
     Dimension Dimension { get; }
 
     /// <summary>
+    /// The logical display dimension of the image (equal to <see cref="Dimension"/> except for
+    /// HIRES or TEXTURES-remapped replacements that inherit a smaller target size).
+    /// </summary>
+    Dimension LogicalDimension { get; }
+
+    /// <summary>
     /// The offset that was used in the image this was built from.
     /// </summary>
     Vec2I Offset { get; }

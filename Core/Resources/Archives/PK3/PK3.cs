@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using Helion.Resources.Archives.Entries;
 using static Helion.Util.Assertion.Assert;
 
@@ -54,11 +55,22 @@ public class PK3 : Archive, IDisposable
         Entries.Add(new PK3Entry(this, zipEntry, entryPath, resourceNamespace, m_indexGenerator.GetIndex(this)));
     }
 
+    private static string NormalizeSortPath(string fullName) =>
+        fullName.Contains('\\') ? fullName.Replace('\\', '/') : fullName;
+
     private void Pk3EntriesFromData()
     {
         try
         {
-            foreach (var entry in m_zipArchive.Entries)
+            // Match GZDoom's deterministic case-insensitive full-path ordering for PK3 entries.
+            // LINQ OrderBy is stable, preserving archive order for exact-duplicate paths while
+            // matching GZDoom when the same lump stem exists in multiple subdirectories
+            // (e.g., Brutal Doom SPRITES/VEHICLES/BIKE/PLSTA0 vs SPRITES/WEAPONS/PLASMAGUN/PLSTA0.png).
+            var sortedEntries = m_zipArchive.Entries
+                .Where(static e => !ZipEntryDirectory(e))
+                .OrderBy(static e => NormalizeSortPath(e.FullName), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var entry in sortedEntries)
                 ZipDataToEntry(entry);
         }
         catch (Exception e)

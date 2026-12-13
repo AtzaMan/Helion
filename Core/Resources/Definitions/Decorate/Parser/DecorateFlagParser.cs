@@ -155,6 +155,7 @@ public partial class DecorateParser
         switch (nestedFlag.ToUpperInvariant())
         {
         case "ALTAMMOOPTIONAL":
+        case "ALT_AMMO_OPTIONAL":
             m_currentDefinition.Flags.Weapon.AltAmmoOptional = flagValue;
             break;
         case "ALTUSESBOTH":
@@ -164,6 +165,7 @@ public partial class DecorateParser
             m_currentDefinition.Flags.Weapon.AmmoCheckBoth = flagValue;
             break;
         case "AMMOOPTIONAL":
+        case "AMMO_OPTIONAL":
             m_currentDefinition.Flags.Weapon.AmmoOptional = flagValue;
             break;
         case "AXEBLOOD":
@@ -1031,6 +1033,7 @@ public partial class DecorateParser
                 m_currentDefinition.Flags.Weapon.NoAutofire = flagValue;
                 break;
             case "CLIENTSIDEONLY":
+            case "SERVERSIDEONLY":
             case "NOSPRITESHADOW":
                 break;
             default:

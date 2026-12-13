@@ -778,6 +778,14 @@ public partial class MapInfoDefinition
                     skillDef.DisableCheats = true;
                 else if (item.Equals(Skill_AutoUseHealthName, StringComparison.OrdinalIgnoreCase))
                     skillDef.AutoUseHealth = true;
+                else if (item.Equals(Skill_ReplaceActorName, StringComparison.OrdinalIgnoreCase))
+                {
+                    ConsumeEquals(parser);
+                    string sourceActor = parser.ConsumeString();
+                    parser.ConsumeIf(",");
+                    string targetActor = parser.ConsumeString();
+                    skillDef.ReplaceActors[sourceActor] = targetActor;
+                }
                 else if (item.Equals(Skill_NoPainName, StringComparison.OrdinalIgnoreCase))
                     skillDef.NoPain = true;
                 else if (item.Equals(Skill_DefaultSkillName, StringComparison.OrdinalIgnoreCase))

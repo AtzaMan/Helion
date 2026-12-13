@@ -586,28 +586,38 @@ public partial class TextureManager : ITickable
             if (animTexture.Components.Count == 0)
                 continue;
 
-            if (animTexture.Components[0].TextureIndex == Constants.NoTextureIndex)
-            {
-                HelionLog.Warn($"Bad animdefs texture {animTexture.Name}");
-                continue;
-            }
+            int baseTextureIndex = GetTexture(animTexture.Name, animTexture.Namespace).Index;
+            if (baseTextureIndex == Constants.NoTextureIndex)
+                baseTextureIndex = GetTexture(animTexture.Name, ResourceNamespace.Global).Index;
 
             foreach (var component in animTexture.Components)
             {
                 if (component.ConfiguredTextureIndex != Constants.NoTextureIndex)
                 {
                     Texture texture = GetTexture(component.ConfiguredTexture, animTexture.Namespace);
+                    if (texture.Index == Constants.NoTextureIndex)
+                        texture = GetTexture(component.ConfiguredTexture, ResourceNamespace.Global);
                     component.TextureIndex = texture.Index + component.ConfiguredTextureIndex - 1;
                     component.Texture = GetTexture(component.TextureIndex).Name;
                 }
 
-                component.TextureIndex = GetTexture(component.Texture, animTexture.Namespace).Index;
+                int compIndex = GetTexture(component.Texture, animTexture.Namespace).Index;
+                if (compIndex == Constants.NoTextureIndex)
+                    compIndex = GetTexture(component.Texture, ResourceNamespace.Global).Index;
+                component.TextureIndex = compIndex;
             }
 
-            Animation animation = new(animTexture, animTexture.Components[0].TextureIndex);
+            if (baseTextureIndex == Constants.NoTextureIndex || animTexture.Components[0].TextureIndex == Constants.NoTextureIndex)
+            {
+                if (!animTexture.Optional)
+                    HelionLog.Warn($"Bad animdefs texture {animTexture.Name}");
+                continue;
+            }
+
+            Animation animation = new(animTexture, baseTextureIndex);
             CreateComponentAnimations(animation);
 
-            if (!HasAnimation(animTexture.Components[0].TextureIndex))
+            if (!HasAnimation(baseTextureIndex))
                 m_animations.Add(animation);
         }
     }

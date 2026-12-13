@@ -24,6 +24,7 @@ using Helion.Resources.Definitions.Zdoom;
 using Helion.Resources.Definitions.ZDoom;
 using Helion.Resources.Images;
 using Helion.Resources.IWad;
+using Helion.Resources.Models;
 using Helion.Resources.Textures;
 using Helion.Resources.Voxels;
 using Helion.Util;
@@ -93,6 +94,7 @@ public class ArchiveCollection : IResources, IPathResolver
 
     public DehackedDefinition? Dehacked => Definitions.DehackedDefinition;
     public VoxelManager Voxels { get; private set; } = new();
+    public ModelManager Models { get; private set; } = new();
     public ArchiveCollectionEntries Entries = new();
     public DataEntries Data = new();
     public DefinitionEntries Definitions;
@@ -403,6 +405,7 @@ public class ArchiveCollection : IResources, IPathResolver
             ApplyDehackedPatch();
             EntityFrameTable.AddCustomFrames();
             Voxels.Load(this);
+            Models.Load(this);
             SetCustomKeyColors();
 
             if (iwad != null || files.Any())
@@ -422,6 +425,7 @@ public class ArchiveCollection : IResources, IPathResolver
         Data = new();
         Definitions = new(this, m_config.Compatibility);
         Voxels = new();
+        Models = new();
         m_fonts.Clear();
     }
 
@@ -932,5 +936,57 @@ public class ArchiveCollection : IResources, IPathResolver
         }
 
         return Definitions.RetroBrightmapsDefinition.TryGetWeaponFullBrightDefinition(this, frame.VanillaIndex, spriteName, out brightmap);
+    }
+
+    public bool HasZScriptEventHandlers()
+    {
+        var program = Definitions.ZScriptProgram;
+        if (program == null)
+            return false;
+
+        foreach (var cls in program.Classes.Values)
+        {
+            if (cls.IsNative)
+                continue;
+            for (var p = cls.Parent; p != null; p = p.Parent)
+            {
+                if (p.Name.Equals("StaticEventHandler", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    public bool IsModCommandActive(string segment)
+    {
+        int space = segment.IndexOf(' ');
+        string verb = space >= 0 ? segment[..space] : segment;
+        if (string.IsNullOrEmpty(verb))
+            return false;
+
+        if (verb.Equals("netevent", StringComparison.OrdinalIgnoreCase))
+            return HasZScriptEventHandlers();
+
+        if (Definitions.KeyConf.Aliases.ContainsKey(verb))
+            return true;
+
+        if (Definitions.CVarInfo.Entries.ContainsKey(verb))
+            return true;
+
+        return verb.Equals("puke", StringComparison.OrdinalIgnoreCase) ||
+               verb.Equals("pukename", StringComparison.OrdinalIgnoreCase) ||
+               verb.Equals("use", StringComparison.OrdinalIgnoreCase) ||
+               verb.Equals("slot", StringComparison.OrdinalIgnoreCase) ||
+               verb.Equals("rebind", StringComparison.OrdinalIgnoreCase) ||
+               verb.Equals("toggle", StringComparison.OrdinalIgnoreCase) ||
+               verb.Equals("openmenu", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public void DisposeArchives()
+    {
+        for (int i = 0; i < m_archives.Count; i++)
+        {
+            try { m_archives[i].Dispose(); } catch { }
+        }
     }
 }

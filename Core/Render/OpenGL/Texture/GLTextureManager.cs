@@ -188,7 +188,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
         if (image != null)
         {
-            if (upscalingFactor > 1)
+            if (upscalingFactor > 1 && image.LogicalDimension == image.Dimension)
                 image = image.GetUpscaled(upscalingFactor);
             return true;
         }

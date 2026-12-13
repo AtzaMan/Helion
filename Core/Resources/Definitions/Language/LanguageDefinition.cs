@@ -41,6 +41,8 @@ public class LanguageDefinition
     public void Parse(string data, IWadInfo iwadInfo)
     {
         data = GetCurrentLanguageSection(data);
+        if (string.IsNullOrWhiteSpace(data))
+            return;
 
         SimpleParser parser = new();
         parser.Parse(data);
@@ -134,31 +136,40 @@ public class LanguageDefinition
 
     private string GetCurrentLanguageSection(string data)
     {
-        Regex currentLanguage = new(string.Format(CultureInfo.InvariantCulture, "\\[{0}\\w?(\\s+default)?]", CultureInfo.TwoLetterISOLanguageName));
-        Regex defaultLanguage = new("\\[\\w+\\s+default]");
-        Regex anyLanguage = new("\\[\\w+(\\s+default)?]");
+        Regex anyHeader = new(@"^\s*\[([^\r\n\]]+)\]", RegexOptions.Multiline);
+        MatchCollection matches = anyHeader.Matches(data);
+        if (matches.Count == 0)
+            return data;
 
-        Match m = currentLanguage.Match(data);
-        if (m.Success)
-            return GetLanguageSection();
+        string twoLetter = CultureInfo.TwoLetterISOLanguageName;
+        int matchIndex = -1;
+        int defaultIndex = -1;
 
-        m = defaultLanguage.Match(data);
-        if (m.Success)
-            return GetLanguageSection();
-
-        string GetLanguageSection()
+        for (int i = 0; i < matches.Count; i++)
         {
-            int startIndex = m.Index + m.Length;
-            int endIndex = data.Length;
-            m = anyLanguage.Match(data, startIndex);
-
-            if (m.Success)
-                endIndex = m.Index;
-
-            return data[startIndex..endIndex];
+            string[] tags = matches[i].Groups[1].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string tag in tags)
+            {
+                if (tag.Equals("default", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (defaultIndex == -1)
+                        defaultIndex = i;
+                }
+                else if (tag.StartsWith(twoLetter, StringComparison.OrdinalIgnoreCase) && tag.Length <= 3)
+                {
+                    if (matchIndex == -1)
+                        matchIndex = i;
+                }
+            }
         }
 
-        return data;
+        int chosen = matchIndex != -1 ? matchIndex : defaultIndex;
+        if (chosen == -1)
+            return string.Empty;
+
+        int startIndex = matches[chosen].Index + matches[chosen].Length;
+        int endIndex = chosen + 1 < matches.Count ? matches[chosen + 1].Index : data.Length;
+        return data[startIndex..endIndex];
     }
 
     public static string[] SplitMessageByNewLines(string text) => text.Split(NewLineSplit, StringSplitOptions.None);

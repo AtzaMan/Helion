@@ -30,6 +30,7 @@ public class Image
     public static Image CreateBlackImage() => new([Color.Black.Uint], (1, 1), ImageType.PaletteWithArgb, (0, 0), ResourceNamespace.Global, indices: [0]);
 
     public Dimension Dimension;
+    public Dimension LogicalDimension;
     public ImageType ImageType;
     public ImageType UploadType;
     public Vec2I Offset;
@@ -69,6 +70,7 @@ public class Image
         UpscaleFactor = upscaleFactor;
         AlwaysTrueColor = alwaysTrueColor;
         Dimension = dimension;
+        LogicalDimension = dimension;
         ImageType = imageType;
         Offset = offset;
         Namespace = ns;
@@ -89,11 +91,12 @@ public class Image
         m_indices ??= [];
     }
 
-    private Image(uint[] pixels, byte[] indices, Dimension dimension, ImageType imageType, Vec2I offset, ResourceNamespace ns, ImageType uploadType)
+    private Image(uint[] pixels, byte[] indices, Dimension dimension, Dimension logicalDimension, ImageType imageType, Vec2I offset, ResourceNamespace ns, ImageType uploadType)
     {
         m_pixels = pixels;
         m_indices = indices;
         Dimension = dimension;
+        LogicalDimension = logicalDimension;
         ImageType = imageType;
         Offset = offset;
         Namespace = ns;
@@ -102,13 +105,24 @@ public class Image
 
     public Image Copy()
     {
-        return new Image([.. m_pixels], [.. m_indices], Dimension, ImageType, Offset, Namespace, UploadType);
+        return new Image([.. m_pixels], [.. m_indices], Dimension, LogicalDimension, ImageType, Offset, Namespace, UploadType);
+    }
+
+    public Image WithLogicalDimension(Dimension logicalDimension, Vec2I offset)
+    {
+        return new Image(m_pixels, m_indices, Dimension, logicalDimension, ImageType, offset, Namespace, UploadType)
+        {
+            AlwaysTrueColor = AlwaysTrueColor,
+            BlankRowsFromBottom = BlankRowsFromBottom,
+            BlankRowsFromTop = BlankRowsFromTop
+        };
     }
 
     public void SetPixels(uint[] pixels, Dimension dimension)
     {
         Precondition(pixels.Length >= dimension.Area, "Image size mismatch");
         Dimension = dimension;
+        LogicalDimension = dimension;
         m_pixels = pixels;
         m_transparentPixelCount = -1;
         m_hasPartialAlpha = -1;

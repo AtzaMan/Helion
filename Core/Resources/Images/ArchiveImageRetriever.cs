@@ -52,19 +52,62 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         return data.Length > 14 && data[0] == 'B' && data[1] == 'M';
     }
 
+    public static bool IsTga(Entry entry) =>
+        entry.Path.Extension.Equals("tga", StringComparison.OrdinalIgnoreCase);
+
     public Image? Get(ReadOnlySpan<char> name, ResourceNamespace priorityNamespace, GetImageOptions options = GetImageOptions.Default)
     {
-        Image? compiledImage = m_compiledImages.Get(name, priorityNamespace);
-        if (compiledImage != null)
-            return compiledImage;
+        if (m_archiveCollection.Definitions.TexturesDef.Remaps.Count > 0)
+        {
+            string origName = name.ToString();
+            string lookupName = origName;
+            int depth = 0;
+            while (depth++ < 4 && m_archiveCollection.Definitions.TexturesDef.Remaps.TryGetValue(lookupName, out string? remapped))
+                lookupName = remapped;
+
+            if (depth > 1)
+            {
+                Image? cachedRemap = m_compiledImages.Get(origName, priorityNamespace);
+                if (cachedRemap != null)
+                    return cachedRemap;
+
+                Image? replacement = GetUnremapped(lookupName, priorityNamespace, options, cacheEntry: true);
+                if (replacement != null)
+                {
+                    Image? original = GetUnremapped(origName, priorityNamespace, options, cacheEntry: false);
+                    if (original != null &&
+                        original.LogicalDimension.Width > 0 && original.LogicalDimension.Height > 0 &&
+                        (replacement.Width != original.LogicalDimension.Width || replacement.Height != original.LogicalDimension.Height))
+                    {
+                        Vec2I offset = replacement.Offset == Vec2I.Zero ? original.Offset : replacement.Offset;
+                        replacement = replacement.WithLogicalDimension(original.LogicalDimension, offset);
+                    }
+
+                    m_compiledImages.Insert(origName, priorityNamespace, replacement);
+                    return replacement;
+                }
+            }
+        }
+
+        return GetUnremapped(name, priorityNamespace, options, cacheEntry: true);
+    }
+
+    private Image? GetUnremapped(ReadOnlySpan<char> name, ResourceNamespace priorityNamespace, GetImageOptions options, bool cacheEntry)
+    {
+        if (cacheEntry)
+        {
+            Image? compiledImage = m_compiledImages.Get(name, priorityNamespace);
+            if (compiledImage != null)
+                return compiledImage;
+        }
 
         Entry? entry = m_archiveCollection.Entries.FindByNamespace(name, priorityNamespace);
         if (entry != null)
-            return ImageFromEntry(entry);
+            return ImageFromEntry(entry, cacheEntry: cacheEntry, options: options);
 
         TextureDefinition? definition = m_archiveCollection.Definitions.Textures.Get(name, priorityNamespace);
         if (definition != null)
-            return ImageFromDefinition(definition);
+            return ImageFromDefinition(definition, options, cacheEntry: cacheEntry);
 
         return null;
     }
@@ -106,6 +149,15 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
 
     public Image? GetOnlyMapped(ReadOnlySpan<char> mappedName, ReadOnlySpan<char> entryName, ResourceNamespace targetNamespace, byte[]? colorTranslation, GetImageOptions options = GetImageOptions.Default)
     {
+        if (colorTranslation == null &&
+            m_archiveCollection.Definitions.TexturesDef.Remaps.Count > 0 &&
+            mappedName.Equals(entryName, StringComparison.OrdinalIgnoreCase))
+        {
+            string origName = mappedName.ToString();
+            if (m_archiveCollection.Definitions.TexturesDef.Remaps.ContainsKey(origName))
+                return Get(mappedName, targetNamespace, options);
+        }
+
         Image? compiledImage = m_compiledImages.GetOnly(mappedName, targetNamespace);
         if (compiledImage != null)
             return compiledImage;
@@ -118,7 +170,7 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         return entry != null ? ImageFromEntry(entry, colorTranslation: colorTranslation) : null;
     }
 
-    private Image ImageFromDefinition(TextureDefinition definition, GetImageOptions options = default, byte[]? colorTranslation = null)
+    private Image ImageFromDefinition(TextureDefinition definition, GetImageOptions options = default, byte[]? colorTranslation = null, bool cacheEntry = true)
     {
         var storeIndices = ShouldStoreIndices();
         var imageType = storeIndices ? ImageType.PaletteWithArgb : ImageType.Argb;
@@ -162,7 +214,8 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         if (definition.Namespace == ResourceNamespace.Sprites)
             SetSpriteOffset(image);
 
-        m_compiledImages.Insert(definition.Name, ResourceNamespace.Textures, image);
+        if (cacheEntry)
+            m_compiledImages.Insert(definition.Name, ResourceNamespace.Textures, image);
         return image;
     }
 
@@ -229,10 +282,14 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
     {
         var pixels = image.Pixels;
         int maxChannel = 0;
+        bool hasTransparency = false;
         for (int i = 0; i < pixels.Length; i++)
         {
             uint argb = pixels[i];
-            if ((argb >> 24) == 0)
+            uint a = argb >> 24;
+            if (a < 255)
+                hasTransparency = true;
+            if (a == 0)
                 continue;
             int r = (int)((argb >> 16) & 0xFF);
             int g = (int)((argb >> 8) & 0xFF);
@@ -240,6 +297,24 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
             int peak = Math.Max(r, Math.Max(g, b));
             if (peak > maxChannel)
                 maxChannel = peak;
+        }
+
+        // ZDoom XHAIRB/XHAIRS graphics are rendered as alpha masks (STYLE_Shaded):
+        // when the image has no alpha channel (all pixels A==255, e.g. Brutal Doom's RGB PNG
+        // crosshairs including blank "Nothing" XHAIRB41 / XHAIRB05), luminance IS the alpha mask
+        // and black (0,0,0) becomes completely transparent.
+        if (!hasTransparency)
+        {
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                uint argb = pixels[i];
+                int r = (int)((argb >> 16) & 0xFF);
+                int g = (int)((argb >> 8) & 0xFF);
+                int b = (int)(argb & 0xFF);
+                uint alpha = (uint)Math.Max(r, Math.Max(g, b));
+                pixels[i] = alpha == 0 ? 0u : (alpha << 24) | 0x00FFFFFFu;
+            }
+            return;
         }
 
         if (maxChannel <= 0)
@@ -266,7 +341,7 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         Image? image = null;
         byte[] data = entry.ReadData();
         bool isPng = IsPng(data);
-        if (isPng || IsBmp(data) || IsJpg(data))
+        if (isPng || IsBmp(data) || IsJpg(data) || IsTga(entry))
         {
             try
             {
@@ -325,11 +400,20 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
                         TranslatePaletteIndices(paletteImage.Indices, colorTranslation);
                     image = Image.PaletteToArgb(paletteImage, palette, dataEntries.Colormap.FullBright, storeIndices, clearBlackPixels, colorTranslation);
                 }
+                else if (PaletteReaders.LikelyFlat(data) && PaletteReaders.ReadFlat(data, entry.Namespace, out paletteImage))
+                {
+                    if (storeIndices && colorTranslation != null)
+                        TranslatePaletteIndices(paletteImage.Indices, colorTranslation);
+                    image = Image.PaletteToArgb(paletteImage, palette, dataEntries.Colormap.FullBright, storeIndices, clearBlackPixels, colorTranslation);
+                }
             }
         }
 
         if (image == null)
             return null;
+
+        if (IsHiResEntry(entry))
+            ApplyHiResLogicalDimensions(entry, image, options);
 
         if (IsZDoomCrosshairLump(entry.Path.Name))
             NormalizeCrosshairTintMask(image);
@@ -340,6 +424,59 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         if (cacheEntry)
             m_compiledImages.Insert(entry.Path.Name, entry.Namespace, image);
         return image;
+    }
+
+    private static bool IsHiResEntry(Entry entry) =>
+        entry.Path.FullPath.StartsWith("hires/", StringComparison.OrdinalIgnoreCase) ||
+        entry.Path.FullPath.StartsWith("hires\\", StringComparison.OrdinalIgnoreCase);
+
+    private void ApplyHiResLogicalDimensions(Entry hiresEntry, Image hiresImage, GetImageOptions options)
+    {
+        string lumpName = hiresEntry.Path.Name;
+        if (string.IsNullOrEmpty(lumpName))
+            return;
+
+        // Find the most recent non-HIRES graphic/texture/flat/sprite entry with the same lump name
+        // (matching ZDoom's HIRES folder behavior where the replacement inherits the target's logical size).
+        Entry? baseEntry = null;
+        foreach (var archive in m_archiveCollection.AllArchives)
+        {
+            foreach (var candidate in archive.Entries)
+            {
+                if (ReferenceEquals(candidate, hiresEntry))
+                    continue;
+                if (!candidate.Path.Name.Equals(lumpName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (IsHiResEntry(candidate))
+                    continue;
+                if (candidate.Namespace is ResourceNamespace.Brightmaps or ResourceNamespace.Materials or
+                    ResourceNamespace.Sounds or ResourceNamespace.Music or ResourceNamespace.ACS or
+                    ResourceNamespace.Voxels or ResourceNamespace.Colormaps)
+                    continue;
+
+                baseEntry = candidate;
+            }
+        }
+
+        if (baseEntry != null)
+        {
+            Image? baseImage = ImageFromEntry(baseEntry, cacheEntry: false, options: options, applySpriteOffset: false);
+            if (baseImage != null && baseImage.Width > 0 && baseImage.Height > 0 &&
+                (baseImage.Width != hiresImage.Width || baseImage.Height != hiresImage.Height))
+            {
+                hiresImage.LogicalDimension = baseImage.Dimension;
+                if (hiresImage.Offset == Vec2I.Zero && baseImage.Offset != Vec2I.Zero)
+                    hiresImage.Offset = baseImage.Offset;
+                return;
+            }
+        }
+
+        TextureDefinition? texDef = m_archiveCollection.Definitions.Textures.Get(lumpName, ResourceNamespace.Textures);
+        if (texDef != null && !texDef.IsAutoImageTexture && texDef.Dimension.Width > 0 && texDef.Dimension.Height > 0 &&
+            (texDef.Dimension.Width != hiresImage.Width || texDef.Dimension.Height != hiresImage.Height))
+        {
+            hiresImage.LogicalDimension = texDef.Dimension;
+        }
     }
 
     private bool ShouldStoreIndices() => ArchiveCollection.StoreImageIndices || m_archiveCollection.Definitions.RetroBrightmapsDefinition != null;

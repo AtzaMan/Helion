@@ -348,7 +348,10 @@ public class LegacyGLTextureManager : GLTextureManager<GLLegacyTexture>
     {
         int textureId = GL.GenTexture();
         GLLegacyTexture texture = new(textureId, name, image.Dimension, image.Offset, image.Namespace, TextureTarget.Texture2D, 
-            image.TransparentPixelCount(), image.BlankRowsFromTop, image.BlankRowsFromBottom, hasPartialAlpha: image.HasPartialAlpha());
+            image.TransparentPixelCount(), image.BlankRowsFromTop, image.BlankRowsFromBottom, hasPartialAlpha: image.HasPartialAlpha())
+        {
+            LogicalDimension = image.LogicalDimension
+        };
         UploadAndSetParameters(texture, image, name, resourceNamespace, flags);
 
         return texture;
@@ -368,7 +371,8 @@ public class LegacyGLTextureManager : GLTextureManager<GLLegacyTexture>
                 image.TransparentPixelCount(), image.BlankRowsFromTop, image.BlankRowsFromBottom, ownsTexture: false, hasPartialAlpha: image.HasPartialAlpha())
             {
                 ArrayIndex = imageIndex,
-                ParentArrayTexture = parentArrayTexture
+                ParentArrayTexture = parentArrayTexture,
+                LogicalDimension = image.LogicalDimension
             };
 
             textures[imageIndex] = texture;

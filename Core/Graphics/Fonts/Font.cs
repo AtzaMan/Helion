@@ -15,6 +15,7 @@ public class Font : IEnumerable<(char, Glyph)>
 
     public readonly string Name;
     public readonly int MaxHeight;
+    public readonly int LogicalMaxHeight;
     public readonly int? FixedWidth;
     public readonly int? FixedHeight;
     public readonly int UpscalingFactor;
@@ -26,7 +27,7 @@ public class Font : IEnumerable<(char, Glyph)>
     private readonly Dictionary<char, Glyph> m_glyphs;
 
     public Font(string name, Dictionary<char, Glyph> glyphs, Image image, char defaultChar = DefaultChar,
-        bool isTrueTypeFont = false, int? fixedWidth = null, int? fixedHeight = null, char? fixedWidthChar = null, int upscalingFactor = 1, char? fixedWidthNumber = null)
+        bool isTrueTypeFont = false, int? fixedWidth = null, int? fixedHeight = null, char? fixedWidthChar = null, int upscalingFactor = 1, char? fixedWidthNumber = null, int? logicalMaxHeight = null)
     {
         Name = name;
         m_glyphs = glyphs;
@@ -39,6 +40,7 @@ public class Font : IEnumerable<(char, Glyph)>
             DefaultGlyph = glyphs.Values.FirstOrDefault();
 
         UpscalingFactor = upscalingFactor;
+        LogicalMaxHeight = logicalMaxHeight ?? (MaxHeight / System.Math.Max(1, upscalingFactor));
 
         FixedWidth = fixedWidth;
         FixedHeight = fixedHeight;

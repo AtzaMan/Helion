@@ -76,7 +76,7 @@ public partial class DecorateParser
 
         int tickAmount = ConsumeSignedInteger();
         if (tickAmount < -1)
-            throw MakeException($"No negative tick durations allowed (unless it is -1) on actor '{m_currentDefinition.Name}'");
+            tickAmount = -1;
         return (tickAmount, -1, -1);
     }
 
@@ -143,10 +143,48 @@ public partial class DecorateParser
         return properties;
     }
 
+    private static bool IsFramePunctuation(char c) =>
+        c == '#' || c == '[' || c == '\\' || c == ']';
+
+    private string ConsumeActorFrameSequence()
+    {
+        if (Done)
+            return ConsumeString();
+
+        var first = Tokens[CurrentTokenIndex];
+        if (first.Type == Util.Parser.TokenType.QuotedString)
+            return ConsumeString();
+
+        // Single '-' is valid only as keep-frame (when NOT immediately followed by digits like -1)
+        if (first.Type == Util.Parser.TokenType.Minus)
+            return ConsumeString();
+
+        string result = first.Text;
+        if (result.Length == 0 || !result.All(c => char.IsAsciiLetter(c) || IsFramePunctuation(c) || c == '_'))
+            return ConsumeString();
+
+        CurrentTokenIndex++;
+        while (!Done)
+        {
+            var next = Tokens[CurrentTokenIndex];
+            if (next.LineNumber != first.LineNumber || next.CharOffset != first.CharOffset + result.Length)
+                break;
+            // Never swallow a minus sign or integer (e.g. "A-1" means frame 'A' with duration -1)
+            if (next.Type == Util.Parser.TokenType.Minus || next.Type == Util.Parser.TokenType.Integer)
+                break;
+            if (next.Text.Length == 0 || !next.Text.All(c => char.IsAsciiLetter(c) || IsFramePunctuation(c) || c == '_'))
+                break;
+            result += next.Text;
+            CurrentTokenIndex++;
+        }
+
+        return result;
+    }
+
     private void ConsumeActorStateFrames(string sprite)
     {
         int frameLineNumber = GetCurrentToken()?.LineNumber ?? -1;
-        string frames = ConsumeString();
+        string frames = ConsumeActorFrameSequence();
         var (ticks, randMin, randMax) = ConsumeActorFrameTicks();
         ActorFrameProperties properties = ConsumeActorFrameKeywordsIfAny(frameLineNumber);
         ActorActionFunction? actionFunction = ConsumeActionFunctionIfAny();

@@ -118,7 +118,13 @@ public class ParserException : HelionException
         }
 
         int numSpaces = CharOffset - leftIndex;
-        int substringLength = rightIndexNonInclusive - leftIndex + 1;
+        int clampedRight = System.Math.Min(rightIndexNonInclusive, text.Length - 1);
+        int substringLength = clampedRight - leftIndex + 1;
+        if (substringLength <= 0)
+        {
+            errorMessages.Add("Parsing error occurred at end of text, no contextual information available");
+            return;
+        }
         string textContext = text.Substring(leftIndex, substringLength);
         string caret = new string(' ', numSpaces) + "^";
 

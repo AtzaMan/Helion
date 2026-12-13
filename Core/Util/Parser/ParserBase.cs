@@ -404,10 +404,21 @@ public abstract class ParserBase
     {
         if (PeekInteger())
         {
-            if (int.TryParse(Tokens[CurrentTokenIndex].Text, out int number))
+            string text = Tokens[CurrentTokenIndex].Text;
+            if (int.TryParse(text, out int number))
             {
                 CurrentTokenIndex++;
                 return number;
+            }
+            if (long.TryParse(text, out long longVal))
+            {
+                CurrentTokenIndex++;
+                return longVal > int.MaxValue ? int.MaxValue : (longVal < int.MinValue ? int.MinValue : (int)longVal);
+            }
+            if (double.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out double dblVal))
+            {
+                CurrentTokenIndex++;
+                return dblVal >= int.MaxValue ? int.MaxValue : (dblVal <= int.MinValue ? int.MinValue : (int)dblVal);
             }
         }
 

@@ -89,19 +89,20 @@ public partial class DecorateParser
             return Color.FromInts(255, r6, g6, b6);
         }
 
-        if (trimmed.Length != 8)
-            throw MakeException($"Expecting 'rr gg bb' format for a color in actor '{m_currentDefinition.Name}");
+        string[] parts = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 3 &&
+            int.TryParse(parts[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int r) &&
+            int.TryParse(parts[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int g) &&
+            int.TryParse(parts[2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int b))
+        {
+            return Color.FromInts(255, Math.Clamp(r, 0, 255), Math.Clamp(g, 0, 255), Math.Clamp(b, 0, 255));
+        }
 
-        if (!int.TryParse(trimmed.AsSpan(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int r))
-            throw MakeException($"Cannot parse red component from 'rr gg bb' format for a color in actor '{m_currentDefinition.Name}");
+        var sysColor = System.Drawing.Color.FromName(trimmed);
+        if (sysColor.IsKnownColor)
+            return Color.FromInts(255, sysColor.R, sysColor.G, sysColor.B);
 
-        if (!int.TryParse(trimmed.AsSpan(3, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int g))
-            throw MakeException($"Cannot parse green component from 'rr gg bb' format for a color in actor '{m_currentDefinition.Name}");
-
-        if (!int.TryParse(trimmed.AsSpan(6, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int b))
-            throw MakeException($"Cannot parse blue component from 'rr gg bb' format for a color in actor '{m_currentDefinition.Name}");
-
-        return Color.FromInts(255, r, g, b);
+        throw MakeException($"Expecting 'rr gg bb' format for a color in actor '{m_currentDefinition.Name}'");
     }
 
     private WeaponBob ConsumeBobStyleProperty()
@@ -234,9 +235,7 @@ public partial class DecorateParser
 
         if (ConsumeIf(','))
         {
-            intensity = ConsumeFloat();
-            if (intensity > 1.0)
-                throw MakeException("Player damage screen color intensity out of the 0.0 - 1.0 range");
+            intensity = Math.Clamp(ConsumeFloat(), 0.0, 1.0);
         }
 
         if (ConsumeIf(','))
@@ -442,15 +441,16 @@ public partial class DecorateParser
 
     private void ConsumeAndHandleDropItem()
     {
+        int line = GetCurrentToken()?.LineNumber ?? -1;
         string name = ConsumeString();
 
         byte? probability = null;
-        if (ConsumeIf(','))
-            probability = (byte)ConsumeInteger();
+        if (ConsumeIf(',') || (!Done && GetCurrentToken()?.LineNumber == line && PeekInteger()))
+            probability = (byte)Math.Clamp(ConsumeInteger(), 0, 255);
 
         int? amount = null;
-        if (ConsumeIf(','))
-            amount = ConsumeInteger();
+        if (ConsumeIf(',') || (!Done && GetCurrentToken()?.LineNumber == line && PeekSignedInteger()))
+            amount = ConsumeSignedInteger();
 
         m_currentDefinition.Properties.DropItem.ClassName = name;
         m_currentDefinition.Properties.DropItem.Probability = probability;
@@ -568,20 +568,24 @@ public partial class DecorateParser
     {
         if (PeekInteger())
         {
-            string r = ((byte)ConsumeInteger()).ToString("X2", CultureInfo.InvariantCulture);
-            Consume(',');
-            string g = ((byte)ConsumeInteger()).ToString("X2", CultureInfo.InvariantCulture);
-            Consume(',');
-            string b = ((byte)ConsumeInteger()).ToString("X2", CultureInfo.InvariantCulture);
+            int line = GetCurrentToken()?.LineNumber ?? -1;
+            string r = ((byte)Math.Clamp(ConsumeInteger(), 0, 255)).ToString("X2", CultureInfo.InvariantCulture);
+            ConsumeIf(',');
+            string g = ((byte)Math.Clamp(ConsumeInteger(), 0, 255)).ToString("X2", CultureInfo.InvariantCulture);
+            ConsumeIf(',');
+            string b = ((byte)Math.Clamp(ConsumeInteger(), 0, 255)).ToString("X2", CultureInfo.InvariantCulture);
             m_currentDefinition.Properties.Powerup.Color = new PowerupColor($"{r} {g} {b}");
+            if (ConsumeIf(',') || (!Done && GetCurrentToken()?.LineNumber == line && PeekFloat()))
+                m_currentDefinition.Properties.Powerup.Color.Alpha = ConsumeFloat();
         }
         else if (PeekString())
+        {
             m_currentDefinition.Properties.Powerup.Color = new PowerupColor(ConsumeString());
+            if (ConsumeIf(','))
+                m_currentDefinition.Properties.Powerup.Color.Alpha = ConsumeFloat();
+        }
         else
-            throw MakeException($"Expecting an rgb string or 3 comma-separated integers after powerup color on actor '{m_currentDefinition.Name}'");
-
-        if (ConsumeIf(','))
-            m_currentDefinition.Properties.Powerup.Color.Alpha = ConsumeFloat();
+            throw MakeException($"Expecting an rgb string or 3 integers after powerup color on actor '{m_currentDefinition.Name}'");
 
         m_currentDefinition.Properties.Powerup.Colormap = null;
     }
@@ -657,6 +661,9 @@ public partial class DecorateParser
                 break;
             case "PLAYER":
                 ConsumePlayerProperty();
+                break;
+            case "POWERMORPH":
+                ConsumePowerMorphProperty();
                 break;
             case "POWERUP":
                 ConsumePowerupProperty();
@@ -990,6 +997,29 @@ public partial class DecorateParser
         }
     }
 
+    private void ConsumePowerMorphProperty()
+    {
+        string nestedProperty = ConsumeIdentifier();
+        switch (nestedProperty.ToUpperInvariant())
+        {
+        case "PLAYERCLASS":
+            m_currentDefinition.Properties.MorphProjectile.PlayerClass = ConsumeString();
+            break;
+        case "MORPHSTYLE":
+            m_currentDefinition.Properties.MorphProjectile.MorphStyle = ConsumeMorphStyleProperty();
+            break;
+        case "MORPHFLASH":
+            m_currentDefinition.Properties.MorphProjectile.MorphFlash = ConsumeString();
+            break;
+        case "UNMORPHFLASH":
+            m_currentDefinition.Properties.MorphProjectile.UnmorphFlash = ConsumeString();
+            break;
+        default:
+            Log.Warn("Unknown powermorph property suffix '{0}' for actor '{1}'", nestedProperty, m_currentDefinition.Name);
+            break;
+        }
+    }
+
     private void ConsumePowerupProperty()
     {
         string nestedProperty = ConsumeIdentifier();
@@ -1153,6 +1183,9 @@ public partial class DecorateParser
                 break;
             case "PROJECTILE":
                 m_currentDefinition.Flags.Projectile = true;
+                break;
+            case "MISSILE":
+                m_currentDefinition.Flags.Missile = true;
                 break;
             // These are 'flag' properties.
             case "CLEARFLAGS":
@@ -1423,7 +1456,7 @@ public partial class DecorateParser
                 m_currentDefinition.Properties.RipperLevel = ConsumeInteger();
                 break;
             case "SCALE":
-                m_currentDefinition.Properties.Scale = ConsumeFloat();
+                m_currentDefinition.Properties.Scale = ConsumeSignedFloat();
                 break;
             case "SEESOUND":
                 m_currentDefinition.Properties.SeeSound = ConsumeString();
@@ -1513,10 +1546,10 @@ public partial class DecorateParser
                 m_currentDefinition.Properties.WoundHealth = ConsumeInteger();
                 break;
             case "XSCALE":
-                m_currentDefinition.Properties.XScale = ConsumeFloat();
+                m_currentDefinition.Properties.XScale = ConsumeSignedFloat();
                 break;
             case "YSCALE":
-                m_currentDefinition.Properties.YScale = ConsumeFloat();
+                m_currentDefinition.Properties.YScale = ConsumeSignedFloat();
                 break;
             case "RIPSOUND":
                 m_currentDefinition.Properties.RipSound = ConsumeString();

@@ -178,7 +178,22 @@ public partial class DecorateParser : ParserBase
 
     private string ConsumeActorClassName()
     {
-        string name = ConsumeString();
+        string name;
+        if (PeekInteger())
+        {
+            Util.Parser.Token first = Tokens[CurrentTokenIndex++];
+            name = first.Text;
+            while (!Done && Tokens[CurrentTokenIndex].LineNumber == first.LineNumber &&
+                   Tokens[CurrentTokenIndex].CharOffset == first.CharOffset + name.Length &&
+                   (PeekIdentifier() || PeekInteger()))
+            {
+                name += Tokens[CurrentTokenIndex++].Text;
+            }
+        }
+        else
+        {
+            name = ConsumeString();
+        }
         while (ConsumeIf('@'))
             name += "@" + ConsumeString();
         return name;

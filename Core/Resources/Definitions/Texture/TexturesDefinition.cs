@@ -14,6 +14,7 @@ namespace Helion.Resources.Definitions.Texture
         private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
         public List<TextureDefinition> Textures = new();
+        public Dictionary<string, string> Remaps = new(StringComparer.OrdinalIgnoreCase);
         private TextureOptions m_options = new();
         private TextureComponentOptions m_componentOptions = new();
 
@@ -23,6 +24,7 @@ namespace Helion.Resources.Definitions.Texture
             { "sprite", ResourceNamespace.Sprites },
             { "walltexture", ResourceNamespace.Textures },
             { "flat", ResourceNamespace.Flats },
+            { "graphic", ResourceNamespace.Graphics },
         };
 
         public void Parse(string text)
@@ -35,6 +37,12 @@ namespace Helion.Resources.Definitions.Texture
                 string item = parser.ConsumeString();
                 if (NamespaceLookup.TryGetValue(item, out ResourceNamespace ns))
                     ParseTexture(parser, ns);
+                else if (item.EqualsIgnoreCase("remap"))
+                {
+                    string target = parser.ConsumeString();
+                    string replacement = parser.ConsumeString();
+                    Remaps[target] = replacement;
+                }
                 else
                     throw new ParserException(parser.GetCurrentLine(), parser.GetCurrentCharOffset(), 0, $"Invalid texture item: {item}");
             }
