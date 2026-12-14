@@ -2,7 +2,6 @@ using Helion.Resources;
 using Helion.Resources.Definitions.Id24;
 using Helion.Resources.Definitions.StatusBar;
 using Helion.Resources.Definitions.StatusBar.Enums;
-using Helion.Util.Container;
 using Helion.Util.Extensions;
 using Helion.World.Entities.Definition;
 using Helion.World.Entities.Inventories;
@@ -13,12 +12,12 @@ using System.Collections.Generic;
 
 namespace Helion.World.StatusBar;
 
-public class StatusBarConditionResolver(LookupArray<EntityDefinition> id24PickupTypeLookup, 
-    LookupArray<EntityDefinition> id24WeaponPickupTypeLookup, LookupArray<EntityDefinition> id24AmmoTypeLookup)
+public class StatusBarConditionResolver(Dictionary<int, EntityDefinition> id24PickupTypeLookup,
+    Dictionary<int, EntityDefinition> id24WeaponPickupTypeLookup, Dictionary<int, EntityDefinition> id24AmmoTypeLookup)
 {
-    readonly LookupArray<EntityDefinition> Id24PickupTypeLookup = id24PickupTypeLookup;
-    readonly LookupArray<EntityDefinition> Id24WeaponPickupTypeLookup = id24WeaponPickupTypeLookup;
-    readonly LookupArray<EntityDefinition> Id24AmmoTypeLookup = id24AmmoTypeLookup;
+    readonly Dictionary<int, EntityDefinition> Id24PickupTypeLookup = id24PickupTypeLookup;
+    readonly Dictionary<int, EntityDefinition> Id24WeaponPickupTypeLookup = id24WeaponPickupTypeLookup;
+    readonly Dictionary<int, EntityDefinition> Id24AmmoTypeLookup = id24AmmoTypeLookup;
 
     public bool ShouldEvaluate = true;
     public bool SeparateSlot2AmmoRowActive;

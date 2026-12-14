@@ -26,6 +26,9 @@ public enum TickCommands
     WeaponSlot5,
     WeaponSlot6,
     WeaponSlot7,
+    WeaponSlot8,
+    WeaponSlot9,
+    WeaponSlot0,
     CenterView,
     WeaponGroup1,
     WeaponGroup2,
@@ -36,7 +39,4 @@ public enum TickCommands
     User2,
     User3,
     User4,
-    WeaponSlot8,
-    WeaponSlot9,
-    WeaponSlot0,
 }

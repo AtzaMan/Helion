@@ -21,14 +21,25 @@ using System.Linq;
 
 namespace Helion.World.Entities;
 
+public interface IEntityIdLookup
+{
+    Entity? FindById(int id);
+}
+
 public class EntityManager : IDisposable
 {
     public record struct EntityModelPair(EntityModel Model, Entity Entity);
 
-    public class WorldModelPopulateResult(List<Player> players, Dictionary<int, EntityModelPair> entities)
+    public class WorldModelPopulateResult(List<Player> players, Dictionary<int, EntityModelPair> entities) : IEntityIdLookup
     {
         public List<Player> Players = players;
         public Dictionary<int, EntityModelPair> Entities = entities;
+        public Entity? FindById(int id)
+        {
+            if (Entities.TryGetValue(id, out var value))
+                return value.Entity;
+            return null;
+        }
     }
 
     public const int NoTid = 0;
@@ -69,7 +80,8 @@ public class EntityManager : IDisposable
     public List<Entity> Spotlights = [];
     public List<Entity> DynamicLights = [];
     private readonly LookupArray<Player?> RealPlayersByNumber = new();
-    private readonly Dictionary<int, Entity> EntityLookup = new(1024);
+    private readonly Dictionary<int, Entity> ActivatorLookup = new(1024);
+    private IEntityIdLookup? m_activeLoadLookup;
     private readonly Dictionary<int, LinkableList<Entity>> TidToEntity = [];
     private readonly Queue<(Entity Entity, int Id, int Seq)> m_corpseQueue = new(DefaultCorpseQueueLimit + 4);
     private readonly Dictionary<int, int> m_corpseQueueSeq = new(DefaultCorpseQueueLimit + 4);
@@ -101,10 +113,41 @@ public class EntityManager : IDisposable
         return tid != NoTid && TidToEntity.TryGetValue(tid, out var entities) && entities.Head != null;
     }
 
+    public Entity? FindByActivatorId(int id)
+    {
+        ActivatorLookup.TryGetValue(id, out var entity);
+        return entity;
+    }
+
+    public void SetActivator(Entity entity)
+    {
+        ActivatorLookup[entity.Id] = entity;
+    }
+
+    public void BeginLoadLookup(IEntityIdLookup lookup)
+    {
+        m_activeLoadLookup = lookup;
+    }
+
+    public void EndLoadLookup()
+    {
+        m_activeLoadLookup = null;
+    }
+
     public Entity? FindById(int id)
     {
-        if (EntityLookup.TryGetValue(id, out var entity))
-            return entity;
+        if (m_activeLoadLookup != null)
+            return m_activeLoadLookup.FindById(id);
+
+        if (ActivatorLookup.TryGetValue(id, out var activator))
+            return activator;
+
+        for (var entity = Head; entity != null; entity = entity.Next)
+        {
+            if (entity.Id == id)
+                return entity;
+        }
+
         return null;
     }
 
@@ -479,7 +522,8 @@ public class EntityManager : IDisposable
         if (entity.PlayerObj != null)
             Players.Remove(entity.PlayerObj);
 
-        EntityLookup.Remove(entity.Id);
+        if (ActivatorLookup.Count > 0)
+            ActivatorLookup.Remove(entity.Id);
 
         World.ZScriptRuntime?.OnEntityDestroyed(entity);
         entity.Dispose();
@@ -596,7 +640,6 @@ public class EntityManager : IDisposable
         List<Entity> relinkEntities = [];
         var things = map.GetThings();
         World.DataCache.SetEntitiesForMapLoad(things.Count);
-        EntityLookup.EnsureCapacity(things.Count);
 
         foreach (IThing mapThing in things)
         {
@@ -700,7 +743,6 @@ public class EntityManager : IDisposable
     {
         var maxEntityId = 0;
         World.DataCache.SetEntitiesForMapLoad(worldModel.Entities.Count + worldModel.Players.Count);
-        EntityLookup.EnsureCapacity(worldModel.Entities.Count + worldModel.Players.Count);
         List<Player> players = new(worldModel.Players.Count);
         Dictionary<int, EntityModelPair> entities = new(worldModel.Entities.Count + worldModel.Players.Count);
 
@@ -1356,14 +1398,11 @@ public class EntityManager : IDisposable
 
         if (entity.Flags.IsTeleportSpot())
             TeleportSpots.AddLast(entity);
-
         if (entity.Definition.IsSpotlight && !Spotlights.Contains(entity))
             Spotlights.Add(entity);
 
         if (entity.Definition.IsDynamicLight && !DynamicLights.Contains(entity))
             DynamicLights.Add(entity);
-
-        EntityLookup[entity.Id] = entity;
     }
 
     private void AddToThingLookup(Entity entity, int thingId)
@@ -1433,7 +1472,8 @@ public class EntityManager : IDisposable
         Spotlights.Clear();
         DynamicLights.Clear();
         RealPlayersByNumber.SetAll(null);
-        EntityLookup.Clear();
+        ActivatorLookup.Clear();
+        m_activeLoadLookup = null;
         TeleportSpots.Clear();
     }
 

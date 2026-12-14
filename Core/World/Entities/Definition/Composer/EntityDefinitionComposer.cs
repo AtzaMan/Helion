@@ -94,33 +94,38 @@ public class EntityDefinitionComposer
         if (definition == null)
             return null;
 
+        AddDefinitionToProperties(definition, actorDefinition.Replaces);
+
+        return definition;
+    }
+
+    private void AddDefinitionToProperties(EntityDefinition definition, string? replacesName)
+    {
         if (definition.IsType(Inventory.AmmoClassName))
             m_ammoDefinitions.Add(definition);
         else if (definition.IsType(Inventory.KeyClassName))
             m_keyDefinitions.Add(definition);
-
-        m_listDefinitions.Add(definition);
         m_definitions[definition.Name] = definition;
         m_definitionsByExactName[definition.Name] = definition;
-        if (!string.IsNullOrEmpty(actorDefinition.Replaces))
+        if (!string.IsNullOrEmpty(replacesName))
         {
-            m_definitions[actorDefinition.Replaces] = definition;
+            m_definitions[replacesName] = definition;
             if (definition.IsAmmo)
-                m_ammoReplacementDefinitions[actorDefinition.Replaces] = definition;
-            var replaced = GetByExactName(actorDefinition.Replaces);
+                m_ammoReplacementDefinitions[replacesName] = definition;
+            var replaced = GetByExactName(replacesName);
             if (replaced != null && (replaced.EditorId != null || replaced.IsMapPlaceable))
                 definition.IsMapPlaceable = true;
             if (definition.EditorId == null && replaced?.EditorId != null)
                 m_editorNumToDefinition[replaced.EditorId.Value] = definition;
         }
 
+        m_listDefinitions.Add(definition);
+
         if (definition.EditorId != null)
         {
             definition.IsMapPlaceable = true;
             m_editorNumToDefinition[definition.EditorId.Value] = definition;
         }
-
-        return definition;
     }
 
     public EntityDefinition? GetByExactName(string name) =>
@@ -172,11 +177,7 @@ public class EntityDefinitionComposer
     public void Add(EntityDefinition definition)
     {
         definition.Id = m_indexTracker.Next();
-        m_definitions[definition.Name] = definition;
-        m_definitionsByExactName[definition.Name] = definition;
-        if (definition.EditorId != null)
-            m_editorNumToDefinition[definition.EditorId.Value] = definition;
-        m_listDefinitions.Add(definition);
+        AddDefinitionToProperties(definition, null);
     }
 
     public IList<EntityDefinition> GetEntityDefinitions() => m_listDefinitions;

@@ -137,6 +137,14 @@ public partial class WorldExecutor
     private int m_currentCallParentInvocationId;
     private readonly Dictionary<string, int> m_acsStringIndexCache = new(StringComparer.OrdinalIgnoreCase);
     private uint m_indexedTableLength;
+    private bool m_hasRestoredAcsState;
+    private readonly HashSet<int> m_checkedRestoredActivators = [];
+
+    public void NotifyAcsStateRestored()
+    {
+        m_hasRestoredAcsState = true;
+        m_checkedRestoredActivators.Clear();
+    }
 
     /// <summary>
     /// Records that a dead player entity was replaced by a respawned player so long-running
@@ -182,13 +190,26 @@ public partial class WorldExecutor
         m_playerExecuteAlwaysInvocations[key] = childInvocationId;
     }
 
-    private Entity? ResolveEntityOrRespawnedPlayer(int entityId, bool allowRespawnRebind = true)
+    private Entity? ResolveEntityOrRespawnedPlayer(int entityId, bool allowRespawnRebind = true, bool allowFullScan = false)
     {
         if (entityId < 0)
             return null;
         if (allowRespawnRebind && m_respawnedPlayerMap.TryGetValue(entityId, out int playerNumber))
             return m_world.EntityManager.GetRealPlayer(playerNumber) ?? m_world.Player;
-        return m_world.EntityManager.FindById(entityId);
+
+        var entity = m_world.EntityManager.FindByActivatorId(entityId);
+        if (entity != null)
+            return entity;
+
+        if (allowFullScan || (m_hasRestoredAcsState && m_checkedRestoredActivators.Add(entityId)))
+        {
+            entity = m_world.EntityManager.FindById(entityId);
+            if (entity != null)
+                m_world.EntityManager.SetActivator(entity);
+            return entity;
+        }
+
+        return null;
     }
 
     private static ulong GetThreadKey(ThreadHandle thread)
@@ -262,6 +283,8 @@ public partial class WorldExecutor
 
     private void SetThreadActivator(ThreadHandle thread, Entity? newActivator)
     {
+        if (newActivator != null)
+            m_world.EntityManager.SetActivator(newActivator);
         var info = thread.GetThreadInfo();
         int invocationId = info.PolyObj;
         ulong key = GetThreadKey(thread);
@@ -284,6 +307,8 @@ public partial class WorldExecutor
         m_supersededRespawnInvocations.Clear();
         m_acsStringIndexCache.Clear();
         m_indexedTableLength = 0;
+        m_hasRestoredAcsState = false;
+        m_checkedRestoredActivators.Clear();
         Hud.Clear();
     }
 

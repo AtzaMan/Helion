@@ -111,6 +111,7 @@ public class ZDoomHudSystemTests
         public IRendererTextureManager Textures => m_textures;
         public void SetTextureOverride(string name, Dimension dim, Vec2I offset) => m_textures.Overrides[name] = (dim, offset);
         public ArchiveCollection ArchiveCollection => archives;
+        public StatusBarRenderer StatusBarRenderer { get; } = new(archives);
         public ref Helion.Util.Profiling.Timers.DrawCounts GetRenderDrawCounts() => ref m_drawCounts;
         public ref Helion.Util.Profiling.Timers.DrawCounts GetRenderVertexCounts() => ref m_drawCounts;
         public Helion.Util.Profiling.Profiler Profiler => m_profiler;

@@ -375,8 +375,12 @@ public abstract partial class WorldBase : IWorld
             if (worldModel.AcsState.Length > 0)
             {
                 LoadAcsState(0, (uint)MapInfo.LevelNumber, worldModel.AcsState);
-                if (m_acsStateLoaded && worldModel.AcsState.Length > 1024 * 1024)
-                    worldModel.AcsState = ReadOnlyMemory<byte>.Empty;
+                if (m_acsStateLoaded)
+                {
+                    AcsExecutor.NotifyAcsStateRestored();
+                    if (worldModel.AcsState.Length > 1024 * 1024)
+                        worldModel.AcsState = ReadOnlyMemory<byte>.Empty;
+                }
             }
 
             if (worldModel.AcsHudState.Length > 0)
@@ -6095,7 +6099,7 @@ public abstract partial class WorldBase : IWorld
         entity.Flags.SetFriendly(healChaseEntity.Flags.Friendly());
     }
 
-    public void TracerSeek(Entity entity, double threshold, double maxTurnAngle, GetTracerVelocityZ velocityZ)
+    public void TracerSeek(Entity entity, double threshold, double maxTurnAngle, SetTracerAngle setTracerAngle, GetTracerVelocityZ velocityZ)
     {
         var tracer = entity.Tracer();
         if (tracer == null)
@@ -6107,7 +6111,7 @@ public abstract partial class WorldBase : IWorld
             return;
         }
 
-        SetTracerAngle(entity, threshold, maxTurnAngle);
+        setTracerAngle(entity, tracer, threshold, maxTurnAngle);
 
         double z = entity.Velocity.Z;
         entity.Velocity = Vec3D.UnitSphere(entity.AngleRadians, 0.0) * entity.Definition.Properties.MissileMovementSpeed;
@@ -6336,35 +6340,6 @@ public abstract partial class WorldBase : IWorld
 
         return false;
     }
-
-    private static void SetTracerAngle(Entity entity, double threshold, double maxTurnAngle)
-    {
-        var tracer = entity.Tracer();
-        if (tracer == null)
-            return;
-        // Doom's angles were always 0-360 and did not allow negatives (thank you arithmetic overflow)
-        // To keep this code familiar GetPositiveAngle will keep angle between 0 and 2pi
-        double exact = MathHelper.GetPositiveAngle(entity.Position.Angle(tracer.Position));
-        double currentAngle = MathHelper.GetPositiveAngle(entity.AngleRadians);
-        double diff = MathHelper.GetPositiveAngle(exact - currentAngle);
-
-        if (!MathHelper.AreEqual(exact, currentAngle))
-        {
-            if (diff > Math.PI)
-            {
-                entity.AngleRadians = MathHelper.GetPositiveAngle(entity.AngleRadians - maxTurnAngle);
-                if (MathHelper.GetPositiveAngle(exact - entity.AngleRadians) < threshold)
-                    entity.AngleRadians = exact;
-            }
-            else
-            {
-                entity.AngleRadians = MathHelper.GetPositiveAngle(entity.AngleRadians + maxTurnAngle);
-                if (MathHelper.GetPositiveAngle(exact - entity.AngleRadians) > threshold)
-                    entity.AngleRadians = exact;
-            }
-        }
-    }
-
     private void GiveCheatArmor(Player player, CheatType cheatType)
     {
         bool autoGive = true;

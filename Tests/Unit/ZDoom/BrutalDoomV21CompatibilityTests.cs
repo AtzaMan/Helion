@@ -1404,15 +1404,15 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
             var player = world.Player;
 
             // Mirror StatusBarRenderer's ID24 lookups and StatusBarConditionResolver
-            var pickupLookup = new Helion.Util.Container.LookupArray<Helion.World.Entities.Definition.EntityDefinition>();
-            var weaponLookup = new Helion.Util.Container.LookupArray<Helion.World.Entities.Definition.EntityDefinition>();
-            var ammoLookup = new Helion.Util.Container.LookupArray<Helion.World.Entities.Definition.EntityDefinition>();
+            var pickupLookup = new Dictionary<int, Helion.World.Entities.Definition.EntityDefinition>();
+            var weaponLookup = new Dictionary<int, Helion.World.Entities.Definition.EntityDefinition>();
+            var ammoLookup = new Dictionary<int, Helion.World.Entities.Definition.EntityDefinition>();
             string[] id24AmmoNames = ["Clip", "Shell", "Cell", "RocketAmmo"];
             for (int i = 0; i < id24AmmoNames.Length; i++)
             {
                 var def = composer.GetAmmoDefinition(id24AmmoNames[i]);
                 if (def != null)
-                    ammoLookup.Set(i, def);
+                    ammoLookup[i] = def;
             }
 
             var resolver = new Helion.World.StatusBar.StatusBarConditionResolver(pickupLookup, weaponLookup, ammoLookup);
@@ -1559,8 +1559,8 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
             // Fresh resolver (no prior Slot 2 selection history) while holding Rifle must still prefer primary Slot 2 ammo (Clip1) by SubSlot over MP40 (Mauser9mm)
             SelectAndRaise("Rifle");
             var freshResolver = new Helion.World.StatusBar.StatusBarConditionResolver(
-                new Helion.Util.Container.LookupArray<Helion.World.Entities.Definition.EntityDefinition>(),
-                new Helion.Util.Container.LookupArray<Helion.World.Entities.Definition.EntityDefinition>(),
+                new Dictionary<int, Helion.World.Entities.Definition.EntityDefinition>(),
+                new Dictionary<int, Helion.World.Entities.Definition.EntityDefinition>(),
                 ammoLookup) { SeparateSlot2AmmoRowActive = true };
             freshResolver.ResolveSeparateSlot2AmmoDef(world, player)!.Name.Should().BeEquivalentTo("Clip1",
                 "Primary Slot 2 subslot (BrutalPistol/BrutalSMG Clip1) must take precedence over MP40 Mauser9mm on fresh load");
@@ -2035,15 +2035,15 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
             var composer = world!.EntityManager.DefinitionComposer;
             var player = world.Player;
 
-            var pickupLookup = new Helion.Util.Container.LookupArray<Helion.World.Entities.Definition.EntityDefinition>();
-            var weaponLookup = new Helion.Util.Container.LookupArray<Helion.World.Entities.Definition.EntityDefinition>();
-            var ammoLookup = new Helion.Util.Container.LookupArray<Helion.World.Entities.Definition.EntityDefinition>();
+            var pickupLookup = new Dictionary<int, Helion.World.Entities.Definition.EntityDefinition>();
+            var weaponLookup = new Dictionary<int, Helion.World.Entities.Definition.EntityDefinition>();
+            var ammoLookup = new Dictionary<int, Helion.World.Entities.Definition.EntityDefinition>();
             string[] id24AmmoNames = ["Clip", "Shell", "Cell", "RocketAmmo"];
             for (int i = 0; i < id24AmmoNames.Length; i++)
             {
                 var def = composer.GetAmmoDefinition(id24AmmoNames[i]);
                 if (def != null)
-                    ammoLookup.Set(i, def);
+                    ammoLookup[i] = def;
             }
 
             var resolver = new Helion.World.StatusBar.StatusBarConditionResolver(pickupLookup, weaponLookup, ammoLookup);

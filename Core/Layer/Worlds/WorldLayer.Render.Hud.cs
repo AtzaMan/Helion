@@ -79,8 +79,6 @@ public partial class WorldLayer
     private readonly Dictionary<(int SpriteIndex, int Frame), string> m_weaponSpriteNameCache = [];
     private string m_renderMessageBufferString = StringBuffer.GetString();
     
-    private readonly StatusBarRenderer m_statusBarRenderer; 
-    
     private readonly SpanString m_fpsString = new();
     private readonly SpanString m_fpsMinString = new();
     private readonly SpanString m_fpsMaxString = new();
@@ -226,7 +224,7 @@ public partial class WorldLayer
                 DrawBottomHud(hud, automapVisible, activeSbarLayout);
                 if (!isHiddenLayout && activeSbarLayout != null)
                 {
-                    activeRegions = m_statusBarRenderer.LastOccupiedRegions;
+                    activeRegions = hud.StatusBarRenderer.LastOccupiedRegions;
                     if (acsStatusBarTop < activeRegions.BottomBarTop)
                         activeRegions.BottomBarTop = acsStatusBarTop;
                 }
@@ -785,7 +783,7 @@ public partial class WorldLayer
 
         var context = new StatusBarContext(World, Player, World.MapInfo, activeLayout, automapVisible, isWidescreen, isCompact, fps,
             consoleMsg, Player.Inventory.HasItemOfClass(Inventory.BackPackBaseClassName), HasTicks);
-        m_statusBarRenderer.Draw(hud, activeLayout, context, m_hudPaddingX);
+        hud.StatusBarRenderer.Draw(hud, activeLayout, context, m_hudPaddingX);
     }
     
     private void DrawWeapon(IHudRenderContext hud, HudRenderContext hudContext)

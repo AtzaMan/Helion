@@ -100,14 +100,14 @@ public class StatusBarRenderer
     private readonly DynamicArray<RenderGlyph> m_glyphCache = new(256);
     private readonly Dictionary<string, StatusBarHudFontDef> m_hudFontLookup = [];
     private readonly SpanString m_lookupKeySpan = new(128);
-    private readonly LookupArray<EntityDefinition> m_id24PickupTypeLookup = new();
-    private readonly LookupArray<EntityDefinition> m_id24WeaponPickupTypeLookup = new();
-    private readonly LookupArray<EntityDefinition> m_id24AmmoTypeLookup = new();
+    private readonly Dictionary<int, EntityDefinition> m_id24PickupTypeLookup = new();
+    private readonly Dictionary<int, EntityDefinition> m_id24WeaponPickupTypeLookup = [];
+    private readonly Dictionary<int, EntityDefinition> m_id24AmmoTypeLookup = [];
     private readonly StatusBarConditionResolver m_resolver;
-    private readonly StatusBarNumberFontDef? m_automapFontOrange;
-    private readonly StatusBarNumberFontDef? m_automapFontYellow;
-    private readonly StatusBarNumberFontDef? m_automapFontWhite;
-    private readonly StatusBarNumberFontDef? m_automapFontGrey;
+    private StatusBarNumberFontDef? m_automapFontOrange;
+    private StatusBarNumberFontDef? m_automapFontYellow;
+    private StatusBarNumberFontDef? m_automapFontWhite;
+    private StatusBarNumberFontDef? m_automapFontGrey;
 
     private readonly Func<IHudRenderContext, StatusBarHudFontDef, char, string> m_getHudFontPatch;
     private readonly Func<IHudRenderContext, StatusBarNumberFontDef, char, string> m_getFontNumberPatch;
@@ -137,6 +137,7 @@ public class StatusBarRenderer
     private float m_vOffset;
     private float m_alpha;
     private HudOccupiedRegions m_occupiedRegions;
+    private bool m_init;
 
     public HudOccupiedRegions LastOccupiedRegions => m_occupiedRegions;
 
@@ -144,7 +145,19 @@ public class StatusBarRenderer
     {
         m_archiveCollection = archiveCollection;
         m_config = archiveCollection.Config.Hud;
-        var sbarDef = archiveCollection.Definitions.StatusBarDefinition;
+
+        m_getHudFontPatch = GetHudFontPatch;
+        m_getFontNumberPatch = GetFontPatch;
+
+        m_resolver = new(m_id24PickupTypeLookup, m_id24WeaponPickupTypeLookup, m_id24AmmoTypeLookup);
+    }
+
+    public void Init()
+    {
+        if (m_init)
+            return;
+
+        var sbarDef = m_archiveCollection.Definitions.StatusBarDefinition;
 
         foreach (StatusBarNumberFontDef f in sbarDef.NumberFonts)
         {
@@ -162,15 +175,12 @@ public class StatusBarRenderer
         foreach (StatusBarHudFontDef f in sbarDef.HudFonts)
             m_hudFontLookup[f.Name] = f;
 
-        BuildLookups(m_archiveCollection.EntityDefinitionComposer);
+        BuildLookups(m_archiveCollection.EntityDefinitionComposer, m_archiveCollection.Dehacked);
 
-        m_getHudFontPatch = GetHudFontPatch;
-        m_getFontNumberPatch = GetFontPatch;
-
-        m_resolver = new(m_id24PickupTypeLookup, m_id24WeaponPickupTypeLookup, m_id24AmmoTypeLookup);
+        m_init = true;
     }
 
-    private void BuildLookups(EntityDefinitionComposer composer)
+    private void BuildLookups(EntityDefinitionComposer composer, DehackedDefinition? dehacked)
     {
         foreach (var enumValue in Enum.GetValues<Id24PickupType>())
         {
@@ -180,7 +190,7 @@ public class StatusBarRenderer
 
             var def = composer.GetByName(Constants.Id24PickupLookup[value]);
             if (def != null)
-                m_id24PickupTypeLookup.Set(value, def);
+                m_id24PickupTypeLookup[value] = def;
         }
 
         foreach (var enumValue in Enum.GetValues<Id24WeaponPickupType>())
@@ -191,7 +201,7 @@ public class StatusBarRenderer
 
             var def = composer.GetByName(Constants.Id24WeaponsById[value]);
             if (def != null)
-                m_id24WeaponPickupTypeLookup.Set(value, def);
+                m_id24WeaponPickupTypeLookup[value] = def;
         }
 
         foreach (var enumValue in Enum.GetValues<Id24AmmoType>())
@@ -216,7 +226,19 @@ public class StatusBarRenderer
             if (def == null)
                 continue;
 
-            m_id24AmmoTypeLookup.Set(value, def);
+            m_id24AmmoTypeLookup[value] = def;
+        }
+
+        if (dehacked != null)
+        {
+            foreach (var item in dehacked.AmmoDefinitionLookup)
+            {
+                if (!item.Key.Box)
+                    m_id24AmmoTypeLookup[item.Value.DehackedId] = item.Value;
+            }
+
+            foreach (var def in dehacked.WeaponDefinitionLookup.Values)
+                m_id24WeaponPickupTypeLookup[def.DehackedId] = def;
         }
     }
 
@@ -383,6 +405,9 @@ public class StatusBarRenderer
 
     public void Draw(IHudRenderContext hud, StatusBarLayoutDef layout, StatusBarContext context, int hudNativePaddingX)
     {
+        if (!m_init)
+            Init();
+
         if (hud.WindowDimension.Width <= 0 || hud.WindowDimension.Height <= 0)
             return;
 
@@ -521,6 +546,12 @@ public class StatusBarRenderer
         foreach (StatusBarElementWrapper t in layout.Children)
             ResolveElementTextures(hud, t, textures);
 
+        foreach (var ammo in m_ctx.World.EntityManager.DefinitionComposer.GetAmmoDefinitions())
+        {
+            if (ammo.Properties.Inventory.Icon.Length > 0)
+                textures.Add(new FakeArrayTexture(ammo.Properties.Inventory.Icon));
+        }
+
         foreach (var item in m_fontNumberLookup)
         {
             for (char c = '0'; c <= '9'; c++)
@@ -548,7 +579,11 @@ public class StatusBarRenderer
     {
         if (wrapper.Graphic != null)
         {
-            wrapper.Graphic.ResolvedPatchName = ResolvePatchName(wrapper.Graphic.Patch);
+            if (string.Equals(wrapper.Graphic.Patch, "$AmmoIcon", StringComparison.OrdinalIgnoreCase))
+                wrapper.Graphic.Special = StatusBarGraphicSpecial.AmmoIcon;
+            else
+                wrapper.Graphic.ResolvedPatchName = ResolvePatchName(wrapper.Graphic.Patch);
+
             textures.Add(wrapper.Graphic);
         }
 
@@ -890,6 +925,9 @@ public class StatusBarRenderer
 
     public StatusBarNumberFontDef? GetCustomAmmoRowFont(int amount, int percent, bool isActive)
     {
+        if (!m_init)
+            Init();
+
         if (amount < 1)
             return m_automapFontGrey ?? m_automapFontWhite;
         if (isActive)
@@ -1103,12 +1141,16 @@ public class StatusBarRenderer
         if (graphic.Handle != null || !string.IsNullOrEmpty(graphic.Patch))
         {
             Align align = ConvertAlignment(graphic.Alignment);
-            if (graphic.MidOffset != 0) currentPos.X += (int)(graphic.MidOffset * m_scale.X);
+            if (graphic.MidOffset != 0)
+                currentPos.X += (int)(graphic.MidOffset * m_scale.X);
 
-            float alpha = graphic.Translucency ? 0.5f : 1.0f;
+            var alpha = graphic.Translucency ? 0.5f : 1.0f;
+            var patch = graphic.ResolvedPatchName ?? graphic.Patch;
+            if (graphic.Special != StatusBarGraphicSpecial.None && !TryResolveSpecialTextureName(graphic.Special, out patch))
+                return;
 
             DrawSBarTexture(hud,
-                graphic.ResolvedPatchName ?? graphic.Patch,
+                patch,
                 graphic.Handle,
                 currentPos,
                 align,
@@ -1568,6 +1610,14 @@ public class StatusBarRenderer
         }
 
         DrawChildren(hud, carousel, pos, containerHeight, 0, rootPos);
+    }
+
+    private bool TryResolveSpecialTextureName(StatusBarGraphicSpecial special, out string resolvedName)
+    {
+        resolvedName = string.Empty;
+        if (special == StatusBarGraphicSpecial.AmmoIcon)
+            resolvedName = m_ctx.Player.Weapon?.AmmoSprite ?? "";
+        return resolvedName.Length > 0;
     }
 
     private void DrawSBarTexture(IHudRenderContext hud,

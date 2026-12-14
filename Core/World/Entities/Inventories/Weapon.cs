@@ -57,7 +57,7 @@ public class Weapon : InventoryItem, ITickable
     public int KickBack => Definition.Properties.Weapons.DefaultKickBack ? WorldStatic.World.GameInfo.DefKickBack : 
         Definition.Properties.Weapons.KickBack;
 
-    public Weapon(EntityDefinition definition, Player owner, EntityManager entityManager,
+    public Weapon(EntityDefinition definition, Player owner,
         FrameStateModel? frameStateModel = null, FrameStateModel? flashStateModel = null) :
         base(definition, 1)
     {
@@ -75,14 +75,24 @@ public class Weapon : InventoryItem, ITickable
         else
             FlashState = new FrameState(owner, flashStateModel.Value);
 
-        var table = entityManager.World.ArchiveCollection.Definitions.EntityFrameTable;
         AmmoDefinition = WorldStatic.EntityManager.DefinitionComposer.GetAmmoDefinition(definition.Properties.Weapons.AmmoType);
         if (!string.IsNullOrEmpty(definition.Properties.Weapons.AmmoType2))
             AmmoDefinition2 = WorldStatic.EntityManager.DefinitionComposer.GetAmmoDefinition(definition.Properties.Weapons.AmmoType2);
-        if (AmmoDefinition != null && AmmoDefinition.States.Labels.TryGetValue(Constants.FrameStates.Spawn, out int frame) && frame < table.Frames.Count)
-            AmmoSprite = table.Frames[frame].Sprite + "A0";
-        else
-            AmmoSprite = string.Empty;
+        AmmoSprite = string.Empty;
+
+        if (AmmoDefinition != null)
+        {
+            if (AmmoDefinition.Properties.Inventory.Icon.Length > 0)
+            {
+                AmmoSprite = AmmoDefinition.Properties.Inventory.Icon;
+            }
+            else if (AmmoDefinition.States.Labels.TryGetValue(Constants.FrameStates.Spawn, out int frame))
+            {
+                var table = WorldStatic.World.ArchiveCollection.Definitions.EntityFrameTable;
+                if (frame < table.Frames.Count)
+                    AmmoSprite = table.Frames[frame].Sprite + "A0";
+            }
+        }
     }
 
     public void SetFlashState(EntityFrame frame)

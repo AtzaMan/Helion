@@ -10,6 +10,7 @@ using Helion.Resources.Definitions.SoundInfo;
 using Helion.Util;
 using Helion.Util.Configs;
 using Helion.Util.Configs.Impl;
+using Helion.Util.Extensions;
 using Helion.Util.Profiling;
 using Helion.Util.RandomGenerators;
 using Helion.Window;
@@ -125,11 +126,21 @@ public class SinglePlayerWorld : WorldBase
             CreateDamageSpecials(worldModel);
 
             EntityManager.FinalizeFromWorldLoad(result);
+            for (int i = 0; i < result.Players.Count; i++)
+                EntityManager.SetActivator(result.Players[i]);
             ReconcileLoadedLevelStats();
-            LoadZScriptState(worldModel);
+            EntityManager.BeginLoadLookup(result);
+            try
+            {
+                LoadZScriptState(worldModel);
+            }
+            finally
+            {
+                EntityManager.EndLoadLookup();
+            }
             EntityManager.RestoreCorpseQueue(worldModel.CorpseQueueIds, result);
             EntityManager.SweepPermanentCasingsIfDisabled();
-            SpecialManager.AddSpecialModels(worldModel);
+            SpecialManager.AddSpecialModels(worldModel, result);
         }
 
         // Allocating on the save can take a significant amount of time on the first save. Ensure it has most of the required size plus buffer.
@@ -375,6 +386,8 @@ public class SinglePlayerWorld : WorldBase
     private void GetMusicEntry(string name, out string lookup, out Entry? entry)
     {
         lookup = ArchiveCollection.Definitions.Language.GetMessage(name);
+        if (name.StartsWith('$') && !lookup.StartsWithIgnoreCase("D_"))
+            lookup = "D_" + lookup;
         entry = ArchiveCollection.Entries.FindByName(lookup);
         if (entry == null && !string.IsNullOrEmpty(lookup) && !lookup.StartsWith("D_", StringComparison.OrdinalIgnoreCase))
             entry = ArchiveCollection.Entries.FindByName("D_" + lookup);

@@ -71,6 +71,8 @@ public class EntityDefinition
     public bool ValidForConditionalMonsterCloset;
     public bool ValidForSingleFrameIdleLook;
     public bool ExplicitAllowRadiusDmg;
+    // Only unique per type (thing, weapon, ammo, etc)
+    public int DehackedId;
 
     public EntityFrame? HealFrame;
 

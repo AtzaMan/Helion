@@ -837,7 +837,7 @@ public partial class WorldExecutor
     private bool CF_SetActivatorByNetID(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
         int id = args.Get(0);
-        var ent = id > 0 ? ResolveEntityOrRespawnedPlayer(id) : null;
+        var ent = id > 0 ? ResolveEntityOrRespawnedPlayer(id, allowFullScan: true) : null;
         SetThreadActivator(thread, ent);
         return ent != null;
     }

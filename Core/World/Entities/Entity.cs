@@ -2277,7 +2277,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
                 Velocity = velocity;
                 Velocity.Z = -velocity.Z;
             }
-            else
+            else if (!IsDead())
             {
                 Flags.ClearSkullfly();
                 Velocity = Vec3D.Zero;

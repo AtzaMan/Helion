@@ -423,9 +423,9 @@ namespace Helion.Tests.Unit.GameAction
             try
             {
                 var resolver = new StatusBarConditionResolver(
-                    new LookupArray<EntityDefinition>(),
-                    new LookupArray<EntityDefinition>(),
-                    new LookupArray<EntityDefinition>());
+                    new Dictionary<int, EntityDefinition>(),
+                    new Dictionary<int, EntityDefinition>(),
+                    new Dictionary<int, EntityDefinition>());
                 var context = new StatusBarContext(World, Player, World.MapInfo, new StatusBarLayoutDef(), false, false, false, 60, null, false, true);
 
                 var defGe50 = new StatusBarGraphicDef

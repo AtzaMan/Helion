@@ -1,6 +1,11 @@
 # 1.2.0.0-zscript.14
 
-Built on Helion `1.2.0.0` (upstream through `#1911`), adding full ZDoom `PowerMorph` / `MorphActor` / `UnMorphActor` player morphing and weapon-context `A_JumpIfCloser`, enabling Brutal Doom v21's **Demon Sphere** (Baron of Hell & Revenant transformations) and morph-based mechanics.
+Built on Helion `1.2.0.0` (upstream through `#1921`), adding full ZDoom `PowerMorph` / `MorphActor` / `UnMorphActor` player morphing and weapon-context `A_JumpIfCloser`, enabling Brutal Doom v21's **Demon Sphere** (Baron of Hell & Revenant transformations) and morph-based mechanics.
+
+## Upstream Helion Integration (`#1912`–`#1921`)
+- **ID24 New Weapons & Ammo (`#1912`)**: Added support for defining new weapons and ammo via ID24 DEHACKED, `$AmmoIcon` dynamic HUD ammo icon support in `SBARDEF.json`, and weapon slot 0/8/9 config migration & demo commands.
+- **Renderer, Sky & UI Fixes (`#1913`, `#1914`, `#1916`, `#1919`, `#1920`)**: Moved `StatusBarRenderer` onto `Renderer` so it is cleanly recreated with the renderer, cleared `Side.SkyGeometry` on render reset, fixed animated sky textures from `ANIMDEFS` (Doom64 for Doom 2), and guarded `OptionsLayer` depth test under non-reversed-Z.
+- **Playsim, Audio & Performance Fixes (`#1915`, `#1917`, `#1918`, `#1921`)**: Guarded Skullfly wall/actor impact from resetting dead monsters to `Spawn`, moved entity ID tracking to `ActivatorLookup` for faster entity creation while preserving savegame ZScript/ACS activator resolution, ensured `$` music lookups prepend `D_`, and fixed `A_SeekTracer` (MBF21) turning angles so they no longer share `A_Tracer` movement math.
 
 ## Highlights Since `1.2.0.0-zscript.13`
 

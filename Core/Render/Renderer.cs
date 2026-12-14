@@ -5,6 +5,7 @@ using Helion.Geometry.Vectors;
 using Helion.Graphics;
 using Helion.Graphics.Geometry;
 using Helion.Graphics.Palettes;
+using Helion.Layer.Worlds.StatusBar;
 using Helion.Render.Common.Textures;
 using Helion.Render.OpenGL;
 using Helion.Render.OpenGL.Commands;
@@ -48,6 +49,12 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
     public const float ZNearMax = 7.9f;
     public const float ZFar = 65536;
     public const float ReversedZNear = 0.01f;
+
+    public readonly LegacyGLTextureManager Textures;
+    public readonly StatusBarRenderer StatusBarRenderer;
+    public Dimension RenderDimension => UseVirtualResolution ? m_config.Window.Virtual.Dimension : Window.ClientDimension;
+    public IImageDrawInfoProvider DrawInfo => Textures.ImageDrawInfoProvider;
+
     public static readonly Color OffBlackBackground = (16, 16, 16);
     public static readonly Color BlackBackground = (0, 0, 0);
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
@@ -63,7 +70,6 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
     private GLFramebuffer m_worldFramebuffer;
 
     private readonly GLFramebuffer m_screenshotFramebuffer;
-    public readonly LegacyGLTextureManager Textures;
     internal readonly IConfig m_config;
     internal readonly FpsTracker m_fpsTracker;
     internal readonly ArchiveCollection m_archiveCollection;
@@ -92,8 +98,6 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
     private TextureMinFilter m_virtualMinFilter;
     private TextureMagFilter m_virtualMagFilter;
 
-    public Dimension RenderDimension => UseVirtualResolution ? m_config.Window.Virtual.Dimension : Window.ClientDimension;
-    public IImageDrawInfoProvider DrawInfo => Textures.ImageDrawInfoProvider;
     private bool UseVirtualResolution => (m_config.Window.Virtual.Enable && m_config.Window.Virtual.Dimension.Value.HasPositiveArea);
     private bool UseOffscreenMainFramebuffer => Window.PresentationSurface?.IsActive == true;
     private bool IsHdrPipelineActive => Window.PresentationSurface?.IsHdrActive == true;
@@ -103,6 +107,7 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
         GLTexture.RegisterGlThread();
         Window = window;
         RenderProfiler = profiler.Render;
+        StatusBarRenderer = new(archiveCollection);
         m_config = config;
         m_archiveCollection = archiveCollection;
         m_fpsTracker = fpsTracker;
