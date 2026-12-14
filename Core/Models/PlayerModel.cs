@@ -53,4 +53,10 @@ public class PlayerModel : EntityModel
     public double? ScriptJumpZ;
     public int? ScriptSpawnHealthOverride;
     public int ScriptCheatsMask;
+    public string? UnmorphedPlayerClass;
+    public int? PreMorphHealth;
+    public string? PreMorphWeapon;
+    public string? MorphWeapon;
+    public int? ActiveMorphStyle;
+    public string? ActiveUnmorphFlash;
 }

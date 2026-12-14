@@ -226,6 +226,7 @@ public static class ZScriptEntityBridge
         PainSound = p.PainSound,
         Player = ClonePlayerProperty(p.Player),
         Powerup = ClonePowerupProperty(p.Powerup),
+        MorphProjectile = CloneMorphProjectileProperty(p.MorphProjectile),
         ProjectileKickBack = p.ProjectileKickBack,
         ProjectilePassHeight = p.ProjectilePassHeight,
         Radius = p.Radius,
@@ -308,6 +309,16 @@ public static class ZScriptEntityBridge
         Mode = src.Mode,
         Strength = src.Strength,
         Type = src.Type,
+    };
+
+    private static MorphProjectileProperty CloneMorphProjectileProperty(MorphProjectileProperty src) => new()
+    {
+        DurationTicks = src.DurationTicks,
+        MonsterClass = src.MonsterClass,
+        MorphStyle = src.MorphStyle,
+        MorphFlash = src.MorphFlash,
+        PlayerClass = src.PlayerClass,
+        UnmorphFlash = src.UnmorphFlash,
     };
 
     private static PlayerProperty ClonePlayerProperty(PlayerProperty src) => new()
@@ -680,6 +691,24 @@ public static class ZScriptEntityBridge
                         break;
                     case "player.morphweapon":
                         def.Properties.Player.MorphWeapon = v0.AsString();
+                        break;
+                    case "powermorph.playerclass":
+                    case "morphprojectile.playerclass":
+                        def.Properties.MorphProjectile.PlayerClass = v0.AsString();
+                        break;
+                    case "powermorph.morphflash":
+                    case "morphprojectile.morphflash":
+                        def.Properties.MorphProjectile.MorphFlash = v0.AsString();
+                        break;
+                    case "powermorph.unmorphflash":
+                    case "morphprojectile.unmorphflash":
+                        def.Properties.MorphProjectile.UnmorphFlash = v0.AsString();
+                        break;
+                    case "morphprojectile.monsterclass":
+                        def.Properties.MorphProjectile.MonsterClass = v0.AsString();
+                        break;
+                    case "morphprojectile.duration":
+                        def.Properties.MorphProjectile.DurationTicks = v0.AsInt();
                         break;
                     case "player.mugshotmaxhealth":
                         def.Properties.Player.MugShotMaxHealth = v0.AsInt();

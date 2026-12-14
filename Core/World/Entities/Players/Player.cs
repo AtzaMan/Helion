@@ -9,6 +9,7 @@ using Helion.Render.Common.World;
 using Helion.Render.OpenGL.Context;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Shader;
 using Helion.Render.OpenGL.Shared;
+using Helion.Resources.Definitions.Decorate.Properties.Enums;
 using Helion.Resources.Definitions.Decorate.States;
 using Helion.Resources.Definitions.MapInfo;
 using Helion.Resources.Definitions.SoundInfo;
@@ -144,6 +145,13 @@ public class Player : Entity
     public bool WeaponNoBob;
     public double ScriptMouseYawScale = 1.0;
     public double ScriptMousePitchScale = 1.0;
+    public EntityDefinition? UnmorphedDefinition { get; private set; }
+    public bool IsMorphed => UnmorphedDefinition != null;
+    public int PreMorphHealth { get; private set; }
+    public string? PreMorphWeaponName { get; private set; }
+    public string? MorphWeaponName { get; private set; }
+    public MorphStyle ActiveMorphStyle { get; private set; }
+    public string? ActiveUnmorphFlash { get; private set; }
     public WeakEntity Attacker = WeakEntity.Default;
     public WeakEntity CrosshairTarget = WeakEntity.Default;
     public PlayerStatusBar StatusBar;
@@ -277,6 +285,12 @@ public class Player : Entity
         ScriptMouseYawScale = 1.0;
         ScriptMousePitchScale = 1.0;
         AltAttackDown = false;
+        UnmorphedDefinition = null;
+        PreMorphHealth = 0;
+        PreMorphWeaponName = null;
+        MorphWeaponName = null;
+        ActiveMorphStyle = MorphStyle.None;
+        ActiveUnmorphFlash = null;
         SetPlayerInfo();
         SetupEvents();
         ResetAirSupply(false);
@@ -368,6 +382,16 @@ public class Player : Entity
         ScriptMouseYawScale = 1.0;
         ScriptMousePitchScale = 1.0;
         AltAttackDown = false;
+        UnmorphedDefinition = !string.IsNullOrEmpty(playerModel.UnmorphedPlayerClass)
+            ? world.EntityManager.DefinitionComposer.GetByExactName(playerModel.UnmorphedPlayerClass)
+            : null;
+        PreMorphHealth = playerModel.PreMorphHealth ?? 0;
+        PreMorphWeaponName = playerModel.PreMorphWeapon;
+        MorphWeaponName = playerModel.MorphWeapon;
+        ActiveMorphStyle = playerModel.ActiveMorphStyle.HasValue
+            ? (MorphStyle)playerModel.ActiveMorphStyle.Value
+            : MorphStyle.None;
+        ActiveUnmorphFlash = playerModel.ActiveUnmorphFlash;
 
         m_viewBob = playerModel.Bob;
         if (playerModel.WeaponBobX.HasValue && playerModel.WeaponBobY.HasValue)
@@ -396,6 +420,17 @@ public class Player : Entity
     {
         if (ReferenceEquals(m_previousWeapon, removeWeapon))
             m_previousWeapon = null;
+
+        if (IsDead())
+        {
+            if (ReferenceEquals(Weapon, removeWeapon))
+                Weapon = null;
+            if (ReferenceEquals(AnimationWeapon, removeWeapon))
+                AnimationWeapon = null;
+            if (ReferenceEquals(PendingWeapon, removeWeapon))
+                PendingWeapon = null;
+            return;
+        }
 
         bool wasCurrent = ReferenceEquals(Weapon, removeWeapon) || ReferenceEquals(AnimationWeapon, removeWeapon);
         bool wasPending = ReferenceEquals(PendingWeapon, removeWeapon);
@@ -502,6 +537,12 @@ public class Player : Entity
         playerModel.ScriptJumpZ = ScriptJumpZ;
         playerModel.ScriptSpawnHealthOverride = ScriptSpawnHealthOverride > 0 ? ScriptSpawnHealthOverride : null;
         playerModel.ScriptCheatsMask = ScriptCheatsMask;
+        playerModel.UnmorphedPlayerClass = UnmorphedDefinition?.Name;
+        playerModel.PreMorphHealth = IsMorphed ? PreMorphHealth : null;
+        playerModel.PreMorphWeapon = IsMorphed ? PreMorphWeaponName : null;
+        playerModel.MorphWeapon = IsMorphed ? MorphWeaponName : null;
+        playerModel.ActiveMorphStyle = IsMorphed && ActiveMorphStyle != MorphStyle.None ? (int)ActiveMorphStyle : null;
+        playerModel.ActiveUnmorphFlash = IsMorphed ? ActiveUnmorphFlash : null;
 
         Inventory.ToInventoryModel(playerModel.Inventory);
 
@@ -553,11 +594,19 @@ public class Player : Entity
             Inventory.CopyPersistentPowerupsFrom(player.Inventory, includeLevelLongPowerups: false);
 
             foreach (Weapon weapon in player.Inventory.Weapons.GetWeaponsInSelectionOrder())
-                GiveWeapon(weapon.Definition, giveDefaultAmmo: false, autoSwitch: false);
-
-            if (player.Weapon != null)
             {
-                Weapon? setWeapon = Inventory.Weapons.GetWeapon(player.Weapon.Definition.Name);
+                if (player.IsMorphed && !string.IsNullOrEmpty(player.MorphWeaponName) &&
+                    weapon.Definition.Name.Equals(player.MorphWeaponName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                GiveWeapon(weapon.Definition, giveDefaultAmmo: false, autoSwitch: false);
+            }
+
+            string? restoreWeaponName = player.IsMorphed && !string.IsNullOrEmpty(player.PreMorphWeaponName)
+                ? player.PreMorphWeaponName
+                : player.Weapon?.Definition.Name;
+            if (!string.IsNullOrEmpty(restoreWeaponName))
+            {
+                Weapon? setWeapon = Inventory.Weapons.GetWeapon(restoreWeaponName);
                 if (setWeapon != null)
                     ChangeWeapon(setWeapon);
             }
@@ -570,6 +619,13 @@ public class Player : Entity
         }
 
         base.CopyProperties(entity);
+        if (entity.PlayerObj is { IsMorphed: true } morphedPrev)
+        {
+            int maxHealth = GetEffectiveMaxHealth();
+            Health = morphedPrev.PreMorphHealth > 0
+                ? morphedPrev.PreMorphHealth
+                : Math.Clamp(Health, 1, maxHealth);
+        }
         m_hasNewWeapon = false;
     }
 
@@ -628,10 +684,16 @@ public class Player : Entity
                 GiveWeapon(weapon.Definition, giveDefaultAmmo: false, autoSwitch: false);
             }
 
-            if (previousPlayer.Weapon != null && Inventory.Weapons.GetWeaponSlot(previousPlayer.Weapon.Definition).Slot >= 0)
+            string? respawnWeaponName = previousPlayer.IsMorphed && !string.IsNullOrEmpty(previousPlayer.PreMorphWeaponName)
+                ? previousPlayer.PreMorphWeaponName
+                : previousPlayer.Weapon?.Definition.Name;
+            if (!string.IsNullOrEmpty(respawnWeaponName))
             {
-                Weapon? restoredWeapon = Inventory.Weapons.GetWeapon(previousPlayer.Weapon.Definition.Name);
-                if (restoredWeapon != null && restoredWeapon != Weapon && Inventory.Weapons.CanSelectWeapon(restoredWeapon))
+                Weapon? restoredWeapon = Inventory.Weapons.GetWeapon(respawnWeaponName);
+                if (restoredWeapon != null &&
+                    Inventory.Weapons.GetWeaponSlot(restoredWeapon.Definition).Slot >= 0 &&
+                    restoredWeapon != Weapon &&
+                    Inventory.Weapons.CanSelectWeapon(restoredWeapon))
                 {
                     Weapon = null;
                     AnimationWeapon = null;
@@ -1995,8 +2057,210 @@ public class Player : Entity
     private double GetMoveSpeedFactor()
     {
         double factor = WaterSubmersionLevel == SubmersionLevel.None ? 1.0 : 0.5;
-        return factor * ScriptSpeedMultiplier * Inventory.GetPowerSpeedMultiplier();
+        double classSpeed = Properties.MonsterMovementSpeed > 0 ? Properties.MonsterMovementSpeed : 1.0;
+        return factor * classSpeed * ScriptSpeedMultiplier * Inventory.GetPowerSpeedMultiplier();
     }
+
+    public bool MorphFromPowerup(EntityDefinition powerupDef, EntityDefinition? giverDef)
+    {
+        string playerClassName = !string.IsNullOrEmpty(powerupDef.Properties.MorphProjectile.PlayerClass)
+            ? powerupDef.Properties.MorphProjectile.PlayerClass
+            : giverDef?.Properties.MorphProjectile.PlayerClass ?? string.Empty;
+        if (string.IsNullOrEmpty(playerClassName))
+            return false;
+
+        var morphDef = WorldStatic.EntityManager.DefinitionComposer.GetByName(playerClassName);
+        if (morphDef == null)
+            return false;
+
+        var morphStyle = powerupDef.Properties.MorphProjectile.MorphStyle != MorphStyle.None
+            ? powerupDef.Properties.MorphProjectile.MorphStyle
+            : (giverDef?.Properties.MorphProjectile.MorphStyle ?? MorphStyle.None);
+        string morphFlash = !string.IsNullOrEmpty(powerupDef.Properties.MorphProjectile.MorphFlash)
+            ? powerupDef.Properties.MorphProjectile.MorphFlash
+            : giverDef?.Properties.MorphProjectile.MorphFlash ?? string.Empty;
+        string unmorphFlash = !string.IsNullOrEmpty(powerupDef.Properties.MorphProjectile.UnmorphFlash)
+            ? powerupDef.Properties.MorphProjectile.UnmorphFlash
+            : giverDef?.Properties.MorphProjectile.UnmorphFlash ?? string.Empty;
+
+        return Morph(morphDef, morphStyle, morphFlash, unmorphFlash);
+    }
+
+    public bool MorphFromScript(EntityDefinition morphClassDef, int durationTics, MorphStyle morphStyle = MorphStyle.None, string? morphFlash = null, string? unmorphFlash = null)
+    {
+        if (!Morph(morphClassDef, morphStyle, morphFlash, unmorphFlash))
+            return false;
+
+        Inventory.AddScriptMorphPowerup(morphClassDef, durationTics);
+        return true;
+    }
+
+    public bool Morph(EntityDefinition morphClassDef, MorphStyle morphStyle = MorphStyle.None, string? morphFlash = null, string? unmorphFlash = null)
+    {
+        if (IsVooDooDoll || IsDead() || IsDisposed)
+            return false;
+
+        if (IsMorphed)
+        {
+            if (Definition.Id == morphClassDef.Id)
+                return true;
+            Unmorph(force: true);
+        }
+
+        UnmorphedDefinition = Definition;
+        PreMorphHealth = Health;
+        PreMorphWeaponName = (PendingWeapon ?? Weapon)?.Definition.Name;
+        ActiveMorphStyle = morphStyle;
+        ActiveUnmorphFlash = string.IsNullOrEmpty(unmorphFlash) ? null : unmorphFlash;
+
+        Definition = morphClassDef;
+        Properties = morphClassDef.Properties;
+        Height = morphClassDef.Properties.Height > 0 ? morphClassDef.Properties.Height : 56.0;
+        Radius = morphClassDef.Properties.Radius > 0 ? morphClassDef.Properties.Radius : 16.0;
+        Scale = new Vec2D(morphClassDef.Properties.ScaleX ?? morphClassDef.Properties.Scale,
+            morphClassDef.Properties.ScaleY ?? morphClassDef.Properties.Scale);
+
+        double viewHeight = morphClassDef.Properties.Player.ViewHeight > 0 ? morphClassDef.Properties.Player.ViewHeight : 41.0;
+        ScriptViewHeight = null;
+        ViewHeight = viewHeight;
+        m_viewZ = m_prevViewZ = viewHeight;
+        DeltaViewHeight = 0;
+
+        int morphHealth = morphClassDef.Properties.Health > 0 ? morphClassDef.Properties.Health : 100;
+        if (morphStyle == MorphStyle.AddStamina)
+            morphHealth += GetHealthStaminaBonus();
+        Health = morphHealth;
+
+        if (morphClassDef.SpawnState.HasValue)
+            FrameState.SetFrameIndex(this, morphClassDef.SpawnState.Value);
+
+        SpawnMorphFlash(morphFlash);
+
+        string morphWeapon = morphClassDef.Properties.Player.MorphWeapon;
+        if (!string.IsNullOrEmpty(morphWeapon))
+        {
+            var morphWeaponDef = WorldStatic.EntityManager.DefinitionComposer.GetByName(morphWeapon);
+            if (morphWeaponDef != null)
+            {
+                MorphWeaponName = morphWeaponDef.Name;
+                var weapon = Inventory.Weapons.GetWeapon(morphWeaponDef.Name)
+                    ?? Inventory.Weapons.Add(morphWeaponDef, this, WorldStatic.EntityManager);
+                if (weapon != null)
+                {
+                    Weapon = null;
+                    AnimationWeapon = null;
+                    SetWeaponBottom();
+                    PendingWeapon = weapon;
+                    BringupWeapon();
+                }
+            }
+        }
+
+        m_hasNewWeapon = false;
+        return true;
+    }
+
+    public bool Unmorph(bool force = false)
+    {
+        if (!IsMorphed || UnmorphedDefinition == null)
+            return false;
+
+        if (IsDead() && !force)
+            return false;
+
+        var origDef = UnmorphedDefinition;
+        int savedHealth = PreMorphHealth;
+        string? prevWeaponName = PreMorphWeaponName;
+        string? morphWeaponName = MorphWeaponName;
+        var morphStyle = ActiveMorphStyle;
+        string? unmorphFlash = ActiveUnmorphFlash;
+
+        UnmorphedDefinition = null;
+        PreMorphHealth = 0;
+        PreMorphWeaponName = null;
+        MorphWeaponName = null;
+        ActiveMorphStyle = MorphStyle.None;
+        ActiveUnmorphFlash = null;
+
+        Inventory.RemoveActiveMorphPowerups();
+
+        Definition = origDef;
+        Properties = origDef.Properties;
+        Height = origDef.Properties.Height > 0 ? origDef.Properties.Height : 56.0;
+        Radius = origDef.Properties.Radius > 0 ? origDef.Properties.Radius : 16.0;
+        Scale = new Vec2D(origDef.Properties.ScaleX ?? origDef.Properties.Scale,
+            origDef.Properties.ScaleY ?? origDef.Properties.Scale);
+
+        double viewHeight = origDef.Properties.Player.ViewHeight > 0 ? origDef.Properties.Player.ViewHeight : 41.0;
+        ScriptViewHeight = null;
+        ViewHeight = viewHeight;
+        m_viewZ = m_prevViewZ = viewHeight;
+        DeltaViewHeight = 0;
+
+        if (!IsDead())
+        {
+            int maxHealth = GetEffectiveMaxHealth();
+            Health = morphStyle == MorphStyle.FullHealth
+                ? Math.Max(savedHealth, maxHealth)
+                : (savedHealth > 0 ? savedHealth : Math.Clamp(Health, 1, maxHealth));
+
+            if (origDef.SpawnState.HasValue)
+                FrameState.SetFrameIndex(this, origDef.SpawnState.Value);
+        }
+
+        Weapon? restoredWeapon = !string.IsNullOrEmpty(prevWeaponName)
+            ? Inventory.Weapons.GetWeapon(prevWeaponName)
+            : null;
+
+        if (!string.IsNullOrEmpty(morphWeaponName))
+        {
+            if (Weapon != null && Weapon.Definition.Name.Equals(morphWeaponName, StringComparison.OrdinalIgnoreCase))
+                Weapon = null;
+            if (AnimationWeapon != null && AnimationWeapon.Definition.Name.Equals(morphWeaponName, StringComparison.OrdinalIgnoreCase))
+                AnimationWeapon = null;
+            if (PendingWeapon != null && PendingWeapon.Definition.Name.Equals(morphWeaponName, StringComparison.OrdinalIgnoreCase))
+                PendingWeapon = null;
+            Inventory.Weapons.Remove(morphWeaponName);
+        }
+
+        if (!IsDead())
+        {
+            if (restoredWeapon != null && Inventory.Weapons.OwnsWeapon(restoredWeapon.Definition))
+            {
+                SetWeaponBottom();
+                PendingWeapon = restoredWeapon;
+                BringupWeapon();
+            }
+            else if (Weapon == null)
+            {
+                ForceSwitchWeapon();
+                if (PendingWeapon != null)
+                    BringupWeapon();
+            }
+
+            SpawnMorphFlash(unmorphFlash);
+        }
+
+        m_hasNewWeapon = false;
+        return true;
+    }
+
+    private void SpawnMorphFlash(string? flashActorName)
+    {
+        if (IsVooDooDoll)
+            return;
+        if (flashActorName != null && flashActorName.Equals("None", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        string name = string.IsNullOrEmpty(flashActorName) ? "TeleportFog" : flashActorName;
+        var flashDef = WorldStatic.EntityManager.DefinitionComposer.GetByName(name);
+        if (flashDef != null)
+            WorldStatic.EntityManager.Create(flashDef, Position, 0.0, AngleRadians, 0, default);
+    }
+
+    private bool IsWeaponLockedByMorph(EntityDefinition weaponDef) =>
+        IsMorphed && !string.IsNullOrEmpty(MorphWeaponName) &&
+        !weaponDef.Name.Equals(MorphWeaponName, StringComparison.OrdinalIgnoreCase);
 
     public double GetTurnAngle()
     {
@@ -2093,6 +2357,8 @@ public class Player : Entity
 
     private void CheckAutoSwitchAmmo(EntityDefinition ammoDef, int oldCount)
     {
+        if (IsMorphed && !string.IsNullOrEmpty(MorphWeaponName))
+            return;
         if (Weapon != null && !Weapon.Definition.Flags.WeaponWimpyWeapon())
             return;
 
@@ -2130,7 +2396,7 @@ public class Player : Entity
 
     private void CheckAutoSwitchWeapon(EntityDefinition definition, bool ownedWeapon)
     {
-        if (ownedWeapon)
+        if (ownedWeapon || (IsMorphed && !string.IsNullOrEmpty(MorphWeaponName)))
             return;
 
         var newWeapon = Inventory.Weapons.GetWeapon(definition.Name);
@@ -2233,6 +2499,8 @@ public class Player : Entity
     /// </summary>
     public void TrySwitchWeapon()
     {
+        if (IsMorphed && !string.IsNullOrEmpty(MorphWeaponName))
+            return;
         var selectWeapon = SelectBestAutoSwitchWeapon(excludeCurrentWeapon: true, allowNoAutoSwitchFallback: false, allowEmptyFallback: false);
         if (selectWeapon != null)
             ChangeWeapon(selectWeapon);
@@ -2284,6 +2552,8 @@ public class Player : Entity
 
     public bool ChangeWeapon(Weapon weapon, bool allowInstantInterrupt = true)
     {
+        if (IsWeaponLockedByMorph(weapon.Definition))
+            return false;
         if (!Inventory.Weapons.OwnsWeapon(weapon.Definition) || Weapon == weapon || AnimationWeapon == weapon || !Inventory.Weapons.CanSelectWeapon(weapon))
             return false;
 
@@ -2616,6 +2886,12 @@ public class Player : Entity
     {
         ushort effectIntensity = (ushort)Math.Min(ushort.MaxValue * damageAmount / 10, ushort.MaxValue);
         SoundContext context = new(SoundEventType.DamageReceived, effectIntensity, 0, Math.Clamp((uint)damageAmount * 10, 200, 1000));
+
+        if (!string.IsNullOrEmpty(Definition.Properties.PainSound) && !Definition.Properties.PainSound.StartsWith('*'))
+        {
+            WorldStatic.SoundManager.CreateSoundOn(this, Definition.Properties.PainSound, new SoundParams(this, context: context));
+            return;
+        }
 
         if (Health < 26)
             WorldStatic.SoundManager.CreateSoundOn(this, "*pain25", new SoundParams(this, context: context));

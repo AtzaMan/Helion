@@ -89,7 +89,7 @@ public class PowerupBase : IPowerup
     private bool m_grantedFlight;
     private bool m_grantedReflective;
 
-    public PowerupBase(Player player, EntityDefinition powerupDef, PowerupType type, EntityDefinition? giverDef = null, EntityDefinition? itemDef = null)
+    public PowerupBase(Player player, EntityDefinition powerupDef, PowerupType type, EntityDefinition? giverDef = null, EntityDefinition? itemDef = null, int? durationTicsOverride = null, bool skipInitEffect = false)
     {
         m_player = player;
         m_giverDef = giverDef;
@@ -134,8 +134,18 @@ public class PowerupBase : IPowerup
             ApplyColormapVisual(colormapProp);
         }
 
-        SetTics();
-        InitType();
+        if (durationTicsOverride.HasValue)
+        {
+            m_tics = Math.Max(1, durationTicsOverride.Value);
+            m_effectTics = m_tics;
+        }
+        else
+        {
+            SetTics();
+        }
+
+        if (!skipInitEffect)
+            InitType();
     }
 
     public PowerupBase(Player player, EntityDefinition powerupDef, PowerupModel model, EntityDefinition? giverDef = null, EntityDefinition? itemDef = null)
@@ -523,6 +533,10 @@ public class PowerupBase : IPowerup
                 m_grantedReflective = true;
             }
         }
+        else if (PowerupType == PowerupType.Morph)
+        {
+            m_player.MorphFromPowerup(PowerupDefinition, m_giverDef);
+        }
     }
 
     public void Destroy()
@@ -538,6 +552,10 @@ public class PowerupBase : IPowerup
         {
             m_player.ZDoomFlags &= ~ZDoomEntityFlags.Reflective;
             m_grantedReflective = false;
+        }
+        else if (PowerupType == PowerupType.Morph && !m_player.IsDead())
+        {
+            m_player.Unmorph(force: true);
         }
     }
 

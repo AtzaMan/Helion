@@ -1964,15 +1964,36 @@ public partial class WorldExecutor
         if (ent == null || ent.IsDisposed)
             return 0;
 
-        // Reset physical dimensions and view height cleanly (e.g. Doom EXP Height_Check morphing to PerkDPlayer).
-        ent.Height = ent.Definition.Properties.Height;
-        ent.Radius = ent.Definition.Properties.Radius;
         if (ent.PlayerObj != null)
         {
+            string playerClassName = args.Length > 1 ? args.GetString(thread, 1) : string.Empty;
+            if (!string.IsNullOrEmpty(playerClassName) &&
+                !playerClassName.Equals(ent.Definition.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                var morphDef = m_world.EntityManager.DefinitionComposer.GetByName(playerClassName);
+                if (morphDef != null)
+                {
+                    int durationTics = args.Length > 3 ? (int)args[3] : 0;
+                    if (durationTics <= 0)
+                        durationTics = 40 * (int)Constants.TicksPerSecond;
+                    var morphStyle = args.Length > 4 ? (Helion.Resources.Definitions.Decorate.Properties.Enums.MorphStyle)(int)args[4] : Helion.Resources.Definitions.Decorate.Properties.Enums.MorphStyle.None;
+                    string morphFlash = args.Length > 5 ? args.GetString(thread, 5) : string.Empty;
+                    string unmorphFlash = args.Length > 6 ? args.GetString(thread, 6) : string.Empty;
+                    return ent.PlayerObj.MorphFromScript(morphDef, durationTics, morphStyle, morphFlash, unmorphFlash) ? 1 : 0;
+                }
+            }
+
+            // Reset physical dimensions and view height cleanly (e.g. Doom EXP Height_Check morphing to PerkDPlayer).
+            ent.Height = ent.Definition.Properties.Height;
+            ent.Radius = ent.Definition.Properties.Radius;
             ent.PlayerObj.ScriptViewHeight = null;
             ent.PlayerObj.ViewHeight = ent.Definition.Properties.Player.ViewHeight;
             ent.PlayerObj.DeltaViewHeight = 0;
+            return 1;
         }
+
+        ent.Height = ent.Definition.Properties.Height;
+        ent.Radius = ent.Definition.Properties.Radius;
         return 1;
     }
 
@@ -1981,6 +2002,10 @@ public partial class WorldExecutor
         var ent = args.GetTidOrActivator(thread, m_world, 0);
         if (ent == null || ent.IsDisposed)
             return 0;
+
+        bool force = args.Length > 1 && args[1] != 0;
+        if (ent.PlayerObj != null && ent.PlayerObj.IsMorphed)
+            return ent.PlayerObj.Unmorph(force) ? 1 : 0;
 
         ent.Height = ent.Definition.Properties.Height;
         ent.Radius = ent.Definition.Properties.Radius;

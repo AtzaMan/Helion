@@ -944,8 +944,11 @@ public class EntityManager : IDisposable
                 return player;
             }
 
-            if (!playerDefinition.Name.Equals(Constants.PlayerClass, StringComparison.OrdinalIgnoreCase))
-                World.Config.Game.SelectedPlayerClass = playerDefinition.Name;
+            string basePlayerClassName = !string.IsNullOrEmpty(playerModel.UnmorphedPlayerClass)
+                ? playerModel.UnmorphedPlayerClass
+                : playerDefinition.Name;
+            if (!basePlayerClassName.Equals(Constants.PlayerClass, StringComparison.OrdinalIgnoreCase))
+                World.Config.Game.SelectedPlayerClass = basePlayerClassName;
 
             AddRealPlayer(player);
             return player;

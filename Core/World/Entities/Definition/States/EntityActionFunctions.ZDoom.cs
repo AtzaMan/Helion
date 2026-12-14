@@ -1385,13 +1385,36 @@ public static partial class EntityActionFunctions
 
     private static void ZD_JumpIfCloser(Entity entity)
     {
-        var target = entity.Target();
         var args = GetActionArgs(entity);
-        if (target == null || args.Count < 2)
+        if (args.Count < 2)
             return;
 
         double maxDist = args.EvalDouble(0, entity, 0.0);
-        if (entity.Position.Distance(target.Position) <= maxDist)
+        if (maxDist <= 0)
+            return;
+
+        bool noz = args.Count > 2 && args.EvalInt(2, entity, 0) != 0;
+        Entity? target;
+        if (entity.PlayerObj != null &&
+            FrameState.CurrentActionDefinition != null &&
+            FrameState.CurrentActionDefinition.Id != entity.Definition.Id)
+        {
+            // Weapon / PlayerSprite context (GZDoom A_JumpIfCloser): trace P_AimLineAttack along the player's aim.
+            if (!WorldStatic.World.GetAutoAimEntity(entity, entity.HitscanAttackPos, entity.AngleRadians, maxDist + 64.0, out _, out target))
+                return;
+        }
+        else
+        {
+            target = entity.Target();
+        }
+
+        if (target == null || target.IsDisposed)
+            return;
+
+        double dist = noz
+            ? entity.Position.XY.Distance(target.Position.XY)
+            : entity.Position.Distance(target.Position);
+        if (dist <= maxDist)
             RequestStateJump(entity, args, 1);
     }
 

@@ -72,7 +72,21 @@ public class PlayerStatusBar
     public string GetFacePatch()
     {
         if (m_faceIndex >= 0 && m_faceIndex < Faces.Count)
-            return Faces[m_faceIndex];
+        {
+            string basePatch = Faces[m_faceIndex];
+            string facePrefix = m_player.Definition.Properties.Player.Face;
+            if (!string.IsNullOrEmpty(facePrefix) &&
+                !facePrefix.Equals("STF", System.StringComparison.OrdinalIgnoreCase) &&
+                !facePrefix.Equals("---", System.StringComparison.Ordinal) &&
+                basePatch.Length > 3 &&
+                basePatch.StartsWith("STF", System.StringComparison.OrdinalIgnoreCase))
+            {
+                string customPatch = facePrefix + basePatch[3..];
+                if (WorldStatic.World?.ArchiveCollection.Entries.FindByName(customPatch) != null)
+                    return customPatch;
+            }
+            return basePatch;
+        }
 
         return string.Empty;
     }
@@ -252,7 +266,10 @@ public class PlayerStatusBar
 
     private int GetPainOffset()
     {
-        int maxHealth = 100;
+        int mugMax = m_player.Definition.Properties.Player.MugShotMaxHealth;
+        int maxHealth = mugMax > 0
+            ? mugMax
+            : (m_player.IsMorphed ? System.Math.Max(100, m_player.GetEffectiveMaxHealth()) : 100);
         int health = MathHelper.Clamp(m_player.Health, 0, maxHealth);
 
         if (m_player.Health != m_oldHeath)

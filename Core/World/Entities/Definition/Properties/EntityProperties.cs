@@ -61,6 +61,7 @@ public class EntityProperties
     public string PainSound = string.Empty;
     public PlayerProperty Player = new();
     public PowerupProperty Powerup = new();
+    public MorphProjectileProperty MorphProjectile = new();
     public int ProjectileKickBack = 100;
     public double ProjectilePassHeight;
     public double Radius = 20.0;

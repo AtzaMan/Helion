@@ -23,6 +23,7 @@ using Helion.Util.Profiling;
 using Helion.Util.RandomGenerators;
 using Helion.World;
 using Helion.World.Entities;
+using Helion.World.Entities.Inventories.Powerups;
 using Helion.World.Entities.Players;
 using Helion.World.Impl.SinglePlayer;
 using Helion.World.Physics;
@@ -2847,6 +2848,209 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
             bite.SetOwner(cacoA);
             world.DamageEntity(hk, bite, 15, DamageType.Normal).Should().BeTrue("CacodemonBite must still damage different-species monsters");
             hk.Target().Should().BeSameAs(cacoA, "cross-species infighting against Cacodemon_ must remain intact");
+        }
+        finally
+        {
+            archives?.DisposeArchives();
+        }
+    }
+
+    [Fact(DisplayName = "Brutal Doom v21 Demon Sphere morphs player into Baron or Revenant with morph weapon, HUD face, combat, save state, and clean unmorph")]
+    public void BrutalDoomV21DemonSphereMorphAndUnmorph()
+    {
+        if (!TryLoadBrutalV21Map("MAP01", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var composer = world!.EntityManager.DefinitionComposer;
+            var player = world.Player;
+
+            // Clear nearby MAP01 monsters so firing checks are deterministic
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && !e.IsPlayer && e.Flags.IsMonster())
+                    world.EntityManager.Destroy(e);
+            }
+
+            // 1. Verify DECORATE morph properties were propagated onto EntityDefinition.Properties
+            var powerBaron = composer.GetByName("PowerTransformBaron")!;
+            var powerRev = composer.GetByName("PowerTransformRevenant")!;
+            var baronDef = composer.GetByName("BaronPlayer")!;
+            var revDef = composer.GetByName("RevenantPlayer")!;
+            powerBaron.Properties.MorphProjectile.PlayerClass.Should().Be("BaronPlayer");
+            powerRev.Properties.MorphProjectile.PlayerClass.Should().Be("RevenantPlayer");
+            baronDef.Properties.Player.MorphWeapon.Should().Be("D4BaronHUD");
+            baronDef.Properties.Player.ViewHeight.Should().Be(65);
+            baronDef.Properties.Player.AttackZOffset.Should().Be(29);
+            baronDef.Properties.Player.JumpZ.Should().Be(9);
+            baronDef.Properties.Player.Face.Should().Be("D4B");
+            baronDef.Properties.Health.Should().Be(1000);
+            revDef.Properties.Player.MorphWeapon.Should().Be("D4RevenantHUD");
+            revDef.Properties.Player.Face.Should().Be("D4R");
+            revDef.Properties.Health.Should().Be(300);
+
+            // Settle initial weapon raise
+            for (int t = 0; t < 20; t++)
+                world.Tick();
+
+            string origClass = player.Definition.Name;
+            double origViewHeight = player.Definition.Properties.Player.ViewHeight;
+            string origWeapon = player.Weapon!.Definition.Name;
+            player.Health = 87;
+
+            // 2. Give DemonRuneBaron -> morphs into BaronPlayer with 1000 HP, ViewHeight 65, D4B face, D4BaronHUD
+            var runeBaronDef = composer.GetByName("DemonRuneBaron")!;
+            player.GiveItem(runeBaronDef, null, pickupFlash: false).Should().BeTrue();
+            player.IsMorphed.Should().BeTrue();
+            player.Definition.Name.Should().Be("BaronPlayer");
+            player.UnmorphedDefinition!.Name.Should().Be(origClass);
+            player.Health.Should().Be(1000);
+            player.ViewHeight.Should().Be(65);
+            player.ProjectileAttackPos.Z.Should().BeApproximately(player.Position.Z + 53.0, 0.01);
+            player.HitscanAttackPos.Z.Should().BeApproximately(player.Position.Z + 57.0, 0.01);
+            player.Weapon!.Definition.Name.Should().Be("D4BaronHUD");
+            player.Inventory.IsPowerupActive(PowerupType.Morph).Should().BeTrue();
+
+            // Tick for D4BaronHUD Select -> Ready and status bar face update
+            for (int t = 0; t < 15; t++)
+                world.Tick();
+            player.StatusBar.GetFacePatch().Should().StartWith("D4B");
+
+            // Weapon switching to normal marine weapons must be locked while morphed
+            var origWeaponObj = player.Inventory.Weapons.GetWeapon(origWeapon)!;
+            player.ChangeWeapon(origWeaponObj).Should().BeFalse("morphed player must remain locked to D4BaronHUD");
+            player.Weapon!.Definition.Name.Should().Be("D4BaronHUD");
+
+            // 3. Baron ranged fire (no close target -> GreenPlasmaBallPlayerTransformed)
+            GameActions.SetEntityPosition(world, player, new Vec2D(-96, 864));
+            player.AngleRadians = Math.PI * 0.5;
+            player.PitchRadians = 0;
+            bool spawnedBaronFireball = false;
+            var fireCmd = new TickCommand();
+            for (int t = 0; t < 20; t++)
+            {
+                fireCmd.Clear();
+                if (t < 3)
+                    fireCmd.Add(TickCommands.Attack);
+                world.SetTickCommand(player, fireCmd);
+                world.Tick();
+                if (CountByName(world, "GreenPlasmaBallPlayerTransformed") > 0)
+                    spawnedBaronFireball = true;
+            }
+            spawnedBaronFireball.Should().BeTrue("D4BaronHUD ranged Fire must launch GreenPlasmaBallPlayerTransformed");
+
+            // Wait for Fire animation to return to Ready
+            for (int t = 0; t < 30; t++)
+            {
+                fireCmd.Clear();
+                world.SetTickCommand(player, fireCmd);
+                world.Tick();
+            }
+
+            // 4. Baron close-range fire (enemy within 200u -> A_JumpIfCloser jumps to MeleeAttack -> SuperKickAttack)
+            var closeImpDef = composer.GetByName("Imp")!;
+            var closeImp = world.EntityManager.Create(closeImpDef, new Vec3D(-96, 864 + 110, player.Sector.Floor.Z), 0, 0, 0, default)!;
+            int impStartHp = closeImp.Health;
+            bool spawnedMeleeKick = false;
+            for (int t = 0; t < 20; t++)
+            {
+                fireCmd.Clear();
+                if (t < 3)
+                    fireCmd.Add(TickCommands.Attack);
+                world.SetTickCommand(player, fireCmd);
+                world.Tick();
+                if (CountByName(world, "SuperKickAttack") > 0)
+                    spawnedMeleeKick = true;
+            }
+            (spawnedMeleeKick || closeImp.Health < impStartHp || closeImp.IsDead()).Should().BeTrue(
+                "D4BaronHUD Fire with a close enemy must jump via weapon-context A_JumpIfCloser(200, \"MeleeAttack\")");
+            if (!closeImp.IsDisposed)
+                world.EntityManager.Destroy(closeImp);
+
+            // 5. Replacing Baron morph with DemonRuneRevenant cleanly transitions to RevenantPlayer while preserving original marine state
+            var runeRevDef = composer.GetByName("DemonRuneRevenant")!;
+            player.GiveItem(runeRevDef, null, pickupFlash: false).Should().BeTrue();
+            player.IsMorphed.Should().BeTrue();
+            player.Definition.Name.Should().Be("RevenantPlayer");
+            player.UnmorphedDefinition!.Name.Should().Be(origClass);
+            player.PreMorphHealth.Should().Be(87);
+            player.PreMorphWeaponName.Should().Be(origWeapon);
+            player.Health.Should().Be(300);
+            player.Weapon!.Definition.Name.Should().Be("D4RevenantHUD");
+            player.Inventory.Weapons.OwnsWeapon(composer.GetByName("D4BaronHUD")!).Should().BeFalse();
+
+            for (int t = 0; t < 15; t++)
+                world.Tick();
+            player.StatusBar.GetFacePatch().Should().StartWith("D4R");
+
+            // 6. Revenant fire launches revenantseekermissiles2
+            bool spawnedRevMissile = false;
+            for (int t = 0; t < 20; t++)
+            {
+                fireCmd.Clear();
+                if (t < 3)
+                    fireCmd.Add(TickCommands.Attack);
+                world.SetTickCommand(player, fireCmd);
+                world.Tick();
+                if (CountByName(world, "revenantseekermissiles2") > 0)
+                    spawnedRevMissile = true;
+            }
+            spawnedRevMissile.Should().BeTrue("D4RevenantHUD Fire must launch revenantseekermissiles2");
+
+            // Wait for Ready
+            for (int t = 0; t < 50; t++)
+            {
+                fireCmd.Clear();
+                world.SetTickCommand(player, fireCmd);
+                world.Tick();
+            }
+
+            // 7. Save model captures unmorphed class and pre-morph state
+            var playerModel = player.ToPlayerModel(Helion.Models.PlayerModel.Create());
+            playerModel.Name.Should().Be("RevenantPlayer");
+            playerModel.UnmorphedPlayerClass.Should().Be(origClass);
+            playerModel.PreMorphHealth.Should().Be(87);
+            playerModel.PreMorphWeapon.Should().Be(origWeapon);
+            playerModel.MorphWeapon.Should().Be("D4RevenantHUD");
+
+            // 8. Early unmorph via CeaseMorph -> ACS BDForceUnmorph -> UnMorphActor(0, 0)
+            var ceaseMorphDef = composer.GetByName("CeaseMorph")!;
+            player.GiveItem(ceaseMorphDef, null, pickupFlash: false);
+            for (int t = 0; t < 15; t++)
+                world.Tick();
+
+            player.IsMorphed.Should().BeFalse("CeaseMorph -> BDForceUnmorph -> UnMorphActor must cleanly unmorph player");
+            player.Definition.Name.Should().Be(origClass);
+            player.Health.Should().Be(87);
+            player.ViewHeight.Should().Be(origViewHeight);
+            player.Weapon!.Definition.Name.Should().Be(origWeapon);
+            player.Inventory.IsPowerupActive(PowerupType.Morph).Should().BeFalse();
+            player.Inventory.Weapons.OwnsWeapon(composer.GetByName("D4RevenantHUD")!).Should().BeFalse();
+
+            // 9. Floor pickup of DemonRuneMix strips PowerInvulnerable and morphs into BaronPlayer or RevenantPlayer, then unmorphs on timer expiry
+            var invulDef = composer.GetByName("InvulnerabilitySphere_")!;
+            player.GiveItem(invulDef, null, pickupFlash: false);
+            player.Inventory.IsPowerupActive(PowerupType.Invulnerable).Should().BeTrue();
+
+            var demonMixDef = composer.GetByName("DemonRuneMix")!;
+            var demonMix = world.EntityManager.Create(demonMixDef, player.Position, 0, 0, 0, default)!;
+            world.PerformItemPickup(player, demonMix);
+
+            player.Inventory.IsPowerupActive(PowerupType.Invulnerable).Should().BeFalse("DemonRuneMix must strip PowerInvulnerable");
+            player.IsMorphed.Should().BeTrue("picking up DemonRuneMix must morph player");
+            player.Definition.Name.Should().BeOneOf("BaronPlayer", "RevenantPlayer");
+
+            // Fast-forward morph powerup timer to expiry
+            var activeMorph = (PowerupBase)player.Inventory.GetPowerup(PowerupType.Morph)!;
+            activeMorph.SetEffectTics(2);
+            for (int t = 0; t < 5; t++)
+                world.Tick();
+
+            player.IsMorphed.Should().BeFalse("morph must automatically end when the 60-second PowerMorph timer expires");
+            player.Definition.Name.Should().Be(origClass);
+            player.Health.Should().Be(87);
+            player.Weapon!.Definition.Name.Should().Be(origWeapon);
         }
         finally
         {

@@ -331,10 +331,29 @@ public static class DefinitionPropertyApplier
             definition.Properties.Player.JumpZ = properties.Player.JumpZ.Value;
         if (properties.Player.ViewHeight.HasValue)
             definition.Properties.Player.ViewHeight = properties.Player.ViewHeight.Value;
+        if (properties.Player.AttackZOffset.HasValue)
+            definition.Properties.Player.AttackZOffset = properties.Player.AttackZOffset.Value;
+        if (properties.Player.MorphWeapon != null)
+            definition.Properties.Player.MorphWeapon = properties.Player.MorphWeapon;
+        if (properties.Player.MugShotMaxHealth.HasValue)
+            definition.Properties.Player.MugShotMaxHealth = properties.Player.MugShotMaxHealth.Value;
         if (properties.Player.ForwardMove != null)
             definition.Properties.Player.ForwardMove = new Properties.Components.PlayerMoveProperty(properties.Player.ForwardMove.Walk, properties.Player.ForwardMove.Run);
         if (properties.Player.SideMove != null)
             definition.Properties.Player.SideMove = new Properties.Components.PlayerMoveProperty(properties.Player.SideMove.Walk, properties.Player.SideMove.Run);
+
+        if (properties.MorphProjectile.Duration.HasValue)
+            definition.Properties.MorphProjectile.DurationTicks = properties.MorphProjectile.Duration.Value;
+        if (properties.MorphProjectile.MonsterClass != null)
+            definition.Properties.MorphProjectile.MonsterClass = properties.MorphProjectile.MonsterClass;
+        if (properties.MorphProjectile.MorphStyle.HasValue)
+            definition.Properties.MorphProjectile.MorphStyle = properties.MorphProjectile.MorphStyle.Value;
+        if (properties.MorphProjectile.MorphFlash != null)
+            definition.Properties.MorphProjectile.MorphFlash = properties.MorphProjectile.MorphFlash;
+        if (properties.MorphProjectile.PlayerClass != null)
+            definition.Properties.MorphProjectile.PlayerClass = properties.MorphProjectile.PlayerClass;
+        if (properties.MorphProjectile.UnmorphFlash != null)
+            definition.Properties.MorphProjectile.UnmorphFlash = properties.MorphProjectile.UnmorphFlash;
 
         if (properties.Player.StartItem != null)
         {

@@ -240,8 +240,25 @@ public sealed class Inventory
             IPowerup powerup = Powerups[i];
             if (powerup.Tick(Owner) == InventoryTickStatus.Destroy)
             {
-                Powerups.RemoveAt(i);
-                i--;
+                if (i < Powerups.Count && ReferenceEquals(Powerups[i], powerup))
+                {
+                    Powerups.RemoveAt(i);
+                    i--;
+                }
+                else
+                {
+                    int idx = Powerups.IndexOf(powerup);
+                    if (idx >= 0)
+                    {
+                        Powerups.RemoveAt(idx);
+                        if (idx <= i)
+                            i--;
+                    }
+                    else
+                    {
+                        i = Math.Min(i - 1, Powerups.Count - 1);
+                    }
+                }
                 if (powerup.ItemDefinition != null)
                     Remove(powerup.ItemDefinition.Name, 1);
                 RemoveItem(GetBaseInventoryName(powerup.PowerupDefinition));
@@ -431,16 +448,42 @@ public sealed class Inventory
             }
 
             int newDurationTics = PowerupBase.ComputeDurationTics(powerupDef, giverDef);
-            if (newDurationTics < existingPowerup.Ticks)
+            if (powerupType != PowerupType.Morph && newDurationTics < existingPowerup.Ticks)
                 return;
 
-            existingPowerup.Destroy();
             Powerups.Remove(existingPowerup);
+            existingPowerup.Destroy();
             if (existingPowerup.ItemDefinition != null && existingPowerup.ItemDefinition.Id != itemDef?.Id)
                 Remove(existingPowerup.ItemDefinition.Name, 1);
         }
 
         Powerups.Add(new PowerupBase(Owner, powerupDef, powerupType, giverDef, itemDef));
+        SetPriorityPowerupEffects();
+    }
+
+    public void RemoveActiveMorphPowerups()
+    {
+        bool removed = false;
+        for (int i = Powerups.Count - 1; i >= 0; i--)
+        {
+            if (Powerups[i].PowerupType == PowerupType.Morph)
+            {
+                var p = Powerups[i];
+                Powerups.RemoveAt(i);
+                if (p.ItemDefinition != null)
+                    Remove(p.ItemDefinition.Name, 1);
+                removed = true;
+            }
+        }
+
+        if (removed)
+            SetPriorityPowerupEffects();
+    }
+
+    public void AddScriptMorphPowerup(EntityDefinition morphClassDef, int durationTics)
+    {
+        RemoveActiveMorphPowerups();
+        Powerups.Add(new PowerupBase(Owner, morphClassDef, PowerupType.Morph, giverDef: null, itemDef: null, durationTicsOverride: durationTics, skipInitEffect: true));
         SetPriorityPowerupEffects();
     }
 

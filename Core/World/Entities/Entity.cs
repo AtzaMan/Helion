@@ -373,8 +373,16 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public Vec3D SpawnPoint;
 
     public Vec3D CenterPoint => new(Position.X, Position.Y, Position.Z + (Height / 2));
-    public Vec3D ProjectileAttackPos => new(Position.X, Position.Y, Position.Z + 32);
-    public Vec3D HitscanAttackPos => new(Position.X, Position.Y, Position.Z + (Height / 2) + 8);
+    public Vec3D ProjectileAttackPos => new(Position.X, Position.Y, Position.Z + 32 + GetPlayerAttackZDelta());
+    public Vec3D HitscanAttackPos => new(Position.X, Position.Y, Position.Z + (Height / 2) + GetPlayerAttackZOffset());
+
+    private double GetPlayerAttackZOffset() =>
+        IsPlayer && Properties.Player.AttackZOffset > 0 ? Properties.Player.AttackZOffset : 8.0;
+
+    private double GetPlayerAttackZDelta() =>
+        IsPlayer && Properties.Player.AttackZOffset > 0 && Properties.Player.AttackZOffset != 8
+            ? Properties.Player.AttackZOffset - 8.0
+            : 0.0;
     public Vec3D CalcLastVelocity() => Position - PrevPosition;
     public int FrozenTics;
     public int SectorId;
