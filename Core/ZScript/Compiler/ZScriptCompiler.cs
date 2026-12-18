@@ -65,10 +65,11 @@ public sealed class ZScriptCompiler
 
     private void RegisterCoreClasses()
     {
-        // Core root class Object
+        // Core root class Object (Virtual scope by default so unqualified helper classes work in UI/Play;
+        // Thinker/Actor/EventHandler enforce Play, BaseStatusBar/Menu/StatusScreen enforce Ui)
         var objCls = GetOrCreateClass("Object", isStruct: false);
         objCls.Modifiers |= ZScriptModifiers.Native;
-        objCls.Scope = ZScriptScope.Data;
+        objCls.Scope = ZScriptScope.Virtual;
 
         // Core Thinker : Object
         var thinkerCls = GetOrCreateClass("Thinker", isStruct: false);
@@ -173,8 +174,9 @@ public sealed class ZScriptCompiler
         {
             cls = new ZScriptClass(name, isStruct);
             m_program.Classes[name] = cls;
-            m_classMembers[name] = [];
         }
+        if (!m_classMembers.ContainsKey(name))
+            m_classMembers[name] = [];
         return cls;
     }
 
@@ -304,6 +306,8 @@ public sealed class ZScriptCompiler
                     stub.Scope = ZScriptScope.Play;
                     Visit(stub);
                     cls.Parent = stub;
+                    if (cls.Scope == ZScriptScope.Data && stub.Scope != ZScriptScope.Data && !cls.Modifiers.HasFlag(ZScriptModifiers.ClearScope))
+                        cls.Scope = stub.Scope;
                 }
             }
 
@@ -409,13 +413,31 @@ public sealed class ZScriptCompiler
 
                     var type = ResolveType(fieldDecl.Type, cls);
                     var scope = ZScriptScopeBarrier.FromModifiers(fieldDecl.Modifiers, cls.Scope);
-                    var field = new ZScriptFieldInfo(fieldDecl.Name, type, fieldDecl.Modifiers, scope, cls);
 
+                    int[]? dims = null;
                     if (fieldDecl.ArrayDimensions.Count > 0)
                     {
-                        int[] dims = new int[fieldDecl.ArrayDimensions.Count];
+                        dims = new int[fieldDecl.ArrayDimensions.Count];
                         for (int d = 0; d < dims.Length; d++)
-                            dims[d] = Math.Max(1, EvaluateConstExpr(fieldDecl.ArrayDimensions[d], cls).AsInt());
+                            dims[d] = EvaluateConstExpr(fieldDecl.ArrayDimensions[d], cls).AsInt();
+                        if (dims[0] <= 0 && fieldDecl.Initializer is ArrayInitializerExpr arrInitLen)
+                            dims[0] = Math.Max(1, arrInitLen.Elements.Count);
+                        for (int d = 0; d < dims.Length; d++)
+                            if (dims[d] <= 0) dims[d] = 1;
+                    }
+
+                    bool isStaticField = fieldDecl.Modifiers.HasFlag(ZScriptModifiers.Static);
+                    var fieldType = type;
+                    if (isStaticField && dims != null)
+                    {
+                        for (int d = dims.Length - 1; d >= 0; d--)
+                            fieldType = ZScriptType.ForArray(fieldType);
+                    }
+
+                    var field = new ZScriptFieldInfo(fieldDecl.Name, fieldType, fieldDecl.Modifiers, scope, cls);
+
+                    if (dims != null)
+                    {
                         field.FixedArrayLength = dims[0];
                         if (dims.Length > 1)
                             field.FixedArrayDimensions = dims;
@@ -423,7 +445,9 @@ public sealed class ZScriptCompiler
 
                     if (field.IsStatic && !field.IsNative)
                     {
-                        if (fieldDecl.Initializer != null)
+                        if (fieldDecl.Initializer is ArrayInitializerExpr staticArrInit)
+                            field.InitialStaticValue = ZScriptValue.FromRef(BuildStaticConstArray(type, staticArrInit, cls));
+                        else if (fieldDecl.Initializer != null)
                             field.InitialStaticValue = EvaluateConstExpr(fieldDecl.Initializer, cls);
                         var capturedField = field;
                         field.NativeGetter = (vm, _) => vm.GetStaticField(capturedField);
@@ -505,6 +529,10 @@ public sealed class ZScriptCompiler
                     {
                         defaultScope = parentMethod.Scope;
                     }
+                    else if ((methodDecl.Modifiers & ZScriptModifiers.Action) != 0 && defaultScope == ZScriptScope.Data)
+                    {
+                        defaultScope = ZScriptScope.Play;
+                    }
                     var scope = ZScriptScopeBarrier.FromModifiers(methodDecl.Modifiers, defaultScope);
                     var method = new ZScriptMethodInfo(methodDecl.Name, cls, retTypes, methodDecl.Modifiers, scope)
                     {
@@ -544,7 +572,26 @@ public sealed class ZScriptCompiler
             {
                 int count = Math.Min(propFields.Count, prop.Values.Count);
                 for (int i = 0; i < count; i++)
-                    cls.DefaultFieldValues[propFields[i]] = EvaluateConstExpr(prop.Values[i], cls);
+                {
+                    var pVal = EvaluateConstExpr(prop.Values[i], cls);
+                    var targetField = cls.FindField(propFields[i]);
+                    if (targetField != null && pVal.Kind == ZScriptRegKind.String)
+                    {
+                        string raw = pVal.AsString();
+                        if (targetField.Type.Kind == ZScriptTypeKind.ClassRef)
+                        {
+                            pVal = !string.IsNullOrEmpty(raw) && !raw.Equals("None", StringComparison.OrdinalIgnoreCase) &&
+                                   m_program.FindClass(raw) is { } refCls
+                                ? ZScriptValue.FromRef(refCls)
+                                : ZScriptValue.Null;
+                        }
+                        else if (targetField.Type.Kind == ZScriptTypeKind.Name)
+                        {
+                            pVal = ZScriptValue.FromInt(m_program.Names.Intern(raw));
+                        }
+                    }
+                    cls.DefaultFieldValues[propFields[i]] = pVal;
+                }
                 continue;
             }
 
@@ -694,13 +741,11 @@ public sealed class ZScriptCompiler
                     var synthMethod = new ZScriptMethodInfo(
                         $"__state_{stateFnIdx++}",
                         cls,
-                        [ZScriptType.Void],
+                        [ZScriptType.State],
                         ZScriptModifiers.Action | ZScriptModifiers.Play,
                         ZScriptScope.Play);
-                    var body = new ZScriptBlockStmt(frame.ActionCall.Location);
-                    body.Statements.Add(new ZScriptExprStmt(frame.ActionCall.Location, frame.ActionCall));
                     var emitter = new ZScriptBytecodeEmitter(m_program, cls, synthMethod, this);
-                    cls.StateActionFunctions.Add(emitter.EmitMethod(body));
+                    cls.StateActionFunctions.Add(emitter.EmitStateActionCall(frame.ActionCall));
                 }
             }
         }
@@ -846,20 +891,15 @@ public sealed class ZScriptCompiler
         if (decl.IsArray && decl.ValueExpr is ArrayInitializerExpr arrInit)
         {
             var elemType = explicitType ?? ZScriptType.Int;
-            var arr = new ZScriptArray(elemType);
-            foreach (var elemExpr in arrInit.Elements)
-            {
-                var v = EvaluateConstExpr(elemExpr, cls);
-                if (elemType.Kind == ZScriptTypeKind.Color && v.Kind == ZScriptRegKind.String)
-                    v = ZScriptValue.FromInt(ZScriptColor.Parse(v.StringVal));
-                arr.Push(v);
-            }
-            return ZScriptValue.FromRef(arr);
+            return ZScriptValue.FromRef(BuildStaticConstArray(elemType, arrInit, cls));
         }
 
         var val = EvaluateConstExpr(decl.ValueExpr, cls);
         if (explicitType?.Kind == ZScriptTypeKind.Color && val.Kind == ZScriptRegKind.String)
             return ZScriptValue.FromInt(ZScriptColor.Parse(val.StringVal));
+        if (explicitType?.Kind == ZScriptTypeKind.ClassRef && val.Kind == ZScriptRegKind.String &&
+            !string.IsNullOrEmpty(val.StringVal) && m_program.FindClass(val.StringVal) is { } resolvedCls)
+            return ZScriptValue.FromRef(resolvedCls);
         return val;
     }
 
@@ -966,8 +1006,33 @@ public sealed class ZScriptCompiler
                         EvaluateConstExpr(vec.Components[2], cls).AsDouble()));
                 return ZScriptValue.Null;
             }
+            case ArrayInitializerExpr arrInit:
+                return ZScriptValue.FromRef(BuildStaticConstArray(ZScriptType.Null, arrInit, cls));
             default:
                 return ZScriptValue.Zero;
         }
+    }
+
+    private ZScriptArray BuildStaticConstArray(ZScriptType elemType, ArrayInitializerExpr init, ZScriptClass? cls)
+    {
+        var arr = new ZScriptArray(elemType);
+        foreach (var elem in init.Elements)
+        {
+            if (elem is ArrayInitializerExpr nested)
+            {
+                arr.Push(ZScriptValue.FromRef(BuildStaticConstArray(elemType, nested, cls)));
+            }
+            else
+            {
+                var v = EvaluateConstExpr(elem, cls);
+                if (elemType.Kind == ZScriptTypeKind.Color && v.Kind == ZScriptRegKind.String)
+                    v = ZScriptValue.FromInt(ZScriptColor.Parse(v.StringVal));
+                else if (elemType.Kind == ZScriptTypeKind.ClassRef && v.Kind == ZScriptRegKind.String &&
+                         !string.IsNullOrEmpty(v.StringVal) && m_program.FindClass(v.StringVal) is { } resolvedCls)
+                    v = ZScriptValue.FromRef(resolvedCls);
+                arr.Push(v);
+            }
+        }
+        return arr;
     }
 }

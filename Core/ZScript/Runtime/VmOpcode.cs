@@ -38,12 +38,14 @@ public enum VmOpcode : byte
     NameToString,     // s[A] = Names.GetString((int)d[B])
     StringToName,     // d[A] = Names.Intern(s[B])
     StringToColor,    // d[A] = ZScriptColor.Parse(s[B])
+    StringToChar,     // d[A] = s[B].Length > 0 ? s[B][0] : 0
     RefToString,      // s[A] = a[B]?.ToString() ?? "null"
     VecClone,         // a[A] = clone(a[B]) for value-type vectors/quats/structs
     DynCastObj,       // a[A] = (a[B] is ZScriptObject o && o.Class.IsDescendantOf((ZScriptClass)RefConsts[C])) ? o : null
     DynCastClass,     // a[A] = (a[B] is ZScriptClass c && (target == null || c.IsDescendantOf(target))) ? c : null
     CastStrToClass,   // a[A] = Program.FindClass(s[B]) matching optional (ZScriptClass?)RefConsts[C]
     IsType,           // d[A] = (a[B] matches RefConsts[C]) ? 1 : 0
+    IsTypeDyn,        // d[A] = (a[B] matches a[C]) ? 1 : 0
 
     // Integer Math & Bitwise
     AddI, SubI, MulI, DivI, DivU, ModI, ModU,

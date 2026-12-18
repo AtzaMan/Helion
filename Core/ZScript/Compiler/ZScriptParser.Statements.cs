@@ -106,7 +106,7 @@ public sealed partial class ZScriptParser
         if (IsPrimitiveTypeToken(Current.Kind))
             return IsLocalVarNameToken(Peek(1).Kind);
 
-        // Array<T> x / Map<K,V> x / MapIterator<K,V> x / Class<T> x / readonly<T> x
+        // Array<T> x / Map<K,V> x / MapIterator<K,V> x / Class<T> x / class x / readonly<T> x
         if (Current.Kind is ZScriptTokenKind.Array or ZScriptTokenKind.Map or
             ZScriptTokenKind.MapIterator or ZScriptTokenKind.Class or ZScriptTokenKind.ReadOnly)
         {
@@ -123,6 +123,8 @@ public sealed partial class ZScriptParser
                     m_pos = save;
                 }
             }
+            if (Current.Kind == ZScriptTokenKind.Class && IsLocalVarNameToken(Peek(1).Kind))
+                return true;
         }
 
         // User type name followed by variable identifier (including contextual keywords like 'state', 'sound', 'color'):
@@ -454,16 +456,25 @@ public sealed partial class ZScriptParser
                 continue;
             }
 
-            // 'is' type test (supports both `x is "Actor"` string form and `x is Actor` type form)
+            // 'is' type test (supports `x is "Actor"`, `x is 'Actor'`, `x is Actor`, and dynamic `x is GetClass()`)
             if (Check(ZScriptTokenKind.Is))
             {
                 const int prec = 6;
                 if (prec < minPrecedence) break;
                 var isLoc = Advance().Location;
-                ZScriptTypeRef typeRef = Check(ZScriptTokenKind.StringLiteral)
-                    ? new NamedTypeRef(Current.Location, Advance().Text)
-                    : ParseTypeRef();
-                left = new IsExpr(isLoc, left, typeRef);
+                if (Check(ZScriptTokenKind.StringLiteral) || Check(ZScriptTokenKind.NameLiteral))
+                {
+                    left = new IsExpr(isLoc, left, new NamedTypeRef(Current.Location, Advance().Text));
+                }
+                else if (IsIdentifierLike(Current.Kind) &&
+                         Peek(1).Kind is not (ZScriptTokenKind.LParen or ZScriptTokenKind.Dot or ZScriptTokenKind.LBracket or ZScriptTokenKind.DoubleColon))
+                {
+                    left = new IsExpr(isLoc, left, ParseTypeRef());
+                }
+                else
+                {
+                    left = new IsExpr(isLoc, left, ParseExpression(prec + 1));
+                }
                 continue;
             }
 

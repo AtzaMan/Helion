@@ -16,7 +16,7 @@ namespace Helion.ZScript.Runtime;
 public sealed class ZScriptVm
 {
     private const int DefaultRegisterPoolSize = 4096;
-    private const int MaxCallDepth = 128;
+    private const int MaxCallDepth = 256;
     private const int MaxReturnSlots = 16;
 
     public const int DefaultInstructionLimit = 2_000_000;
@@ -74,7 +74,7 @@ public sealed class ZScriptVm
         StrFormat = 11, StrLastIndexOf = 12, StrCharAt = 13, StrCharCodeAt = 14, StrCodePointCount = 15,
         StrGetNextCodePoint = 16, StrAppendFormat = 17, StrAppendCharacter = 18, StrTruncate = 19,
         StrRemove = 20, StrStripLeft = 21, StrStripRight = 22, StrStripLeftRight = 23,
-        StrSplit = 24, StrFilter = 25, StrCompareNoCase = 26;
+        StrSplit = 24, StrFilter = 25, StrCompareNoCase = 26, StrDeleteLastCharacter = 27;
 
     public ZScriptVm(ZScriptCompiledProgram program, ZScriptThinkerManager? thinkers = null)
     {
@@ -468,6 +468,12 @@ public sealed class ZScriptVm
                     case VmOpcode.StringToColor:
                         m_regD[baseD + ins.A] = ZScriptColor.Parse(m_regS[baseS + ins.B]);
                         break;
+                    case VmOpcode.StringToChar:
+                    {
+                        var sc = m_regS[baseS + ins.B];
+                        m_regD[baseD + ins.A] = !string.IsNullOrEmpty(sc) ? sc[0] : 0;
+                        break;
+                    }
                     case VmOpcode.RefToString:
                         m_regS[baseS + ins.A] = m_regA[baseA + ins.B]?.ToString() ?? "null";
                         break;
@@ -520,34 +526,14 @@ public sealed class ZScriptVm
                     {
                         var targetRef = refConsts[ins.C];
                         var val = m_regA[baseA + ins.B];
-                        bool match = false;
-                        if (targetRef is ZScriptClass targetCls)
-                        {
-                            if (val is ZScriptObject o)
-                            {
-                                match = !o.IsDestroyed &&
-                                        (o.Class.IsDescendantOf(targetCls) ||
-                                         (o.NativeHost is Helion.World.Entities.Entity ent && !ent.IsDisposed && ent.Definition != null && targetCls.IsEntityDefMatch(ent.Definition)));
-                            }
-                            else if (val is ZScriptClass c)
-                            {
-                                match = c.IsDescendantOf(targetCls);
-                            }
-                        }
-                        else if (targetRef is string targetName)
-                        {
-                            if (val is ZScriptObject o)
-                            {
-                                match = !o.IsDestroyed &&
-                                        (o.Class.IsDescendantOf(targetName) ||
-                                         (o.NativeHost is Helion.World.Entities.Entity ent && !ent.IsDisposed && ent.Definition != null && IsEntityDefNamedMatch(ent.Definition, targetName)));
-                            }
-                            else if (val is ZScriptClass c)
-                            {
-                                match = c.IsDescendantOf(targetName);
-                            }
-                        }
-                        m_regD[baseD + ins.A] = match ? 1 : 0;
+                        m_regD[baseD + ins.A] = MatchesTypeRef(val, targetRef) ? 1 : 0;
+                        break;
+                    }
+                    case VmOpcode.IsTypeDyn:
+                    {
+                        var targetRef = m_regA[baseA + ins.C];
+                        var val = m_regA[baseA + ins.B];
+                        m_regD[baseD + ins.A] = MatchesTypeRef(val, targetRef) ? 1 : 0;
                         break;
                     }
 
@@ -873,6 +859,7 @@ public sealed class ZScriptVm
                                 object? host = targetObj?.NativeHost;
                                 Entity? ownerEnt = host is ZScriptAttachedInventory att ? att.Owner
                                     : host is Weapon w ? w.Owner
+                                    : host is Helion.World.Entities.Inventories.Powerups.PowerupBase pb ? pb.Owner
                                     : host is Entity ent ? ent.Owner() : null;
                                 regA[baseA + ins.A] = ownerEnt != null && !ownerEnt.IsDisposed
                                     ? (ownerEnt.ScriptInstance ?? (WorldContext as ZScriptWorldRuntime)?.GetOrWrapEntity(ownerEnt))
@@ -1068,7 +1055,8 @@ public sealed class ZScriptVm
                             m_paramTop = argStart;
                             break;
                         }
-                        if (!method.IsStatic && method.Bytecode != null && (receiver == null || (receiver.IsDestroyed && !ReferenceEquals(receiver, self))))
+                        bool allowNullConstCall = receiver == null && !method.IsVirtual && method.Modifiers.HasFlag(Compiler.Ast.ZScriptModifiers.ReadOnly);
+                        if (!method.IsStatic && method.Bytecode != null && !allowNullConstCall && (receiver == null || (receiver.IsDestroyed && !ReferenceEquals(receiver, self))))
                             throw AbortAt(fn, pc - 1, frameTraceIdx, $"Attempted to call '{method.Owner.Name}.{method.Name}' on null or destroyed object");
                         ZScriptObject? callInvoker = method.IsAction ? activeInvoker : null;
                         m_instructionCounter = instrCount;
@@ -1576,6 +1564,11 @@ public sealed class ZScriptVm
                 results[0] = ZScriptValue.FromString(str[..newLen]);
                 return 1;
             }
+            case StrDeleteLastCharacter:
+            {
+                results[0] = ZScriptValue.FromString(str.Length > 0 ? str[..^1] : str);
+                return 1;
+            }
             case StrRemove:
             {
                 int pos = args.Length > 0 ? Math.Clamp(args[0].AsInt(), 0, str.Length) : 0;
@@ -2076,6 +2069,33 @@ public sealed class ZScriptVm
         if (DefaultNativeFieldResolver?.Invoke(targetObj, field.Name) is { } resolvedDefVal)
             return resolvedDefVal;
         return field.NativeGetter != null ? field.NativeGetter(this, targetObj) : ZScriptValue.Null;
+    }
+
+    private bool MatchesTypeRef(object? val, object? targetRef)
+    {
+        if (targetRef is ZScriptClass targetCls)
+        {
+            if (val is ZScriptObject o)
+            {
+                return !o.IsDestroyed &&
+                       (o.Class.IsDescendantOf(targetCls) ||
+                        (o.NativeHost is Helion.World.Entities.Entity ent && !ent.IsDisposed && ent.Definition != null && targetCls.IsEntityDefMatch(ent.Definition)));
+            }
+            if (val is ZScriptClass c)
+                return c.IsDescendantOf(targetCls);
+        }
+        else if (targetRef is string targetName)
+        {
+            if (val is ZScriptObject o)
+            {
+                return !o.IsDestroyed &&
+                       (o.Class.IsDescendantOf(targetName) ||
+                        (o.NativeHost is Helion.World.Entities.Entity ent && !ent.IsDisposed && ent.Definition != null && IsEntityDefNamedMatch(ent.Definition, targetName)));
+            }
+            if (val is ZScriptClass c)
+                return c.IsDescendantOf(targetName);
+        }
+        return false;
     }
 
     private bool IsEntityDefNamedMatch(Helion.World.Entities.Definition.EntityDefinition def, string targetName)

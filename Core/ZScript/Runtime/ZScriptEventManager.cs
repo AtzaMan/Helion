@@ -159,6 +159,10 @@ public sealed class ZScriptEventManager
         public readonly ZScriptMethodInfo? WorldThingDamaged;
         public readonly ZScriptMethodInfo? WorldThingRevived;
         public readonly ZScriptMethodInfo? CheckReplacement;
+        public readonly ZScriptMethodInfo? InputProcess;
+        public readonly ZScriptMethodInfo? UiProcess;
+        public readonly ZScriptMethodInfo? InterfaceProcess;
+        public readonly ZScriptMethodInfo? NetworkCommandProcess;
 
         public HandlerDispatchEntry(ZScriptObject handler)
         {
@@ -173,6 +177,10 @@ public sealed class ZScriptEventManager
             WorldThingDamaged = ResolveHandlerMethod(handler, "WorldThingDamaged");
             WorldThingRevived = ResolveHandlerMethod(handler, "WorldThingRevived");
             CheckReplacement = ResolveHandlerMethod(handler, "CheckReplacement");
+            InputProcess = ResolveHandlerMethod(handler, "InputProcess");
+            UiProcess = ResolveHandlerMethod(handler, "UiProcess");
+            InterfaceProcess = ResolveHandlerMethod(handler, "InterfaceProcess");
+            NetworkCommandProcess = ResolveHandlerMethod(handler, "NetworkCommandProcess");
         }
     }
 
@@ -189,6 +197,7 @@ public sealed class ZScriptEventManager
     private readonly ZScriptClass? m_replaceEventClass;
     private readonly ZScriptClass? m_inputEventClass;
     private readonly ZScriptClass? m_uiEventClass;
+    private readonly ZScriptClass? m_networkCommandClass;
 
     // Cached event field descriptors (eliminates recursive FindField dictionary lookups per event/frame)
     private readonly ZScriptFieldInfo? m_weThing;
@@ -223,11 +232,15 @@ public sealed class ZScriptEventManager
     private bool m_hasWorldThingDamagedHandlers;
     private bool m_hasWorldThingRevivedHandlers;
     private bool m_hasCheckReplacementHandlers;
+    private bool m_hasInputProcessHandlers;
+    private bool m_hasUiProcessHandlers;
 
     public bool HasHandlers => m_handlers.Count > 0;
     public bool HasRenderOverlayHandlers => m_hasRenderOverlayHandlers;
     public bool HasRenderUnderlayHandlers => m_hasRenderUnderlayHandlers;
     public bool HasCheckReplacementHandlers => m_hasCheckReplacementHandlers;
+    public bool HasInputProcessHandlers => m_hasInputProcessHandlers;
+    public bool HasUiProcessHandlers => m_hasUiProcessHandlers;
     public IReadOnlyList<ZScriptObject> Handlers => m_handlers;
 
     public ZScriptEventManager(ZScriptWorldRuntime runtime)
@@ -241,6 +254,7 @@ public sealed class ZScriptEventManager
         m_replaceEventClass = prog.FindClass("ReplaceEvent");
         m_inputEventClass = prog.FindClass("InputEvent");
         m_uiEventClass = prog.FindClass("UiEvent");
+        m_networkCommandClass = prog.FindClass("NetworkCommand");
 
         if (m_worldEventClass != null)
         {
@@ -290,6 +304,8 @@ public sealed class ZScriptEventManager
         m_hasWorldThingDamagedHandlers = false;
         m_hasWorldThingRevivedHandlers = false;
         m_hasCheckReplacementHandlers = false;
+        m_hasInputProcessHandlers = false;
+        m_hasUiProcessHandlers = false;
 
         for (int i = 0; i < m_handlers.Count; i++)
         {
@@ -314,6 +330,8 @@ public sealed class ZScriptEventManager
             if (entry.WorldThingDamaged != null) m_hasWorldThingDamagedHandlers = true;
             if (entry.WorldThingRevived != null) m_hasWorldThingRevivedHandlers = true;
             if (entry.CheckReplacement != null) m_hasCheckReplacementHandlers = true;
+            if (entry.InputProcess != null) m_hasInputProcessHandlers = true;
+            if (entry.UiProcess != null) m_hasUiProcessHandlers = true;
         }
     }
 
@@ -808,6 +826,42 @@ public sealed class ZScriptEventManager
         Dispatch("ConsoleProcess", ZScriptValue.FromRef(ev));
     }
 
+    public void OnInterfaceEvent(int player, string name, int arg0 = 0, int arg1 = 0, int arg2 = 0)
+    {
+        if (!HasHandlers || m_consoleEventClass == null) return;
+        var ev = m_consoleEventClass.CreateInstance(0);
+        SetField(ev, "Player", ZScriptValue.FromInt(player));
+        SetField(ev, "Name", ZScriptValue.FromString(name));
+        SetField(ev, "IsManual", ZScriptValue.FromBool(false));
+        PopulateConsoleEventArgs(ev, arg0, arg1, arg2);
+        var evVal = ZScriptValue.FromRef(ev);
+        var args = MemoryMarshal.CreateReadOnlySpan(ref evVal, 1);
+        for (int i = 0; i < m_dispatchEntries.Count; i++)
+        {
+            var entry = m_dispatchEntries[i];
+            if (entry.InterfaceProcess != null)
+                InvokeMethodSafe(entry.Handler, entry.InterfaceProcess, args);
+        }
+    }
+
+    public void OnNetworkCommand(int player, string command, IReadOnlyList<ZScriptValue> payload)
+    {
+        if (!HasHandlers || m_networkCommandClass == null) return;
+        var reader = new ZScriptNetworkCommandBuffer(player, command, payload);
+        var cmdObj = m_networkCommandClass.CreateInstance(0, reader);
+        var cmdVal = ZScriptValue.FromRef(cmdObj);
+        var args = MemoryMarshal.CreateReadOnlySpan(ref cmdVal, 1);
+        for (int i = 0; i < m_dispatchEntries.Count; i++)
+        {
+            var entry = m_dispatchEntries[i];
+            if (entry.NetworkCommandProcess != null)
+            {
+                reader.ResetCursor();
+                InvokeMethodSafe(entry.Handler, entry.NetworkCommandProcess, args);
+            }
+        }
+    }
+
     private static void PopulateConsoleEventArgs(ZScriptObject ev, int arg0, int arg1, int arg2)
     {
         var argsField = ev.Class.FindField("Args");
@@ -946,4 +1000,16 @@ public sealed class ZScriptEventManager
         if (f != null)
             obj.SetScriptField(f, val);
     }
+}
+
+public sealed class ZScriptNetworkCommandBuffer(int player, string command, IReadOnlyList<ZScriptValue> values)
+{
+    private int m_cursor;
+    public int Player { get; } = player;
+    public string Command { get; } = command;
+    public bool EndOfStream => m_cursor >= values.Count;
+
+    public void ResetCursor() => m_cursor = 0;
+
+    public ZScriptValue ReadNext() => m_cursor < values.Count ? values[m_cursor++] : ZScriptValue.Null;
 }

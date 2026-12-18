@@ -632,7 +632,7 @@ public sealed class ZScriptThinkerManager
             for (int i = 0; i < m_thinkers.Count; i++)
             {
                 var thinker = m_thinkers[i];
-                if (thinker.IsDestroyed || thinker.NativeHost != null)
+                if (thinker.IsDestroyed || (thinker.NativeHost != null && thinker.NativeHost is not ZScriptVisualThinkerHost))
                     continue; // Entity-backed thinkers tick via EntityManager
 
                 if (!thinker.PostBeginPlayCalled)

@@ -9,23 +9,25 @@ using Helion.World.Entities.Players;
 using Helion.World.Geometry.Lines;
 using Helion.World.Geometry.Sectors;
 using Helion.World.Geometry.Sides;
+using Helion.ZScript.Bindings;
 using Helion.ZScript.Compiler.Ast;
 using Helion.ZScript.Runtime;
 
 namespace Helion.ZScript.Serialization;
 
 /// <summary>
-/// Deterministic, Native-AOT-safe binary serializer (v3, backward-compatible with v1/v2 saves)
+/// Deterministic, Native-AOT-safe binary serializer (v4, backward-compatible with v1/v2/v3 saves)
 /// for ZScript runtime state: custom entity script fields, entity ScriptInventory items (with Amount/MaxAmount),
 /// weapon ScriptInstances, non-entity Thinkers, EventHandlers + StaticEventHandlers, arbitrary/cyclic
 /// plain ZScriptObject graphs, GlobalFreeze, custom BaseStatusBar fields, static script fields,
-/// Names (by string), TextureIds (by name), Sector/Line/Side refs, Arrays, Maps, and Vectors.
+/// Names (by string), TextureIds (by name), Font/HUDFont/DynamicValueInterpolator/InventoryBarState,
+/// Sector/Line/Side refs, Arrays, Maps, and Vectors.
 /// Stored inside WorldModel.ZScriptState (mirroring WorldModel.AcsState).
 /// </summary>
 public static class ZScriptSerializer
 {
     private const uint Magic = 0x54535A48; // "HZST"
-    private const ushort FormatVersion = 3;
+    private const ushort FormatVersion = 4;
 
     private enum Tag : byte
     {
@@ -48,7 +50,11 @@ public static class ZScriptSerializer
         TextureRef = 16,
         SectorRef = 17,
         LineRef = 18,
-        SideRef = 19
+        SideRef = 19,
+        FontRef = 20,
+        HudFontRef = 21,
+        DynamicValueInterpolatorRef = 22,
+        InventoryBarStateRef = 23
     }
 
     public static byte[] Save(ZScriptWorldRuntime runtime)
@@ -328,6 +334,10 @@ public static class ZScriptSerializer
 
         var idToObject = new Dictionary<int, ZScriptObject>();
         int maxId = 1;
+        bool prevDeserializing = runtime.IsDeserializing;
+        runtime.IsDeserializing = true;
+        try
+        {
 
         // 1. Restore non-entity Thinkers
         int thinkerCount = br.ReadInt32();
@@ -503,8 +513,17 @@ public static class ZScriptSerializer
                 var cls = runtime.Program.FindClass(clsName);
                 if (cls != null && cls.IsDescendantOf("BaseStatusBar"))
                 {
-                    var sbObj = cls.CreateInstance(oid);
-                    runtime.RestoreStatusBarObject(sbObj);
+                    ZScriptObject sbObj;
+                    if (runtime.StatusBarObject != null && ReferenceEquals(runtime.StatusBarObject.Class, cls))
+                    {
+                        sbObj = runtime.StatusBarObject;
+                        runtime.RestoreStatusBarObject(sbObj, runInit: false);
+                    }
+                    else
+                    {
+                        sbObj = cls.CreateInstance(oid);
+                        runtime.RestoreStatusBarObject(sbObj, runInit: true);
+                    }
                     idToObject[oid] = sbObj;
                     statusBarRead = (sbObj, rawFields);
                 }
@@ -541,22 +560,32 @@ public static class ZScriptSerializer
         foreach (var (obj, raw) in plainReadQueue)
             ApplyRawFields(runtime, obj, raw, idToObject);
         if (statusBarRead is { } sbEntry)
-            ApplyRawFields(runtime, sbEntry.Obj, sbEntry.Raw, idToObject);
+            ApplyRawFields(runtime, sbEntry.Obj, sbEntry.Raw, idToObject, preserveInitializedNativeFields: true);
         foreach (var (field, rawVal) in staticFieldQueue)
         {
             var expectedType = field.FixedArrayLength > 0 ? ZScriptType.ForArray(field.Type) : field.Type;
             runtime.Vm.SetStaticField(field, ResolveRawValue(runtime, rawVal, expectedType, idToObject));
         }
+        }
+        finally
+        {
+            runtime.IsDeserializing = prevDeserializing;
+        }
     }
 
     private static bool IsSpecialNativeWrapper(ZScriptObject zo)
     {
-        if (zo.Class.Name.Equals("TextureId", StringComparison.OrdinalIgnoreCase))
+        if (zo.Class.Name.Equals("TextureId", StringComparison.OrdinalIgnoreCase) ||
+            zo.Class.Name.Equals("Font", StringComparison.OrdinalIgnoreCase) ||
+            zo.Class.Name.Equals("HUDFont", StringComparison.OrdinalIgnoreCase) ||
+            zo.Class.Name.Equals("DynamicValueInterpolator", StringComparison.OrdinalIgnoreCase) ||
+            zo.Class.Name.Equals("InventoryBarState", StringComparison.OrdinalIgnoreCase))
             return true;
         if (zo.NativeHost != null)
         {
             return zo.NativeHost is Entity or Weapon or ZScriptAttachedInventory or Sector or Line or Side
-                or SectorPlane or ZScriptVertexHost or ZScriptPSpriteHost or ZScriptCVar or IWorld or string;
+                or SectorPlane or ZScriptVertexHost or ZScriptPSpriteHost or ZScriptCVar or IWorld or string
+                or ZScriptNativeRegistry.DynamicValueInterpolatorState;
         }
         return zo.Class.IsNative;
     }
@@ -640,6 +669,30 @@ public static class ZScriptSerializer
                         bw.Write(texName);
                         return;
                     }
+                    case ZScriptObject zo when zo.Class.Name.Equals("Font", StringComparison.OrdinalIgnoreCase) && zo.NativeHost is string fontName:
+                        bw.Write((byte)Tag.FontRef);
+                        bw.Write(fontName);
+                        return;
+                    case ZScriptObject zo when zo.Class.Name.Equals("HUDFont", StringComparison.OrdinalIgnoreCase):
+                    {
+                        string hudFontName = zo.NativeHost is ZScriptObject innerFont && innerFont.NativeHost is string fn
+                            ? fn
+                            : (zo.NativeHost as string ?? string.Empty);
+                        bw.Write((byte)Tag.HudFontRef);
+                        bw.Write(hudFontName);
+                        return;
+                    }
+                    case ZScriptObject zo when zo.Class.Name.Equals("DynamicValueInterpolator", StringComparison.OrdinalIgnoreCase) &&
+                        zo.NativeHost is ZScriptNativeRegistry.DynamicValueInterpolatorState dynState:
+                        bw.Write((byte)Tag.DynamicValueInterpolatorRef);
+                        bw.Write(dynState.Value);
+                        bw.Write(dynState.ChangeFactor);
+                        bw.Write(dynState.MinChange);
+                        bw.Write(dynState.MaxChange);
+                        return;
+                    case ZScriptObject zo when zo.Class.Name.Equals("InventoryBarState", StringComparison.OrdinalIgnoreCase):
+                        bw.Write((byte)Tag.InventoryBarStateRef);
+                        return;
                     case ZScriptObject zo when zo.NativeHost is Sector sec:
                         bw.Write((byte)Tag.SectorRef);
                         bw.Write(sec.Id);
@@ -714,6 +767,10 @@ public static class ZScriptSerializer
     private readonly record struct DeferredSectorRef(int SectorId);
     private readonly record struct DeferredLineRef(int LineId);
     private readonly record struct DeferredSideRef(int SideId);
+    private readonly record struct DeferredFontRef(string FontName);
+    private readonly record struct DeferredHudFontRef(string FontName);
+    private readonly record struct DeferredDynamicValueInterpolator(int Value, double ChangeFactor, int MinChange, int MaxChange);
+    private readonly record struct DeferredInventoryBarState;
 
     private static Dictionary<string, object?> ReadRawFields(BinaryReader br)
     {
@@ -774,11 +831,16 @@ public static class ZScriptSerializer
             case Tag.SectorRef: return new DeferredSectorRef(br.ReadInt32());
             case Tag.LineRef: return new DeferredLineRef(br.ReadInt32());
             case Tag.SideRef: return new DeferredSideRef(br.ReadInt32());
+            case Tag.FontRef: return new DeferredFontRef(br.ReadString());
+            case Tag.HudFontRef: return new DeferredHudFontRef(br.ReadString());
+            case Tag.DynamicValueInterpolatorRef:
+                return new DeferredDynamicValueInterpolator(br.ReadInt32(), br.ReadDouble(), br.ReadInt32(), br.ReadInt32());
+            case Tag.InventoryBarStateRef: return new DeferredInventoryBarState();
             default: return null;
         }
     }
 
-    private static void ApplyRawFields(ZScriptWorldRuntime runtime, ZScriptObject obj, Dictionary<string, object?> raw, Dictionary<int, ZScriptObject> idToObj)
+    private static void ApplyRawFields(ZScriptWorldRuntime runtime, ZScriptObject obj, Dictionary<string, object?> raw, Dictionary<int, ZScriptObject> idToObj, bool preserveInitializedNativeFields = false)
     {
         foreach (var kv in raw)
         {
@@ -794,9 +856,30 @@ public static class ZScriptSerializer
             else
             {
                 var resolved = ResolveRawValue(runtime, kv.Value, field.Type, idToObj);
+                if (preserveInitializedNativeFields && ShouldPreserveInitializedField(obj.GetScriptField(field), resolved))
+                    continue;
                 obj.SetScriptField(field, resolved);
             }
         }
+    }
+
+    private static bool ShouldPreserveInitializedField(ZScriptValue existing, ZScriptValue incoming)
+    {
+        if (existing.Kind != ZScriptRegKind.Ref || existing.RefVal == null)
+            return false;
+
+        if (existing.RefVal is ZScriptObject existingObj && existingObj.Class.IsNative && existingObj.NativeHost != null)
+        {
+            if (incoming.Kind != ZScriptRegKind.Ref || incoming.RefVal is not ZScriptObject incomingObj || incomingObj.NativeHost == null)
+                return true;
+        }
+        else if (existing.RefVal is ZScriptArray existingArr && existingArr.Size > 0)
+        {
+            if (incoming.Kind != ZScriptRegKind.Ref || incoming.RefVal is not ZScriptArray incomingArr || incomingArr.Size == 0)
+                return true;
+        }
+
+        return false;
     }
 
     private static ZScriptValue ResolveRawValue(ZScriptWorldRuntime runtime, object? raw, ZScriptType expectedType, Dictionary<int, ZScriptObject> idToObj)
@@ -834,6 +917,35 @@ public static class ZScriptSerializer
                 return (uint)sdr.SideId < (uint)runtime.World.Sides.Count
                     ? ZScriptValue.FromRef(runtime.WrapSide(runtime.World.Sides[sdr.SideId]))
                     : ZScriptValue.Null;
+            case DeferredFontRef fr:
+            {
+                var fontCls = runtime.Program.FindClass("Font");
+                if (fontCls == null) return ZScriptValue.Null;
+                string name = string.IsNullOrEmpty(fr.FontName) ? Helion.Util.Constants.Fonts.Small : fr.FontName;
+                return ZScriptValue.FromRef(fontCls.CreateInstance(0, name));
+            }
+            case DeferredHudFontRef hfr:
+            {
+                var hudFontCls = runtime.Program.FindClass("HUDFont");
+                var fontCls = runtime.Program.FindClass("Font");
+                if (hudFontCls == null) return ZScriptValue.Null;
+                ZScriptObject? fontObj = !string.IsNullOrEmpty(hfr.FontName) && fontCls != null
+                    ? fontCls.CreateInstance(0, hfr.FontName)
+                    : runtime.SmallFontObject;
+                return ZScriptValue.FromRef(hudFontCls.CreateInstance(0, fontObj));
+            }
+            case DeferredDynamicValueInterpolator dvi:
+            {
+                var dynCls = runtime.Program.FindClass("DynamicValueInterpolator");
+                if (dynCls == null) return ZScriptValue.Null;
+                var state = new ZScriptNativeRegistry.DynamicValueInterpolatorState(dvi.Value, dvi.ChangeFactor, dvi.MinChange, dvi.MaxChange);
+                return ZScriptValue.FromRef(dynCls.CreateInstance(runtime.Thinkers.AllocateObjectId(), state));
+            }
+            case DeferredInventoryBarState:
+            {
+                var invBarCls = runtime.Program.FindClass("InventoryBarState");
+                return invBarCls != null ? ZScriptValue.FromRef(invBarCls.CreateInstance(0)) : ZScriptValue.Null;
+            }
             case DeferredArray da:
             {
                 var elemType = expectedType.ElementType ?? ZScriptType.Int;

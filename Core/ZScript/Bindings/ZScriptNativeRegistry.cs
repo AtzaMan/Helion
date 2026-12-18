@@ -40,7 +40,7 @@ namespace Helion.ZScript.Bindings;
 /// CVar, EventHandler, Console, Screen, BaseStatusBar, Font, TexMan, TextureId, Shape2D, Menu, Quat)
 /// directly onto Helion engine types.
 /// </summary>
-public static class ZScriptNativeRegistry
+public static partial class ZScriptNativeRegistry
 {
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
@@ -75,12 +75,17 @@ public static class ZScriptNativeRegistry
     public const int DtaTranslationIndex = DtaBase + 27;
     public const int DtaVirtualWidthF = DtaBase + 28;
     public const int DtaVirtualHeightF = DtaBase + 29;
+    public const int DtaRotate = DtaBase + 31;
+    public const int DtaDestWidthF = DtaBase + 32;
+    public const int DtaDestHeightF = DtaBase + 33;
+    public const int DtaLeftOffsetF = DtaBase + 45;
+    public const int DtaTopOffsetF = DtaBase + 46;
 
     public static void RegisterAll(ZScriptCompiledProgram program)
     {
         RegisterConstants(program);
 
-        var objCls = EnsureClass(program, "Object", null, ZScriptScope.Data, isStruct: false);
+        var objCls = EnsureClass(program, "Object", null, ZScriptScope.Virtual, isStruct: false);
         var thinkerCls = EnsureClass(program, "Thinker", "Object", ZScriptScope.Play, isStruct: false);
         var actorCls = EnsureClass(program, "Actor", "Thinker", ZScriptScope.Play, isStruct: false);
         EnsureClass(program, "FastProjectile", "Actor", ZScriptScope.Play, isStruct: false);
@@ -89,11 +94,37 @@ public static class ZScriptNativeRegistry
         var spotLightCls = EnsureClass(program, "Spotlight", "PointLight", ZScriptScope.Play, isStruct: false);
 
         var invCls = EnsureClass(program, "Inventory", "Actor", ZScriptScope.Play, isStruct: false);
-        EnsureClass(program, "CustomInventory", "Inventory", ZScriptScope.Play, isStruct: false);
-        var weaponCls = EnsureClass(program, "Weapon", "Inventory", ZScriptScope.Play, isStruct: false);
+        var stateProviderCls = EnsureClass(program, "StateProvider", "Inventory", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "CustomInventory", "StateProvider", ZScriptScope.Play, isStruct: false);
+        var weaponCls = EnsureClass(program, "Weapon", "StateProvider", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "DoomWeapon", "Weapon", ZScriptScope.Play, isStruct: false);
         var ammoCls = EnsureClass(program, "Ammo", "Inventory", ZScriptScope.Play, isStruct: false);
         var powerupCls = EnsureClass(program, "Powerup", "Inventory", ZScriptScope.Play, isStruct: false);
         EnsureClass(program, "PowerupGiver", "Inventory", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "PowerInvulnerable", "Powerup", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "PowerIronFeet", "Powerup", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "PowerInvisibility", "Powerup", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "PowerTorch", "Powerup", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "PowerStrength", "Powerup", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "PowerDamage", "Powerup", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "PowerSpeed", "Powerup", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "Health", "Inventory", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "Armor", "Inventory", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "BasicArmor", "Armor", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "BasicArmorPickup", "Armor", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "BasicArmorBonus", "Armor", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "Key", "Inventory", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "BackpackItem", "Inventory", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "Backpack", "BackpackItem", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "MapRevealer", "Inventory", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "AllMap", "MapRevealer", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "Blood", "Actor", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "BulletPuff", "Actor", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "RealGibs", "Actor", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "IceChunk", "Actor", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "SwitchableDecoration", "Actor", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "RandomSpawner", "Actor", ZScriptScope.Play, isStruct: false);
+        EnsureClass(program, "VisualThinker", "Thinker", ZScriptScope.Play, isStruct: false);
         var playerPawnCls = EnsureClass(program, "PlayerPawn", "Actor", ZScriptScope.Play, isStruct: false);
         EnsureClass(program, "DoomPlayer", "PlayerPawn", ZScriptScope.Play, isStruct: false);
 
@@ -109,10 +140,10 @@ public static class ZScriptNativeRegistry
         var sideCls = EnsureClass(program, "Side", null, ZScriptScope.Play, isStruct: true);
         var vertexCls = EnsureClass(program, "Vertex", null, ZScriptScope.Play, isStruct: true);
 
-        var thinkerIterCls = EnsureClass(program, "ThinkerIterator", "Object", ZScriptScope.Play, isStruct: false);
-        var actorIterCls = EnsureClass(program, "ActorIterator", "Object", ZScriptScope.Play, isStruct: false);
-        var blockIterCls = EnsureClass(program, "BlockThingsIterator", "Object", ZScriptScope.Play, isStruct: false);
-        var blockLinesIterCls = EnsureClass(program, "BlockLinesIterator", "Object", ZScriptScope.Play, isStruct: false);
+        var thinkerIterCls = EnsureClass(program, "ThinkerIterator", "Object", ZScriptScope.Data, isStruct: false);
+        var actorIterCls = EnsureClass(program, "ActorIterator", "Object", ZScriptScope.Data, isStruct: false);
+        var blockIterCls = EnsureClass(program, "BlockThingsIterator", "Object", ZScriptScope.Data, isStruct: false);
+        var blockLinesIterCls = EnsureClass(program, "BlockLinesIterator", "Object", ZScriptScope.Data, isStruct: false);
         var sectorTagIterCls = EnsureClass(program, "SectorTagIterator", "Object", ZScriptScope.Play, isStruct: false);
         var lineIdIterCls = EnsureClass(program, "LineIdIterator", "Object", ZScriptScope.Play, isStruct: false);
         var lineTraceDataCls = EnsureClass(program, "FLineTraceData", null, ZScriptScope.Data, isStruct: true);
@@ -121,6 +152,7 @@ public static class ZScriptNativeRegistry
         var particleParamsCls = EnsureClass(program, "FSpawnParticleParams", null, ZScriptScope.Data, isStruct: true);
 
         var cvarCls = EnsureClass(program, "CVar", "Object", ZScriptScope.Data, isStruct: false);
+        EnsureClass(program, "CustomStringCVar", "Object", ZScriptScope.Data, isStruct: false);
         var consoleCls = EnsureClass(program, "Console", null, ZScriptScope.Data, isStruct: true);
         var quatCls = EnsureClass(program, "Quat", null, ZScriptScope.Data, isStruct: true);
         var texIdCls = EnsureClass(program, "TextureId", null, ZScriptScope.Data, isStruct: true);
@@ -128,6 +160,13 @@ public static class ZScriptNativeRegistry
         var canvasCls = EnsureClass(program, "Canvas", "Object", ZScriptScope.Ui, isStruct: false);
         var wadsCls = EnsureClass(program, "Wads", null, ZScriptScope.Data, isStruct: true);
         var fontCls = EnsureClass(program, "Font", "Object", ZScriptScope.Data, isStruct: false);
+        var hudFontCls = EnsureClass(program, "HUDFont", "Object", ZScriptScope.Ui, isStruct: false);
+        var brokenLinesCls = EnsureClass(program, "BrokenLines", "Object", ZScriptScope.Data, isStruct: false);
+        var dynValInterpCls = EnsureClass(program, "DynamicValueInterpolator", "Object", ZScriptScope.Data, isStruct: false);
+        var bindingsCls = EnsureClass(program, "Bindings", null, ZScriptScope.Data, isStruct: true);
+        var shaderCls = EnsureClass(program, "Shader", null, ZScriptScope.Data, isStruct: true);
+        var ppShaderCls = EnsureClass(program, "PPShader", null, ZScriptScope.Data, isStruct: true);
+        var netCmdCls = EnsureClass(program, "NetworkCommand", null, ZScriptScope.Play, isStruct: true);
         var shape2DTransformCls = EnsureClass(program, "Shape2DTransform", "Object", ZScriptScope.Data, isStruct: false);
         var shape2DCls = EnsureClass(program, "Shape2D", "Object", ZScriptScope.Data, isStruct: false);
         var stringTableCls = EnsureClass(program, "StringTable", null, ZScriptScope.Data, isStruct: true);
@@ -139,16 +178,23 @@ public static class ZScriptNativeRegistry
         var consoleEventCls = EnsureClass(program, "ConsoleEvent", null, ZScriptScope.Data, isStruct: true);
         var replaceEventCls = EnsureClass(program, "ReplaceEvent", null, ZScriptScope.Data, isStruct: true);
         var replacedEventCls = EnsureClass(program, "ReplacedEvent", null, ZScriptScope.Data, isStruct: true);
-        var inputEventCls = EnsureClass(program, "InputEvent", null, ZScriptScope.Ui, isStruct: true);
-        var uiEventCls = EnsureClass(program, "UiEvent", null, ZScriptScope.Ui, isStruct: true);
+        var inputEventCls = EnsureClass(program, "InputEvent", null, ZScriptScope.Data, isStruct: true);
+        var uiEventCls = EnsureClass(program, "UiEvent", null, ZScriptScope.Data, isStruct: true);
         var staticHandlerCls = EnsureClass(program, "StaticEventHandler", "Object", ZScriptScope.Play, isStruct: false);
         var handlerCls = EnsureClass(program, "EventHandler", "StaticEventHandler", ZScriptScope.Play, isStruct: false);
         var screenCls = EnsureClass(program, "Screen", null, ZScriptScope.Ui, isStruct: true);
         var statusBarCls = EnsureClass(program, "BaseStatusBar", "Object", ZScriptScope.Ui, isStruct: false);
+        EnsureClass(program, "DoomStatusBar", "BaseStatusBar", ZScriptScope.Ui, isStruct: false);
+        var statusScreenCls = EnsureClass(program, "StatusScreen", "Object", ZScriptScope.Ui, isStruct: false);
+        EnsureClass(program, "DoomStatusScreen", "StatusScreen", ZScriptScope.Ui, isStruct: false);
 
         // Menu / OptionMenu UI classes
         var menuCls = EnsureClass(program, "Menu", "Object", ZScriptScope.Ui, isStruct: false);
         EnsureClass(program, "GenericMenu", "Menu", ZScriptScope.Ui, isStruct: false);
+        EnsureClass(program, "ListMenu", "Menu", ZScriptScope.Ui, isStruct: false);
+        EnsureClass(program, "MessageBoxMenu", "Menu", ZScriptScope.Ui, isStruct: false);
+        EnsureClass(program, "MenuDelegateBase", "Object", ZScriptScope.Ui, isStruct: false);
+        EnsureClass(program, "DoomMenuDelegate", "MenuDelegateBase", ZScriptScope.Ui, isStruct: false);
         var optMenuCls = EnsureClass(program, "OptionMenu", "Menu", ZScriptScope.Ui, isStruct: false);
         var menuDescCls = EnsureClass(program, "MenuDescriptor", "Object", ZScriptScope.Ui, isStruct: false);
         var optMenuDescCls = EnsureClass(program, "OptionMenuDescriptor", "MenuDescriptor", ZScriptScope.Ui, isStruct: false);
@@ -172,9 +218,34 @@ public static class ZScriptNativeRegistry
             screenCls, statusBarCls, fontCls, texIdCls, shape2DCls, actorCls, lineCls, sectorCls, playerInfoCls);
         RegisterMenuBindings(menuCls, optMenuCls, menuDescCls, optMenuDescCls, optMenuItemCls,
             optMenuItemOptCls, optMenuItemSliderCls, optMenuItemCtrlCls, optMenuItemCmdCls, optMenuSettingsCls, cvarCls, fontCls);
+        RegisterProjectBrutalityExtensions(program);
+        RegisterProjectBrutalityExtensions2(program);
+
+        dynLightCls.Constants["PointLight"] = ZScriptValue.FromInt((int)Helion.Resources.Definitions.Zdoom.DynamicLightType.Point);
+        dynLightCls.Constants["PulseLight"] = ZScriptValue.FromInt((int)Helion.Resources.Definitions.Zdoom.DynamicLightType.Pulse);
+        dynLightCls.Constants["FlickerLight"] = ZScriptValue.FromInt((int)Helion.Resources.Definitions.Zdoom.DynamicLightType.Flicker);
+        dynLightCls.Constants["RandomFlickerLight"] = ZScriptValue.FromInt((int)Helion.Resources.Definitions.Zdoom.DynamicLightType.Flicker2);
+        dynLightCls.Constants["SectorLight"] = ZScriptValue.FromInt((int)Helion.Resources.Definitions.Zdoom.DynamicLightType.Sector);
+        dynLightCls.Constants["LF_SUBTRACTIVE"] = ZScriptValue.FromInt(1);
+        dynLightCls.Constants["LF_ADDITIVE"] = ZScriptValue.FromInt(2);
+        dynLightCls.Constants["LF_DONTLIGHTSELF"] = ZScriptValue.FromInt(4);
+        dynLightCls.Constants["LF_ATTENUATE"] = ZScriptValue.FromInt(8);
+        dynLightCls.Constants["LF_NOSHADOWMAP"] = ZScriptValue.FromInt(16);
+        dynLightCls.Constants["LF_DONTLIGHTACTORS"] = ZScriptValue.FromInt(32);
+        dynLightCls.Constants["LF_SPOT"] = ZScriptValue.FromInt(64);
+        dynLightCls.Constants["LF_DONTLIGHTOTHERS"] = ZScriptValue.FromInt(128);
 
         _ = dynLightCls;
         _ = pointLightCls;
+        _ = stateProviderCls;
+        _ = hudFontCls;
+        _ = brokenLinesCls;
+        _ = dynValInterpCls;
+        _ = bindingsCls;
+        _ = shaderCls;
+        _ = ppShaderCls;
+        _ = netCmdCls;
+        _ = statusScreenCls;
     }
 
     private static void RegisterConstants(ZScriptCompiledProgram program)
@@ -458,34 +529,49 @@ public static class ZScriptNativeRegistry
         g["DTA_VirtualWidthF"] = ZScriptValue.FromInt(DtaVirtualWidthF);
         g["DTA_VirtualHeightF"] = ZScriptValue.FromInt(DtaVirtualHeightF);
 
-        // StatusBar HUD states & DI_* alignment flags
+        // StatusBar HUD states & DI_* alignment flags (matching GZDoom base_sbar.h semantics)
         g["HUD_StatusBar"] = ZScriptValue.FromInt(0);
         g["HUD_Fullscreen"] = ZScriptValue.FromInt(1);
         g["HUD_None"] = ZScriptValue.FromInt(2);
         g["HUD_AltHud"] = ZScriptValue.FromInt(3);
 
-        g["DI_SCREEN_TOP"] = ZScriptValue.FromInt(0x0000);
-        g["DI_SCREEN_VCENTER"] = ZScriptValue.FromInt(0x0100);
-        g["DI_SCREEN_BOTTOM"] = ZScriptValue.FromInt(0x0200);
-        g["DI_SCREEN_LEFT"] = ZScriptValue.FromInt(0x0000);
-        g["DI_SCREEN_HCENTER"] = ZScriptValue.FromInt(0x0400);
-        g["DI_SCREEN_RIGHT"] = ZScriptValue.FromInt(0x0800);
-        g["DI_SCREEN_CENTER"] = ZScriptValue.FromInt(0x0500);
-        g["DI_SCREEN_LEFT_TOP"] = ZScriptValue.FromInt(0x0000);
-        g["DI_SCREEN_RIGHT_TOP"] = ZScriptValue.FromInt(0x0800);
-        g["DI_SCREEN_LEFT_BOTTOM"] = ZScriptValue.FromInt(0x0200);
-        g["DI_SCREEN_RIGHT_BOTTOM"] = ZScriptValue.FromInt(0x0A00);
-        g["DI_SCREEN_CENTER_TOP"] = ZScriptValue.FromInt(0x0400);
-        g["DI_SCREEN_CENTER_BOTTOM"] = ZScriptValue.FromInt(0x0600);
-        g["DI_ITEM_TOP"] = ZScriptValue.FromInt(0x0001);
-        g["DI_ITEM_VCENTER"] = ZScriptValue.FromInt(0x0002);
-        g["DI_ITEM_BOTTOM"] = ZScriptValue.FromInt(0x0004);
-        g["DI_ITEM_LEFT"] = ZScriptValue.FromInt(0x0010);
-        g["DI_ITEM_HCENTER"] = ZScriptValue.FromInt(0x0020);
-        g["DI_ITEM_RIGHT"] = ZScriptValue.FromInt(0x0040);
-        g["DI_ITEM_CENTER"] = ZScriptValue.FromInt(0x0022);
-        g["DI_ITEM_CENTER_BOTTOM"] = ZScriptValue.FromInt(0x0024);
-        g["DI_ITEM_OFFSETS"] = ZScriptValue.FromInt(0x0080);
+        const int DiScreenManual = 0x00080000;
+        g["DI_SCREEN_AUTO"] = ZScriptValue.FromInt(0x00000000);
+        g["DI_SCREEN_MANUAL_ALIGN"] = ZScriptValue.FromInt(DiScreenManual);
+        g["DI_SCREEN_TOP"] = ZScriptValue.FromInt(DiScreenManual | 0x0000);
+        g["DI_SCREEN_VCENTER"] = ZScriptValue.FromInt(DiScreenManual | 0x0100);
+        g["DI_SCREEN_BOTTOM"] = ZScriptValue.FromInt(DiScreenManual | 0x0200);
+        g["DI_SCREEN_LEFT"] = ZScriptValue.FromInt(DiScreenManual | 0x0000);
+        g["DI_SCREEN_HCENTER"] = ZScriptValue.FromInt(DiScreenManual | 0x0400);
+        g["DI_SCREEN_RIGHT"] = ZScriptValue.FromInt(DiScreenManual | 0x0800);
+        g["DI_SCREEN_CENTER"] = ZScriptValue.FromInt(DiScreenManual | 0x0500);
+        g["DI_SCREEN_LEFT_TOP"] = ZScriptValue.FromInt(DiScreenManual | 0x0000);
+        g["DI_SCREEN_RIGHT_TOP"] = ZScriptValue.FromInt(DiScreenManual | 0x0800);
+        g["DI_SCREEN_LEFT_BOTTOM"] = ZScriptValue.FromInt(DiScreenManual | 0x0200);
+        g["DI_SCREEN_RIGHT_BOTTOM"] = ZScriptValue.FromInt(DiScreenManual | 0x0A00);
+        g["DI_SCREEN_CENTER_TOP"] = ZScriptValue.FromInt(DiScreenManual | 0x0400);
+        g["DI_SCREEN_CENTER_BOTTOM"] = ZScriptValue.FromInt(DiScreenManual | 0x0600);
+        g["DI_SCREEN_HMASK"] = ZScriptValue.FromInt(DiScreenManual | 0x0C00);
+        g["DI_SCREEN_VMASK"] = ZScriptValue.FromInt(DiScreenManual | 0x0300);
+
+        g["DI_ITEM_BOTTOM"] = ZScriptValue.FromInt(0x00000000);
+        g["DI_ITEM_TOP"] = ZScriptValue.FromInt(0x00100000);
+        g["DI_ITEM_VCENTER"] = ZScriptValue.FromInt(0x00200000);
+        g["DI_ITEM_VOFFSET"] = ZScriptValue.FromInt(0x00300000);
+        g["DI_ITEM_VMASK"] = ZScriptValue.FromInt(0x00300000);
+        g["DI_ITEM_HCENTER"] = ZScriptValue.FromInt(0x00000000);
+        g["DI_ITEM_LEFT"] = ZScriptValue.FromInt(0x00400000);
+        g["DI_ITEM_RIGHT"] = ZScriptValue.FromInt(0x00800000);
+        g["DI_ITEM_HOFFSET"] = ZScriptValue.FromInt(0x00C00000);
+        g["DI_ITEM_HMASK"] = ZScriptValue.FromInt(0x00C00000);
+        g["DI_ITEM_OFFSETS"] = ZScriptValue.FromInt(0x00F00000);
+        g["DI_ITEM_CENTER"] = ZScriptValue.FromInt(0x00200000);
+        g["DI_ITEM_CENTER_BOTTOM"] = ZScriptValue.FromInt(0x00000000);
+        g["DI_ITEM_CENTER_TOP"] = ZScriptValue.FromInt(0x00100000);
+        g["DI_ITEM_LEFT_TOP"] = ZScriptValue.FromInt(0x00500000);
+        g["DI_ITEM_RIGHT_TOP"] = ZScriptValue.FromInt(0x00900000);
+        g["DI_ITEM_LEFT_BOTTOM"] = ZScriptValue.FromInt(0x00400000);
+        g["DI_ITEM_RIGHT_BOTTOM"] = ZScriptValue.FromInt(0x00800000);
         g["DI_TEXT_ALIGN_LEFT"] = ZScriptValue.FromInt(0);
         g["DI_TEXT_ALIGN_RIGHT"] = ZScriptValue.FromInt(0x1000);
         g["DI_TEXT_ALIGN_CENTER"] = ZScriptValue.FromInt(0x2000);
@@ -660,6 +746,33 @@ public static class ZScriptNativeRegistry
     private static ZScriptWorldRuntime? GetRuntime(ZScriptVm vm) => vm.WorldContext as ZScriptWorldRuntime;
     private static Entity? GetEntity(ZScriptObject? obj) =>
         obj is { IsDestroyed: false, NativeHost: Entity e } && !e.IsDisposed && e.Definition != null ? e : null;
+
+    private static EntityDefinition? ResolveActorEntityDef(ZScriptVm vm, ZScriptObject? obj)
+    {
+        if (obj == null)
+            return null;
+        if (GetEntity(obj) is Entity e)
+            return e.Definition;
+        if (obj.NativeHost is Weapon w)
+            return w.Definition;
+        if (obj.NativeHost is EntityDefinition ed)
+            return ed;
+        return GetRuntime(vm)?.World.EntityManager.DefinitionComposer.GetByName(obj.Class.Name);
+    }
+
+    private static Entity? ResolveActorPointer(Entity e, int ptr) => ptr switch
+    {
+        0 => e,                            // AAPTR_DEFAULT
+        1 => null,                         // AAPTR_NULL
+        2 => e.Target(),                   // AAPTR_TARGET
+        4 => e.Master() ?? e.Owner(),      // AAPTR_MASTER
+        8 => e.Tracer(),                   // AAPTR_TRACER
+        16 => FindAimTarget(e, 2048.0),    // AAPTR_PLAYER_GETTARGET
+        64 => e.World.Player,              // AAPTR_PLAYER1
+        1024 => e.World.Player,            // AAPTR_FRIENDPLAYER
+        2048 => FindAimTarget(e, 2048.0),  // AAPTR_LINETARGET
+        _ => e
+    };
     private static string ReadStringOrName(ZScriptVm vm, in ZScriptValue val) => val.Kind switch
     {
         ZScriptRegKind.String => val.StringVal ?? string.Empty,
@@ -1168,9 +1281,11 @@ public static class ZScriptNativeRegistry
         AddField(actorCls, "tid", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(GetEntity(self)?.ThingId ?? 0), readOnly: true);
         AddField(actorCls, "floorz", ZScriptType.Double, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromFloat(GetEntity(self)?.HighestFloorZ ?? 0), readOnly: true);
+            (_, self) => ZScriptValue.FromFloat(GetEntity(self)?.HighestFloorZ ?? 0),
+            (_, self, val) => { if (GetEntity(self) is Entity e) e.HighestFloorZ = val.AsDouble(); });
         AddField(actorCls, "ceilingz", ZScriptType.Double, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromFloat(GetEntity(self)?.LowestCeilingZ ?? 0), readOnly: true);
+            (_, self) => ZScriptValue.FromFloat(GetEntity(self)?.LowestCeilingZ ?? 0),
+            (_, self, val) => { if (GetEntity(self) is Entity e) e.LowestCeilingZ = val.AsDouble(); });
 
         // Special args[5] array on Actor (used by DynamicLight / Spotlight / special actors)
         AddField(actorCls, "args", ZScriptType.ForArray(ZScriptType.Int), ZScriptScope.Play,
@@ -1231,7 +1346,8 @@ public static class ZScriptNativeRegistry
             (vm, self) => ZScriptValue.FromRef(GetEntity(self) is Entity e ? GetRuntime(vm)?.WrapSector(e.Sector) : null), readOnly: true);
 
         AddField(actorCls, "player", ZScriptType.ForClass(playerInfoCls), ZScriptScope.Play,
-            (vm, self) => ZScriptValue.FromRef(GetEntity(self)?.PlayerObj is { } p ? GetRuntime(vm)?.WrapPlayer(p) : null), readOnly: true);
+            (vm, self) => ZScriptValue.FromRef(GetEntity(self)?.PlayerObj is { } p ? GetRuntime(vm)?.WrapPlayer(p) : null),
+            (_, _, _) => { });
 
         // Actor boolean flags (`bFLAG`)
         AddActorFlagBit(actorCls, "bSOLID", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag2, (e, v) => e.World.PhysicsManager.SetSolidDynamic(e, v));
@@ -1254,7 +1370,7 @@ public static class ZScriptNativeRegistry
         AddActorFlag(actorCls, "bNOEXPLODEFLOOR", e => e.NoExplodeFloor, (e, v) => e.NoExplodeFloor = v);
         AddActorFlag(actorCls, "bCEILINGHUGGER", e => e.CeilingHugger, (e, v) => e.CeilingHugger = v);
         AddActorFlag(actorCls, "bFLOORHUGGER", e => e.FloorHugger, (e, v) => e.FloorHugger = v);
-        AddActorFlag(actorCls, "bBOUNCEONCEILINGS", e => e.BounceOnCeilings, (e, v) => e.BounceOnCeilings = v);
+        AddActorFlag(actorCls, "bBOUNCEONCEILINGS", e => e.BounceOnCeilings, (e, v) => { e.BounceOnCeilings = v; e.RefreshZDoomBounceActive(); });
         AddActorFlagBit(actorCls, "bCOUNTKILL", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag21, (e, v) => e.SetCountKillFlag(v));
         AddActorFlagBit(actorCls, "bSKULLFLY", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag22, (e, v) => e.Flags.SetSkullfly(v));
         AddActorFlagBit(actorCls, "bCOUNTITEM", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag20, (e, v) => e.SetCountItemFlag(v));
@@ -1316,6 +1432,14 @@ public static class ZScriptNativeRegistry
         AddActorFlag(actorCls, "bROLLSPRITE",
             e => (e.RenderFlags & (int)ZScriptRenderFlags.RollSprite) != 0,
             (e, v) => e.RenderFlags = v ? (e.RenderFlags | (int)ZScriptRenderFlags.RollSprite) : (e.RenderFlags & ~(int)ZScriptRenderFlags.RollSprite),
+            wakeOnChange: false);
+        AddActorFlag(actorCls, "bROLLCENTER",
+            e => (e.RenderFlags & (int)ZScriptRenderFlags.RollCenter) != 0,
+            (e, v) => e.RenderFlags = v ? (e.RenderFlags | (int)ZScriptRenderFlags.RollCenter) : (e.RenderFlags & ~(int)ZScriptRenderFlags.RollCenter),
+            wakeOnChange: false);
+        AddActorFlag(actorCls, "bYFLIP",
+            e => (e.RenderFlags & (int)ZScriptRenderFlags.YFlip) != 0,
+            (e, v) => e.RenderFlags = v ? (e.RenderFlags | (int)ZScriptRenderFlags.YFlip) : (e.RenderFlags & ~(int)ZScriptRenderFlags.YFlip),
             wakeOnChange: false);
         var interpAnglesField = AddField(actorCls, "bINTERPOLATEANGLES", ZScriptType.Bool, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromBool(GetEntity(self) is Entity e && (e.RenderFlags & (int)ZScriptRenderFlags.InterpolateAngles) != 0),
@@ -1483,10 +1607,20 @@ public static class ZScriptNativeRegistry
                 rc = 0;
                 if (GetEntity(self) is not Entity e || args.Length == 0 || args[0].RefVal is not ZScriptVec3 v) return;
                 bool moving = args.Length > 1 && args[1].AsBool();
+                var savedBlockingEntity = e.BlockingEntity;
+                int savedBlockingLine = e.BlockingBlockLineIndex;
+                var savedScriptBlockingLine = e.ScriptBlockingLine;
+                var savedBlockingPlane = e.BlockingSectorPlane;
+                var savedBlockingSector3D = e.BlockingSector3D;
                 e.UnlinkFromWorld();
                 e.Position = v.ToVec3D();
                 if (!moving) e.PrevPosition = e.Position;
                 e.World.Link(e);
+                e.BlockingEntity = savedBlockingEntity;
+                e.BlockingBlockLineIndex = savedBlockingLine;
+                e.ScriptBlockingLine = savedScriptBlockingLine;
+                e.BlockingSectorPlane = savedBlockingPlane;
+                e.BlockingSector3D = savedBlockingSector3D;
             }, ("newpos", ZScriptType.Vector3, null), ("moving", ZScriptType.Bool, ZScriptValue.FromBool(false)));
 
         AddMethod(actorCls, "SetXYZ", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
@@ -1687,7 +1821,6 @@ public static class ZScriptNativeRegistry
         AddScriptStructField(lineTraceDataCls, "HitSector", ZScriptType.ForClass(sectorCls));
         AddScriptStructField(lineTraceDataCls, "LineSide", ZScriptType.Int);
         AddScriptStructField(lineTraceDataCls, "LinePart", ZScriptType.Int);
-        AddScriptStructField(lineTraceDataCls, "Hit3DFloor", ZScriptType.Bool);
         AddScriptStructField(lineTraceDataCls, "HitTexture", ZScriptType.ForClass(texIdCls));
 
         AddMethod(actorCls, "LineTrace", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.None,
@@ -1726,7 +1859,7 @@ public static class ZScriptNativeRegistry
                     SetStructField(td, "HitSector", trace.HitSector != null && rt != null ? ZScriptValue.FromRef(rt.WrapSector(trace.HitSector)) : ZScriptValue.Null);
                     SetStructField(td, "LineSide", ZScriptValue.FromInt(trace.LineSide));
                     SetStructField(td, "LinePart", ZScriptValue.FromInt(trace.LinePart));
-                    SetStructField(td, "Hit3DFloor", ZScriptValue.FromBool(trace.Hit3DFloor));
+                    SetStructField(td, "Hit3DFloor", trace.Hit3DFloorObj != null && rt != null ? ZScriptValue.FromRef(rt.WrapSector3D(trace.Hit3DFloorObj)) : ZScriptValue.Null);
                     SetStructField(td, "HitTexture", rt != null ? ZScriptValue.FromRef(rt.CreateTextureId(trace.HitTexture)) : ZScriptValue.Null);
                 }
 
@@ -1832,7 +1965,9 @@ public static class ZScriptNativeRegistry
                 rc = 0;
                 if (GetEntity(self) is not Entity e || args.Length == 0) return;
                 double sx = args[0].AsDouble();
-                double sy = args.Length > 1 ? args[1].AsDouble() : sx;
+                double sy = args.Length > 1 ? args[1].AsDouble() : 0.0;
+                if (sy == 0.0)
+                    sy = sx;
                 e.Scale = new Vec2D(sx, sy);
             }, ("scalex", ZScriptType.Double, null), ("scaley", ZScriptType.Double, ZScriptValue.FromFloat(0)));
 
@@ -2097,7 +2232,7 @@ public static class ZScriptNativeRegistry
                 }
             }, ("scale", ZScriptType.Double, null));
 
-        AddMethod(actorCls, "A_StartSound", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
+        AddMethod(actorCls, "A_StartSound", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
             (vm, self, args, _, out rc) =>
             {
                 rc = 0;
@@ -2110,16 +2245,23 @@ public static class ZScriptNativeRegistry
                 double attn = args.Length > 4 ? args[4].AsDouble() : 1.0;
                 float pitch = args.Length > 5 ? (float)args[5].AsDouble() : 0.0f;
                 bool looping = (flags & (256 | 4096)) != 0;
-                bool overlap = (flags & 8192) != 0;
+                bool overlap = (flags & (512 | 8192)) != 0;
                 bool noStop = (flags & 16384) != 0;
                 Helion.World.Entities.Definition.States.EntityActionFunctions.PlaySoundByName(
                     e, snd, channel, vol,
                     attn <= 0.0001 ? Helion.Audio.Attenuation.None : Helion.Audio.Attenuation.Default,
                     loop: looping, attenuationFactor: (float)Math.Max(0.01, attn),
-                    pitch: pitch > 0f ? pitch : 1.0f, noStop: noStop, overlap: overlap);
-            }, ("whattoplay", ZScriptType.Null, null));
+                    pitch: pitch > 0f ? pitch : 1.0f, noStop: noStop, overlap: overlap, stripChannelFlags: false);
+            },
+            ("whattoplay", ZScriptType.Null, null),
+            ("slot", ZScriptType.Int, ZScriptValue.FromInt(4)),
+            ("flags", ZScriptType.Int, ZScriptValue.Zero),
+            ("volume", ZScriptType.Double, ZScriptValue.FromFloat(1.0)),
+            ("attenuation", ZScriptType.Double, ZScriptValue.FromFloat(1.0)),
+            ("pitch", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("startTime", ZScriptType.Double, ZScriptValue.FromFloat(0.0)));
 
-        AddMethod(actorCls, "A_PlaySound", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
+        AddMethod(actorCls, "A_PlaySound", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
             (vm, self, args, _, out rc) =>
             {
                 rc = 0;
@@ -2130,11 +2272,74 @@ public static class ZScriptNativeRegistry
                 float vol = args.Length > 2 ? (float)args[2].AsDouble() : 1.0f;
                 bool looping = args.Length > 3 && args[3].AsBool();
                 double attn = args.Length > 4 ? args[4].AsDouble() : 1.0;
+                float pitch = args.Length > 6 ? (float)args[6].AsDouble() : 0.0f;
                 Helion.World.Entities.Definition.States.EntityActionFunctions.PlaySoundByName(
                     e, snd, channel, vol,
                     attn <= 0.0001 ? Helion.Audio.Attenuation.None : Helion.Audio.Attenuation.Default,
-                    loop: looping, attenuationFactor: (float)Math.Max(0.01, attn));
-            }, ("whattoplay", ZScriptType.Null, null));
+                    loop: looping, attenuationFactor: (float)Math.Max(0.01, attn),
+                    pitch: pitch > 0f ? pitch : 1.0f, stripChannelFlags: true);
+            },
+            ("whattoplay", ZScriptType.Null, ZScriptValue.FromString("weapons/pistol")),
+            ("slot", ZScriptType.Int, ZScriptValue.FromInt(4)),
+            ("volume", ZScriptType.Double, ZScriptValue.FromFloat(1.0)),
+            ("looping", ZScriptType.Bool, ZScriptValue.Zero),
+            ("attenuation", ZScriptType.Double, ZScriptValue.FromFloat(1.0)),
+            ("local", ZScriptType.Bool, ZScriptValue.Zero),
+            ("pitch", ZScriptType.Double, ZScriptValue.FromFloat(0.0)));
+
+        AddMethod(actorCls, "A_StopSound", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.Action,
+            (_, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self) is not Entity e) return;
+                int slot = args.Length > 0 ? args[0].AsInt() : 2; // CHAN_VOICE default
+                if (slot < 0) slot = 0;
+                WorldStatic.SoundManager.StopSoundBySource(e, slot, string.Empty);
+            }, ("slot", ZScriptType.Int, ZScriptValue.FromInt(2)));
+
+        AddMethod(actorCls, "A_StopAllSounds", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.Action,
+            (_, self, _, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self) is not Entity e) return;
+                WorldStatic.SoundManager.StopAllSoundsBySource(e);
+            });
+
+        AddMethod(actorCls, "A_SoundVolume", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.Action,
+            (_, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self) is not Entity e || args.Length < 2) return;
+                int channel = Math.Max(0, args[0].AsInt());
+                float vol = (float)Math.Clamp(args[1].AsDouble(), 0.0, 1.0);
+                WorldStatic.SoundManager.SetSoundVolumeBySource(e, channel, vol);
+            }, ("channel", ZScriptType.Int, ZScriptValue.FromInt(4)), ("volume", ZScriptType.Double, ZScriptValue.FromFloat(1.0)));
+
+        AddMethod(actorCls, "A_SoundPitch", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.Action,
+            (_, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self) is not Entity e || args.Length < 2) return;
+                int channel = Math.Max(0, args[0].AsInt());
+                float pitch = (float)Math.Clamp(args[1].AsDouble(), 0.05, 8.0);
+                WorldStatic.SoundManager.SetSoundPitchBySource(e, channel, pitch);
+            }, ("channel", ZScriptType.Int, ZScriptValue.FromInt(4)), ("pitch", ZScriptType.Double, ZScriptValue.FromFloat(1.0)));
+
+        AddMethod(actorCls, "IsActorPlayingSound", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.Action,
+            (vm, self, args, res, out rc) =>
+            {
+                rc = 1;
+                if (GetEntity(self) is not Entity e)
+                {
+                    res[0] = ZScriptValue.Zero;
+                    return;
+                }
+                int channel = args.Length > 0 ? Math.Max(0, args[0].AsInt()) : 0;
+                string? snd = args.Length > 1 ? ReadStringOrName(vm, args[1]) : null;
+                if (string.IsNullOrEmpty(snd))
+                    snd = null;
+                res[0] = ZScriptValue.FromBool(WorldStatic.SoundManager.IsSourcePlayingSound(e, channel, snd));
+            }, ("channel", ZScriptType.Int, ZScriptValue.Zero), ("snd", ZScriptType.Null, null));
 
         AddMethod(actorCls, "A_Explode", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
             (vm, self, args, _, out rc) =>
@@ -2213,19 +2418,31 @@ public static class ZScriptNativeRegistry
                 string type = ReadStringOrName(vm, args[0]);
                 double dist = args.Length > 1 ? args[1].AsDouble() : 0;
                 double zheight = args.Length > 2 ? args[2].AsDouble() : 0;
+                bool transferTranslation = args.Length > 4 && args[4].AsBool();
                 var pos = new Vec3D(e.Position.X + Math.Cos(e.AngleRadians) * dist, e.Position.Y + Math.Sin(e.AngleRadians) * dist, e.Position.Z + zheight);
-                var spawned = rt.World.EntityManager.Create(type, pos);
-                if (spawned != null && !spawned.IsDisposed)
+                var spawned = rt.World.EntityManager.Create(type, pos, beforeInit: s =>
                 {
                     if (!e.IsDisposed)
                     {
-                        spawned.AngleRadians = e.AngleRadians;
-                        spawned.SetMaster(e);
-                        spawned.SetOwner(Helion.World.Entities.Definition.States.EntityActionFunctions.ResolveOriginator(e.Owner()) ?? e);
+                        s.AngleRadians = e.AngleRadians;
+                        s.PrevAngleRadians = e.AngleRadians;
+                        s.SetMaster(e);
+                        s.SetOwner(Helion.World.Entities.Definition.States.EntityActionFunctions.ResolveOriginator(e.Owner()) ?? e);
+                        if (transferTranslation)
+                        {
+                            s.Properties.ColormapIndex = e.Properties.ColormapIndex;
+                            s.ScriptTranslation = e.ScriptTranslation;
+                        }
                     }
+                });
+                if (spawned != null && !spawned.IsDisposed)
                     res[0] = ZScriptValue.FromBool(true);
-                }
-            });
+            },
+            ("item", ZScriptType.Null, null),
+            ("distance", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("zheight", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("useammo", ZScriptType.Bool, ZScriptValue.FromBool(true)),
+            ("transfer_translation", ZScriptType.Bool, ZScriptValue.FromBool(false)));
 
         AddMethod(actorCls, "A_DropItem", ZScriptType.ForClass(actorCls), ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
             (vm, self, args, res, out rc) =>
@@ -2244,25 +2461,28 @@ public static class ZScriptNativeRegistry
                 bool toss = !def.Flags.IsMonster() && !WorldStatic.NoTossDrops;
                 if (toss)
                     pos.Z += Math.Min(16.0, e.Height * 0.5);
-                var spawned = rt.World.EntityManager.Create(def, pos, 0, e.AngleRadians, 0, default);
-                if (spawned != null && !spawned.IsDisposed)
+                var spawned = rt.World.EntityManager.Create(def, pos, 0, e.AngleRadians, 0, default, beforeInit: s =>
                 {
                     if (amount > 0)
-                        spawned.ScriptDropAmount = amount;
+                        s.ScriptDropAmount = amount;
                     if (!def.Flags.IsMonster())
                     {
-                        spawned.Flags.SetDropped();
+                        s.Flags.SetDropped();
                         if (toss)
                         {
-                            spawned.Velocity.X = (rt.World.Random.NextByte() - 128) / 128.0;
-                            spawned.Velocity.Y = (rt.World.Random.NextByte() - 128) / 128.0;
-                            spawned.Velocity.Z = 5.0 + (rt.World.Random.NextByte() % 4);
+                            s.Velocity.X = (rt.World.Random.NextByte() - 128) / 128.0;
+                            s.Velocity.Y = (rt.World.Random.NextByte() - 128) / 128.0;
+                            s.Velocity.Z = 5.0 + (rt.World.Random.NextByte() % 4);
                         }
                     }
-                    spawned.SetOwner(e);
+                    s.SetOwner(e);
+                });
+                if (spawned != null && !spawned.IsDisposed)
                     res[0] = ZScriptValue.FromRef(rt.GetOrWrapEntity(spawned));
-                }
-            });
+            },
+            ("item", ZScriptType.Null, null),
+            ("dropamount", ZScriptType.Int, ZScriptValue.FromInt(-1)),
+            ("chance", ZScriptType.Int, ZScriptValue.FromInt(256)));
 
         AddMultiReturnMethod(actorCls, "A_SpawnItemEx", [ZScriptType.Bool, ZScriptType.ForClass(actorCls)], ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
             (vm, self, args, res, out rc) =>
@@ -2283,6 +2503,7 @@ public static class ZScriptNativeRegistry
                 double zvel = args.Length > 6 ? args[6].AsDouble() : 0;
                 double angDeg = args.Length > 7 ? args[7].AsDouble() : 0;
                 int flags = args.Length > 8 ? args[8].AsInt() : 0;
+                int tid = args.Length > 10 ? args[10].AsInt() : 0;
 
                 double spawnAng = (flags & 4) != 0 ? angDeg * ZScriptMath.DegToRad : e.AngleRadians + angDeg * ZScriptMath.DegToRad;
                 Vec3D pos;
@@ -2296,30 +2517,51 @@ public static class ZScriptNativeRegistry
                     pos = new Vec3D(e.Position.X + xofs * ca + yofs * sa, e.Position.Y + xofs * sa - yofs * ca, e.Position.Z + zofs);
                 }
 
-                var spawned = rt.World.EntityManager.Create(type, pos);
-                if (spawned != null && !spawned.IsDisposed)
+                var def = rt.World.EntityManager.DefinitionComposer.GetByName(type);
+                if (def == null) return;
+
+                var spawned = rt.World.EntityManager.Create(def, pos, 0, spawnAng, tid, default, beforeInit: s =>
                 {
-                    spawned.AngleRadians = spawnAng;
+                    s.AngleRadians = spawnAng;
+                    s.PrevAngleRadians = spawnAng;
                     if (!e.IsDisposed)
                     {
+                        if ((flags & 1) != 0) // SXF_TRANSFERTRANSLATION
+                        {
+                            s.Properties.ColormapIndex = e.Properties.ColormapIndex;
+                            s.ScriptTranslation = e.ScriptTranslation;
+                        }
+                        if ((flags & 2048) != 0) // SXF_USEBLOODCOLOR
+                        {
+                            s.Properties.BloodColor = e.Properties.BloodColor;
+                            s.Properties.BloodPaletteColor = e.Properties.BloodPaletteColor;
+                            if (e.Properties.ColormapIndex.HasValue)
+                                s.Properties.ColormapIndex = e.Properties.ColormapIndex;
+                        }
                         if ((flags & 512) != 0) // SXF_TRANSFERPITCH
-                            spawned.PitchRadians = e.PitchRadians;
+                            s.PitchRadians = e.PitchRadians;
                         if ((flags & 16384) != 0) // SXF_TRANSFERSCALE
-                            spawned.Scale = e.Scale;
+                            s.Scale = e.Scale;
+                        if ((flags & 131072) != 0) // SXF_TRANSFERSTENCILCOL
+                        {
+                            s.ScriptShadeColor = e.ScriptShadeColor;
+                            s.HasStencilColor = e.HasStencilColor;
+                        }
                         if ((flags & 262144) != 0) // SXF_TRANSFERALPHA
-                            spawned.Alpha = e.Alpha;
+                            s.Alpha = e.Alpha;
                         if ((flags & 524288) != 0) // SXF_TRANSFERRENDERSTYLE
-                            spawned.RenderStyle = e.RenderStyle;
+                            s.RenderStyle = e.RenderStyle;
                     }
 
+                    double velMult = (flags & 8192) != 0 ? Math.Max(1.0, s.Properties.MissileMovementSpeed) : 1.0; // SXF_MULTIPLYSPEED
                     if ((flags & 8) != 0) // SXF_ABSOLUTEVELOCITY
                     {
-                        spawned.Velocity = new Vec3D(xvel, yvel, zvel);
+                        s.Velocity = new Vec3D(xvel * velMult, yvel * velMult, zvel * velMult);
                     }
                     else if (xvel != 0 || yvel != 0 || zvel != 0)
                     {
                         double ca = Math.Cos(spawnAng), sa = Math.Sin(spawnAng);
-                        spawned.Velocity = new Vec3D(xvel * ca + yvel * sa, xvel * sa - yvel * ca, zvel);
+                        s.Velocity = new Vec3D((xvel * ca + yvel * sa) * velMult, (xvel * sa - yvel * ca) * velMult, zvel * velMult);
                     }
 
                     bool noPointers = (flags & 4194304) != 0; // SXF_NOPOINTERS
@@ -2329,36 +2571,50 @@ public static class ZScriptNativeRegistry
                         Entity? owner = originator
                             ? e
                             : (Helion.World.Entities.Definition.States.EntityActionFunctions.ResolveOriginator(e.Owner()) ?? e);
+                        s.SetOwner(owner);
                         if ((flags & 1024) != 0) // SXF_TRANSFERPOINTERS
                         {
-                            spawned.SetTarget(e.Target());
-                            spawned.SetMaster(e.Master());
-                            spawned.SetTracer(e.Tracer());
-                            spawned.SetOwner(owner);
+                            s.SetTarget(e.Target());
+                            s.SetMaster(e.Master());
+                            s.SetTracer(e.Tracer());
                         }
-                        else
+                        else if ((flags & (16 | 1048576 | 2097152)) == 0)
                         {
-                            if ((flags & 16) != 0 || (flags & (1048576 | 2097152)) == 0) // SXF_SETMASTER or default
-                                spawned.SetMaster(e);
-                            if ((flags & 1048576) != 0) // SXF_SETTARGET
-                                spawned.SetTarget(e);
-                            if ((flags & 2097152) != 0) // SXF_SETTRACER
-                                spawned.SetTracer(e);
-                            spawned.SetOwner(owner);
+                            s.SetMaster(e);
                         }
+                        // Explicit SXF_SET* flags override transferred pointers (matching GZDoom A_SpawnItemEx)
+                        if ((flags & 16) != 0) // SXF_SETMASTER
+                            s.SetMaster(e);
+                        if ((flags & 1048576) != 0) // SXF_SETTARGET
+                            s.SetTarget(e);
+                        if ((flags & 2097152) != 0) // SXF_SETTRACER
+                            s.SetTracer(e);
                     }
 
                     if (!e.IsDisposed)
                     {
-                        if ((flags & 16777216) != 0) e.SetTarget(spawned); // SXF_ISTARGET
-                        if ((flags & (1 << 25)) != 0) e.SetMaster(spawned); // SXF_ISMASTER
-                        if ((flags & 67108864) != 0) e.SetTracer(spawned); // SXF_ISTRACER
+                        if ((flags & 16777216) != 0) e.SetTarget(s); // SXF_ISTARGET
+                        if ((flags & (1 << 25)) != 0) e.SetMaster(s); // SXF_ISMASTER
+                        if ((flags & 67108864) != 0) e.SetTracer(s); // SXF_ISTRACER
                     }
-
+                });
+                if (spawned != null && !spawned.IsDisposed)
+                {
                     res[0] = ZScriptValue.FromBool(true);
                     res[1] = ZScriptValue.FromRef(rt.GetOrWrapEntity(spawned));
                 }
-            });
+            },
+            ("type", ZScriptType.Null, null),
+            ("xofs", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("yofs", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("zofs", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("xvel", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("yvel", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("zvel", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("angle", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("flags", ZScriptType.Int, ZScriptValue.FromInt(0)),
+            ("failchance", ZScriptType.Int, ZScriptValue.FromInt(0)),
+            ("tid", ZScriptType.Int, ZScriptValue.FromInt(0)));
 
         AddMethod(actorCls, "A_SpawnProjectile", ZScriptType.ForClass(actorCls), ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
             (vm, self, args, res, out rc) =>
@@ -2369,16 +2625,23 @@ public static class ZScriptNativeRegistry
                 if (rt == null || GetEntity(self) is not Entity e || args.Length == 0) return;
                 string type = ReadStringOrName(vm, args[0]);
                 double defaultH = e.Definition.Properties.MissileHeight > 0 ? e.Definition.Properties.MissileHeight : 32.0;
-                double spawnHeight = args.Length > 1 ? args[1].AsDouble() : defaultH;
+                double spawnHeight = args.Length > 1 && !double.IsNaN(args[1].AsDouble()) ? args[1].AsDouble() : defaultH;
                 double spawnOfsXy = args.Length > 2 ? args[2].AsDouble() : 0.0;
                 double angleOfs = args.Length > 3 ? args[3].AsDouble() : 0.0;
                 int flags = args.Length > 4 ? args[4].AsInt() : 0;
                 double pitchArg = args.Length > 5 ? args[5].AsDouble() : 0.0;
 
                 var proj = EntityActionFunctions.SpawnCustomMissile(e, type, spawnHeight, spawnOfsXy, angleOfs, flags, pitchArg);
-                if (proj != null)
+                if (proj != null && !proj.IsDisposed && proj.Definition != null)
                     res[0] = ZScriptValue.FromRef(rt.GetOrWrapEntity(proj));
-            });
+            },
+            ("missiletype", ZScriptType.Null, null),
+            ("spawnheight", ZScriptType.Double, ZScriptValue.FromFloat(double.NaN)),
+            ("spawnofs_xy", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("angle", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("flags", ZScriptType.Int, ZScriptValue.FromInt(0)),
+            ("pitch", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("ptr", ZScriptType.Int, ZScriptValue.FromInt(2)));
 
         AddMethod(actorCls, "A_CustomMissile", ZScriptType.ForClass(actorCls), ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
             (vm, self, args, res, out rc) =>
@@ -2389,16 +2652,23 @@ public static class ZScriptNativeRegistry
                 if (rt == null || GetEntity(self) is not Entity e || args.Length == 0) return;
                 string type = ReadStringOrName(vm, args[0]);
                 double defaultH = e.Definition.Properties.MissileHeight > 0 ? e.Definition.Properties.MissileHeight : 32.0;
-                double spawnHeight = args.Length > 1 ? args[1].AsDouble() : defaultH;
+                double spawnHeight = args.Length > 1 && !double.IsNaN(args[1].AsDouble()) ? args[1].AsDouble() : defaultH;
                 double spawnOfsXy = args.Length > 2 ? args[2].AsDouble() : 0.0;
                 double angleOfs = args.Length > 3 ? args[3].AsDouble() : 0.0;
                 int flags = (args.Length > 4 ? args[4].AsInt() : 0) | 256; // CMF_BADPITCH
                 double pitchArg = args.Length > 5 ? args[5].AsDouble() : 0.0;
 
                 var proj = EntityActionFunctions.SpawnCustomMissile(e, type, spawnHeight, spawnOfsXy, angleOfs, flags, pitchArg);
-                if (proj != null)
+                if (proj != null && !proj.IsDisposed && proj.Definition != null)
                     res[0] = ZScriptValue.FromRef(rt.GetOrWrapEntity(proj));
-            });
+            },
+            ("missiletype", ZScriptType.Null, null),
+            ("spawnheight", ZScriptType.Double, ZScriptValue.FromFloat(double.NaN)),
+            ("spawnofs_xy", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("angle", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("flags", ZScriptType.Int, ZScriptValue.FromInt(0)),
+            ("pitch", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+            ("ptr", ZScriptType.Int, ZScriptValue.FromInt(2)));
 
         AddMethod(actorCls, "A_SpawnParticle", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
             (vm, self, args, _, out rc) =>
@@ -2462,7 +2732,7 @@ public static class ZScriptNativeRegistry
             });
 
         AddMethod(actorCls, "A_SpawnParticleEx", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
-            (_, self, args, _, out rc) =>
+            (vm, self, args, _, out rc) =>
             {
                 rc = 0;
                 if (GetEntity(self) is not Entity e || e.IsDisposed || args.Length == 0) return;
@@ -2470,9 +2740,24 @@ public static class ZScriptNativeRegistry
                 uint argb = args[0].Kind == ZScriptRegKind.String
                     ? ZScriptColor.Parse(args[0].AsString())
                     : unchecked((uint)args[0].AsInt());
+                if (argb == 0) argb = 0xFFFFFFFFu;
                 Vec3F color = new(((argb >> 16) & 0xFF) / 255f, ((argb >> 8) & 0xFF) / 255f, (argb & 0xFF) / 255f);
 
-                // args: 0=color, 1=texture, 2=style, 3=flags, 4=lifetime, 5=size, 6=angle, 7..9=ofs, 10..12=vel, 13..15=accel, 16=startalpha, 17=fadestep, 18=sizestep
+                // args: 0=color, 1=texture, 2=style, 3=flags, 4=lifetime, 5=size, 6=angle, 7..9=ofs, 10..12=vel, 13..15=accel, 16=startalpha, 17=fadestep, 18=sizestep, 19=startroll, 20=rollvel, 21=rollacc
+                string? texName = null;
+                if (args.Length > 1 && args[1].RefVal is ZScriptObject)
+                {
+                    int texIdx = GetTextureIndex(args[1]);
+                    var rt = GetRuntime(vm);
+                    if (texIdx > 0 && rt != null && rt.TryGetTextureInfo(texIdx, out string resolvedName, out int _, out int _) && !string.IsNullOrEmpty(resolvedName))
+                        texName = resolvedName;
+                }
+
+                int styleRaw = args.Length > 2 ? args[2].AsInt() : 0;
+                RenderStyle renderStyle = (uint)styleRaw < (uint)RenderStyle.Count && styleRaw != (int)RenderStyle.None
+                    ? (RenderStyle)styleRaw
+                    : RenderStyle.Translucent;
+
                 int flags = args.Length > 3 ? args[3].AsInt() : 0;
                 int lifetime = args.Length > 4 ? args[4].AsInt() : 35;
                 float size = args.Length > 5 ? (float)args[5].AsDouble() : 1.0f;
@@ -2489,6 +2774,9 @@ public static class ZScriptNativeRegistry
                 float startAlpha = args.Length > 16 ? (float)args[16].AsDouble() : 1.0f;
                 float fadeStep = args.Length > 17 ? (float)args[17].AsDouble() : -1.0f;
                 float sizeStep = args.Length > 18 ? (float)args[18].AsDouble() : 0.0f;
+                float startRoll = args.Length > 19 ? (float)(args[19].AsDouble() * ZScriptMath.DegToRad) : 0f;
+                float rollVel = args.Length > 20 ? (float)(args[20].AsDouble() * ZScriptMath.DegToRad) : 0f;
+                float rollAcc = args.Length > 21 ? (float)(args[21].AsDouble() * ZScriptMath.DegToRad) : 0f;
 
                 if (lifetime <= 0 || size <= 0f || startAlpha <= 0f)
                     return;
@@ -2509,7 +2797,8 @@ public static class ZScriptNativeRegistry
 
                 Vec3F pos = new((float)(e.Position.X + xoff), (float)(e.Position.Y + yoff), (float)(e.Position.Z + zoff));
                 e.World.Particles.Spawn(pos, new Vec3F((float)velx, (float)vely, (float)velz), new Vec3F((float)accx, (float)accy, (float)accz),
-                    color, size, sizeStep, startAlpha, fadeStep, lifetime, fullbright, noFreeze);
+                    color, size, sizeStep, startAlpha, fadeStep, lifetime, fullbright, noFreeze,
+                    texName, renderStyle, startRoll, rollVel, rollAcc);
             });
 
         AddMethod(actorCls, "A_CustomPunch", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
@@ -2676,12 +2965,113 @@ public static class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromBool(weapon.SetOverlay(layer, stateLabel, noOverride));
             });
 
-        AddMethod(actorCls, "A_WeaponReady", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
-            (_, self, _, _, out rc) =>
+        AddMethod(actorCls, "A_OverlayOffset", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
+            (vm, self, args, _, out rc) =>
             {
                 rc = 0;
-                if (GetEntity(self) is Entity e)
-                    EntityActionFunctions.A_WeaponReady(e);
+                if (GetEntity(self)?.PlayerObj is not Player p) return;
+                var weapon = (vm.CurrentInvoker?.NativeHost as Weapon) ?? p.AnimationWeapon ?? p.Weapon;
+                if (weapon == null) return;
+                int layer = args.Length > 0 ? args[0].AsInt() : 1;
+                double x = args.Length > 1 ? args[1].AsDouble() : 0.0;
+                double y = args.Length > 2 ? args[2].AsDouble() : 0.0;
+                int flags = args.Length > 3 ? args[3].AsInt() : 0;
+                weapon.SetOverlayOffset(layer, x, y, flags);
+            }, ("layer", ZScriptType.Int, ZScriptValue.FromInt(1)), ("wx", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+               ("wy", ZScriptType.Double, ZScriptValue.FromFloat(0.0)), ("flags", ZScriptType.Int, ZScriptValue.Zero));
+
+        AddMethod(actorCls, "A_OverlayFlags", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
+            (vm, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self)?.PlayerObj is not Player p || args.Length < 3) return;
+                var weapon = (vm.CurrentInvoker?.NativeHost as Weapon) ?? p.AnimationWeapon ?? p.Weapon;
+                weapon?.SetOverlayFlags(args[0].AsInt(), args[1].AsInt(), args[2].AsBool());
+            }, ("layer", ZScriptType.Int, ZScriptValue.FromInt(1)), ("flags", ZScriptType.Int, ZScriptValue.Zero),
+               ("set", ZScriptType.Bool, ZScriptValue.FromBool(true)));
+
+        AddMethod(actorCls, "A_OverlayScale", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
+            (vm, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self)?.PlayerObj is not Player p || args.Length < 1) return;
+                var weapon = (vm.CurrentInvoker?.NativeHost as Weapon) ?? p.AnimationWeapon ?? p.Weapon;
+                if (weapon == null) return;
+                int layer = args[0].AsInt();
+                double sx = args.Length > 1 ? args[1].AsDouble() : 1.0;
+                double sy = args.Length > 2 ? args[2].AsDouble() : sx;
+                int flags = args.Length > 3 ? args[3].AsInt() : 0;
+                weapon.SetOverlayScale(layer, sx, sy, flags);
+            }, ("layer", ZScriptType.Int, ZScriptValue.FromInt(1)), ("wx", ZScriptType.Double, ZScriptValue.FromFloat(1.0)),
+               ("wy", ZScriptType.Double, ZScriptValue.FromFloat(1.0)), ("flags", ZScriptType.Int, ZScriptValue.Zero));
+
+        AddMethod(actorCls, "A_OverlayAlpha", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
+            (vm, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self)?.PlayerObj is not Player p || args.Length < 2) return;
+                var weapon = (vm.CurrentInvoker?.NativeHost as Weapon) ?? p.AnimationWeapon ?? p.Weapon;
+                weapon?.SetOverlayAlpha(args[0].AsInt(), (float)args[1].AsDouble());
+            }, ("layer", ZScriptType.Int, ZScriptValue.FromInt(1)), ("alpha", ZScriptType.Double, ZScriptValue.FromFloat(1.0)));
+
+        AddMethod(actorCls, "A_OverlayRenderStyle", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
+            (vm, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self)?.PlayerObj is not Player p || args.Length < 2) return;
+                var weapon = (vm.CurrentInvoker?.NativeHost as Weapon) ?? p.AnimationWeapon ?? p.Weapon;
+                if (weapon == null) return;
+                int styleInt = args[1].AsInt();
+                var style = Enum.IsDefined(typeof(RenderStyle), styleInt) ? (RenderStyle)styleInt : RenderStyle.Normal;
+                weapon.SetOverlayRenderStyle(args[0].AsInt(), style);
+            }, ("layer", ZScriptType.Int, ZScriptValue.FromInt(1)), ("style", ZScriptType.Int, ZScriptValue.FromInt((int)RenderStyle.Normal)));
+
+        AddMethod(actorCls, "A_OverlayPivot", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
+            (vm, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self)?.PlayerObj is not Player p || args.Length < 1) return;
+                var weapon = (vm.CurrentInvoker?.NativeHost as Weapon) ?? p.AnimationWeapon ?? p.Weapon;
+                if (weapon == null) return;
+                int layer = args[0].AsInt();
+                double px = args.Length > 1 ? args[1].AsDouble() : 0.0;
+                double py = args.Length > 2 ? args[2].AsDouble() : 0.0;
+                int flags = args.Length > 3 ? args[3].AsInt() : 0;
+                weapon.SetOverlayPivot(layer, px, py, flags);
+            }, ("layer", ZScriptType.Int, ZScriptValue.FromInt(1)), ("wx", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+               ("wy", ZScriptType.Double, ZScriptValue.FromFloat(0.0)), ("flags", ZScriptType.Int, ZScriptValue.Zero));
+
+        AddMethod(actorCls, "A_ClearOverlays", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
+            (vm, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self)?.PlayerObj is not Player p) return;
+                var weapon = (vm.CurrentInvoker?.NativeHost as Weapon) ?? p.AnimationWeapon ?? p.Weapon;
+                if (weapon == null) return;
+                int start = args.Length > 0 ? args[0].AsInt() : int.MinValue;
+                int stop = args.Length > 1 ? args[1].AsInt() : int.MaxValue;
+                weapon.ClearOverlays(start, stop);
+            }, ("start", ZScriptType.Int, ZScriptValue.FromInt(int.MinValue)), ("stop", ZScriptType.Int, ZScriptValue.FromInt(int.MaxValue)));
+
+        AddMethod(actorCls, "A_WeaponReady", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
+            (vm, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self) is not Entity e) return;
+                int wrfFlags = args.Length > 0 ? args[0].AsInt() : 0;
+                int prevJump = FrameState.PendingJumpFrameIndex;
+                FrameState.PendingJumpFrameIndex = -1;
+                try
+                {
+                    EntityActionFunctions.A_WeaponReady(e, wrfFlags);
+                    int jumpIdx = FrameState.PendingJumpFrameIndex;
+                    if (jumpIdx >= 0 && jumpIdx < WorldStatic.Frames.Count)
+                        vm.PendingStateJump = WorldStatic.Frames[jumpIdx];
+                }
+                finally
+                {
+                    FrameState.PendingJumpFrameIndex = prevJump;
+                }
             });
 
         AddMethod(actorCls, "A_Lower", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
@@ -2804,9 +3194,11 @@ public static class ZScriptNativeRegistry
                 res[0] = ZScriptValue.Null;
                 var rt = GetRuntime(vm);
                 if (rt == null || GetEntity(self) is not Entity e || args.Length < 3) return;
+                Entity? checkTarget = args.Length > 3 ? ResolveActorPointer(e, args[3].AsInt()) : e;
+                if (checkTarget == null) return;
                 string item = ReadStringOrName(vm, args[0]);
                 int minAmt = Math.Max(1, args[1].AsInt());
-                if (ZScriptWorldRuntime.CountScriptInventory(e, item) < minAmt) return;
+                if (ZScriptWorldRuntime.CountScriptInventory(checkTarget, item) < minAmt) return;
                 var frame = ResolveJumpTarget(vm, self, args[2]);
                 if (frame != null)
                 {
@@ -2966,9 +3358,11 @@ public static class ZScriptNativeRegistry
                 rc = 1;
                 var rt = GetRuntime(vm);
                 if (rt == null || GetEntity(self) is not Entity e || args.Length == 0) { res[0] = ZScriptValue.FromBool(false); return; }
+                Entity? giveTarget = args.Length > 2 ? ResolveActorPointer(e, args[2].AsInt()) : e;
+                if (giveTarget == null) { res[0] = ZScriptValue.FromBool(false); return; }
                 string type = ReadStringOrName(vm, args[0]);
                 int amt = args.Length > 1 ? args[1].AsInt() : 1;
-                res[0] = ZScriptValue.FromBool(rt.GiveScriptInventory(e, type, amt));
+                res[0] = ZScriptValue.FromBool(rt.GiveScriptInventory(giveTarget, type, amt));
             }, ("type", ZScriptType.Null, null), ("amount", ZScriptType.Int, ZScriptValue.FromInt(1)), ("giveto", ZScriptType.Int, ZScriptValue.Zero));
 
         AddMethod(actorCls, "A_GiveToTarget", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.Action,
@@ -2999,9 +3393,11 @@ public static class ZScriptNativeRegistry
                 rc = 1;
                 var rt = GetRuntime(vm);
                 if (rt == null || GetEntity(self) is not Entity e || args.Length == 0) { res[0] = ZScriptValue.FromBool(false); return; }
+                Entity? takeTarget = args.Length > 3 ? ResolveActorPointer(e, args[3].AsInt()) : e;
+                if (takeTarget == null) { res[0] = ZScriptValue.FromBool(false); return; }
                 string type = ReadStringOrName(vm, args[0]);
                 int amt = args.Length > 1 ? args[1].AsInt() : 1;
-                res[0] = ZScriptValue.FromBool(rt.TakeScriptInventory(e, type, amt));
+                res[0] = ZScriptValue.FromBool(rt.TakeScriptInventory(takeTarget, type, amt));
             }, ("type", ZScriptType.Null, null), ("amount", ZScriptType.Int, ZScriptValue.FromInt(1)), ("flags", ZScriptType.Int, ZScriptValue.Zero), ("giveto", ZScriptType.Int, ZScriptValue.Zero));
 
         AddMethod(actorCls, "A_TakeFromTarget", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.Action,
@@ -3048,10 +3444,17 @@ public static class ZScriptNativeRegistry
                 rc = 1;
                 var rt = GetRuntime(vm);
                 if (rt != null && GetEntity(self) is Entity e && args.Length > 0)
-                    res[0] = ZScriptValue.FromInt(ZScriptWorldRuntime.CountScriptInventory(e, ReadStringOrName(vm, args[0])));
+                {
+                    Entity? invOwner = args.Length > 1 ? ResolveActorPointer(e, args[1].AsInt()) : e;
+                    res[0] = ZScriptValue.FromInt(invOwner != null
+                        ? ZScriptWorldRuntime.CountScriptInventory(invOwner, ReadStringOrName(vm, args[0]))
+                        : 0);
+                }
                 else
+                {
                     res[0] = ZScriptValue.FromInt(0);
-            }, ("type", ZScriptType.Null, null)).IsTransientSafe = true;
+                }
+            }, ("type", ZScriptType.Null, null), ("ptr_select", ZScriptType.Int, ZScriptValue.Zero)).IsTransientSafe = true;
 
         AddMethod(actorCls, "CheckInventory", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
             (vm, self, args, res, out rc) =>
@@ -3059,9 +3462,10 @@ public static class ZScriptNativeRegistry
                 rc = 1;
                 if (GetEntity(self) is Entity e && args.Length > 0)
                 {
+                    Entity? invOwner = args.Length > 2 ? ResolveActorPointer(e, args[2].AsInt()) : e;
                     string type = ReadStringOrName(vm, args[0]);
                     int count = args.Length > 1 ? Math.Max(1, args[1].AsInt()) : 1;
-                    res[0] = ZScriptValue.FromBool(ZScriptWorldRuntime.CountScriptInventory(e, type) >= count);
+                    res[0] = ZScriptValue.FromBool(invOwner != null && ZScriptWorldRuntime.CountScriptInventory(invOwner, type) >= count);
                 }
                 else
                 {
@@ -3152,16 +3556,39 @@ public static class ZScriptNativeRegistry
 
     private static Helion.World.Entities.Definition.EntityDefinition? ResolveStateOwnerDef(ZScriptVm vm, ZScriptObject? self)
     {
+        // Explicit Weapon receiver (e.g. wp.FindState("Ready") from EventHandler or another actor)
+        if (self?.NativeHost is Weapon selfWeapon)
+            return selfWeapon.Definition;
+
+        // Inside a weapon/overlay action method, self is the owning Player while CurrentInvoker is the Weapon.
         if (vm.CurrentInvoker != null)
         {
-            if (vm.CurrentInvoker.NativeHost is Weapon w)
-                return w.Definition;
-            var rt = GetRuntime(vm);
-            var invDef = rt?.World.EntityManager.DefinitionComposer.GetByName(vm.CurrentInvoker.Class.Name);
-            if (invDef != null)
-                return invDef;
+            if (vm.CurrentInvoker.NativeHost is Weapon invWeapon)
+            {
+                if (self == null || ReferenceEquals(self.NativeHost, invWeapon.Owner))
+                    return invWeapon.Definition;
+            }
+            else if (self == null || ReferenceEquals(self, vm.CurrentInvoker))
+            {
+                var rt = GetRuntime(vm);
+                var invDef = rt?.World.EntityManager.DefinitionComposer.GetByName(vm.CurrentInvoker.Class.Name);
+                if (invDef != null)
+                    return invDef;
+            }
         }
-        return GetEntity(self)?.Definition;
+
+        if (GetEntity(self) is Entity selfEntity)
+            return selfEntity.Definition;
+
+        if (self != null)
+        {
+            var rt = GetRuntime(vm);
+            var clsDef = rt?.World.EntityManager.DefinitionComposer.GetByName(self.Class.Name);
+            if (clsDef != null)
+                return clsDef;
+        }
+
+        return null;
     }
 
     private static bool ExecuteAcsFromZScript(ZScriptVm vm, ZScriptObject? self, ReadOnlySpan<ZScriptValue> args, bool named, bool always)
@@ -3215,6 +3642,7 @@ public static class ZScriptNativeRegistry
         public int LineSide;
         public int LinePart;
         public bool Hit3DFloor;
+        public Sector3D? Hit3DFloorObj;
         public int HitTexture;
     }
 
@@ -3262,6 +3690,19 @@ public static class ZScriptNativeRegistry
                         hit.HitType = hitPlane3D.Facing == SectorPlaneFace.Floor ? 1 : 2;
                         hit.HitSector = hitPlane3D.Sector;
                         hit.Hit3DFloor = true;
+                        if (hitPlane3D.Sector.Sectors3D.Length > 0)
+                        {
+                            for (int s3i = 0; s3i < hitPlane3D.Sector.Sectors3D.Length; s3i++)
+                            {
+                                var s3 = hitPlane3D.Sector.Sectors3D[s3i];
+                                if (ReferenceEquals(s3.ControlTop, hitPlane3D) || ReferenceEquals(s3.ControlBottom, hitPlane3D))
+                                {
+                                    hit.Hit3DFloorObj = s3;
+                                    break;
+                                }
+                            }
+                            hit.Hit3DFloorObj ??= hitPlane3D.Sector.Sectors3D[0];
+                        }
                         hit.HitTexture = hitPlane3D.TextureHandle;
                     }
                     else if (hitSector != null)
@@ -3536,6 +3977,8 @@ public static class ZScriptNativeRegistry
                 }
                 if (self?.NativeHost is Weapon w && !w.Owner.IsDisposed)
                     return ZScriptValue.FromRef(w.Owner.ScriptInstance ?? GetRuntime(vm)?.GetOrWrapEntity(w.Owner));
+                if (self?.NativeHost is PowerupBase pb && !pb.Owner.IsDisposed)
+                    return ZScriptValue.FromRef(pb.Owner.ScriptInstance ?? GetRuntime(vm)?.GetOrWrapEntity(pb.Owner));
                 if (self?.NativeHost is Entity ent && !ent.IsDisposed)
                 {
                     var owner = ent.Owner();
@@ -3549,10 +3992,12 @@ public static class ZScriptNativeRegistry
         AddField(invCls, "Amount", ZScriptType.Int, ZScriptScope.Play,
             (_, self) =>
             {
+                if (self?.NativeHost is ZScriptPlayerAmmoProxy ammoProxy)
+                    return ZScriptValue.FromInt(ammoProxy.Amount);
                 if (self?.NativeHost is ZScriptAttachedInventory attached)
                     return ZScriptValue.FromInt(attached.Amount);
-                if (self?.NativeHost is Weapon)
-                    return ZScriptValue.FromInt(1);
+                if (self?.NativeHost is Weapon w)
+                    return ZScriptValue.FromInt(Math.Max(1, w.Amount));
                 if (self?.NativeHost is Entity ent && ent.Definition != null)
                     return ZScriptValue.FromInt(ent.ScriptDropAmount > 0 ? ent.ScriptDropAmount : Math.Max(1, ent.Definition.Properties.Inventory.Amount));
                 return ZScriptValue.Zero;
@@ -3562,6 +4007,8 @@ public static class ZScriptNativeRegistry
                 int v = Math.Max(0, val.AsInt());
                 if (self?.NativeHost is ZScriptAttachedInventory attached)
                     attached.Amount = v;
+                else if (self?.NativeHost is Weapon w)
+                    w.Amount = v;
                 else if (self?.NativeHost is Entity ent)
                     ent.ScriptDropAmount = v;
             });
@@ -3569,8 +4016,12 @@ public static class ZScriptNativeRegistry
         AddField(invCls, "MaxAmount", ZScriptType.Int, ZScriptScope.Play,
             (_, self) =>
             {
+                if (self?.NativeHost is ZScriptPlayerAmmoProxy ammoProxy)
+                    return ZScriptValue.FromInt(ammoProxy.MaxAmount);
                 if (self?.NativeHost is ZScriptAttachedInventory attached)
                     return ZScriptValue.FromInt(attached.MaxAmount);
+                if (self?.NativeHost is Weapon w)
+                    return ZScriptValue.FromInt(Math.Max(1, w.Definition.Properties.Inventory.MaxAmount));
                 if (self?.NativeHost is Entity ent && ent.Definition != null)
                     return ZScriptValue.FromInt(Math.Max(1, ent.Definition.Properties.Inventory.MaxAmount));
                 return ZScriptValue.FromInt(1);
@@ -3612,8 +4063,16 @@ public static class ZScriptNativeRegistry
                     self.IsDestroyed = true;
                 }
             });
-        AddMethod(invCls, "PickupMessage", ZScriptType.String, ZScriptScope.Data, ZScriptModifiers.Virtual,
-            (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromString(string.Empty); });
+        AddMethod(invCls, "PickupMessage", ZScriptType.String, ZScriptScope.Play, ZScriptModifiers.Virtual,
+            (vm, self, _, res, out rc) =>
+            {
+                rc = 1;
+                var def = ResolveActorEntityDef(vm, self);
+                string msg = def?.Properties.Inventory.PickupMessage ?? string.Empty;
+                if (msg.StartsWith('$') && GetRuntime(vm) is { } rt)
+                    msg = rt.World.ArchiveCollection.Definitions.Language.GetMessage(msg);
+                res[0] = ZScriptValue.FromString(msg);
+            });
         AddMethod(invCls, "TryPickup", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.Virtual,
             (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(true); },
             ("toucher", ZScriptType.ForClass(actorCls), null));
@@ -3658,9 +4117,11 @@ public static class ZScriptNativeRegistry
 
         // Ammo bindings
         AddField(ammoCls, "BackpackAmount", ZScriptType.Int, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromInt(GetEntity(self)?.Properties.Ammo.BackpackAmount ?? 0), readOnly: true);
+            (_, self) => ZScriptValue.FromInt(GetEntity(self)?.Properties.Ammo.BackpackAmount ?? 0),
+            (_, self, val) => { if (GetEntity(self) is Entity e) e.Properties.Ammo.BackpackAmount = val.AsInt(); });
         AddField(ammoCls, "BackpackMaxAmount", ZScriptType.Int, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromInt(GetEntity(self)?.Properties.Ammo.BackpackMaxAmount ?? 0), readOnly: true);
+            (_, self) => ZScriptValue.FromInt(GetEntity(self)?.Properties.Ammo.BackpackMaxAmount ?? 0),
+            (_, self, val) => { if (GetEntity(self) is Entity e) e.Properties.Ammo.BackpackMaxAmount = val.AsInt(); });
 
         // Powerup bindings
         AddField(powerupCls, "EffectTics", ZScriptType.Int, ZScriptScope.Play,
@@ -3688,6 +4149,21 @@ public static class ZScriptNativeRegistry
                 }
                 return ZScriptValue.Zero;
             }, readOnly: true);
+        AddMethod(powerupCls, "InitEffect", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, NoOpNative);
+        AddMethod(powerupCls, "EndEffect", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual,
+            (_, self, _, _, out rc) =>
+            {
+                rc = 0;
+                if (self?.NativeHost is PowerupBase pb)
+                    pb.SuppressScriptVisualEffect();
+            });
+        AddMethod(powerupCls, "DoEffect", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual,
+            (_, self, _, _, out rc) =>
+            {
+                rc = 0;
+                if (self?.NativeHost is PowerupBase pb)
+                    pb.RestoreScriptVisualEffect();
+            });
     }
 
     private static void RegisterPlayerBindings(ZScriptClass playerInfoCls, ZScriptClass userCmdCls, ZScriptClass pSpriteCls, ZScriptClass actorCls, ZScriptClass weaponCls, ZScriptClass playerPawnCls)
@@ -3710,13 +4186,27 @@ public static class ZScriptNativeRegistry
                 if (p.TickCommand.Has(TickCommands.Jump)) btns |= 4;
                 if (p.TickCommand.Has(TickCommands.Crouch)) btns |= 8;
                 if (p.TickCommand.Has(TickCommands.AltAttack)) btns |= 32;
+                if (p.TickCommand.Has(TickCommands.Speed)) btns |= 256;
+                if (p.TickCommand.Has(TickCommands.Strafe)) btns |= 512;
+                if (p.TickCommand.Has(TickCommands.Right) || p.TickCommand.SideMoveSpeed > 0) btns |= 1024;
+                if (p.TickCommand.Has(TickCommands.Left) || p.TickCommand.SideMoveSpeed < 0) btns |= 2048;
+                if (p.TickCommand.Has(TickCommands.Backward) || p.TickCommand.ForwardMoveSpeed < 0) btns |= 4096;
+                if (p.TickCommand.Has(TickCommands.Forward) || p.TickCommand.ForwardMoveSpeed > 0) btns |= 8192;
+                if (p.TickCommand.Has(TickCommands.TurnRight)) btns |= 16384;
+                if (p.TickCommand.Has(TickCommands.TurnLeft)) btns |= 32768;
+                if (p.TickCommand.Has(TickCommands.LookUp)) btns |= 65536;
+                if (p.TickCommand.Has(TickCommands.LookDown)) btns |= 131072;
+                if (p.TickCommand.Has(TickCommands.User1)) btns |= 0x200000;
+                if (p.TickCommand.Has(TickCommands.User2)) btns |= 0x400000;
+                if (p.TickCommand.Has(TickCommands.User3)) btns |= 0x800000;
+                if (p.TickCommand.Has(TickCommands.User4)) btns |= 0x1000000;
                 return ZScriptValue.FromInt(btns);
             },
             (_, self, val) => { if (self?.NativeHost is Player p) p.ScriptUserButtons = val.AsInt(); });
         AddField(userCmdCls, "yaw", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(self?.NativeHost is Player p ? (int)Math.Clamp(p.ScriptLastYawInput * (32768.0 / Math.PI), -32767, 32767) : 0));
         AddField(userCmdCls, "pitch", ZScriptType.Int, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Player p ? (int)Math.Clamp((p.TickCommand.MousePitch + p.TickCommand.PitchTurn) * (32768.0 / Math.PI), -32767, 32767) : 0));
+            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Player p ? (int)Math.Clamp(p.ScriptLastPitchInput * (32768.0 / Math.PI), -32767, 32767) : 0));
         AddField(userCmdCls, "roll", ZScriptType.Int, ZScriptScope.Play, (_, _) => ZScriptValue.Zero);
         AddField(userCmdCls, "forwardmove", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(self?.NativeHost is Player p ? (p.ScriptForwardMove != 0 ? p.ScriptForwardMove : (int)(p.TickCommand.ForwardMoveSpeed * 12800.0)) : 0));
@@ -3728,9 +4218,21 @@ public static class ZScriptNativeRegistry
         AddField(playerInfoCls, "mo", ZScriptType.ForClass(playerPawnCls), ZScriptScope.Play,
             (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Entity p ? GetRuntime(vm)?.GetOrWrapEntity(p) : null), readOnly: true);
         AddField(playerInfoCls, "camera", ZScriptType.ForClass(actorCls), ZScriptScope.Play,
-            (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Entity p ? GetRuntime(vm)?.GetOrWrapEntity(p) : null), readOnly: true);
+            (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Entity p ? GetRuntime(vm)?.GetOrWrapEntity(p) : null),
+            (_, _, _) => { });
         AddField(playerInfoCls, "cmd", ZScriptType.ForClass(userCmdCls), ZScriptScope.Play,
             (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Player p ? GetRuntime(vm)?.WrapUserCmd(p) : null), readOnly: true);
+        AddField(playerInfoCls, "original_cmd", ZScriptType.ForClass(userCmdCls), ZScriptScope.Play,
+            (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Player p ? GetRuntime(vm)?.WrapUserCmd(p) : null), readOnly: true);
+        AddField(playerInfoCls, "oldbuttons", ZScriptType.Int, ZScriptScope.Play,
+            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Player p ? p.PrevScriptButtons : 0),
+            (_, self, val) => { if (self?.NativeHost is Player p) p.PrevScriptButtons = val.AsInt(); });
+        AddField(playerInfoCls, "original_oldbuttons", ZScriptType.Int, ZScriptScope.Play,
+            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Player p ? p.PrevScriptButtons : 0), readOnly: true);
+        AddField(playerInfoCls, "minpitch", ZScriptType.Double, ZScriptScope.Play,
+            (_, _) => ZScriptValue.FromFloat(-90.0), (_, _, _) => { });
+        AddField(playerInfoCls, "maxpitch", ZScriptType.Double, ZScriptScope.Play,
+            (_, _) => ZScriptValue.FromFloat(90.0), (_, _, _) => { });
         AddField(playerInfoCls, "health", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(self?.NativeHost is Entity p ? p.Health : 0),
             (_, self, val) => { if (self?.NativeHost is Entity p) p.Health = val.AsInt(); });
@@ -3762,23 +4264,81 @@ public static class ZScriptNativeRegistry
         AddField(playerInfoCls, "crouchfactor", ZScriptType.Double, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromFloat(self?.NativeHost is Player p
                 ? Math.Clamp(p.ViewHeight / Math.Max(1.0, p.Definition.Properties.Player.ViewHeight), 0.5, 1.0)
-                : 1.0), readOnly: true);
+                : 1.0),
+            (_, self, val) =>
+            {
+                if (self?.NativeHost is Player p)
+                {
+                    double baseVh = Math.Max(1.0, p.Definition.Properties.Player.ViewHeight);
+                    p.ViewHeight = Math.Clamp(val.AsDouble(), 0.25, 2.0) * baseVh;
+                }
+            });
         AddField(playerInfoCls, "cheats", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(self?.NativeHost is Player p ? p.ScriptCheatsMask : 0),
             (_, self, val) => { if (self?.NativeHost is Player p) p.ScriptCheatsMask = val.AsInt(); });
         AddField(playerInfoCls, "ReadyWeapon", ZScriptType.ForClass(weaponCls), ZScriptScope.Play,
-            (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Player p && p.Weapon != null ? GetRuntime(vm)?.WrapWeapon(p.Weapon) : null), readOnly: true);
+            (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Player p && p.Weapon != null ? GetRuntime(vm)?.WrapWeapon(p.Weapon) : null),
+            (_, self, val) =>
+            {
+                if (self?.NativeHost is not Player p)
+                    return;
+                if (val.RefVal is ZScriptObject wo && wo.NativeHost is Weapon w)
+                {
+                    p.Weapon = w;
+                    p.AnimationWeapon = w;
+                    p.PendingWeapon = null;
+                    w.ReadyState = false;
+                    w.IsAltFire = false;
+                    var slot = p.Inventory.Weapons.GetWeaponSlot(w.Definition);
+                    if (slot.Slot >= 0)
+                    {
+                        p.WeaponSlot = slot.Slot;
+                        p.WeaponSubSlot = slot.SubSlot;
+                    }
+                }
+                else if (val.RefVal == null)
+                {
+                    p.Weapon = null;
+                    p.AnimationWeapon = null;
+                }
+            });
         AddField(playerInfoCls, "PendingWeapon", ZScriptType.ForClass(weaponCls), ZScriptScope.Play,
             (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Player p && p.PendingWeapon != null ? GetRuntime(vm)?.WrapWeapon(p.PendingWeapon) : null),
             (_, self, val) =>
             {
-                if (self?.NativeHost is Player p && val.RefVal is ZScriptObject wo && wo.NativeHost is Weapon w)
-                    p.ChangeWeapon(w);
+                if (self?.NativeHost is not Player p)
+                    return;
+                if (val.RefVal is ZScriptObject wo && wo.NativeHost is Weapon w)
+                {
+                    if (p.Weapon == null || p.Weapon.ReadyState)
+                    {
+                        if (!p.ChangeWeapon(w))
+                            p.PendingWeapon = w;
+                    }
+                    else
+                    {
+                        p.PendingWeapon = w;
+                    }
+                }
+                else if (val.RefVal == null)
+                {
+                    p.PendingWeapon = null;
+                }
             });
         AddField(playerInfoCls, "psprites", ZScriptType.ForClass(pSpriteCls), ZScriptScope.Play,
             (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Player p ? GetRuntime(vm)?.WrapPSprite(p, 1) : null), readOnly: true);
         AddField(playerInfoCls, "WeaponState", ZScriptType.Int, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Player p ? (p.AnimationWeapon?.WeaponStateFlags ?? p.Weapon?.WeaponStateFlags ?? 0) : 0), readOnly: true);
+            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Player p ? (p.AnimationWeapon?.WeaponStateFlags ?? p.Weapon?.WeaponStateFlags ?? 0) : 0),
+            (_, self, val) =>
+            {
+                if (self?.NativeHost is Player p && (p.AnimationWeapon ?? p.Weapon) is Weapon w)
+                {
+                    int mask = val.AsInt();
+                    w.ReadyState = (mask & 1) != 0;
+                    w.ReadyToFire = (mask & 4) != 0;
+                    w.ReadyToAltFire = (mask & 8) != 0;
+                }
+            });
 
         AddMethod(playerInfoCls, "GetPSprite", ZScriptType.ForClass(pSpriteCls), ZScriptScope.Play, ZScriptModifiers.None,
             (vm, self, args, res, out rc) =>
@@ -3876,11 +4436,35 @@ public static class ZScriptNativeRegistry
             });
 
         AddField(pSpriteCls, "oldx", ZScriptType.Double, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromFloat(GetPSpriteHost(self).Plr?.PrevWeaponOffset.X ?? 0.0),
-            (_, self, val) => { if (GetPSpriteHost(self).Plr is Player p) p.PrevWeaponOffset.X = val.AsDouble(); });
+            (_, self) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                if (p == null) return ZScriptValue.FromFloat(0.0);
+                if (layer == 1) return ZScriptValue.FromFloat(p.PrevWeaponOffset.X);
+                var w = p.AnimationWeapon ?? p.Weapon;
+                return ZScriptValue.FromFloat(w?.OverlayMeta != null && w.OverlayMeta.TryGetValue(layer, out var m) ? m.PrevOffset.X : 0.0);
+            },
+            (_, self, val) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                if (p == null) return;
+                (p.AnimationWeapon ?? p.Weapon)?.SetOverlayPrevOffset(layer, val.AsDouble(), null);
+            });
         AddField(pSpriteCls, "oldy", ZScriptType.Double, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromFloat(GetPSpriteHost(self).Plr?.PrevWeaponOffset.Y ?? 32.0),
-            (_, self, val) => { if (GetPSpriteHost(self).Plr is Player p) p.PrevWeaponOffset.Y = val.AsDouble(); });
+            (_, self) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                if (p == null) return ZScriptValue.FromFloat(32.0);
+                if (layer == 1) return ZScriptValue.FromFloat(p.PrevWeaponOffset.Y);
+                var w = p.AnimationWeapon ?? p.Weapon;
+                return ZScriptValue.FromFloat(w?.OverlayMeta != null && w.OverlayMeta.TryGetValue(layer, out var m) ? m.PrevOffset.Y : 0.0);
+            },
+            (_, self, val) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                if (p == null) return;
+                (p.AnimationWeapon ?? p.Weapon)?.SetOverlayPrevOffset(layer, null, val.AsDouble());
+            });
 
         AddField(pSpriteCls, "scale", ZScriptType.Vector2, ZScriptScope.Play,
             (_, self) =>
@@ -3896,6 +4480,36 @@ public static class ZScriptNativeRegistry
                 var (p, layer) = GetPSpriteHost(self);
                 if (p != null && val.RefVal is ZScriptVec2 v)
                     (p.AnimationWeapon ?? p.Weapon)?.SetOverlayScale(layer, v.X, v.Y);
+            });
+
+        AddField(pSpriteCls, "pivot", ZScriptType.Vector2, ZScriptScope.Play,
+            (_, self) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                var w = p?.AnimationWeapon ?? p?.Weapon;
+                if (w?.OverlayMeta != null && w.OverlayMeta.TryGetValue(layer, out var m))
+                    return ZScriptValue.FromRef(ZScriptVec2.FromVec2D(m.Pivot));
+                return ZScriptValue.FromRef(new ZScriptVec2(0, 0));
+            },
+            (_, self, val) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                if (p != null && val.RefVal is ZScriptVec2 v)
+                    (p.AnimationWeapon ?? p.Weapon)?.SetOverlayPivot(layer, v.X, v.Y);
+            });
+
+        AddField(pSpriteCls, "rotation", ZScriptType.Double, ZScriptScope.Play,
+            (_, self) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                var w = p?.AnimationWeapon ?? p?.Weapon;
+                return ZScriptValue.FromFloat(w?.OverlayMeta != null && w.OverlayMeta.TryGetValue(layer, out var m) ? m.Rotation : 0.0);
+            },
+            (_, self, val) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                if (p != null)
+                    (p.AnimationWeapon ?? p.Weapon)?.SetOverlayRotate(layer, val.AsDouble());
             });
 
         AddField(pSpriteCls, "alpha", ZScriptType.Double, ZScriptScope.Play,
@@ -3915,8 +4529,52 @@ public static class ZScriptNativeRegistry
             });
 
         AddField(pSpriteCls, "bFlip", ZScriptType.Bool, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromBool(GetPSpriteHost(self).Plr?.WeaponFlipX ?? false),
-            (_, self, val) => { if (GetPSpriteHost(self).Plr is Player p) p.WeaponFlipX = val.AsBool(); });
+            (_, self) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                if (p == null) return ZScriptValue.FromBool(false);
+                if (layer == 1) return ZScriptValue.FromBool(p.WeaponFlipX);
+                var w = p.AnimationWeapon ?? p.Weapon;
+                return ZScriptValue.FromBool(w?.OverlayMeta != null && w.OverlayMeta.TryGetValue(layer, out var m) && (m.Flags & Weapon.PsprFlagFlip) != 0);
+            },
+            (_, self, val) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                if (p == null) return;
+                bool flip = val.AsBool();
+                if (layer == 1) p.WeaponFlipX = flip;
+                (p.AnimationWeapon ?? p.Weapon)?.SetOverlayFlags(layer, Weapon.PsprFlagFlip, flip);
+            });
+
+        AddField(pSpriteCls, "bAddWeapon", ZScriptType.Bool, ZScriptScope.Play,
+            (_, self) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                var w = p?.AnimationWeapon ?? p?.Weapon;
+                if (w?.OverlayMeta != null && w.OverlayMeta.TryGetValue(layer, out var m))
+                    return ZScriptValue.FromBool((m.Flags & Weapon.PsprFlagAddWeapon) != 0);
+                return ZScriptValue.FromBool(layer != 1);
+            },
+            (_, self, val) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                (p?.AnimationWeapon ?? p?.Weapon)?.SetOverlayFlags(layer, Weapon.PsprFlagAddWeapon, val.AsBool());
+            });
+
+        AddField(pSpriteCls, "bAddBob", ZScriptType.Bool, ZScriptScope.Play,
+            (_, self) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                var w = p?.AnimationWeapon ?? p?.Weapon;
+                if (w?.OverlayMeta != null && w.OverlayMeta.TryGetValue(layer, out var m))
+                    return ZScriptValue.FromBool((m.Flags & Weapon.PsprFlagAddBob) != 0);
+                return ZScriptValue.FromBool(true);
+            },
+            (_, self, val) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                (p?.AnimationWeapon ?? p?.Weapon)?.SetOverlayFlags(layer, Weapon.PsprFlagAddBob, val.AsBool());
+            });
 
         AddField(pSpriteCls, "CurState", ZScriptType.State, ZScriptScope.Play,
             (_, self) =>
@@ -3951,17 +4609,33 @@ public static class ZScriptNativeRegistry
             (_, self) =>
             {
                 var (p, layer) = GetPSpriteHost(self);
+                var w = p?.AnimationWeapon ?? p?.Weapon;
+                if (w?.OverlayMeta != null && w.OverlayMeta.TryGetValue(layer, out var m) && m.FrameOverride >= 0)
+                    return ZScriptValue.FromInt(m.FrameOverride);
                 var fs = GetPSpriteFrameState(p, layer);
                 return ZScriptValue.FromInt(fs?.Frame.Frame ?? 0);
-            }, readOnly: true);
+            },
+            (_, self, val) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                (p?.AnimationWeapon ?? p?.Weapon)?.SetOverlayFrame(layer, val.AsInt());
+            });
 
         AddField(pSpriteCls, "sprite", ZScriptType.Int, ZScriptScope.Play,
             (_, self) =>
             {
                 var (p, layer) = GetPSpriteHost(self);
+                var w = p?.AnimationWeapon ?? p?.Weapon;
+                if (w?.OverlayMeta != null && w.OverlayMeta.TryGetValue(layer, out var m) && m.SpriteIndexOverride >= 0)
+                    return ZScriptValue.FromInt(m.SpriteIndexOverride);
                 var fs = GetPSpriteFrameState(p, layer);
                 return ZScriptValue.FromInt(fs?.Frame.SpriteIndex ?? 0);
-            }, readOnly: true);
+            },
+            (_, self, val) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                (p?.AnimationWeapon ?? p?.Weapon)?.SetOverlaySprite(layer, val.AsInt());
+            });
 
         AddMethod(pSpriteCls, "SetState", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
             (_, self, args, _, out rc) =>
@@ -3976,11 +4650,78 @@ public static class ZScriptNativeRegistry
             (_, self, _, _, out rc) =>
             {
                 rc = 0;
-                if (GetPSpriteHost(self).Plr is Player p)
+                var (p, layer) = GetPSpriteHost(self);
+                if (p == null) return;
+                if (layer == 1)
                     p.PrevWeaponOffset = p.WeaponOffset;
+                else
+                    (p.AnimationWeapon ?? p.Weapon)?.ResetOverlayInterpolation(layer);
+            });
+
+        AddField(pSpriteCls, "Next", ZScriptType.ForClass(pSpriteCls), ZScriptScope.Play,
+            (vm, self) =>
+            {
+                var (p, layer) = GetPSpriteHost(self);
+                var rt = GetRuntime(vm);
+                var w = p?.AnimationWeapon ?? p?.Weapon;
+                if (p == null || rt == null || w == null)
+                    return ZScriptValue.Null;
+
+                // Walk active PSprite layers in deterministic ascending order:
+                // layer 1 -> layer 1000 (if active) -> sorted active Overlays keys -> null
+                bool flashActive = !w.FlashState.Frame.IsNullFrame && w.FlashState.Frame.BranchType != Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Stop;
+                if (layer == 1)
+                {
+                    if (flashActive)
+                        return ZScriptValue.FromRef(rt.WrapPSprite(p, 1000));
+                    int? firstOv = FindNextOverlayLayer(w, int.MinValue);
+                    return firstOv.HasValue ? ZScriptValue.FromRef(rt.WrapPSprite(p, firstOv.Value)) : ZScriptValue.Null;
+                }
+                if (layer == 1000)
+                {
+                    int? firstOv = FindNextOverlayLayer(w, int.MinValue);
+                    return firstOv.HasValue ? ZScriptValue.FromRef(rt.WrapPSprite(p, firstOv.Value)) : ZScriptValue.Null;
+                }
+                int? nextOv = FindNextOverlayLayer(w, layer);
+                return nextOv.HasValue ? ZScriptValue.FromRef(rt.WrapPSprite(p, nextOv.Value)) : ZScriptValue.Null;
+            }, readOnly: true);
+
+        AddMethod(pSpriteCls, "Destroy", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual,
+            (_, self, _, _, out rc) =>
+            {
+                rc = 0;
+                var (p, layer) = GetPSpriteHost(self);
+                var w = p?.AnimationWeapon ?? p?.Weapon;
+                if (w == null) return;
+                if (layer == 1000)
+                {
+                    w.FlashState.SetState(p!, w.Definition, "NULL", warn: false);
+                }
+                else if (layer != 1)
+                {
+                    w.Overlays?.Remove(layer);
+                    w.OverlayMeta?.Remove(layer);
+                }
             });
 
         _ = actorCls;
+    }
+
+    private static int? FindNextOverlayLayer(Weapon w, int afterLayer)
+    {
+        if (w.Overlays == null || w.Overlays.Count == 0)
+            return null;
+        int? best = null;
+        foreach (var (layerId, ov) in w.Overlays)
+        {
+            if (layerId == 1 || layerId == 1000 || layerId <= afterLayer)
+                continue;
+            if (ov.Frame.IsNullFrame || ov.Frame.BranchType == Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Stop)
+                continue;
+            if (!best.HasValue || layerId < best.Value)
+                best = layerId;
+        }
+        return best;
     }
 
     private static FrameState? GetPSpriteFrameState(Player? p, int layer)
@@ -4081,6 +4822,10 @@ public static class ZScriptNativeRegistry
                 int gt = iwad == IWadBaseType.ChexQuest ? 16 : 1; // GAME_Doom = 1, GAME_Chex = 16
                 return ZScriptValue.FromInt(gt);
             }, readOnly: true);
+        AddField(gameInfoCls, "normforwardmove", ZScriptType.ForArray(ZScriptType.Double), ZScriptScope.Data,
+            (vm, _) => ZScriptValue.FromRef(GetRuntime(vm)?.GameInfoNormForwardMoveArray), readOnly: true);
+        AddField(gameInfoCls, "normsidemove", ZScriptType.ForArray(ZScriptType.Double), ZScriptScope.Data,
+            (vm, _) => ZScriptValue.FromRef(GetRuntime(vm)?.GameInfoNormSideMoveArray), readOnly: true);
 
         AddMethod(levelCls, "Vec2Diff", ZScriptType.Vector2, ZScriptScope.Data, ZScriptModifiers.Static,
             (_, _, args, res, out rc) =>
@@ -4225,9 +4970,28 @@ public static class ZScriptNativeRegistry
                 rc = 0;
                 var rt = GetRuntime(vm);
                 if (rt == null || args.Length == 0 || args[0].RefVal is not ZScriptObject p) return;
-                uint argb = unchecked((uint)GetStructField(p, "color1").AsInt());
+
+                string? texName = null;
+                var texVal = GetStructField(p, "texture");
+                if (texVal.RefVal is ZScriptObject)
+                {
+                    int texIdx = GetTextureIndex(texVal);
+                    if (texIdx > 0 && rt.TryGetTextureInfo(texIdx, out string resolvedName, out int _, out int _) && !string.IsNullOrEmpty(resolvedName))
+                        texName = resolvedName;
+                }
+
+                var colVal = GetStructField(p, "color1");
+                uint argb = colVal.Kind == ZScriptRegKind.String
+                    ? ZScriptColor.Parse(colVal.AsString())
+                    : unchecked((uint)colVal.AsInt());
                 if (argb == 0) argb = 0xFFFFFFFFu;
                 Vec3F color = new(((argb >> 16) & 0xFF) / 255f, ((argb >> 8) & 0xFF) / 255f, (argb & 0xFF) / 255f);
+
+                int styleRaw = GetStructField(p, "style").AsInt();
+                RenderStyle renderStyle = (uint)styleRaw < (uint)RenderStyle.Count && styleRaw != (int)RenderStyle.None
+                    ? (RenderStyle)styleRaw
+                    : RenderStyle.Translucent;
+
                 int flags = GetStructField(p, "flags").AsInt();
                 int lifetime = GetStructField(p, "lifetime").AsInt();
                 if (lifetime <= 0) lifetime = 35;
@@ -4238,6 +5002,9 @@ public static class ZScriptNativeRegistry
                 if (startAlpha <= 0f) startAlpha = 1.0f;
                 float fadeStep = (float)GetStructField(p, "fadestep").AsDouble();
                 if (fadeStep < 0f) fadeStep = startAlpha / Math.Max(1, lifetime);
+                float startRoll = (float)(GetStructField(p, "startroll").AsDouble() * ZScriptMath.DegToRad);
+                float rollVel = (float)(GetStructField(p, "rollvel").AsDouble() * ZScriptMath.DegToRad);
+                float rollAcc = (float)(GetStructField(p, "rollacc").AsDouble() * ZScriptMath.DegToRad);
                 var posV = GetStructField(p, "pos").RefVal as ZScriptVec3 ?? new ZScriptVec3();
                 var velV = GetStructField(p, "vel").RefVal as ZScriptVec3 ?? new ZScriptVec3();
                 var accV = GetStructField(p, "accel").RefVal as ZScriptVec3 ?? new ZScriptVec3();
@@ -4246,7 +5013,9 @@ public static class ZScriptNativeRegistry
                     new Vec3F((float)velV.X, (float)velV.Y, (float)velV.Z),
                     new Vec3F((float)accV.X, (float)accV.Y, (float)accV.Z),
                     color, size, sizeStep, startAlpha, fadeStep, lifetime,
-                    fullbright: (flags & 1) != 0, noTimeFreeze: (flags & 32) != 0);
+                    fullbright: (flags & 1) != 0, noTimeFreeze: (flags & 32) != 0,
+                    textureName: texName, renderStyle: renderStyle,
+                    startRollRadians: startRoll, rollVelRadians: rollVel, rollAccelRadians: rollAcc);
             }, ("p", ZScriptType.ForClass(particleParamsCls), null));
 
         AddMethod(levelCls, "CreateSectorTagIterator", ZScriptType.ForClass(sectorTagIterCls), ZScriptScope.Play, ZScriptModifiers.None,
@@ -4727,7 +5496,7 @@ public static class ZScriptNativeRegistry
         ZScriptClass blockLinesIterCls, ZScriptClass lineTracerCls, ZScriptClass traceResultsCls,
         ZScriptClass actorCls, ZScriptClass thinkerCls, ZScriptClass lineCls, ZScriptClass sectorCls, ZScriptClass texIdCls)
     {
-        AddMethod(thinkerIterCls, "Create", ZScriptType.ForClass(thinkerIterCls), ZScriptScope.Play, ZScriptModifiers.Static,
+        AddMethod(thinkerIterCls, "Create", ZScriptType.ForClass(thinkerIterCls), ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
             {
                 rc = 1;
@@ -4778,7 +5547,7 @@ public static class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromRef(iterObj);
             }, ("type", ZScriptType.Null, ZScriptValue.FromString("Actor")), ("statnum", ZScriptType.Int, ZScriptValue.FromInt(ZScriptThinker.MaxStatNum)));
 
-        AddMethod(thinkerIterCls, "Next", ZScriptType.ForClass(thinkerCls), ZScriptScope.Play, ZScriptModifiers.None,
+        AddMethod(thinkerIterCls, "Next", ZScriptType.ForClass(thinkerCls), ZScriptScope.Data, ZScriptModifiers.None,
             (vm, self, _, res, out rc) =>
             {
                 rc = 1;
@@ -4795,7 +5564,7 @@ public static class ZScriptNativeRegistry
                 }
             });
 
-        AddMethod(thinkerIterCls, "__BeginPurePass", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
+        AddMethod(thinkerIterCls, "__BeginPurePass", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.None,
             (vm, self, _, _, out rc) =>
             {
                 rc = 0;
@@ -4803,7 +5572,7 @@ public static class ZScriptNativeRegistry
                     en.BeginPurePass(vm);
             });
 
-        AddMethod(thinkerIterCls, "__EndPurePass", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
+        AddMethod(thinkerIterCls, "__EndPurePass", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.None,
             (vm, self, _, _, out rc) =>
             {
                 rc = 0;
@@ -4812,7 +5581,7 @@ public static class ZScriptNativeRegistry
             });
 
         // ActorIterator.Create(tid, type = "Actor")
-        AddMethod(actorIterCls, "Create", ZScriptType.ForClass(actorIterCls), ZScriptScope.Play, ZScriptModifiers.Static,
+        AddMethod(actorIterCls, "Create", ZScriptType.ForClass(actorIterCls), ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
             {
                 rc = 1;
@@ -4846,7 +5615,7 @@ public static class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromRef(iterObj);
             }, ("tid", ZScriptType.Int, ZScriptValue.FromInt(0)), ("type", ZScriptType.Null, ZScriptValue.FromString("Actor")));
 
-        AddMethod(actorIterCls, "Next", ZScriptType.ForClass(actorCls), ZScriptScope.Play, ZScriptModifiers.None,
+        AddMethod(actorIterCls, "Next", ZScriptType.ForClass(actorCls), ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, _, res, out rc) =>
             {
                 rc = 1;
@@ -4861,7 +5630,7 @@ public static class ZScriptNativeRegistry
                 }
             });
 
-        AddMethod(blockIterCls, "Create", ZScriptType.ForClass(blockIterCls), ZScriptScope.Play, ZScriptModifiers.Static,
+        AddMethod(blockIterCls, "Create", ZScriptType.ForClass(blockIterCls), ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
             {
                 rc = 1;
@@ -4876,7 +5645,7 @@ public static class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromRef(iterObj);
             }, ("origin", ZScriptType.ForClass(actorCls), null), ("radius", ZScriptType.Double, ZScriptValue.FromFloat(128)));
 
-        AddMethod(blockIterCls, "CreateFromPos", ZScriptType.ForClass(blockIterCls), ZScriptScope.Play, ZScriptModifiers.Static,
+        AddMethod(blockIterCls, "CreateFromPos", ZScriptType.ForClass(blockIterCls), ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
             {
                 rc = 1;
@@ -4889,7 +5658,7 @@ public static class ZScriptNativeRegistry
             }, ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null), ("z", ZScriptType.Double, null),
                ("h", ZScriptType.Double, null), ("radius", ZScriptType.Double, null), ("checkswitchrange", ZScriptType.Bool, ZScriptValue.FromBool(false)));
 
-        AddMethod(blockIterCls, "Next", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.None,
+        AddMethod(blockIterCls, "Next", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, _, res, out rc) =>
             {
                 rc = 1;
@@ -4963,13 +5732,14 @@ public static class ZScriptNativeRegistry
                 var dirV = args[2].RefVal as ZScriptVec3 ?? new ZScriptVec3(1, 0, 0);
                 double maxDist = Math.Max(0.0, args[3].AsDouble());
                 int traceFlags = args.Length > 4 ? args[4].AsInt() : 0;
+                bool ignoreAllActors = args.Length > 6 && args[6].AsBool();
+                var ignoreEnt = args.Length > 7 ? GetEntity(args[7].RefVal as ZScriptObject) : null;
 
                 var start = startV.ToVec3D();
                 var dir = dirV.ToVec3D();
                 double dirLen = dir.Length();
                 if (dirLen > 1e-9) dir /= dirLen;
 
-                var trace = ExecuteWorldTrace(rt.World, null, start, dir, maxDist, traceFlags);
                 var resultsField = self.Class.FindField("Results");
                 var resultsObj = resultsField != null ? self.GetScriptField(resultsField).RefVal as ZScriptObject : null;
                 if (resultsObj == null && resultsField != null)
@@ -4977,38 +5747,159 @@ public static class ZScriptNativeRegistry
                     resultsObj = traceResultsCls.CreateInstance(0);
                     self.SetScriptField(resultsField, ZScriptValue.FromRef(resultsObj));
                 }
-                if (resultsObj != null)
+
+                var cb = self.Class.FindMethod("TraceCallback") is { NativeImpl: null } customCb ? customCb : null;
+
+                // Trace level geometry first to establish maximum ray distance to first blocking wall/plane
+                var geomTrace = ExecuteWorldTrace(rt.World, ignoreEnt, start, dir, maxDist, traceFlags | 2);
+                double geomT = geomTrace.Distance;
+
+                // Test intersecting actors along [0, geomT] in ascending distance order so TraceCallback can Skip/Continue
+                if (!ignoreAllActors && (traceFlags & 2) == 0 && geomT > 0.0)
                 {
-                    SetStructField(resultsObj, "HitType", ZScriptValue.FromInt(trace.HitType));
-                    SetStructField(resultsObj, "HitPos", ZScriptValue.FromRef(ZScriptVec3.FromVec3D(trace.HitPos)));
-                    SetStructField(resultsObj, "HitVector", ZScriptValue.FromRef(ZScriptVec3.FromVec3D(dir)));
-                    SetStructField(resultsObj, "Distance", ZScriptValue.FromFloat(trace.Distance));
-                    SetStructField(resultsObj, "Fraction", ZScriptValue.FromFloat(trace.Fraction));
-                    SetStructField(resultsObj, "HitActor", trace.HitActor != null ? ZScriptValue.FromRef(rt.GetOrWrapEntity(trace.HitActor)) : ZScriptValue.Null);
-                    SetStructField(resultsObj, "HitLine", trace.HitLine != null ? ZScriptValue.FromRef(rt.WrapLine(trace.HitLine)) : ZScriptValue.Null);
-                    SetStructField(resultsObj, "HitSector", trace.HitSector != null ? ZScriptValue.FromRef(rt.WrapSector(trace.HitSector)) : ZScriptValue.Null);
-                    SetStructField(resultsObj, "HitTexture", ZScriptValue.FromRef(rt.CreateTextureId(trace.HitTexture)));
-                    SetStructField(resultsObj, "Side", ZScriptValue.FromInt(trace.LineSide));
-                    SetStructField(resultsObj, "Tier", ZScriptValue.FromInt(trace.LinePart));
+                    var actorHits = CollectWorldTraceActors(rt.World, ignoreEnt, start, dir, geomT, traceFlags);
+                    if (actorHits.Count > 0)
+                    {
+                        for (int i = 0; i < actorHits.Count; i++)
+                        {
+                            var (ent, hitT) = actorHits[i];
+                            if (ent.IsDisposed) continue;
+                            if (resultsObj != null)
+                            {
+                                SetStructField(resultsObj, "HitType", ZScriptValue.FromInt(4)); // TRACE_HitActor
+                                SetStructField(resultsObj, "HitPos", ZScriptValue.FromRef(ZScriptVec3.FromVec3D(start + dir * hitT)));
+                                SetStructField(resultsObj, "HitVector", ZScriptValue.FromRef(ZScriptVec3.FromVec3D(dir)));
+                                SetStructField(resultsObj, "Distance", ZScriptValue.FromFloat(hitT));
+                                SetStructField(resultsObj, "Fraction", ZScriptValue.FromFloat(maxDist > 0.0 ? Math.Clamp(hitT / maxDist, 0.0, 1.0) : 1.0));
+                                SetStructField(resultsObj, "HitActor", ZScriptValue.FromRef(rt.GetOrWrapEntity(ent)));
+                                SetStructField(resultsObj, "HitLine", ZScriptValue.Null);
+                                SetStructField(resultsObj, "HitSector", ZScriptValue.FromRef(rt.WrapSector(ent.Sector)));
+                                SetStructField(resultsObj, "HitTexture", ZScriptValue.FromRef(rt.CreateTextureId(0)));
+                                SetStructField(resultsObj, "Side", ZScriptValue.Zero);
+                                SetStructField(resultsObj, "Tier", ZScriptValue.Zero);
+                            }
+
+                            if (cb == null)
+                            {
+                                res[0] = ZScriptValue.FromBool(true);
+                                return;
+                            }
+
+                            int status = vm.InvokeMethod(cb, self, ReadOnlySpan<ZScriptValue>.Empty).AsInt();
+                            if (status == 1) // TRACE_Stop
+                            {
+                                res[0] = ZScriptValue.FromBool(true);
+                                return;
+                            }
+                            // TRACE_Continue (0) or TRACE_Skip (2): keep advancing to subsequent actors / geometry
+                        }
+                    }
                 }
 
-                // Invoke virtual TraceCallback() override if subclass defines one
-                if (trace.HitType != 0 && self.Class.FindMethod("TraceCallback") is { NativeImpl: null } cb)
+                // Populate Results with the geometry trace hit (or miss at maxDist)
+                if (resultsObj != null)
+                {
+                    SetStructField(resultsObj, "HitType", ZScriptValue.FromInt(geomTrace.HitType));
+                    SetStructField(resultsObj, "HitPos", ZScriptValue.FromRef(ZScriptVec3.FromVec3D(geomTrace.HitPos)));
+                    SetStructField(resultsObj, "HitVector", ZScriptValue.FromRef(ZScriptVec3.FromVec3D(dir)));
+                    SetStructField(resultsObj, "Distance", ZScriptValue.FromFloat(geomTrace.Distance));
+                    SetStructField(resultsObj, "Fraction", ZScriptValue.FromFloat(geomTrace.Fraction));
+                    SetStructField(resultsObj, "HitActor", ZScriptValue.Null);
+                    SetStructField(resultsObj, "HitLine", geomTrace.HitLine != null ? ZScriptValue.FromRef(rt.WrapLine(geomTrace.HitLine)) : ZScriptValue.Null);
+                    SetStructField(resultsObj, "HitSector", geomTrace.HitSector != null ? ZScriptValue.FromRef(rt.WrapSector(geomTrace.HitSector)) : ZScriptValue.Null);
+                    SetStructField(resultsObj, "HitTexture", ZScriptValue.FromRef(rt.CreateTextureId(geomTrace.HitTexture)));
+                    SetStructField(resultsObj, "Side", ZScriptValue.FromInt(geomTrace.LineSide));
+                    SetStructField(resultsObj, "Tier", ZScriptValue.FromInt(geomTrace.LinePart));
+                }
+
+                if (geomTrace.HitType != 0 && cb != null)
                 {
                     int status = vm.InvokeMethod(cb, self, ReadOnlySpan<ZScriptValue>.Empty).AsInt();
                     if (status == 2 && resultsObj != null) // TRACE_Skip
                     {
                         SetStructField(resultsObj, "HitType", ZScriptValue.Zero);
+                        SetStructField(resultsObj, "HitPos", ZScriptValue.FromRef(ZScriptVec3.FromVec3D(start + dir * maxDist)));
+                        SetStructField(resultsObj, "Distance", ZScriptValue.FromFloat(maxDist));
+                        SetStructField(resultsObj, "Fraction", ZScriptValue.FromFloat(1.0));
                         res[0] = ZScriptValue.FromBool(false);
                         return;
                     }
                 }
 
-                res[0] = ZScriptValue.FromBool(trace.HitType != 0);
+                res[0] = ZScriptValue.FromBool(geomTrace.HitType != 0);
             },
             ("start", ZScriptType.Vector3, null), ("sec", ZScriptType.ForClass(sectorCls), null),
             ("direction", ZScriptType.Vector3, null), ("maxDist", ZScriptType.Double, null),
-            ("traceFlags", ZScriptType.Int, ZScriptValue.Zero));
+            ("traceFlags", ZScriptType.Int, ZScriptValue.Zero),
+            ("wallMask", ZScriptType.Int, ZScriptValue.FromInt(-1)),
+            ("ignoreAllActors", ZScriptType.Bool, ZScriptValue.FromBool(false)),
+            ("ignore", ZScriptType.ForClass(actorCls), ZScriptValue.Null));
+    }
+
+    private static List<(Entity Ent, double T)> CollectWorldTraceActors(IWorld world, Entity? ignoreEnt, Vec3D start, Vec3D dir, double maxT, int flags)
+    {
+        var hits = new List<(Entity Ent, double T)>();
+        bool allActors = (flags & 1) != 0;    // TRF_ALLACTORS
+        bool solidActors = (flags & 16) != 0; // TRF_SOLIDACTORS
+
+        double invDx = Math.Abs(dir.X) > 1e-9 ? 1.0 / dir.X : double.PositiveInfinity;
+        double invDy = Math.Abs(dir.Y) > 1e-9 ? 1.0 / dir.Y : double.PositiveInfinity;
+        double invDz = Math.Abs(dir.Z) > 1e-9 ? 1.0 / dir.Z : double.PositiveInfinity;
+
+        Vec3D rayEnd = start + dir * maxT;
+        if (!world.TryClipSegmentToBlockmap(start.XY, rayEnd.XY, out var clipStart, out var clipEnd))
+            return hits;
+
+        var bm = world.Blockmap;
+        var entities = world.DataCache.Entities;
+        int checkCounter = ++WorldStatic.CheckCounter;
+        var segIt = new BlockmapSegIterator(bm, new Seg2D(clipStart, clipEnd));
+        int blockIndex;
+        while ((blockIndex = segIt.NextIndex()) != -1)
+        {
+            ref var block = ref bm.Entities[blockIndex];
+            var indices = block.EntityIndices;
+            for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+            {
+                var ent = entities[indices[i]];
+                if (ent.BlockmapCount == checkCounter)
+                    continue;
+                ent.BlockmapCount = checkCounter;
+
+                if (ent.IsDisposed || ReferenceEquals(ent, ignoreEnt))
+                    continue;
+                if (allActors)
+                {
+                    if ((ent.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0)
+                        continue;
+                }
+                else if (solidActors)
+                {
+                    if (!ent.Flags.Solid())
+                        continue;
+                }
+                else if (!ent.Flags.Shootable() && !ent.Flags.Solid())
+                {
+                    continue;
+                }
+
+                double tMin = 0.0;
+                double tMax = maxT;
+                if (!RayAxisSlab(start.X, invDx, ent.Position.X - ent.Radius, ent.Position.X + ent.Radius, ref tMin, ref tMax))
+                    continue;
+                if (!RayAxisSlab(start.Y, invDy, ent.Position.Y - ent.Radius, ent.Position.Y + ent.Radius, ref tMin, ref tMax))
+                    continue;
+                if (!RayAxisSlab(start.Z, invDz, ent.Position.Z, ent.Position.Z + Math.Max(1.0, ent.Height), ref tMin, ref tMax))
+                    continue;
+
+                if (tMin >= 0.0 && tMin <= maxT)
+                    hits.Add((ent, tMin));
+            }
+        }
+
+        if (hits.Count > 1)
+            hits.Sort((a, b) => a.T.CompareTo(b.T));
+        return hits;
     }
 
     private static void CollectBlockThings(ZScriptWorldRuntime rt, double cx, double cy, double radius, List<ZScriptObject> list)
@@ -5613,9 +6504,35 @@ public static class ZScriptNativeRegistry
         AddScriptStructField(inputEventCls, "Type", ZScriptType.Int);
         AddScriptStructField(inputEventCls, "KeyScan", ZScriptType.Int);
         AddScriptStructField(inputEventCls, "KeyChar", ZScriptType.Int);
+        AddScriptStructField(inputEventCls, "KeyString", ZScriptType.String);
+        AddScriptStructField(inputEventCls, "MouseX", ZScriptType.Int);
+        AddScriptStructField(inputEventCls, "MouseY", ZScriptType.Int);
+        inputEventCls.Constants["Type_None"] = ZScriptValue.FromInt(0);
+        inputEventCls.Constants["Type_KeyDown"] = ZScriptValue.FromInt(1);
+        inputEventCls.Constants["Type_KeyRepeat"] = ZScriptValue.FromInt(2);
+        inputEventCls.Constants["Type_KeyUp"] = ZScriptValue.FromInt(3);
+        inputEventCls.Constants["Type_Mouse"] = ZScriptValue.FromInt(4);
+        inputEventCls.Constants["KEY_ENTER"] = ZScriptValue.FromInt((int)Helion.Window.Input.Key.Enter);
+        inputEventCls.Constants["KEY_SPACE"] = ZScriptValue.FromInt((int)Helion.Window.Input.Key.Space);
+        inputEventCls.Constants["KEY_ESCAPE"] = ZScriptValue.FromInt((int)Helion.Window.Input.Key.Escape);
+
         AddScriptStructField(uiEventCls, "Type", ZScriptType.Int);
         AddScriptStructField(uiEventCls, "MouseX", ZScriptType.Int);
         AddScriptStructField(uiEventCls, "MouseY", ZScriptType.Int);
+        uiEventCls.Constants["Type_None"] = ZScriptValue.FromInt(0);
+        uiEventCls.Constants["Type_KeyDown"] = ZScriptValue.FromInt(1);
+        uiEventCls.Constants["Type_KeyRepeat"] = ZScriptValue.FromInt(2);
+        uiEventCls.Constants["Type_KeyUp"] = ZScriptValue.FromInt(3);
+        uiEventCls.Constants["Type_Char"] = ZScriptValue.FromInt(4);
+        uiEventCls.Constants["Type_MouseMove"] = ZScriptValue.FromInt(5);
+        uiEventCls.Constants["Type_LButtonDown"] = ZScriptValue.FromInt(6);
+        uiEventCls.Constants["Type_LButtonUp"] = ZScriptValue.FromInt(7);
+        uiEventCls.Constants["Type_MButtonDown"] = ZScriptValue.FromInt(8);
+        uiEventCls.Constants["Type_MButtonUp"] = ZScriptValue.FromInt(9);
+        uiEventCls.Constants["Type_RButtonDown"] = ZScriptValue.FromInt(10);
+        uiEventCls.Constants["Type_RButtonUp"] = ZScriptValue.FromInt(11);
+        uiEventCls.Constants["Type_WheelUp"] = ZScriptValue.FromInt(12);
+        uiEventCls.Constants["Type_WheelDown"] = ZScriptValue.FromInt(13);
 
         // StaticEventHandler / EventHandler virtual hooks & fields
         AddScriptStructField(staticHandlerCls, "Order", ZScriptType.Int);
@@ -5678,7 +6595,9 @@ public static class ZScriptNativeRegistry
         AddMethod(staticHandlerCls, "InputProcess", ZScriptType.Bool, ZScriptScope.Ui, ZScriptModifiers.Virtual, RetFalse, ("e", ZScriptType.ForClass(inputEventCls), null));
         AddMethod(staticHandlerCls, "UiProcess", ZScriptType.Bool, ZScriptScope.Ui, ZScriptModifiers.Virtual, RetFalse, ("e", ZScriptType.ForClass(uiEventCls), null));
         AddMethod(staticHandlerCls, "ConsoleProcess", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(consoleEventCls), null));
+        AddMethod(staticHandlerCls, "InterfaceProcess", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(consoleEventCls), null));
         AddMethod(staticHandlerCls, "NetworkProcess", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(consoleEventCls), null));
+        AddMethod(staticHandlerCls, "NetworkCommandProcess", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("cmd", ZScriptType.Null, null));
 
         AddMethod(handlerCls, "Find", ZScriptType.ForClass(staticHandlerCls), ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
@@ -5814,6 +6733,7 @@ public static class ZScriptNativeRegistry
             }, readOnly: true);
 
         AddMethod(statusBarCls, "Init", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual, Noop);
+        AddMethod(statusBarCls, "NewGame", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual, Noop);
         AddMethod(statusBarCls, "Draw", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual, Noop,
             ("state", ZScriptType.Int, null), ("TicFrac", ZScriptType.Double, null));
         AddMethod(statusBarCls, "Tick", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual, Noop);
@@ -5833,9 +6753,22 @@ public static class ZScriptNativeRegistry
                 rc = 0;
                 var rt = GetRuntime(vm);
                 if (rt == null) return;
-                if (args.Length > 1 && args[1].AsInt() > 0) rt.StatusBarVirtualWidth = args[1].AsInt();
-                if (args.Length > 2 && args[2].AsInt() > 0) rt.StatusBarVirtualHeight = args[2].AsInt();
-            }, ("relh", ZScriptType.Int, null), ("width", ZScriptType.Int, null), ("height", ZScriptType.Int, null));
+                if (args.Length > 0) rt.StatusBarRelTop = args[0].AsInt();
+                int w = args.Length > 1 && args[1].AsInt() > 0 ? args[1].AsInt() : 320;
+                int h = args.Length > 2 && args[2].AsInt() > 0 ? args[2].AsInt() : 200;
+                int hw = args.Length > 3 && args[3].AsInt() > 0 ? args[3].AsInt() : w;
+                int hh = args.Length > 4 && args[4].AsInt() > 0 ? args[4].AsInt() : h;
+                rt.StatusBarBaseWidth = w;
+                rt.StatusBarBaseHeight = h;
+                rt.StatusBarHudWidth = hw;
+                rt.StatusBarHudHeight = hh;
+                rt.StatusBarVirtualWidth = w;
+                rt.StatusBarVirtualHeight = h;
+                rt.StatusBarVirtualWidthF = w;
+                rt.StatusBarVirtualHeightF = h;
+            }, ("relh", ZScriptType.Int, null), ("width", ZScriptType.Int, ZScriptValue.FromInt(320)),
+               ("height", ZScriptType.Int, ZScriptValue.FromInt(200)), ("hhres", ZScriptType.Int, ZScriptValue.FromInt(-1)),
+               ("hvres", ZScriptType.Int, ZScriptValue.FromInt(-1)));
 
         AddMethod(statusBarCls, "BeginHUD", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.None,
             (vm, _, args, _, out rc) =>
@@ -5844,10 +6777,33 @@ public static class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 if (rt == null) return;
                 rt.StatusBarAlpha = args.Length > 0 ? Math.Clamp(args[0].AsDouble(), 0.0, 1.0) : 1.0;
+                bool forceScaled = args.Length > 1 && args[1].AsBool();
                 int rw = args.Length > 2 ? args[2].AsInt() : -1;
                 int rh = args.Length > 3 ? args[3].AsInt() : -1;
-                rt.StatusBarVirtualWidth = rw > 0 ? rw : 320;
-                rt.StatusBarVirtualHeight = rh > 0 ? rh : 200;
+                if (forceScaled && rw > 0 && rh > 0)
+                {
+                    rt.StatusBarFullscreenOffsets = false;
+                    rt.StatusBarKeepRatio = true;
+                    rt.StatusBarVirtualWidth = rw;
+                    rt.StatusBarVirtualHeight = rh;
+                    rt.StatusBarVirtualWidthF = rw;
+                    rt.StatusBarVirtualHeightF = rh;
+                }
+                else
+                {
+                    int sw = GetScreenWidth(vm);
+                    int sh = Math.Max(1, GetScreenHeight(vm));
+                    double baseH = rh > 0 ? rh : Math.Max(1, rt.StatusBarHudHeight);
+                    double scale = Math.Max(0.25, sh / baseH);
+                    double vw = sw / scale;
+                    double vh = sh / scale;
+                    rt.StatusBarFullscreenOffsets = true;
+                    rt.StatusBarKeepRatio = false;
+                    rt.StatusBarVirtualWidthF = vw;
+                    rt.StatusBarVirtualHeightF = vh;
+                    rt.StatusBarVirtualWidth = Math.Max(1, (int)Math.Round(vw));
+                    rt.StatusBarVirtualHeight = Math.Max(1, (int)Math.Round(vh));
+                }
             }, ("alpha", ZScriptType.Double, ZScriptValue.FromFloat(1.0)), ("forcescaled", ZScriptType.Bool, ZScriptValue.FromBool(false)),
                ("resW", ZScriptType.Int, ZScriptValue.FromInt(-1)), ("resH", ZScriptType.Int, ZScriptValue.FromInt(-1)));
 
@@ -5858,10 +6814,16 @@ public static class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 if (rt == null) return;
                 rt.StatusBarAlpha = 1.0;
+                rt.StatusBarFullscreenOffsets = false;
+                rt.StatusBarKeepRatio = true;
                 int rw = args.Length > 1 ? args[1].AsInt() : -1;
                 int rh = args.Length > 2 ? args[2].AsInt() : -1;
-                rt.StatusBarVirtualWidth = rw > 0 ? rw : 320;
-                rt.StatusBarVirtualHeight = rh > 0 ? rh : 200;
+                int w = rw > 0 ? rw : rt.StatusBarBaseWidth;
+                int h = rh > 0 ? rh : rt.StatusBarBaseHeight;
+                rt.StatusBarVirtualWidth = w;
+                rt.StatusBarVirtualHeight = h;
+                rt.StatusBarVirtualWidthF = w;
+                rt.StatusBarVirtualHeightF = h;
             }, ("forceScaled", ZScriptType.Bool, ZScriptValue.FromBool(false)),
                ("resW", ZScriptType.Int, ZScriptValue.FromInt(-1)), ("resH", ZScriptType.Int, ZScriptValue.FromInt(-1)));
 
@@ -5869,13 +6831,93 @@ public static class ZScriptNativeRegistry
         {
             double x = pos.X;
             double y = pos.Y;
+            double vw = rt.StatusBarVirtualWidthF > 0 ? rt.StatusBarVirtualWidthF : rt.StatusBarVirtualWidth;
+            double vh = rt.StatusBarVirtualHeightF > 0 ? rt.StatusBarVirtualHeightF : rt.StatusBarVirtualHeight;
+            bool manual = (flags & 0x00080000) != 0;
+            if (!manual && rt.StatusBarFullscreenOffsets)
+            {
+                if (x < 0) x += vw;
+                if (y < 0) y += vh;
+                return (x, y);
+            }
+
             int hAlign = flags & 0x0C00;
             int vAlign = flags & 0x0300;
-            if (hAlign == 0x0400) x += rt.StatusBarVirtualWidth * 0.5;
-            else if (hAlign == 0x0800) x += rt.StatusBarVirtualWidth;
-            if (vAlign == 0x0100) y += rt.StatusBarVirtualHeight * 0.5;
-            else if (vAlign == 0x0200) y += rt.StatusBarVirtualHeight;
+            if (hAlign == 0x0400) x += vw * 0.5;
+            else if (hAlign == 0x0800) x += vw;
+            if (vAlign == 0x0100) y += vh * 0.5;
+            else if (vAlign == 0x0200) y += vh;
             return (x, y);
+        }
+
+        static void ApplyStatusBarItemFlags(ref ZScriptDrawOptions opts, int flags, int texOffsetX, int texOffsetY)
+        {
+            int itemH = flags & 0x00C00000;
+            int itemV = flags & 0x00300000;
+            opts.HasItemAnchor = true;
+            opts.ItemAnchorX = itemH switch
+            {
+                0x00400000 => 0.0,   // DI_ITEM_LEFT
+                0x00800000 => 1.0,   // DI_ITEM_RIGHT
+                0x00C00000 => 0.0,   // DI_ITEM_HOFFSET
+                _ => 0.5             // DI_ITEM_HCENTER (default 0)
+            };
+            opts.ItemAnchorY = itemV switch
+            {
+                0x00100000 => 0.0,   // DI_ITEM_TOP
+                0x00200000 => 0.5,   // DI_ITEM_VCENTER
+                0x00300000 => 0.0,   // DI_ITEM_VOFFSET
+                _ => 1.0             // DI_ITEM_BOTTOM (default 0)
+            };
+            if (itemH == 0x00C00000)
+                opts.LeftOffset = texOffsetX;
+            if (itemV == 0x00300000)
+                opts.TopOffset = texOffsetY;
+            opts.FlipX = (flags & 0x4000) != 0;
+            opts.FlipY = (flags & 0x10000) != 0;
+        }
+
+        static void DrawStatusBarTextureCore(
+            ZScriptWorldRuntime rt, IZScriptScreenDrawer drawer, int texIdx,
+            ZScriptVec2 pos, int flags, double alpha, ZScriptVec2? box, ZScriptVec2 scale, int style, uint col)
+        {
+            if (texIdx <= 0 || alpha <= 0.0)
+                return;
+
+            rt.TryGetTextureInfo(texIdx, out _, out int texW, out int texH, out int texOfsX, out int texOfsY);
+            double sx = scale.X > 0 ? scale.X : 1.0;
+            double sy = scale.Y > 0 ? scale.Y : 1.0;
+            if (box != null && box.X > 0 && box.Y > 0 && texW > 0 && texH > 0)
+            {
+                double curW = texW * sx;
+                double curH = texH * sy;
+                bool forceFill = (flags & 0x8000) != 0;
+                if (forceFill || curW > box.X || curH > box.Y)
+                {
+                    double fit = Math.Min(box.X / curW, box.Y / curH);
+                    sx *= fit;
+                    sy *= fit;
+                }
+            }
+
+            var (px, py) = ResolveStatusBarPos(rt, pos, flags);
+            var opts = ZScriptDrawOptions.Default;
+            opts.Alpha = (float)Math.Clamp(alpha, 0.0, 1.0);
+            opts.VirtualWidth = rt.StatusBarVirtualWidth;
+            opts.VirtualHeight = rt.StatusBarVirtualHeight;
+            opts.VirtualWidthF = rt.StatusBarVirtualWidthF;
+            opts.VirtualHeightF = rt.StatusBarVirtualHeightF;
+            opts.KeepRatio = rt.StatusBarKeepRatio;
+            opts.ScaleX = sx;
+            opts.ScaleY = sy;
+            opts.LegacyRenderStyle = style;
+            if (col != 0 && col != 0xFFFFFFFFu && col != 0x00FFFFFFu)
+            {
+                opts.HasColor = true;
+                opts.Color = col;
+            }
+            ApplyStatusBarItemFlags(ref opts, flags, texOfsX, texOfsY);
+            drawer.DrawTexture(texIdx, px, py, in opts);
         }
 
         AddMethod(statusBarCls, "DrawImage", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.None,
@@ -5886,26 +6928,18 @@ public static class ZScriptNativeRegistry
                 if (rt == null || vm.UiContext is not IZScriptScreenDrawer drawer || args.Length < 2) return;
                 string texName = args[0].AsString();
                 int texIdx = rt.ResolveTextureHandle(texName);
-                if (texIdx <= 0) return;
                 var pos = args[1].RefVal as ZScriptVec2 ?? new ZScriptVec2();
                 int flags = args.Length > 2 ? args[2].AsInt() : 0;
                 double alpha = (args.Length > 3 ? args[3].AsDouble() : 1.0) * rt.StatusBarAlpha;
+                var box = args.Length > 4 ? args[4].RefVal as ZScriptVec2 : null;
                 var scale = args.Length > 5 && args[5].RefVal is ZScriptVec2 sc ? sc : new ZScriptVec2(1, 1);
-                var (px, py) = ResolveStatusBarPos(rt, pos, flags);
-                var opts = ZScriptDrawOptions.Default;
-                opts.Alpha = (float)alpha;
-                opts.VirtualWidth = rt.StatusBarVirtualWidth;
-                opts.VirtualHeight = rt.StatusBarVirtualHeight;
-                opts.KeepRatio = true;
-                opts.ScaleX = scale.X;
-                opts.ScaleY = scale.Y;
-                opts.CenterOffset = (flags & 0x0022) == 0x0022;
-                opts.CenterBottomOffset = (flags & 0x0024) == 0x0024;
-                opts.FlipX = (flags & 0x4000) != 0;
-                drawer.DrawTexture(texIdx, px, py, in opts);
+                int style = args.Length > 6 ? args[6].AsInt() : 1;
+                uint col = args.Length > 7 ? unchecked((uint)args[7].AsInt()) : 0xFFFFFFFFu;
+                DrawStatusBarTextureCore(rt, drawer, texIdx, pos, flags, alpha, box, scale, style, col);
             }, ("texture", ZScriptType.String, null), ("pos", ZScriptType.Vector2, null),
                ("flags", ZScriptType.Int, ZScriptValue.Zero), ("alpha", ZScriptType.Double, ZScriptValue.FromFloat(1.0)),
-               ("box", ZScriptType.Vector2, ZScriptValue.Null), ("scale", ZScriptType.Vector2, ZScriptValue.Null));
+               ("box", ZScriptType.Vector2, ZScriptValue.Null), ("scale", ZScriptType.Vector2, ZScriptValue.Null),
+               ("style", ZScriptType.Int, ZScriptValue.FromInt(1)), ("col", ZScriptType.Color, ZScriptValue.FromInt(unchecked((int)0xFFFFFFFFu))));
 
         AddMethod(statusBarCls, "DrawTexture", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.None,
             (vm, _, args, _, out rc) =>
@@ -5914,26 +6948,18 @@ public static class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 if (rt == null || vm.UiContext is not IZScriptScreenDrawer drawer || args.Length < 2) return;
                 int texIdx = GetTextureIndex(args[0]);
-                if (texIdx <= 0) return;
                 var pos = args[1].RefVal as ZScriptVec2 ?? new ZScriptVec2();
                 int flags = args.Length > 2 ? args[2].AsInt() : 0;
                 double alpha = (args.Length > 3 ? args[3].AsDouble() : 1.0) * rt.StatusBarAlpha;
+                var box = args.Length > 4 ? args[4].RefVal as ZScriptVec2 : null;
                 var scale = args.Length > 5 && args[5].RefVal is ZScriptVec2 sc ? sc : new ZScriptVec2(1, 1);
-                var (px, py) = ResolveStatusBarPos(rt, pos, flags);
-                var opts = ZScriptDrawOptions.Default;
-                opts.Alpha = (float)alpha;
-                opts.VirtualWidth = rt.StatusBarVirtualWidth;
-                opts.VirtualHeight = rt.StatusBarVirtualHeight;
-                opts.KeepRatio = true;
-                opts.ScaleX = scale.X;
-                opts.ScaleY = scale.Y;
-                opts.CenterOffset = (flags & 0x0022) == 0x0022;
-                opts.CenterBottomOffset = (flags & 0x0024) == 0x0024;
-                opts.FlipX = (flags & 0x4000) != 0;
-                drawer.DrawTexture(texIdx, px, py, in opts);
+                int style = args.Length > 6 ? args[6].AsInt() : 1;
+                uint col = args.Length > 7 ? unchecked((uint)args[7].AsInt()) : 0xFFFFFFFFu;
+                DrawStatusBarTextureCore(rt, drawer, texIdx, pos, flags, alpha, box, scale, style, col);
             }, ("texture", ZScriptType.Null, null), ("pos", ZScriptType.Vector2, null),
                ("flags", ZScriptType.Int, ZScriptValue.Zero), ("alpha", ZScriptType.Double, ZScriptValue.FromFloat(1.0)),
-               ("box", ZScriptType.Vector2, ZScriptValue.Null), ("scale", ZScriptType.Vector2, ZScriptValue.Null));
+               ("box", ZScriptType.Vector2, ZScriptValue.Null), ("scale", ZScriptType.Vector2, ZScriptValue.Null),
+               ("style", ZScriptType.Int, ZScriptValue.FromInt(1)), ("col", ZScriptType.Color, ZScriptValue.FromInt(unchecked((int)0xFFFFFFFFu))));
 
         AddMethod(statusBarCls, "DrawString", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.None,
             (vm, _, args, _, out rc) =>
@@ -5941,25 +6967,43 @@ public static class ZScriptNativeRegistry
                 rc = 0;
                 var rt = GetRuntime(vm);
                 if (rt == null || vm.UiContext is not IZScriptScreenDrawer drawer || args.Length < 3) return;
-                string fontName = args[0].RefVal is ZScriptObject fo && fo.NativeHost is string fn ? fn : Constants.Fonts.Small;
+                string fontName = Constants.Fonts.Small;
+                if (args[0].RefVal is ZScriptObject fo)
+                {
+                    if (fo.NativeHost is string fn)
+                        fontName = fn;
+                    else if (fo.NativeHost is ZScriptObject innerFont && innerFont.NativeHost is string innerFn)
+                        fontName = innerFn;
+                }
+                else if (args[0].Kind is ZScriptRegKind.String or ZScriptRegKind.Int)
+                {
+                    string fn = ReadStringOrName(vm, args[0]);
+                    if (!string.IsNullOrEmpty(fn)) fontName = fn;
+                }
                 string str = args[1].AsString();
+                if (string.IsNullOrEmpty(str)) return;
                 var pos = args[2].RefVal as ZScriptVec2 ?? new ZScriptVec2();
                 int flags = args.Length > 3 ? args[3].AsInt() : 0;
                 int translation = args.Length > 4 ? args[4].AsInt() : 11;
                 double alpha = (args.Length > 5 ? args[5].AsDouble() : 1.0) * rt.StatusBarAlpha;
+                if (alpha <= 0.0) return;
                 var scale = args.Length > 8 && args[8].RefVal is ZScriptVec2 sc ? sc : new ZScriptVec2(1, 1);
                 var (px, py) = ResolveStatusBarPos(rt, pos, flags);
+                double sx = scale.X > 0 ? scale.X : 1.0;
+                double sy = scale.Y > 0 ? scale.Y : 1.0;
                 if ((flags & 0x2000) != 0) // DI_TEXT_ALIGN_CENTER
-                    px -= drawer.MeasureTextWidth(fontName, str) * 0.5 * scale.X;
+                    px -= drawer.MeasureTextWidth(fontName, str) * 0.5 * sx;
                 else if ((flags & 0x1000) != 0) // DI_TEXT_ALIGN_RIGHT
-                    px -= drawer.MeasureTextWidth(fontName, str) * scale.X;
+                    px -= drawer.MeasureTextWidth(fontName, str) * sx;
                 var opts = ZScriptDrawOptions.Default;
-                opts.Alpha = (float)alpha;
+                opts.Alpha = (float)Math.Clamp(alpha, 0.0, 1.0);
                 opts.VirtualWidth = rt.StatusBarVirtualWidth;
                 opts.VirtualHeight = rt.StatusBarVirtualHeight;
-                opts.KeepRatio = true;
-                opts.ScaleX = scale.X;
-                opts.ScaleY = scale.Y;
+                opts.VirtualWidthF = rt.StatusBarVirtualWidthF;
+                opts.VirtualHeightF = rt.StatusBarVirtualHeightF;
+                opts.KeepRatio = rt.StatusBarKeepRatio;
+                opts.ScaleX = sx;
+                opts.ScaleY = sy;
                 drawer.DrawText(fontName, translation, px, py, str, in opts);
             }, ("font", ZScriptType.Null, null), ("str", ZScriptType.String, null), ("pos", ZScriptType.Vector2, null),
                ("flags", ZScriptType.Int, ZScriptValue.Zero), ("translation", ZScriptType.Int, ZScriptValue.FromInt(11)),
@@ -5975,29 +7019,95 @@ public static class ZScriptNativeRegistry
                 string onGfx = args[0].AsString();
                 string offGfx = args[1].AsString();
                 double curVal = args[2].AsDouble();
-                double maxVal = Math.Max(1e-6, args[3].AsDouble());
-                double frac = Math.Clamp(curVal / maxVal, 0.0, 1.0);
+                double maxVal = args[3].AsDouble();
+                double frac = maxVal > 0.0 ? Math.Clamp(curVal / maxVal, 0.0, 1.0) : 0.0;
                 var pos = args[4].RefVal as ZScriptVec2 ?? new ZScriptVec2();
+                int vertical = args.Length > 6 ? args[6].AsInt() : 0;
                 int flags = args.Length > 7 ? args[7].AsInt() : 0;
                 double alpha = (args.Length > 8 ? args[8].AsDouble() : 1.0) * rt.StatusBarAlpha;
+                if (alpha <= 0.0) return;
                 var (px, py) = ResolveStatusBarPos(rt, pos, flags);
+
                 var opts = ZScriptDrawOptions.Default;
-                opts.Alpha = (float)alpha;
+                opts.Alpha = (float)Math.Clamp(alpha, 0.0, 1.0);
                 opts.VirtualWidth = rt.StatusBarVirtualWidth;
                 opts.VirtualHeight = rt.StatusBarVirtualHeight;
-                opts.KeepRatio = true;
+                opts.VirtualWidthF = rt.StatusBarVirtualWidthF;
+                opts.VirtualHeightF = rt.StatusBarVirtualHeightF;
+                opts.KeepRatio = rt.StatusBarKeepRatio;
 
                 int offIdx = rt.ResolveTextureHandle(offGfx);
                 if (offIdx > 0)
-                    drawer.DrawTexture(offIdx, px, py, in opts);
+                {
+                    rt.TryGetTextureInfo(offIdx, out _, out _, out _, out int offOx, out int offOy);
+                    var offOpts = opts;
+                    ApplyStatusBarItemFlags(ref offOpts, flags, offOx, offOy);
+                    drawer.DrawTexture(offIdx, px, py, in offOpts);
+                }
 
                 int onIdx = rt.ResolveTextureHandle(onGfx);
-                if (onIdx > 0 && frac > 0.0 && rt.TryGetTextureInfo(onIdx, out _, out int tw, out int th))
+                if (onIdx > 0 && frac > 0.0 && rt.TryGetTextureInfo(onIdx, out _, out int tw, out int th, out int onOx, out int onOy) && tw > 0 && th > 0)
                 {
                     var onOpts = opts;
-                    onOpts.DestWidth = Math.Max(1, (int)Math.Round(tw * frac));
-                    onOpts.DestHeight = th;
-                    drawer.DrawTexture(onIdx, px, py, in onOpts);
+                    ApplyStatusBarItemFlags(ref onOpts, flags, onOx, onOy);
+                    // Anchor full bar first, then clip the filled portion without squishing pixels
+                    double barLeft = px - onOpts.LeftOffset - tw * onOpts.ItemAnchorX;
+                    double barTop = py - onOpts.TopOffset - th * onOpts.ItemAnchorY;
+                    onOpts.HasItemAnchor = true;
+                    onOpts.ItemAnchorX = 0.0;
+                    onOpts.ItemAnchorY = 0.0;
+                    onOpts.LeftOffset = 0;
+                    onOpts.TopOffset = 0;
+                    onOpts.HasSourceCrop = true;
+
+                    bool isVert = (vertical & 2) != 0;
+                    bool isRev = (vertical & 1) != 0;
+                    double drawX = barLeft;
+                    double drawY = barTop;
+                    double drawW = tw;
+                    double drawH = th;
+                    if (!isVert)
+                    {
+                        double fillW = tw * frac;
+                        if (isRev)
+                        {
+                            drawX = barLeft + (tw - fillW);
+                            drawW = fillW;
+                            onOpts.SourceCropMinX = 1.0 - frac;
+                            onOpts.SourceCropMaxX = 1.0;
+                        }
+                        else
+                        {
+                            drawW = fillW;
+                            onOpts.SourceCropMinX = 0.0;
+                            onOpts.SourceCropMaxX = frac;
+                        }
+                        onOpts.SourceCropMinY = 0.0;
+                        onOpts.SourceCropMaxY = 1.0;
+                    }
+                    else
+                    {
+                        double fillH = th * frac;
+                        if (!isRev) // SHADER_VERT = bottom-to-top
+                        {
+                            drawY = barTop + (th - fillH);
+                            drawH = fillH;
+                            onOpts.SourceCropMinY = 1.0 - frac;
+                            onOpts.SourceCropMaxY = 1.0;
+                        }
+                        else // SHADER_VERT | SHADER_REVERSE = top-to-bottom
+                        {
+                            drawH = fillH;
+                            onOpts.SourceCropMinY = 0.0;
+                            onOpts.SourceCropMaxY = frac;
+                        }
+                        onOpts.SourceCropMinX = 0.0;
+                        onOpts.SourceCropMaxX = 1.0;
+                    }
+
+                    onOpts.DestWidthF = Math.Max(0.5, drawW);
+                    onOpts.DestHeightF = Math.Max(0.5, drawH);
+                    drawer.DrawTexture(onIdx, drawX, drawY, in onOpts);
                 }
             }, ("onimage", ZScriptType.String, null), ("offimage", ZScriptType.String, null),
                ("curval", ZScriptType.Double, null), ("maxval", ZScriptType.Double, null),
@@ -6015,14 +7125,17 @@ public static class ZScriptNativeRegistry
                 double x = args[1].AsDouble(), y = args[2].AsDouble(), w = args[3].AsDouble(), h = args[4].AsDouble();
                 int flags = args.Length > 5 ? args[5].AsInt() : 0;
                 var (px, py) = ResolveStatusBarPos(rt, new ZScriptVec2(x, y), flags);
-                double sx = drawer.Width / (double)Math.Max(1, rt.StatusBarVirtualWidth);
-                double sy = drawer.Height / (double)Math.Max(1, rt.StatusBarVirtualHeight);
-                double s = Math.Min(sx, sy);
-                double ofsX = (drawer.Width - rt.StatusBarVirtualWidth * s) * 0.5;
-                double ofsY = (drawer.Height - rt.StatusBarVirtualHeight * s) * 0.5;
+                double vw = Math.Max(1.0, rt.StatusBarVirtualWidthF > 0 ? rt.StatusBarVirtualWidthF : rt.StatusBarVirtualWidth);
+                double vh = Math.Max(1.0, rt.StatusBarVirtualHeightF > 0 ? rt.StatusBarVirtualHeightF : rt.StatusBarVirtualHeight);
+                double sx = drawer.Width / vw;
+                double sy = drawer.Height / vh;
+                double scaleX = rt.StatusBarKeepRatio ? Math.Min(sx, sy) : sx;
+                double scaleY = rt.StatusBarKeepRatio ? Math.Min(sx, sy) : sy;
+                double ofsX = rt.StatusBarKeepRatio ? (drawer.Width - vw * scaleX) * 0.5 : 0.0;
+                double ofsY = rt.StatusBarKeepRatio ? (drawer.Height - vh * scaleY) * 0.5 : 0.0;
                 float a = (((col >> 24) & 0xFF) == 0 ? 1.0f : ((col >> 24) & 0xFF) / 255f) * (float)rt.StatusBarAlpha;
-                drawer.Dim(col, a, (int)Math.Round(ofsX + px * s), (int)Math.Round(ofsY + py * s),
-                    Math.Max(1, (int)Math.Round(w * s)), Math.Max(1, (int)Math.Round(h * s)));
+                drawer.Dim(col, a, (int)Math.Round(ofsX + px * scaleX), (int)Math.Round(ofsY + py * scaleY),
+                    Math.Max(1, (int)Math.Round(w * scaleX)), Math.Max(1, (int)Math.Round(h * scaleY)));
             }, ("col", ZScriptType.Color, null), ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null),
                ("w", ZScriptType.Double, null), ("h", ZScriptType.Double, null), ("flags", ZScriptType.Int, ZScriptValue.Zero));
 
@@ -6045,14 +7158,22 @@ public static class ZScriptNativeRegistry
                 if (rt?.World.Player != null && args.Length > 0)
                 {
                     string name = ReadStringOrName(vm, args[0]);
-                    var def = rt.World.EntityManager.DefinitionComposer.GetAmmoDefinition(name)
-                        ?? rt.World.EntityManager.DefinitionComposer.GetByName(name);
-                    if (def != null)
-                        maxAmt = def.IsType(Inventory.AmmoClassName)
-                            ? rt.World.Player.GetAmmoCapacity(def)
-                            : def.Properties.Inventory.MaxAmount;
-                    else if (rt.FindScriptInventory(rt.World.Player, name)?.NativeHost is ZScriptAttachedInventory att)
-                        maxAmt = att.MaxAmount;
+                    if (name.Equals("BasicArmor", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int saveAmt = rt.World.Player.ArmorDefinition?.Properties.Armor.SaveAmount ?? 0;
+                        maxAmt = saveAmt > 0 ? saveAmt : Math.Max(100, rt.World.Player.Armor);
+                    }
+                    else
+                    {
+                        var def = rt.World.EntityManager.DefinitionComposer.GetAmmoDefinition(name)
+                            ?? rt.World.EntityManager.DefinitionComposer.GetByName(name);
+                        if (def != null)
+                            maxAmt = def.IsType(Inventory.AmmoClassName)
+                                ? rt.World.Player.GetAmmoCapacity(def)
+                                : def.Properties.Inventory.MaxAmount;
+                        else if (rt.FindScriptInventory(rt.World.Player, name)?.NativeHost is ZScriptAttachedInventory att)
+                            maxAmt = att.MaxAmount;
+                    }
                 }
                 res[0] = ZScriptValue.FromInt(maxAmt);
             }, ("item", ZScriptType.Null, null));
@@ -6142,6 +7263,7 @@ public static class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromRef(GetRuntime(vm)?.GetOrCreateMenuDescriptor(name));
             }, ("name", ZScriptType.Null, null));
 
+        AddScriptStructField(optMenuDescCls, "mTitle", ZScriptType.String);
         AddScriptStructField(optMenuDescCls, "mSelectedItem", ZScriptType.Int);
         AddScriptStructField(optMenuDescCls, "mPosition", ZScriptType.Int);
         AddScriptStructField(optMenuDescCls, "mItems", ZScriptType.ForArray(ZScriptType.ForClass(optMenuItemCls)));
@@ -6268,10 +7390,15 @@ public static class ZScriptNativeRegistry
                 case DtaFlipY: opts.FlipY = val.AsBool(); break;
                 case DtaCenterOffset: opts.CenterOffset = val.AsBool(); break;
                 case DtaCenterBottomOffset: opts.CenterBottomOffset = val.AsBool(); break;
-                case DtaLeftOffset: opts.LeftOffset = val.AsInt(); break;
-                case DtaTopOffset: opts.TopOffset = val.AsInt(); break;
+                case DtaLeftOffset:
+                case DtaLeftOffsetF: opts.LeftOffset = (int)Math.Round(val.AsDouble()); break;
+                case DtaTopOffset:
+                case DtaTopOffsetF: opts.TopOffset = (int)Math.Round(val.AsDouble()); break;
                 case DtaDestWidth: opts.DestWidth = val.AsInt(); break;
                 case DtaDestHeight: opts.DestHeight = val.AsInt(); break;
+                case DtaDestWidthF: opts.DestWidthF = val.AsDouble(); break;
+                case DtaDestHeightF: opts.DestHeightF = val.AsDouble(); break;
+                case DtaRotate: opts.Rotate = val.AsDouble(); break;
                 case DtaScaleX: opts.ScaleX = val.AsDouble(); break;
                 case DtaScaleY: opts.ScaleY = val.AsDouble(); break;
                 case DtaClipLeft: opts.ClipLeft = val.AsInt(); opts.HasClipRect = true; break;
@@ -6345,6 +7472,13 @@ public static class ZScriptNativeRegistry
         {
             m_bucket = bucket;
             m_runtime = runtime;
+        }
+
+        public void Reset()
+        {
+            m_idx = -1;
+            m_bucketPhase = 0;
+            Current = null;
         }
 
         public void BeginPurePass(ZScriptVm vm)
@@ -6572,6 +7706,8 @@ public struct ZScriptDrawOptions
     public float Alpha;
     public int VirtualWidth;
     public int VirtualHeight;
+    public double VirtualWidthF;
+    public double VirtualHeightF;
     public bool KeepRatio;
     public bool CleanNoMove1;
     public bool Clean;
@@ -6584,10 +7720,21 @@ public struct ZScriptDrawOptions
     public bool FlipY;
     public bool CenterOffset;
     public bool CenterBottomOffset;
+    public bool HasItemAnchor;
+    public double ItemAnchorX;
+    public double ItemAnchorY;
     public int LeftOffset;
     public int TopOffset;
     public int DestWidth;
     public int DestHeight;
+    public double DestWidthF;
+    public double DestHeightF;
+    public double Rotate;
+    public bool HasSourceCrop;
+    public double SourceCropMinX;
+    public double SourceCropMinY;
+    public double SourceCropMaxX;
+    public double SourceCropMaxY;
     public double ScaleX;
     public double ScaleY;
     public int ClipLeft;

@@ -11,6 +11,7 @@ namespace Helion.ZScript.Compiler;
 public sealed partial class ZScriptParser
 {
     private readonly Func<string, string?>? m_includeResolver;
+    private readonly string m_fileName;
     private readonly List<ZScriptDiagnostic> m_diagnostics;
     private readonly HashSet<string> m_includedFiles;
     private List<ZScriptToken> m_tokens;
@@ -29,6 +30,7 @@ public sealed partial class ZScriptParser
         ZScriptVersion? inheritedVersion = null)
     {
         m_includeResolver = includeResolver;
+        m_fileName = (fileName ?? "zscript.zs").Replace('\\', '/');
         m_diagnostics = diagnostics ?? [];
         m_includedFiles = includedFiles ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         m_currentVersion = inheritedVersion ?? ZScriptVersion.Zero;
@@ -106,10 +108,41 @@ public sealed partial class ZScriptParser
             return;
 
         string normalized = includePath.Replace('\\', '/');
-        if (!m_includedFiles.Add(normalized))
-            return;
+        string resolvedPath = ResolveIncludePath(m_fileName, normalized);
 
-        string? includedSource = m_includeResolver(normalized);
+        string? includedSource = null;
+        bool isExplicitRelative = normalized.StartsWith("./", StringComparison.Ordinal) ||
+                                  normalized.StartsWith("../", StringComparison.Ordinal);
+
+        if (isExplicitRelative)
+        {
+            if (!m_includedFiles.Add(resolvedPath))
+                return;
+            includedSource = m_includeResolver(resolvedPath);
+        }
+        else
+        {
+            string rootPath = normalized.TrimStart('/');
+            if (m_includedFiles.Contains(rootPath))
+                return;
+            includedSource = m_includeResolver(rootPath);
+            if (includedSource != null)
+            {
+                resolvedPath = rootPath;
+                m_includedFiles.Add(resolvedPath);
+            }
+            else if (!resolvedPath.Equals(rootPath, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!m_includedFiles.Add(resolvedPath))
+                    return;
+                includedSource = m_includeResolver(resolvedPath);
+            }
+            else
+            {
+                m_includedFiles.Add(rootPath);
+            }
+        }
+
         if (includedSource == null)
         {
             Error($"Could not locate ZScript include '{includePath}'", incTok.Location);
@@ -118,7 +151,7 @@ public sealed partial class ZScriptParser
 
         var subParser = new ZScriptParser(
             includedSource,
-            normalized,
+            resolvedPath,
             m_includeResolver,
             m_diagnostics,
             m_includedFiles,
@@ -126,6 +159,34 @@ public sealed partial class ZScriptParser
 
         var subUnit = subParser.ParseCompilationUnit();
         unit.Declarations.AddRange(subUnit.Declarations);
+    }
+
+    private static string ResolveIncludePath(string currentFile, string includePath)
+    {
+        string combined;
+        int lastSlash = currentFile.LastIndexOf('/');
+        if (lastSlash >= 0)
+            combined = currentFile[..(lastSlash + 1)] + includePath;
+        else
+            combined = includePath;
+
+        var segments = combined.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var stack = new List<string>(segments.Length);
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string seg = segments[i];
+            if (seg == ".")
+                continue;
+            if (seg == "..")
+            {
+                if (stack.Count > 0)
+                    stack.RemoveAt(stack.Count - 1);
+                continue;
+            }
+            stack.Add(seg);
+        }
+
+        return string.Join('/', stack);
     }
 
     private ZScriptDecl? ParseTopLevelDeclaration()
@@ -527,7 +588,11 @@ public sealed partial class ZScriptParser
                 {
                     if (Match(ZScriptTokenKind.Out)) pMods |= ZScriptModifiers.Out;
                     else if (Match(ZScriptTokenKind.In)) pMods |= ZScriptModifiers.In;
-                    else if (Match(ZScriptTokenKind.ReadOnly)) pMods |= ZScriptModifiers.ReadOnly;
+                    else if (Check(ZScriptTokenKind.ReadOnly) && Peek(1).Kind != ZScriptTokenKind.Less)
+                    {
+                        Advance();
+                        pMods |= ZScriptModifiers.ReadOnly;
+                    }
                     else break;
                 }
 
@@ -924,16 +989,32 @@ public sealed partial class ZScriptParser
     {
         var loc = Current.Location;
 
-        // Sprite name: 4 chars (ident, string like "####" / "----", or unquoted ----)
+        // Sprite name: 4 chars (ident, digit-leading token sequence like 1HED / 2D11 / 0CB0, string like "####" / "----", or unquoted ----)
         string sprite;
         if (Check(ZScriptTokenKind.StringLiteral))
-            sprite = Advance().Text;
-        else if (IsIdentifierLike(Current.Kind))
             sprite = Advance().Text;
         else if (Check(ZScriptTokenKind.MinusMinus) && Peek(1).Kind == ZScriptTokenKind.MinusMinus)
         {
             Advance(); Advance();
             sprite = "----";
+        }
+        else if (IsStateSpriteToken(Current.Kind))
+        {
+            var prevTok = Advance();
+            if (prevTok.Text.Length < 4 && IsAdjacentStateSpriteToken(prevTok, Current))
+            {
+                var sb = new StringBuilder(prevTok.Text);
+                while (!IsAtEnd && sb.Length < 4 && IsAdjacentStateSpriteToken(prevTok, Current))
+                {
+                    prevTok = Advance();
+                    sb.Append(prevTok.Text);
+                }
+                sprite = sb.ToString();
+            }
+            else
+            {
+                sprite = prevTok.Text;
+            }
         }
         else
         {
@@ -1292,6 +1373,15 @@ public sealed partial class ZScriptParser
         kind is ZScriptTokenKind.Identifier or ZScriptTokenKind.Array or ZScriptTokenKind.Map or
             ZScriptTokenKind.MapIterator or ZScriptTokenKind.Class or ZScriptTokenKind.ReadOnly or
             ZScriptTokenKind.Function;
+
+    private static bool IsStateSpriteToken(ZScriptTokenKind kind) =>
+        IsIdentifierLike(kind) ||
+        kind is ZScriptTokenKind.IntLiteral or ZScriptTokenKind.UIntLiteral or ZScriptTokenKind.FloatLiteral;
+
+    private static bool IsAdjacentStateSpriteToken(ZScriptToken prev, ZScriptToken next) =>
+        IsStateSpriteToken(next.Kind) &&
+        next.Location.Line == prev.Location.Line &&
+        next.Location.Column == prev.Location.Column + prev.Text.Length;
 
     private static bool IsStateFrameLetterToken(ZScriptTokenKind kind) =>
         IsIdentifierLike(kind) ||

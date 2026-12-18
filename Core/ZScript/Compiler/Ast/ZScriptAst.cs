@@ -502,10 +502,23 @@ public sealed class CastExpr(ZScriptSourceLocation location, ZScriptTypeRef targ
     public ZScriptExpr Operand { get; } = operand;
 }
 
-public sealed class IsExpr(ZScriptSourceLocation location, ZScriptExpr operand, ZScriptTypeRef targetType) : ZScriptExpr(location)
+public sealed class IsExpr : ZScriptExpr
 {
-    public ZScriptExpr Operand { get; } = operand;
-    public ZScriptTypeRef TargetType { get; } = targetType;
+    public ZScriptExpr Operand { get; }
+    public ZScriptTypeRef? TargetType { get; }
+    public ZScriptExpr? TargetExpr { get; }
+
+    public IsExpr(ZScriptSourceLocation location, ZScriptExpr operand, ZScriptTypeRef targetType) : base(location)
+    {
+        Operand = operand;
+        TargetType = targetType;
+    }
+
+    public IsExpr(ZScriptSourceLocation location, ZScriptExpr operand, ZScriptExpr targetExpr) : base(location)
+    {
+        Operand = operand;
+        TargetExpr = targetExpr;
+    }
 }
 
 public sealed class ArrayInitializerExpr(ZScriptSourceLocation location, List<ZScriptExpr> elements) : ZScriptExpr(location)
