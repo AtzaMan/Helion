@@ -282,6 +282,167 @@ public static class ZDoomFontLoader
     }
 
     /// <summary>
+    /// Loads a ZDoom Unicode directory font (e.g. fonts/&lt;name&gt;/font.inf + 0020.png..007E.png).
+    /// Scales glyphs into a compact crisp atlas and preserves LogicalMaxHeight according to font.inf Scale.
+    /// </summary>
+    public static Font? TryLoadDirectoryFont(
+        string name,
+        string? fontInfText,
+        IEnumerable<(char Ch, Image Img)> glyphImages)
+    {
+        double fontScale = 1.0;
+        int spaceWidth = 0;
+        if (!string.IsNullOrWhiteSpace(fontInfText))
+        {
+            foreach (string rawLine in fontInfText.Split('\n'))
+            {
+                string line = rawLine.Trim();
+                int cmt = line.IndexOf("//", StringComparison.Ordinal);
+                if (cmt >= 0) line = line[..cmt].Trim();
+                if (line.Length == 0) continue;
+                var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2)
+                {
+                    if (parts[0].Equals("Scale", StringComparison.OrdinalIgnoreCase) &&
+                        double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double sc) && sc > 0.05)
+                    {
+                        fontScale = sc;
+                    }
+                    else if (parts[0].Equals("SpaceWidth", StringComparison.OrdinalIgnoreCase) &&
+                        int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int sw) && sw > 0)
+                    {
+                        spaceWidth = sw;
+                    }
+                }
+            }
+        }
+
+        var rawList = new List<(char Ch, Image Img)>(96);
+        int rawMaxH = 0;
+        foreach (var item in glyphImages)
+        {
+            if (item.Img == null || item.Img.Width <= 0 || item.Img.Height <= 0)
+                continue;
+            rawList.Add(item);
+            if (item.Img.Height > rawMaxH)
+                rawMaxH = item.Img.Height;
+        }
+
+        if (rawList.Count == 0 || rawMaxH <= 0)
+            return null;
+
+        int logicalHeight = Math.Max(6, (int)Math.Round(rawMaxH / fontScale));
+        // Keep atlas crisp (~3x logical height, capped at 64px) while keeping memory/pack time tiny
+        int targetHeight = Math.Clamp(Math.Min(rawMaxH, logicalHeight * 3), 8, 64);
+        double downsample = targetHeight / (double)rawMaxH;
+
+        var decodedGlyphs = new List<(char Ch, int Width, uint[] Pixels)>(rawList.Count);
+        foreach (var (ch, img) in rawList)
+        {
+            int dstW = Math.Max(1, (int)Math.Round(img.Width * downsample));
+            int dstH = Math.Max(1, (int)Math.Round(img.Height * downsample));
+            var pixels = new uint[dstW * targetHeight];
+            int yPad = targetHeight - dstH;
+
+            for (int dy = 0; dy < dstH; dy++)
+            {
+                int sy0 = Math.Clamp((int)Math.Floor(dy / downsample), 0, img.Height - 1);
+                int sy1 = Math.Clamp((int)Math.Ceiling((dy + 1) / downsample), sy0 + 1, img.Height);
+                int dstRow = (yPad + dy) * dstW;
+                for (int dx = 0; dx < dstW; dx++)
+                {
+                    int sx0 = Math.Clamp((int)Math.Floor(dx / downsample), 0, img.Width - 1);
+                    int sx1 = Math.Clamp((int)Math.Ceiling((dx + 1) / downsample), sx0 + 1, img.Width);
+                    long sumA = 0, sumR = 0, sumG = 0, sumB = 0;
+                    int count = 0;
+                    for (int sy = sy0; sy < sy1; sy++)
+                    {
+                        for (int sx = sx0; sx < sx1; sx++)
+                        {
+                            uint p = img.Pixels[sy * img.Width + sx];
+                            uint a = (p >> 24) & 0xFF;
+                            sumA += a;
+                            sumR += ((p >> 16) & 0xFF) * a;
+                            sumG += ((p >> 8) & 0xFF) * a;
+                            sumB += (p & 0xFF) * a;
+                            count++;
+                        }
+                    }
+                    if (count > 0 && sumA > 0)
+                    {
+                        uint avgA = (uint)Math.Clamp(sumA / count, 0, 255);
+                        uint avgR = (uint)Math.Clamp(sumR / sumA, 0, 255);
+                        uint avgG = (uint)Math.Clamp(sumG / sumA, 0, 255);
+                        uint avgB = (uint)Math.Clamp(sumB / sumA, 0, 255);
+                        pixels[dstRow + dx] = (avgA << 24) | (avgR << 16) | (avgG << 8) | avgB;
+                    }
+                }
+            }
+
+            decodedGlyphs.Add((ch, dstW, pixels));
+        }
+
+        const int MaxRowWidth = 1024;
+        int curX = 0, curY = 0, atlasW = 1, atlasH = targetHeight;
+        var positions = new Vec2I[decodedGlyphs.Count];
+        for (int i = 0; i < decodedGlyphs.Count; i++)
+        {
+            int w = decodedGlyphs[i].Width;
+            if (curX > 0 && curX + w + 1 > MaxRowWidth)
+            {
+                curX = 0;
+                curY += targetHeight + 1;
+            }
+            positions[i] = new Vec2I(curX, curY);
+            curX += w + 1;
+            if (curX > atlasW) atlasW = curX;
+            if (curY + targetHeight > atlasH) atlasH = curY + targetHeight;
+        }
+
+        uint[] atlasPixels = new uint[atlasW * atlasH];
+        var glyphs = new Dictionary<char, Glyph>(decodedGlyphs.Count + 32);
+        float invW = 1f / atlasW;
+        float invH = 1f / atlasH;
+        for (int i = 0; i < decodedGlyphs.Count; i++)
+        {
+            var (ch, w, px) = decodedGlyphs[i];
+            int gx = positions[i].X;
+            int gy = positions[i].Y;
+            for (int y = 0; y < targetHeight; y++)
+            {
+                int srcRow = y * w;
+                int dstRow = (gy + y) * atlasW + gx;
+                for (int x = 0; x < w; x++)
+                    atlasPixels[dstRow + x] = px[srcRow + x];
+            }
+            var area = new Box2I((gx, gy), (gx + w, gy + targetHeight));
+            var uv = new Box2F((gx * invW, gy * invH), ((gx + w) * invW, (gy + targetHeight) * invH));
+            glyphs[ch] = new Glyph(ch, uv, area, default);
+        }
+
+        for (char upper = 'A'; upper <= 'Z'; upper++)
+        {
+            char lower = (char)(upper + 32);
+            if (glyphs.TryGetValue(upper, out var upperGlyph) && !glyphs.ContainsKey(lower))
+                glyphs[lower] = new Glyph(lower, upperGlyph.UV, upperGlyph.Area, upperGlyph.Offset);
+            else if (glyphs.TryGetValue(lower, out var lowerGlyph) && !glyphs.ContainsKey(upper))
+                glyphs[upper] = new Glyph(upper, lowerGlyph.UV, lowerGlyph.Area, lowerGlyph.Offset);
+        }
+
+        if (!glyphs.ContainsKey(' '))
+        {
+            int swPx = spaceWidth > 0
+                ? Math.Max(2, (int)Math.Round(spaceWidth * (targetHeight / (double)logicalHeight)))
+                : Math.Max(4, targetHeight / 3);
+            glyphs[' '] = new Glyph(' ', new Box2F((0, 0), (0, 0)), new Box2I((0, 0), (swPx, targetHeight)), (0, 0));
+        }
+
+        var atlasImage = new Image(atlasPixels, (atlasW, atlasH), ImageType.Argb, (0, 0), ResourceNamespace.Global);
+        atlasImage.DisableIndexedUpload();
+        return new Font(name, glyphs, atlasImage, fixedHeight: targetHeight, logicalMaxHeight: logicalHeight);
+    }
+
+    /// <summary>
     /// Parses a ZDoom FONTDEFS lump into Helion FontDefinition entries.
     /// </summary>
     public static List<FontDefinition> ParseZDoomFontDefs(string text)

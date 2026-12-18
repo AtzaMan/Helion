@@ -17,53 +17,67 @@ public class SpriteDefinition
     public bool Cached;
 
     private static int StaticId;
-    private static readonly Dictionary<string, Texture> SpriteTextureLookup = [];
 
     public SpriteDefinition(IList<Entry> entries, IImageRetriever imageRetriever, ArchiveCollection archiveCollection)
+        : this(ExtractNames(entries), imageRetriever, archiveCollection, new Dictionary<string, Texture>(System.StringComparer.OrdinalIgnoreCase))
+    {
+    }
+
+    public SpriteDefinition(IList<string> spriteNames, IImageRetriever imageRetriever, ArchiveCollection archiveCollection,
+        Dictionary<string, Texture> spriteTextureLookup)
     {
         int frame;
         int rotation;
 
-        for (int i = 0; i < entries.Count; i++)
+        for (int i = 0; i < spriteNames.Count; i++)
         {
-            var entry = entries[i];
-            if (entry.Path.Name.Length < 6)
+            var name = spriteNames[i];
+            if (name.Length < 6)
                 continue;
 
-            frame = char.ToUpper(entry.Path.Name[4], CultureInfo.InvariantCulture) - 'A';
-            rotation = entry.Path.Name[5] - '0';
+            frame = char.ToUpper(name[4], CultureInfo.InvariantCulture) - 'A';
+            rotation = name[5] - '0';
 
-            CreateRotations(entry, imageRetriever, archiveCollection, frame, rotation, false);
+            CreateRotations(name, imageRetriever, archiveCollection, spriteTextureLookup, frame, rotation, false);
 
-            if (entry.Path.Name.Length > 7)
+            if (name.Length > 7)
             {
-                frame = char.ToUpper(entry.Path.Name[6], CultureInfo.InvariantCulture) - 'A';
-                rotation = entry.Path.Name[7] - '0';
-                CreateRotations(entry, imageRetriever, archiveCollection, frame, rotation, true);
+                frame = char.ToUpper(name[6], CultureInfo.InvariantCulture) - 'A';
+                rotation = name[7] - '0';
+                CreateRotations(name, imageRetriever, archiveCollection, spriteTextureLookup, frame, rotation, true);
             }
         }
+    }
+
+    private static List<string> ExtractNames(IList<Entry> entries)
+    {
+        var names = new List<string>(entries.Count);
+        for (int i = 0; i < entries.Count; i++)
+            names.Add(entries[i].Path.Name);
+        return names;
     }
 
     public SpriteRotation? GetSpriteRotation(int frame, uint rotation) =>
         (uint)frame < MaxFrames && rotation < MaxRotations ? Rotations[frame, rotation] : null;
 
-    private void CreateRotations(Entry entry, IImageRetriever imageRetriever, ArchiveCollection archiveCollection, int frame, int rotation, bool mirror)
+    private void CreateRotations(string spriteName, IImageRetriever imageRetriever, ArchiveCollection archiveCollection,
+        Dictionary<string, Texture> spriteTextureLookup, int frame, int rotation, bool mirror)
     {
         if (frame < 0 || frame >= MaxFrames)
             return;
 
-        if (!SpriteTextureLookup.TryGetValue(entry.Path.Name, out var texture))
+        if (!spriteTextureLookup.TryGetValue(spriteName, out var texture))
         {
-            texture = new(entry.Path.Name, ResourceNamespace.Sprites, ++StaticId);
-            texture.Image = imageRetriever.GetOnly(entry.Path.Name, ResourceNamespace.Sprites);
-            SpriteTextureLookup[entry.Path.Name] = texture;
+            texture = new(spriteName, ResourceNamespace.Sprites, ++StaticId);
+            texture.Image = imageRetriever.GetOnly(spriteName, ResourceNamespace.Sprites);
+            spriteTextureLookup[spriteName] = texture;
         }
 
         if (texture.Image != null &&
             archiveCollection.Definitions.RetroBrightmapsDefinition != null &&
-            archiveCollection.Definitions.RetroBrightmapsDefinition.TryGetTextureFullBright(ResourceNamespace.Sprites, entry.Path.Name, out var brightMapLookup))
+            archiveCollection.Definitions.RetroBrightmapsDefinition.TryGetTextureFullBright(ResourceNamespace.Sprites, spriteName, out var brightMapLookup))
         {
-            archiveCollection.CreateBrightmap(texture.Image, entry.Path.Name, ResourceNamespace.Sprites, brightMapLookup);
+            archiveCollection.CreateBrightmap(texture.Image, spriteName, ResourceNamespace.Sprites, brightMapLookup);
         }
 
         var brightmap = archiveCollection.GetBrightmapFor(texture.Name, ResourceNamespace.Sprites);

@@ -31,6 +31,7 @@ public class Image
 
     public Dimension Dimension;
     public Dimension LogicalDimension;
+    public Vec2D TextureScale = Vec2D.One;
     public ImageType ImageType;
     public ImageType UploadType;
     public Vec2I Offset;
@@ -105,16 +106,82 @@ public class Image
 
     public Image Copy()
     {
-        return new Image([.. m_pixels], [.. m_indices], Dimension, LogicalDimension, ImageType, Offset, Namespace, UploadType);
+        return new Image([.. m_pixels], [.. m_indices], Dimension, LogicalDimension, ImageType, Offset, Namespace, UploadType)
+        {
+            TextureScale = TextureScale,
+            AlwaysTrueColor = AlwaysTrueColor,
+            BlankRowsFromBottom = BlankRowsFromBottom,
+            BlankRowsFromTop = BlankRowsFromTop
+        };
     }
 
     public Image WithLogicalDimension(Dimension logicalDimension, Vec2I offset)
     {
+        Vec2D texScale = (Dimension.Width > 0 && Dimension.Height > 0 && logicalDimension.Width > 0 && logicalDimension.Height > 0)
+            ? new Vec2D(logicalDimension.Width / (double)Dimension.Width, logicalDimension.Height / (double)Dimension.Height)
+            : TextureScale;
         return new Image(m_pixels, m_indices, Dimension, logicalDimension, ImageType, offset, Namespace, UploadType)
         {
+            TextureScale = texScale,
             AlwaysTrueColor = AlwaysTrueColor,
             BlankRowsFromBottom = BlankRowsFromBottom,
             BlankRowsFromTop = BlankRowsFromTop
+        };
+    }
+
+    public Image Transform(bool flipX, bool flipY, int rotateDegrees)
+    {
+        int rot = ((rotateDegrees % 360) + 360) % 360;
+        if (!flipX && !flipY && rot == 0)
+            return this;
+
+        int srcW = Width;
+        int srcH = Height;
+        int dstW = (rot == 90 || rot == 270) ? srcH : srcW;
+        int dstH = (rot == 90 || rot == 270) ? srcW : srcH;
+        uint[] dstPixels = new uint[dstW * dstH];
+        bool hasIndices = m_indices.Length == m_pixels.Length && m_indices.Length > 0;
+        byte[] dstIndices = hasIndices ? new byte[dstW * dstH] : [];
+
+        for (int sy = 0; sy < srcH; sy++)
+        {
+            int fy = flipY ? (srcH - 1 - sy) : sy;
+            for (int sx = 0; sx < srcW; sx++)
+            {
+                int fx = flipX ? (srcW - 1 - sx) : sx;
+                int dx, dy;
+                switch (rot)
+                {
+                    case 90:
+                        dx = srcH - 1 - fy;
+                        dy = fx;
+                        break;
+                    case 180:
+                        dx = srcW - 1 - fx;
+                        dy = srcH - 1 - fy;
+                        break;
+                    case 270:
+                        dx = fy;
+                        dy = srcW - 1 - fx;
+                        break;
+                    default:
+                        dx = fx;
+                        dy = fy;
+                        break;
+                }
+
+                int srcIdx = sy * srcW + sx;
+                int dstIdx = dy * dstW + dx;
+                dstPixels[dstIdx] = m_pixels[srcIdx];
+                if (hasIndices)
+                    dstIndices[dstIdx] = m_indices[srcIdx];
+            }
+        }
+
+        return new Image(dstPixels, dstIndices, (dstW, dstH), (dstW, dstH), ImageType, Offset, Namespace, UploadType)
+        {
+            TextureScale = TextureScale,
+            AlwaysTrueColor = AlwaysTrueColor
         };
     }
 
@@ -406,7 +473,7 @@ public class Image
 
         m_transparentPixelCount = 0;
         for (int i = 0; i < m_pixels.Length; i++)
-            m_transparentPixelCount += (int)(((m_pixels[i] & 0xFF000000u) - 1) >> 31);
+            m_transparentPixelCount += (int)(((m_pixels[i] >> 24) - 1u) >> 31);
         return m_transparentPixelCount;
     }
 
@@ -512,7 +579,7 @@ public class Image
             {
                 var pixel = image.m_pixels[srcIndex];
                 m_pixels[dstIndex] = pixel;
-                m_transparentPixelCount += (int)(((pixel & 0xFF000000u) - 1) >> 31);
+                m_transparentPixelCount += (int)(((pixel >> 24) - 1u) >> 31);
                 uint alpha = pixel >> 24;
                 if (alpha > 0 && alpha < 255 && alpha != AlphaFlag)
                     m_hasPartialAlpha = 1;

@@ -20,6 +20,7 @@ public class ActorDefinition
     public readonly ActorStates States = new ActorStates();
     public readonly Dictionary<string, double> Constants = new(StringComparer.OrdinalIgnoreCase);
     public readonly Dictionary<string, double> UserVariables = new(StringComparer.OrdinalIgnoreCase);
+    public readonly Dictionary<string, List<string>> CustomProperties = new(StringComparer.OrdinalIgnoreCase);
 
     public ActorDefinition(string name, string? parent, string? replaces, int? editorNumber)
     {

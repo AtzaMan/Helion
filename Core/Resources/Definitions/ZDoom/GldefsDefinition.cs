@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using Helion.Geometry.Vectors;
 using Helion.Resources.Archives;
 using Helion.Resources.Archives.Entries;
 using Helion.Resources.IWad;
@@ -9,6 +11,48 @@ using Helion.Util.Extensions;
 using Helion.Util.Parser;
 
 namespace Helion.Resources.Definitions.Zdoom;
+
+public enum DynamicLightType
+{
+    Point = 0,
+    Pulse = 1,
+    Flicker = 2,
+    Flicker2 = 3,
+    Sector = 4
+}
+
+public sealed class DynamicLightDefinition
+{
+    public string Name { get; set; } = string.Empty;
+    public DynamicLightType Type { get; set; }
+    public Vec3F Color { get; set; } = Vec3F.One;
+    public float Size { get; set; }
+    public float SecondarySize { get; set; }
+    public float Interval { get; set; } = 1.0f;
+    public float Chance { get; set; } = 0.5f;
+    public float Scale { get; set; } = 1.0f;
+    /// <summary>Offset in Doom coordinates: X=right, Y=forward, Z=up (GLDEFS offset is right, up, forward).</summary>
+    public Vec3F Offset { get; set; }
+    public bool Subtractive { get; set; }
+    public bool Additive { get; set; }
+    public bool DontLightSelf { get; set; }
+    public bool Attenuate { get; set; }
+}
+
+public sealed class PostProcessShaderUniform
+{
+    public string Type { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+}
+
+public sealed class PostProcessShaderDefinition
+{
+    public string Name { get; set; } = string.Empty;
+    public string Stage { get; set; } = "scene";
+    public string ShaderPath { get; set; } = string.Empty;
+    public int GlslVersion { get; set; } = 330;
+    public List<PostProcessShaderUniform> Uniforms { get; } = [];
+}
 
 public sealed class ParallaxMaterialDefinition
 {
@@ -38,8 +82,39 @@ public class GldefsDefinition
     public readonly Dictionary<string, ParallaxMaterialDefinition> ParallaxAnyMaterials = new(StringComparer.OrdinalIgnoreCase);
     public bool HasParallaxMaterials => ParallaxAnyMaterials.Count > 0;
     public string? ParallaxToggleCanvasPath { get; private set; }
+    public readonly Dictionary<string, DynamicLightDefinition> DynamicLights = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Maps actor class name -> (4-char sprite or 5-char sprite+frame key -> list of GLDEFS light names).</summary>
+    public readonly Dictionary<string, Dictionary<string, List<string>>> ObjectLights = new(StringComparer.OrdinalIgnoreCase);
+    public readonly Dictionary<string, PostProcessShaderDefinition> PostProcessShaders = new(StringComparer.OrdinalIgnoreCase);
+    public readonly List<PostProcessShaderDefinition> PostProcessShaderOrder = [];
+    public bool HasDynamicLights => DynamicLights.Count > 0;
+    public bool HasPostProcessShaders => PostProcessShaders.Count > 0;
     // TODO: implement rendering
     public readonly Dictionary<string, SkyboxDefinition> Skyboxes = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool TryGetObjectLightNames(string actorName, string sprite, int frameIndex, out List<string>? lightNames)
+    {
+        lightNames = null;
+        if (ObjectLights.Count == 0 || string.IsNullOrEmpty(actorName) || string.IsNullOrEmpty(sprite))
+            return false;
+
+        if (!ObjectLights.TryGetValue(actorName, out var frameMap))
+            return false;
+
+        if (frameIndex >= 0 && frameIndex < 29)
+        {
+            char frameChar = (char)('A' + frameIndex);
+            string specificKey = sprite.Length == 4 ? string.Concat(sprite, frameChar) : sprite;
+            if (frameMap.TryGetValue(specificKey, out lightNames) && lightNames.Count > 0)
+                return true;
+        }
+
+        if (frameMap.TryGetValue(sprite, out lightNames) && lightNames.Count > 0)
+            return true;
+
+        lightNames = null;
+        return false;
+    }
 
     public ParallaxMaterialDefinition? FindParallaxMaterial(string textureName, ResourceNamespace ns)
     {
@@ -110,6 +185,20 @@ public class GldefsDefinition
                     ParseMaterialBlock(parser);
                 else if (defType.EqualsIgnoreCase("skybox"))
                     ParseSkyboxBlock(entry, parser);
+                else if (defType.EqualsIgnoreCase("pointlight"))
+                    ParseDynamicLightBlock(parser, DynamicLightType.Point);
+                else if (defType.EqualsIgnoreCase("pulselight"))
+                    ParseDynamicLightBlock(parser, DynamicLightType.Pulse);
+                else if (defType.EqualsIgnoreCase("flickerlight"))
+                    ParseDynamicLightBlock(parser, DynamicLightType.Flicker);
+                else if (defType.EqualsIgnoreCase("flickerlight2"))
+                    ParseDynamicLightBlock(parser, DynamicLightType.Flicker2);
+                else if (defType.EqualsIgnoreCase("sectorlight"))
+                    ParseDynamicLightBlock(parser, DynamicLightType.Sector);
+                else if (defType.EqualsIgnoreCase("object"))
+                    ParseObjectLightsBlock(parser);
+                else if (defType.EqualsIgnoreCase("hardwareshader"))
+                    ParseHardwareShaderBlock(parser, startLine);
                 else
                 {
                     // Skip remaining tokens on the same line, plus any following { ... } block (e.g., Object / PointLight / FlickerLight)
@@ -296,6 +385,194 @@ public class GldefsDefinition
                     Skyboxes[name] = def;
                 return;
             }
+        }
+    }
+
+    private static float ParseFloat(SimpleParser parser, float fallback = 0f)
+    {
+        if (parser.IsDone() || parser.Peek('}'))
+            return fallback;
+        string tok = parser.ConsumeString();
+        return float.TryParse(tok, NumberStyles.Float, CultureInfo.InvariantCulture, out float v) ? v : fallback;
+    }
+
+    private static bool ParseOptionalBoolFlag(SimpleParser parser, int propLine)
+    {
+        if (parser.IsDone() || parser.Peek('}') || parser.GetCurrentLine() != propLine)
+            return true;
+        string tok = parser.ConsumeString();
+        if (float.TryParse(tok, NumberStyles.Float, CultureInfo.InvariantCulture, out float v))
+            return v != 0f;
+        return !tok.EqualsIgnoreCase("false");
+    }
+
+    private void ParseDynamicLightBlock(SimpleParser parser, DynamicLightType type)
+    {
+        if (parser.IsDone()) return;
+        string name = parser.ConsumeString();
+        if (parser.IsDone() || !parser.ConsumeIf("{"))
+            return;
+
+        var def = new DynamicLightDefinition { Name = name, Type = type };
+        int depth = 1;
+        while (!parser.IsDone() && depth > 0)
+        {
+            int propLine = parser.GetCurrentLine();
+            string tok = parser.ConsumeString();
+            if (tok == "{") { depth++; continue; }
+            if (tok == "}") { depth--; continue; }
+            if (depth != 1) continue;
+
+            if (tok.EqualsIgnoreCase("color"))
+            {
+                float r = ParseFloat(parser, 1f);
+                float g = ParseFloat(parser, 1f);
+                float b = ParseFloat(parser, 1f);
+                def.Color = new Vec3F(Math.Clamp(r, 0f, 1f), Math.Clamp(g, 0f, 1f), Math.Clamp(b, 0f, 1f));
+            }
+            else if (tok.EqualsIgnoreCase("size"))
+                def.Size = MathF.Max(0f, ParseFloat(parser));
+            else if (tok.EqualsIgnoreCase("secondarysize"))
+                def.SecondarySize = MathF.Max(0f, ParseFloat(parser));
+            else if (tok.EqualsIgnoreCase("interval"))
+                def.Interval = MathF.Max(0.01f, ParseFloat(parser, 1f));
+            else if (tok.EqualsIgnoreCase("chance"))
+                def.Chance = Math.Clamp(ParseFloat(parser, 0.5f), 0f, 1f);
+            else if (tok.EqualsIgnoreCase("scale"))
+                def.Scale = MathF.Max(0f, ParseFloat(parser, 1f));
+            else if (tok.EqualsIgnoreCase("offset"))
+            {
+                // GLDEFS offset is (right, up, forward) -> store as Doom (right, forward, up)
+                float right = ParseFloat(parser);
+                float up = ParseFloat(parser);
+                float forward = ParseFloat(parser);
+                def.Offset = new Vec3F(right, forward, up);
+            }
+            else if (tok.EqualsIgnoreCase("subtractive"))
+                def.Subtractive = ParseOptionalBoolFlag(parser, propLine);
+            else if (tok.EqualsIgnoreCase("additive"))
+                def.Additive = ParseOptionalBoolFlag(parser, propLine);
+            else if (tok.EqualsIgnoreCase("dontlightself"))
+                def.DontLightSelf = ParseOptionalBoolFlag(parser, propLine);
+            else if (tok.EqualsIgnoreCase("attenuate"))
+                def.Attenuate = ParseOptionalBoolFlag(parser, propLine);
+        }
+
+        if (!string.IsNullOrWhiteSpace(def.Name))
+            DynamicLights[def.Name] = def;
+    }
+
+    private void ParseObjectLightsBlock(SimpleParser parser)
+    {
+        if (parser.IsDone()) return;
+        string actorName = parser.ConsumeString();
+        if (parser.IsDone() || !parser.ConsumeIf("{"))
+            return;
+
+        if (!ObjectLights.TryGetValue(actorName, out var frameMap))
+        {
+            frameMap = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            ObjectLights[actorName] = frameMap;
+        }
+
+        int depth = 1;
+        while (!parser.IsDone() && depth > 0)
+        {
+            string tok = parser.ConsumeString();
+            if (tok == "{") { depth++; continue; }
+            if (tok == "}") { depth--; continue; }
+
+            if (depth == 1 && tok.EqualsIgnoreCase("frame") && !parser.IsDone())
+            {
+                string frameKey = parser.ConsumeString();
+                if (!parser.IsDone() && parser.ConsumeIf("{"))
+                {
+                    int fDepth = 1;
+                    while (!parser.IsDone() && fDepth > 0)
+                    {
+                        string ft = parser.ConsumeString();
+                        if (ft == "{") { fDepth++; continue; }
+                        if (ft == "}") { fDepth--; continue; }
+                        if (fDepth == 1 && ft.EqualsIgnoreCase("light") && !parser.IsDone() && !parser.Peek('}'))
+                        {
+                            string lightName = parser.ConsumeString();
+                            if (!frameMap.TryGetValue(frameKey, out var list))
+                            {
+                                list = [];
+                                frameMap[frameKey] = list;
+                            }
+                            if (!list.Contains(lightName, StringComparer.OrdinalIgnoreCase))
+                                list.Add(lightName);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private void ParseHardwareShaderBlock(SimpleParser parser, int startLine)
+    {
+        // HardwareShader PostProcess <stage> { Name "..." Shader "..." [version] Uniform <type> <name> ... }
+        List<string> header = [];
+        while (!parser.IsDone() && parser.GetCurrentLine() == startLine && !parser.Peek('{') && !parser.Peek('}'))
+            header.Add(parser.ConsumeString());
+
+        if (parser.IsDone() || !parser.ConsumeIf("{"))
+            return;
+
+        bool isPostProcess = header.Count >= 1 && header[0].EqualsIgnoreCase("postprocess");
+        string stage = header.Count >= 2 ? header[1] : "scene";
+        var def = isPostProcess ? new PostProcessShaderDefinition { Stage = stage } : null;
+
+        int depth = 1;
+        while (!parser.IsDone() && depth > 0)
+        {
+            int propLine = parser.GetCurrentLine();
+            string tok = parser.ConsumeString();
+            if (tok == "{") { depth++; continue; }
+            if (tok == "}") { depth--; continue; }
+            if (def == null || depth != 1) continue;
+
+            if (tok.EqualsIgnoreCase("name") && !parser.IsDone() && !parser.Peek('}'))
+            {
+                def.Name = parser.ConsumeString();
+            }
+            else if (tok.EqualsIgnoreCase("shader") && !parser.IsDone() && !parser.Peek('}'))
+            {
+                def.ShaderPath = parser.ConsumeString();
+                if (!parser.IsDone() && parser.GetCurrentLine() == propLine && !parser.Peek('}'))
+                {
+                    if (int.TryParse(parser.ConsumeString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ver))
+                        def.GlslVersion = ver;
+                }
+            }
+            else if (tok.EqualsIgnoreCase("uniform") && !parser.IsDone() && !parser.Peek('}'))
+            {
+                string uType = parser.ConsumeString();
+                if (!parser.IsDone() && !parser.Peek('}'))
+                {
+                    string uName = parser.ConsumeString();
+                    def.Uniforms.Add(new PostProcessShaderUniform { Type = uType, Name = uName });
+                }
+            }
+        }
+
+        if (def != null && !string.IsNullOrWhiteSpace(def.Name) && !string.IsNullOrWhiteSpace(def.ShaderPath))
+        {
+            if (!PostProcessShaders.ContainsKey(def.Name))
+                PostProcessShaderOrder.Add(def);
+            else
+            {
+                for (int i = 0; i < PostProcessShaderOrder.Count; i++)
+                {
+                    if (PostProcessShaderOrder[i].Name.EqualsIgnoreCase(def.Name))
+                    {
+                        PostProcessShaderOrder[i] = def;
+                        break;
+                    }
+                }
+            }
+            PostProcessShaders[def.Name] = def;
         }
     }
 }

@@ -132,7 +132,7 @@ public sealed class ModelManager
             foreach (var (modelIdx, file) in block.Models)
             {
                 string fullPath = CombineModelPath(block.Path, file);
-                MeshModelData? modelData = GetOrLoadModel(archives, fullPath, file);
+                MeshModelData? modelData = GetOrLoadModel(archives, file, fullPath);
                 if (modelData != null)
                     loadedSubModels[modelIdx] = modelData;
             }
@@ -178,8 +178,12 @@ public sealed class ModelManager
                     {
                         var surf = modelData.Surfaces[s];
                         string skinRel;
-                        if (block.SurfaceSkins.TryGetValue((mapping.ModelIndex, s), out string? surfSkin))
+                        if (mapping.SurfaceSkins != null && mapping.SurfaceSkins.TryGetValue(s, out string? frameSurfSkin))
+                            skinRel = frameSurfSkin;
+                        else if (block.SurfaceSkins.TryGetValue((mapping.ModelIndex, s), out string? surfSkin))
                             skinRel = surfSkin;
+                        else if (!string.IsNullOrEmpty(mapping.SkinPath))
+                            skinRel = mapping.SkinPath;
                         else if (block.Skins.TryGetValue(mapping.ModelIndex, out string? modelSkin))
                             skinRel = modelSkin;
                         else
@@ -264,7 +268,9 @@ public sealed class ModelManager
         if (entry == null)
             return null;
 
-        var parsed = Md3Md2Parser.Parse(entry.ReadData(), entry.Path.FullPath);
+        MeshModelData? parsed = entry.Path.FullPath.EndsWith(".obj", StringComparison.OrdinalIgnoreCase)
+            ? ObjModelParser.Parse(entry.ReadData(), entry.Path.FullPath)
+            : Md3Md2Parser.Parse(entry.ReadData(), entry.Path.FullPath);
         if (parsed != null)
             m_modelsByPath[fullPath] = parsed;
 

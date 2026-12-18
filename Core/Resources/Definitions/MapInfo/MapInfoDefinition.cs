@@ -17,6 +17,7 @@ public partial class MapInfoDefinition
 
     public MapInfo MapInfo { get; private set; } = new();
     public GameInfoDef GameDefinition { get; private set; } = new();
+    public Dictionary<int, string> DoomEdNums { get; } = [];
 
     private bool m_legacy;
     private bool m_parseWeapons;
@@ -56,6 +57,8 @@ public partial class MapInfoDefinition
                 MapInfo.AddSkill(ParseSkillDef(parser));
             else if (item.Equals(ClearSkillsName, StringComparison.OrdinalIgnoreCase))
                 MapInfo.ClearSkills();
+            else if (item.Equals(DoomEdNumsName, StringComparison.OrdinalIgnoreCase))
+                ParseDoomEdNums(parser);
             else
                 ConsumeUnknownSection(parser, item);
         }
@@ -648,6 +651,38 @@ public partial class MapInfoDefinition
                     gameDef.DimAmount = parser.ConsumeDouble();
                 else if (item.Equals(GameForceKillScriptsName, StringComparison.OrdinalIgnoreCase))
                     gameDef.ForceKillScripts = parser.ConsumeBool();
+                else if (item.Equals(GamePrecacheClassesName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.PrecacheClasses.AddRange(GetStringList(parser));
+                else if (item.Equals(GameStatScreenSingleName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.StatScreenSingle = parser.ConsumeString();
+                else if (item.Equals(GameNoRandomPlayerClassName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.NoRandomPlayerClass = parser.ConsumeBool();
+                else if (item.Equals(GameMessageBoxClassName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.MessageBoxClass = parser.ConsumeString();
+                else if (item.Equals(GameMenuDelegateClassName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.MenuDelegateClass = parser.ConsumeString();
+                else if (item.Equals(GameNormForwardMoveName, StringComparison.OrdinalIgnoreCase))
+                {
+                    gameDef.NormForwardMoveWalk = ConsumeNumericOrHex(parser);
+                    if (parser.Peek(','))
+                    {
+                        parser.Consume(',');
+                        gameDef.NormForwardMoveRun = ConsumeNumericOrHex(parser);
+                    }
+                }
+                else if (item.Equals(GameNormSideMoveName, StringComparison.OrdinalIgnoreCase))
+                {
+                    gameDef.NormSideMoveWalk = ConsumeNumericOrHex(parser);
+                    if (parser.Peek(','))
+                    {
+                        parser.Consume(',');
+                        gameDef.NormSideMoveRun = ConsumeNumericOrHex(parser);
+                    }
+                }
+                else if (item.Equals(GameDefaultBloodColorName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.DefaultBloodColor = parser.ConsumeString();
+                else if (item.Equals(GameDefaultBloodParticleColorName, StringComparison.OrdinalIgnoreCase))
+                    gameDef.DefaultBloodParticleColor = parser.ConsumeString();
                 else if (m_parseWeapons && item.Equals(GameWeaponSlotName, StringComparison.OrdinalIgnoreCase))
                     ParseWeaponSlot(gameDef, parser);
             }
@@ -808,6 +843,8 @@ public partial class MapInfoDefinition
                     skillDef.SpawnMulti = SpawnMulti.SinglePlayerAndCoop;
                 else if (item.EqualsIgnoreCase(Skill_SpawnMultiCoopOnly))
                     skillDef.SpawnMulti = SpawnMulti.CoopOnly;
+                else if (item.EqualsIgnoreCase(Skill_InstantReactionName))
+                    skillDef.InstantReaction = true;
                 else if (item.Equals(Skill_MustConfirmName, StringComparison.OrdinalIgnoreCase))
                 {
                     skillDef.MustConfirm = true;
@@ -833,13 +870,138 @@ public partial class MapInfoDefinition
             return null;
 
         ConsumeEquals(parser);
-        if (parser.Peek('"'))
-            parser.Consume('"');
+        if (parser.IsDone())
+            return null;
 
-        string text = parser.ConsumeLine();
-        if (text.EndsWith('"'))
-            return text.Substring(0, text.Length - 1);
-        return text;
+        // SimpleParser already unquotes single-line and multi-line quoted strings into one token.
+        string raw = parser.ConsumeString();
+        return NormalizeMustConfirmMessage(raw);
+    }
+
+    private static string NormalizeMustConfirmMessage(string raw)
+    {
+        if (string.IsNullOrEmpty(raw))
+            return string.Empty;
+
+        var sb = new System.Text.StringBuilder(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            if (c == '\\' && i + 1 < raw.Length)
+            {
+                char next = raw[i + 1];
+                if (next == '\r' || next == '\n')
+                {
+                    // ZDoom MAPINFO multi-line string continuation: `\` + newline inserts a line break
+                    // and trims source indentation on the following line.
+                    sb.Append('\n');
+                    i++;
+                    if (next == '\r' && i + 1 < raw.Length && raw[i + 1] == '\n')
+                        i++;
+                    while (i + 1 < raw.Length && (raw[i + 1] == ' ' || raw[i + 1] == '\t'))
+                        i++;
+                    continue;
+                }
+
+                if (next is 'n' or 'N')
+                {
+                    sb.Append('\n');
+                    i++;
+                    continue;
+                }
+
+                if (next is 't' or 'T')
+                {
+                    sb.Append(' ');
+                    i++;
+                    continue;
+                }
+
+                if (next == '"' || next == '\\')
+                {
+                    sb.Append(next);
+                    i++;
+                    continue;
+                }
+
+                if (next is 'c' or 'C')
+                {
+                    // Strip ZDoom \cX or \c[ColorName] inline color escape codes
+                    i++;
+                    if (i + 1 < raw.Length && raw[i + 1] == '[')
+                    {
+                        int close = raw.IndexOf(']', i + 2);
+                        if (close >= 0)
+                            i = close;
+                    }
+                    else if (i + 1 < raw.Length)
+                    {
+                        i++;
+                    }
+                    continue;
+                }
+            }
+
+            if (c == '\r')
+                continue;
+
+            if (c == '\t')
+            {
+                // Skip indentation tabs at the start of a line; otherwise normalize to a single space
+                if (sb.Length > 0 && sb[^1] != '\n')
+                    sb.Append(' ');
+                continue;
+            }
+
+            sb.Append(c);
+        }
+
+        return sb.ToString();
+    }
+
+    private void ParseDoomEdNums(SimpleParser parser)
+    {
+        ConsumeBrace(parser, true);
+        while (!parser.IsDone() && !IsBlockComplete(parser, false))
+        {
+            int line = parser.GetCurrentLine();
+            string idStr = parser.ConsumeString();
+            if (!int.TryParse(idStr, out int editorId))
+            {
+                if (line == parser.GetCurrentLine())
+                    parser.ConsumeLine();
+                continue;
+            }
+
+            ConsumeEquals(parser);
+            string actorName = parser.ConsumeString();
+            if (!string.IsNullOrEmpty(actorName))
+            {
+                if (actorName.Equals("None", StringComparison.OrdinalIgnoreCase))
+                    DoomEdNums.Remove(editorId);
+                else
+                    DoomEdNums[editorId] = actorName;
+            }
+
+            // Optional trailing args (e.g. `1234 = MyActor, 1, 2`)
+            while (!parser.IsDone() && parser.Peek(','))
+            {
+                parser.Consume(',');
+                parser.ConsumeString();
+            }
+        }
+        ConsumeBrace(parser, false);
+    }
+
+    private static double ConsumeNumericOrHex(SimpleParser parser)
+    {
+        string raw = parser.ConsumeString();
+        if (raw.StartsWith("0x", StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(raw.AsSpan(2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out int hexVal))
+            return hexVal;
+        if (double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double val))
+            return val;
+        return 0;
     }
 
     private static int ParseSpawnFilter(SimpleParser parser)

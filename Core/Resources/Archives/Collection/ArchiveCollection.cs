@@ -56,6 +56,10 @@ public class ArchiveCollection : IResources, IPathResolver
 
     public event EventHandler<Archive>? ArchiveLoaded;
     public event EventHandler<Archive>? ArchiveRead;
+    public event EventHandler<StartupScreenInfo>? StartupScreenReady;
+    public event Action<float, string>? LoadProgressChanged;
+
+    public StartupScreenInfo? StartupScreen { get; private set; }
 
     public static readonly DataCache StaticDataCache = new();
 
@@ -263,22 +267,31 @@ public class ArchiveCollection : IResources, IPathResolver
 
     public Font? GetFont(string name)
     {
-        if (m_fonts.TryGetValue(name, out Font? font))
-            return font;
+        lock (m_fonts)
+        {
+            if (m_fonts.TryGetValue(name, out Font? font))
+                return font;
+        }
 
+        Font? resolved = ResolveFontUncached(name);
+
+        lock (m_fonts)
+        {
+            if (resolved != null || Loaded)
+                m_fonts[name] = resolved;
+        }
+
+        return resolved;
+    }
+
+    private Font? ResolveFontUncached(string name)
+    {
         FontDefinition? definition = Definitions.Fonts.Get(name);
         if (definition != null)
-        {
-            Font? bitmapFont = BitmapFont.From(definition, this, m_config.Hud.FontUpscalingFactor);
-            m_fonts[name] = bitmapFont;
-            return bitmapFont;
-        }
+            return BitmapFont.From(definition, this, m_config.Hud.FontUpscalingFactor);
 
         if (Data.TrueTypeFonts.TryGetValue(name, out Font? ttfFont))
-        {
-            m_fonts[name] = ttfFont;
             return ttfFont;
-        }
 
         // Fallback to ZDoom binary FON2 / FON1 font lumps (e.g. fonts/<name>.lmp, <name>.fon2, or <name>)
         var fontEntry = FindEntryByPath($"fonts/{name}.lmp")
@@ -292,16 +305,58 @@ public class ArchiveCollection : IResources, IPathResolver
         {
             var binFont = ZDoomFontLoader.TryLoadBinaryFont(name, fontEntry.ReadData());
             if (binFont != null)
-            {
-                m_fonts[name] = binFont;
                 return binFont;
+        }
+
+        // Fallback to ZDoom Unicode directory fonts (e.g. fonts/<name>/font.inf + 0020.png..007E.png)
+        return TryLoadDirectoryFont(name);
+    }
+
+    private Font? TryLoadDirectoryFont(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return null;
+
+        string dirPrefix = $"fonts/{name}/";
+        string? fontInfText = null;
+        var glyphEntries = new Dictionary<char, Entry>();
+
+        foreach (var archive in m_archives)
+        {
+            foreach (var entry in archive.Entries)
+            {
+                string full = entry.Path.FullPath;
+                if (!full.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string fileName = entry.Path.NameWithExtension;
+                if (fileName.Equals("font.inf", StringComparison.OrdinalIgnoreCase))
+                {
+                    fontInfText = entry.ReadDataAsString();
+                    continue;
+                }
+                if (fileName.Length < 5 || !fileName.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string stem = entry.Path.Name;
+                if (int.TryParse(stem, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out int code) &&
+                    code >= 0x20 && code <= 0x7E)
+                {
+                    glyphEntries[(char)code] = entry;
+                }
             }
         }
 
-        if (Loaded)
-            m_fonts[name] = null;
+        if (glyphEntries.Count == 0)
+            return null;
 
-        return null;
+        var decoded = new List<(char Ch, Image Img)>(glyphEntries.Count);
+        foreach (var (ch, entry) in glyphEntries)
+        {
+            var img = ImageRetriever.GetByFullPath(entry.Path.FullPath, ResourceNamespace.Undefined);
+            if (img != null)
+                decoded.Add((ch, img));
+        }
+
+        return ZDoomFontLoader.TryLoadDirectoryFont(name, fontInfText, decoded);
     }
 
     public Archive? GetArchiveByFileName(string fileName)
@@ -381,7 +436,13 @@ public class ArchiveCollection : IResources, IPathResolver
             m_archives.Add(archive);
         }
 
+        StartupScreen = ExtractEarlyStartupScreen(m_archives);
+        if (StartupScreen != null)
+            StartupScreenReady?.Invoke(this, StartupScreen);
+        LoadProgressChanged?.Invoke(0.15f, "Loading archives...");
+
         m_archives.AddRange(LoadEmbeddedArchives(m_archives));
+        LoadProgressChanged?.Invoke(0.25f, "Indexing resources...");
 
         var assetsArchive = m_archives.FirstOrDefault(x => x.ArchiveType == ArchiveType.Assets);
         if (!skipAssetsEntryLoad && assetsArchive != null)
@@ -391,28 +452,103 @@ public class ArchiveCollection : IResources, IPathResolver
         IWadType = GetIWadInfo().IWadBaseType;
         ApplyGameFilters(m_archives, IWadType);
         ProcessAndIndexEntries(m_archives.Where(x => x.ArchiveType != ArchiveType.Assets));
-        m_fonts.Clear();
+        lock (m_fonts)
+            m_fonts.Clear();
+        LoadProgressChanged?.Invoke(0.42f, "Compiling scripts...");
 
         // Only apply assets when loading with IWAD/files.
         // This step needs to be skipped on the initial load since we are keeping the assets archive/entries.
         if (loadDefaultAssets && !IsAssetsOnly())
         {
-            // Load all definitions - Even if a map doesn't load them there are cases where they are needed (backpack ammo etc)
-            EntityDefinitionComposer.LoadAllDefinitions();
+            // Match GZDoom load order: built-in Assets actors first, then ZScript, then mod DECORATE
+            // (so DECORATE actors inheriting from ZScript classes resolve their ZScript base cleanly).
+            EntityDefinitionComposer.LoadAssetsDefinitions();
             Definitions.CompileZScript(EntityDefinitionComposer);
+            LoadProgressChanged?.Invoke(0.64f, "Loading actors...");
+            EntityDefinitionComposer.LoadModDefinitions();
+            Definitions.FinalizeZScriptAfterDecorate(EntityDefinitionComposer);
+            if (Definitions.MapInfoDefinition.DoomEdNums.Count > 0)
+                EntityDefinitionComposer.ApplyDoomEdNums(Definitions.MapInfoDefinition.DoomEdNums);
             if (dehackedPatch != null && !LoadDehackedPatch(dehackedPatch))
                 return false;            
             ApplyDehackedPatch();
             EntityFrameTable.AddCustomFrames();
+            LoadProgressChanged?.Invoke(0.78f, "Loading models & voxels...");
             Voxels.Load(this);
             Models.Load(this);
             SetCustomKeyColors();
 
             if (iwad != null || files.Any())
                 Definitions.BuildTranslationColorMaps(Data);
+            LoadProgressChanged?.Invoke(0.92f, "Finalizing...");
         }
 
         return true;
+    }
+
+    private static StartupScreenInfo? ExtractEarlyStartupScreen(List<Archive> archives)
+    {
+        GameInfoDefinition gameInfo = new();
+        bool foundGameInfo = false;
+        Entry? startupEntry = null;
+        Entry? notchEntry = null;
+
+        for (int i = 0; i < archives.Count; i++)
+        {
+            var archive = archives[i];
+            if (archive.ArchiveType == ArchiveType.Assets)
+                continue;
+
+            bool isPwad = archive.ArchiveType == ArchiveType.None;
+            for (int j = 0; j < archive.Entries.Count; j++)
+            {
+                var entry = archive.Entries[j];
+                string full = entry.Path.FullPath;
+                // Only consider root-level GAMEINFO / STARTUP / NOTCH lumps (not subfolder assets)
+                if (full.Contains('/') || full.Contains('\\'))
+                    continue;
+
+                string name = entry.Path.Name;
+                if (name.EqualsIgnoreCase("GAMEINFO"))
+                {
+                    try
+                    {
+                        gameInfo.Parse(entry.ReadDataAsString());
+                        foundGameInfo = true;
+                    }
+                    catch
+                    {
+                        // Ignore malformed early GAMEINFO
+                    }
+                }
+                else if (isPwad && name.EqualsIgnoreCase("STARTUP"))
+                {
+                    startupEntry = entry;
+                }
+                else if (isPwad && name.EqualsIgnoreCase("NOTCH"))
+                {
+                    notchEntry = entry;
+                }
+            }
+        }
+
+        Image? startupImage = startupEntry != null ? ArchiveImageRetriever.TryDecodeStandaloneImage(startupEntry.ReadData()) : null;
+        Image? notchImage = notchEntry != null ? ArchiveImageRetriever.TryDecodeStandaloneImage(notchEntry.ReadData()) : null;
+
+        if (startupImage == null && !foundGameInfo)
+            return null;
+
+        var info = new StartupScreenInfo
+        {
+            Title = gameInfo.StartupTitle,
+            ForegroundColor = gameInfo.StartupForegroundColor ?? Color.White,
+            BackgroundColor = gameInfo.StartupBackgroundColor ?? Color.Black,
+            StartupType = gameInfo.StartupType,
+            StartupImage = startupImage,
+            NotchImage = notchImage
+        };
+
+        return info.HasVisualContent ? info : null;
     }
 
     private void ClearArchivesAndData()
@@ -426,7 +562,9 @@ public class ArchiveCollection : IResources, IPathResolver
         Definitions = new(this, m_config.Compatibility);
         Voxels = new();
         Models = new();
-        m_fonts.Clear();
+        StartupScreen = null;
+        lock (m_fonts)
+            m_fonts.Clear();
     }
 
     private bool IsAssetsOnly() => m_archives.Count == 1 && m_archives[0].ArchiveType == ArchiveType.Assets;
@@ -964,7 +1102,8 @@ public class ArchiveCollection : IResources, IPathResolver
         if (string.IsNullOrEmpty(verb))
             return false;
 
-        if (verb.Equals("netevent", StringComparison.OrdinalIgnoreCase))
+        if (verb.Equals("netevent", StringComparison.OrdinalIgnoreCase) ||
+            verb.Equals("event", StringComparison.OrdinalIgnoreCase))
             return HasZScriptEventHandlers();
 
         if (Definitions.KeyConf.Aliases.ContainsKey(verb))

@@ -201,6 +201,9 @@ public class Tokenizer
                 numberBuilder.Append(c);
             else if (c == '.')
             {
+                // Do not swallow range/concat operator `..` after an integer
+                if (m_textIndex + 1 < m_text.Length && m_text[m_textIndex + 1] == '.')
+                    break;
                 if (isFloat)
                     throw new ParserException(m_lineNumber, m_lineCharOffset, m_textIndex, "Decimal number cannot have two decimals");
                 isFloat = true;
@@ -215,7 +218,7 @@ public class Tokenizer
 
         string text = numberBuilder.ToString();
         if (text.EndsWith('.'))
-            throw new ParserException(m_lineNumber, m_lineCharOffset - 1, m_textIndex - 1, "Decimal number cannot end with a period");
+            text += "0";
 
         if (isFloat)
         {

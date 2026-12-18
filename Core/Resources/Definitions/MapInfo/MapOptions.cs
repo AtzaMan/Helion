@@ -23,5 +23,6 @@ public enum MapOptions
     ForceNoSkyStretch,
     CompatExplosion1,
     CompatExplosion2,
-    VileGhosts
+    VileGhosts,
+    AllowRespawn
 }

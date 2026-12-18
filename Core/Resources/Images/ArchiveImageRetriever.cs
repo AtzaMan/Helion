@@ -55,6 +55,33 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
     public static bool IsTga(Entry entry) =>
         entry.Path.Extension.Equals("tga", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Decodes a standalone true-color PNG/JPG/BMP image directly from raw bytes (used for early GAMEINFO
+    /// startup screens such as STARTUP.png and NOTCH.png before full archive indexing completes).
+    /// </summary>
+    public static Image? TryDecodeStandaloneImage(byte[] data, ResourceNamespace ns = ResourceNamespace.Graphics)
+    {
+        if (data == null || data.Length == 0)
+            return null;
+        bool isPng = IsPng(data);
+        if (!isPng && !IsJpg(data) && !IsBmp(data))
+            return null;
+
+        try
+        {
+            using var inputStream = new MemoryStream(data);
+            using var img = SixLabors.ImageSharp.Image.Load<Rgba32>(inputStream);
+            Vec2I offset = isPng ? PngChunk.GetPngOffset(new BinaryReader(inputStream)) : default;
+            var decoded = Image.FromImageSharp(img, offset, ns, null, null, null, alwaysTrueColor: true);
+            decoded.DisableIndexedUpload();
+            return decoded;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public Image? Get(ReadOnlySpan<char> name, ResourceNamespace priorityNamespace, GetImageOptions options = GetImageOptions.Default)
     {
         if (m_archiveCollection.Definitions.TexturesDef.Remaps.Count > 0)
@@ -101,11 +128,15 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
                 return compiledImage;
         }
 
+        TextureDefinition? explicitDef = m_archiveCollection.Definitions.Textures.GetOnly(name, priorityNamespace);
+        if (explicitDef != null && !explicitDef.IsAutoImageTexture)
+            return ImageFromDefinition(explicitDef, options, cacheEntry: cacheEntry);
+
         Entry? entry = m_archiveCollection.Entries.FindByNamespace(name, priorityNamespace);
         if (entry != null)
             return ImageFromEntry(entry, cacheEntry: cacheEntry, options: options);
 
-        TextureDefinition? definition = m_archiveCollection.Definitions.Textures.Get(name, priorityNamespace);
+        TextureDefinition? definition = explicitDef ?? m_archiveCollection.Definitions.Textures.Get(name, priorityNamespace);
         if (definition != null)
             return ImageFromDefinition(definition, options, cacheEntry: cacheEntry);
 
@@ -136,9 +167,9 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         if (targetNamespace != ResourceNamespace.Undefined && entry.Namespace != targetNamespace)
             return null;
 
-        // Material assets (e.g. heightmaps in materials/heightTex/walls/ vs flats/) may share basenames
-        // and must stay full-precision true color even in palette color mode without colliding in m_compiledImages.
-        if (entry.Namespace == ResourceNamespace.Materials)
+        // Material and directory font assets (e.g. fonts/PBFONT/0030.png vs fonts/PBBOLD/0030.png) may share basenames
+        // and must stay full-precision true color without colliding in m_compiledImages.
+        if (entry.Namespace is ResourceNamespace.Materials or ResourceNamespace.Fonts)
             return ImageFromEntry(entry, cacheEntry: false, forceTrueColor: true, applySpriteOffset: false);
 
         return ImageFromEntry(entry);
@@ -162,15 +193,21 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         if (compiledImage != null)
             return compiledImage;
 
-        TextureDefinition? definition = m_archiveCollection.Definitions.Textures.GetOnly(mappedName, targetNamespace);
+        TextureDefinition? definition = m_archiveCollection.Definitions.Textures.GetOnly(mappedName, targetNamespace)
+            ?? m_archiveCollection.Definitions.Textures.GetOnly(entryName, targetNamespace);
         if (definition != null)
-            return ImageFromDefinition(definition, options);
+        {
+            var img = ImageFromDefinition(definition, options, colorTranslation: colorTranslation, cacheEntry: colorTranslation == null);
+            if (colorTranslation != null)
+                m_compiledImages.Insert(mappedName.ToString(), targetNamespace, img);
+            return img;
+        }
 
         Entry? entry = m_archiveCollection.Entries.FindByNamespace(entryName, targetNamespace);
         return entry != null ? ImageFromEntry(entry, colorTranslation: colorTranslation) : null;
     }
 
-    private Image ImageFromDefinition(TextureDefinition definition, GetImageOptions options = default, byte[]? colorTranslation = null, bool cacheEntry = true)
+    private Image ImageFromDefinition(TextureDefinition definition, GetImageOptions options = default, byte[]? colorTranslation = null, bool cacheEntry = true, int depth = 0)
     {
         var storeIndices = ShouldStoreIndices();
         var imageType = storeIndices ? ImageType.PaletteWithArgb : ImageType.Argb;
@@ -191,15 +228,12 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         else
         {
             (int w, int h) = definition.Dimension;
-            image = new(w, h, imageType, (0, 0), definition.Namespace);
+            Vec2I defOffset = new((int)Math.Round(definition.Options.Offset.X), (int)Math.Round(definition.Options.Offset.Y));
+            image = new(w, h, imageType, defOffset, definition.Namespace);
 
             foreach (TextureDefinitionComponent component in definition.Components)
             {
-                Image? subImage = null;
-                Entry? entry = m_archiveCollection.Entries.FindByNamespace(component.Name, definition.Namespace);
-
-                if (entry != null)
-                    subImage = ImageFromEntry(entry, cacheEntry: false, options, colorTranslation: colorTranslation);
+                Image? subImage = ResolveDefinitionComponentImage(component.Name, definition.Namespace, options, colorTranslation, depth);
 
                 if (subImage == null)
                 {
@@ -207,7 +241,28 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
                     continue;
                 }
 
-                subImage.DrawOnTopOf(image, component.Offset);
+                Vec2I patchOffset = component.Offset;
+                var compOpts = component.Options;
+                if ((compOpts.Flags & TextureComponentFlags.UseOffets) != 0)
+                    patchOffset -= subImage.Offset;
+
+                bool flipX = (compOpts.Flags & TextureComponentFlags.FlipX) != 0;
+                bool flipY = (compOpts.Flags & TextureComponentFlags.FlipY) != 0;
+                int rot = (int)Math.Round(compOpts.Rotate);
+                if (flipX || flipY || (rot % 360) != 0)
+                    subImage = subImage.Transform(flipX, flipY, rot);
+
+                subImage.DrawOnTopOf(image, patchOffset);
+            }
+
+            double xScale = definition.Options.Scale.X > 0 ? definition.Options.Scale.X : 1.0;
+            double yScale = definition.Options.Scale.Y > 0 ? definition.Options.Scale.Y : 1.0;
+            if (Math.Abs(xScale - 1.0) > 1e-6 || Math.Abs(yScale - 1.0) > 1e-6)
+            {
+                image.TextureScale = new Vec2D(1.0 / xScale, 1.0 / yScale);
+                image.LogicalDimension = new Geometry.Dimension(
+                    Math.Max(1, (int)Math.Round(w / xScale)),
+                    Math.Max(1, (int)Math.Round(h / yScale)));
             }
         }
 
@@ -215,8 +270,34 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
             SetSpriteOffset(image);
 
         if (cacheEntry)
-            m_compiledImages.Insert(definition.Name, ResourceNamespace.Textures, image);
+            m_compiledImages.Insert(definition.Name, definition.Namespace, image);
         return image;
+    }
+
+    private Image? ResolveDefinitionComponentImage(string componentName, ResourceNamespace targetNamespace,
+        GetImageOptions options, byte[]? colorTranslation, int depth)
+    {
+        Entry? entry = null;
+        if (componentName.Contains('/') || componentName.Contains('\\'))
+            entry = m_archiveCollection.FindEntryByPath(componentName);
+
+        entry ??= m_archiveCollection.Entries.FindByNamespace(componentName, ResourceNamespace.Global, noFallback: true)
+            ?? m_archiveCollection.Entries.FindByNamespace(componentName, targetNamespace, noFallback: true)
+            ?? m_archiveCollection.Entries.FindByNamespace(componentName, ResourceNamespace.Graphics, noFallback: true)
+            ?? m_archiveCollection.Entries.FindByNamespace(componentName, ResourceNamespace.Sprites, noFallback: true)
+            ?? m_archiveCollection.Entries.FindByNamespace(componentName, targetNamespace);
+
+        if (entry != null)
+            return ImageFromEntry(entry, cacheEntry: false, options, colorTranslation: colorTranslation, applySpriteOffset: false);
+
+        if (depth < 4)
+        {
+            TextureDefinition? nestedDef = m_archiveCollection.Definitions.Textures.Get(componentName, targetNamespace);
+            if (nestedDef != null)
+                return ImageFromDefinition(nestedDef, options, colorTranslation, cacheEntry: false, depth: depth + 1);
+        }
+
+        return null;
     }
 
     private static void SetSpriteOffset(Image image)
@@ -465,6 +546,7 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
                 (baseImage.Width != hiresImage.Width || baseImage.Height != hiresImage.Height))
             {
                 hiresImage.LogicalDimension = baseImage.Dimension;
+                hiresImage.TextureScale = new Vec2D(baseImage.Width / (double)hiresImage.Width, baseImage.Height / (double)hiresImage.Height);
                 if (hiresImage.Offset == Vec2I.Zero && baseImage.Offset != Vec2I.Zero)
                     hiresImage.Offset = baseImage.Offset;
                 return;
@@ -472,10 +554,17 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         }
 
         TextureDefinition? texDef = m_archiveCollection.Definitions.Textures.Get(lumpName, ResourceNamespace.Textures);
-        if (texDef != null && !texDef.IsAutoImageTexture && texDef.Dimension.Width > 0 && texDef.Dimension.Height > 0 &&
-            (texDef.Dimension.Width != hiresImage.Width || texDef.Dimension.Height != hiresImage.Height))
+        if (texDef != null && !texDef.IsAutoImageTexture && texDef.Dimension.Width > 0 && texDef.Dimension.Height > 0)
         {
-            hiresImage.LogicalDimension = texDef.Dimension;
+            double scaleX = texDef.Options.Scale.X > 0 ? texDef.Options.Scale.X : 1.0;
+            double scaleY = texDef.Options.Scale.Y > 0 ? texDef.Options.Scale.Y : 1.0;
+            int logicalW = Math.Max(1, (int)Math.Round(texDef.Dimension.Width / scaleX));
+            int logicalH = Math.Max(1, (int)Math.Round(texDef.Dimension.Height / scaleY));
+            if (logicalW != hiresImage.Width || logicalH != hiresImage.Height)
+            {
+                hiresImage.LogicalDimension = new Geometry.Dimension(logicalW, logicalH);
+                hiresImage.TextureScale = new Vec2D(1.0 / scaleX, 1.0 / scaleY);
+            }
         }
     }
 

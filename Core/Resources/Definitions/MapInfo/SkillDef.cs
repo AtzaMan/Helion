@@ -39,6 +39,7 @@ public class SkillDef
     public bool EasyKey { get; set; }
     public bool FastMonsters { get; set; }
     public bool SlowMonsters { get; set; }
+    public bool InstantReaction { get; set; }
     public bool DisableCheats { get; set; }
     public bool AutoUseHealth { get; set; }
     public bool NoPain { get; set; }

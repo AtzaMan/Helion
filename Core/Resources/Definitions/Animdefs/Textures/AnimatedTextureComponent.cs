@@ -8,11 +8,12 @@ public sealed class AnimatedTextureComponent
     public string ConfiguredTexture;
     public int MinTicks;
     public int MaxTicks;
+    public double ExactTics;
     public int ConfiguredTextureIndex;
     public int TextureIndex;
     public string Texture;
 
-    public AnimatedTextureComponent(string texture, int min, int max, int textureIndex = 0)
+    public AnimatedTextureComponent(string texture, int min, int max, int textureIndex = 0, double exactTics = 0)
     {
         Precondition(!texture.Empty(), "Cannot have an empty texture component name");
         Precondition(min >= 0 && min <= max, "Min must be positive and max must not be less than min");
@@ -21,6 +22,7 @@ public sealed class AnimatedTextureComponent
         Texture = texture;
         MinTicks = min;
         MaxTicks = max;
+        ExactTics = exactTics > 0 ? exactTics : min;
         ConfiguredTextureIndex = textureIndex;
         TextureIndex = textureIndex;
     }

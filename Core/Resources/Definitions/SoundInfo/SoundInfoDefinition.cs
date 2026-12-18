@@ -44,6 +44,8 @@ public class SoundInfoDefinition
         setBuffer.Append(sound);
     }
 
+    public int Count => m_lookup.Count;
+
     public void GetSounds(List<SoundInfo> list)
     {
         foreach (var item in m_lookup)
@@ -209,6 +211,8 @@ public class SoundInfoDefinition
 
     private static void ParseAttenuation(SimpleParser parser)
     {
+        if (!parser.PeekDouble(out _))
+            parser.ConsumeStringSpan();
         parser.ConsumeDouble();
     }
 
@@ -277,20 +281,48 @@ public class SoundInfoDefinition
     public bool TryGetAmbientSound(int index, [NotNullWhen(true)] out AmbientSoundInfo? info) =>
         m_ambientSoundLookup.TryGetValue(index, out info);
 
+    private void ApplyToSoundAndRandomChildren(string key, Action<SoundInfo> apply, int depth = 0)
+    {
+        if (depth > 8 || !m_lookup.TryGetValue(key, out SoundInfo? soundInfo))
+            return;
+
+        apply(soundInfo);
+
+        if (soundInfo.Random &&
+            (m_randomLookup.TryGetValue(key, out var children) ||
+             m_randomLookup.TryGetValue(soundInfo.Name, out children)))
+        {
+            for (int i = 0; i < children.Count; i++)
+                ApplyToSoundAndRandomChildren(children[i], apply, depth + 1);
+        }
+    }
+
     private void ParsePitchSet(SimpleParser parser)
     {
+        int line = parser.GetCurrentLine();
         string key = parser.ConsumeString();
-        double pitch = parser.ConsumeDouble();
-        if (m_lookup.TryGetValue(key, out SoundInfo? soundInfo))
-            soundInfo.PitchSet = (float)pitch;
+        double pitchMin = parser.ConsumeDouble();
+        double pitchMax = 0;
+        if (!parser.IsDone() && parser.GetCurrentLine() == line && parser.PeekDouble(out _))
+            pitchMax = parser.ConsumeDouble();
+
+        float minF = (float)pitchMin;
+        float maxF = (float)pitchMax;
+        if (maxF > 0f && maxF < minF)
+            (minF, maxF) = (maxF, minF);
+
+        ApplyToSoundAndRandomChildren(key, soundInfo =>
+        {
+            soundInfo.PitchSet = minF;
+            soundInfo.PitchSetMax = maxF;
+        });
     }
 
     private void ParseVolume(SimpleParser parser)
     {
         string key = parser.ConsumeString();
         float volume = Math.Clamp((float)parser.ConsumeDouble(), 0f, 1f);
-        if (m_lookup.TryGetValue(key, out SoundInfo? soundInfo))
-            soundInfo.Volume = volume;
+        ApplyToSoundAndRandomChildren(key, soundInfo => soundInfo.Volume = volume);
     }
 
     private void ParsePlayerAlias(SimpleParser parser)
@@ -308,33 +340,66 @@ public class SoundInfoDefinition
             m_lookup[key] = soundInfo;
     }
 
-    private static void ParseRolloff(SimpleParser parser)
+    private void ParseRolloff(SimpleParser parser)
     {
         // ZDoom $rolloff forms:
         //   $rolloff [soundname] [linear|log|custom] <mindist> <maxdist_or_factor>
         int line = parser.GetCurrentLine();
+        string? soundName = null;
+        bool isLinear = true;
         if (!parser.IsDone() && parser.GetCurrentLine() == line && !parser.PeekDouble(out _))
         {
-            var first = parser.ConsumeStringSpan();
-            if (!first.EqualsIgnoreCase("linear") &&
-                !first.EqualsIgnoreCase("log") &&
-                !first.EqualsIgnoreCase("custom"))
+            var first = parser.ConsumeString();
+            if (first.EqualsIgnoreCase("linear"))
             {
+                isLinear = true;
+            }
+            else if (first.EqualsIgnoreCase("log") || first.EqualsIgnoreCase("custom"))
+            {
+                isLinear = false;
+            }
+            else
+            {
+                soundName = first;
                 if (!parser.IsDone() && parser.GetCurrentLine() == line && !parser.PeekDouble(out _))
                 {
                     var maybeType = parser.PeekString();
-                    if (maybeType.EqualsIgnoreCase("linear") ||
-                        maybeType.EqualsIgnoreCase("log") ||
-                        maybeType.EqualsIgnoreCase("custom"))
+                    if (maybeType.EqualsIgnoreCase("linear"))
+                    {
                         parser.ConsumeStringSpan();
+                        isLinear = true;
+                    }
+                    else if (maybeType.EqualsIgnoreCase("log") || maybeType.EqualsIgnoreCase("custom"))
+                    {
+                        parser.ConsumeStringSpan();
+                        isLinear = false;
+                    }
                 }
             }
         }
 
+        double minDist = 0;
+        double maxDist = 0;
         if (!parser.IsDone() && parser.GetCurrentLine() == line && parser.PeekDouble(out _))
-            parser.ConsumeDouble();
+            minDist = parser.ConsumeDouble();
         if (!parser.IsDone() && parser.GetCurrentLine() == line && parser.PeekDouble(out _))
-            parser.ConsumeDouble();
+            maxDist = parser.ConsumeDouble();
+
+        if (!string.IsNullOrEmpty(soundName) && isLinear && (minDist > 0 || maxDist > 0))
+        {
+            float minF = (float)Math.Max(0, minDist);
+            float maxF = (float)Math.Max(0, maxDist);
+            if (minF > maxF && maxF > 0)
+                (minF, maxF) = (maxF, minF);
+            else if (maxF <= 0)
+                maxF = minF;
+
+            ApplyToSoundAndRandomChildren(soundName, soundInfo =>
+            {
+                soundInfo.RolloffMinDistance = minF;
+                soundInfo.RolloffMaxDistance = maxF;
+            });
+        }
     }
 
     private void ParsePitchShift(SimpleParser parser)
@@ -342,8 +407,7 @@ public class SoundInfoDefinition
         var key = parser.ConsumeString();
         var pitch = parser.ConsumeInteger();
 
-        if (m_lookup.TryGetValue(key, out SoundInfo? soundInfo))
-            soundInfo.PitchShift = pitch;
+        ApplyToSoundAndRandomChildren(key, soundInfo => soundInfo.PitchShift = pitch);
     }
 
     private void ParseLimit(SimpleParser parser)
@@ -355,8 +419,7 @@ public class SoundInfoDefinition
         if (!parser.IsDone() && parser.GetCurrentLine() == line && parser.PeekDouble(out _))
             parser.ConsumeDouble();
 
-        if (m_lookup.TryGetValue(key, out SoundInfo? soundInfo))
-            soundInfo.Limit = limit;
+        ApplyToSoundAndRandomChildren(key, soundInfo => soundInfo.Limit = limit);
     }
 
     private void ParseAlias(SimpleParser parser)

@@ -980,6 +980,12 @@ public partial class DecorateParser
             case "WINDTHRUST":
                 m_currentDefinition.Flags.WindThrust = flagValue;
                 break;
+            case "XFLIP":
+                m_currentDefinition.Flags.SpriteFlip = flagValue;
+                break;
+            case "SQUAREPIXELS":
+            case "NONETID":
+                break;
             case "ZDOOMTRANS":
                 m_currentDefinition.Flags.ZdoomTrans = flagValue;
                 break;
@@ -1035,6 +1041,7 @@ public partial class DecorateParser
             case "CLIENTSIDEONLY":
             case "SERVERSIDEONLY":
             case "NOSPRITESHADOW":
+            case "RETARGETAFTERSLAM":
                 break;
             default:
                 Log.Warn("Unknown flag '{0}' for actor {1}", flagName, m_currentDefinition.Name);

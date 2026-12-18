@@ -39,4 +39,15 @@ public class GameInfoDef
     public string DimColor { get; set; } = string.Empty;
     public double? DimAmount { get; set; }
     public bool ForceKillScripts { get; set; }
+    public List<string> PrecacheClasses { get; set; } = [];
+    public string StatScreenSingle { get; set; } = string.Empty;
+    public bool NoRandomPlayerClass { get; set; }
+    public string MessageBoxClass { get; set; } = string.Empty;
+    public string MenuDelegateClass { get; set; } = string.Empty;
+    public double NormForwardMoveWalk { get; set; } = 0x19;
+    public double NormForwardMoveRun { get; set; } = 0x32;
+    public double NormSideMoveWalk { get; set; } = 0x18;
+    public double NormSideMoveRun { get; set; } = 0x28;
+    public string DefaultBloodColor { get; set; } = string.Empty;
+    public string DefaultBloodParticleColor { get; set; } = string.Empty;
 }

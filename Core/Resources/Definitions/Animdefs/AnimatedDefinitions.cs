@@ -15,6 +15,48 @@ public class AnimatedDefinitions
     public readonly List<AnimatedCameraTexture> CanvasTextures = new();
     public readonly List<AnimatedRange> AnimatedRanges = new();
 
+    public AnimatedTexture? FindAnimatedTexture(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return null;
+
+        for (int i = AnimatedTextures.Count - 1; i >= 0; i--)
+        {
+            if (AnimatedTextures[i].Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                return AnimatedTextures[i];
+        }
+
+        return null;
+    }
+
+    public string ResolveAnimatedGraphicFrame(string name, double elapsedSeconds)
+    {
+        var anim = FindAnimatedTexture(name);
+        if (anim == null || anim.Components.Count == 0)
+            return name;
+
+        double totalTics = 0;
+        for (int i = 0; i < anim.Components.Count; i++)
+            totalTics += Math.Max(0.1, anim.Components[i].ExactTics);
+
+        if (totalTics <= 0)
+            return anim.Components[0].Texture;
+
+        double pos = (elapsedSeconds * Util.Constants.TicksPerSecond) % totalTics;
+        if (pos < 0)
+            pos += totalTics;
+
+        double acc = 0;
+        for (int i = 0; i < anim.Components.Count; i++)
+        {
+            acc += Math.Max(0.1, anim.Components[i].ExactTics);
+            if (pos < acc)
+                return anim.Components[i].Texture;
+        }
+
+        return anim.Components[^1].Texture;
+    }
+
     public void Parse(string text)
     {
         SimpleParser parser = new();
@@ -100,16 +142,21 @@ public class AnimatedDefinitions
         // instead of integers. I don't know if anyone does this though...
         int minTicks;
         int maxTicks;
+        double exactTics;
         if (parser.ConsumeIf("tics"))
         {
-            minTicks = parser.ConsumeInteger();
+            exactTics = parser.ConsumeDouble();
+            minTicks = exactTics <= 0 ? 0 : Math.Max(1, (int)Math.Round(exactTics));
             maxTicks = minTicks;
         }
         else
         {
             parser.ConsumeString("rand");
-            minTicks = parser.ConsumeInteger();
-            maxTicks = parser.ConsumeInteger();
+            double minD = parser.ConsumeDouble();
+            double maxD = parser.ConsumeDouble();
+            exactTics = minD > 0 ? minD : 1.0;
+            minTicks = minD <= 0 ? 0 : Math.Max(1, (int)Math.Round(minD));
+            maxTicks = maxD <= 0 ? 0 : Math.Max(1, (int)Math.Round(maxD));
         }
 
         if (minTicks <= 0)
@@ -117,14 +164,22 @@ public class AnimatedDefinitions
         if (minTicks > maxTicks)
             throw parser.MakeException($"Texture '{name}' has badly ordered min/max range (min is greater than max)");
 
-        texture.Components.Add(new AnimatedTextureComponent(name, minTicks, maxTicks));
+        texture.Components.Add(new AnimatedTextureComponent(name, minTicks, maxTicks, exactTics: exactTics));
+    }
+
+    private static int ConsumeTics(SimpleParser parser)
+    {
+        double tics = parser.ConsumeDouble();
+        if (tics <= 0)
+            return 0;
+        return Math.Max(1, (int)Math.Round(tics));
     }
 
     private static void ParseAnimatedIndex(SimpleParser parser, AnimatedTexture texture)
     {
         int index = parser.ConsumeInteger();
         parser.ConsumeString("tics");
-        int tics = parser.ConsumeInteger();
+        int tics = ConsumeTics(parser);
         texture.Components.Add(new AnimatedTextureComponent(texture.Name, tics, tics, index));
     }
 
@@ -171,12 +226,12 @@ public class AnimatedDefinitions
 
         if (parser.ConsumeIf("tics"))
         {
-            minTics = maxTics = parser.ConsumeInteger();
+            minTics = maxTics = ConsumeTics(parser);
         }
         else if (parser.ConsumeIf("rand"))
         {
-            minTics = parser.ConsumeInteger();
-            maxTics = parser.ConsumeInteger();
+            minTics = ConsumeTics(parser);
+            maxTics = ConsumeTics(parser);
         }
 
         bool oscillate = parser.ConsumeIf("Oscillate");

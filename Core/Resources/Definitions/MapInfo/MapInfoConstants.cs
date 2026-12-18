@@ -16,6 +16,7 @@ public partial class MapInfoDefinition
     private static readonly string MapName = "map";
     private static readonly string SkillName = "skill";
     private static readonly string ClearSkillsName = "clearskills";
+    private static readonly string DoomEdNumsName = "doomednums";
 
     private static readonly HashSet<string> HighLevelNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -29,7 +30,8 @@ public partial class MapInfoDefinition
         AddDefaultMapName,
         MapName,
         SkillName,
-        ClearSkillsName
+        ClearSkillsName,
+        DoomEdNumsName
     };
 
     private static readonly string GameCreditPageName = "creditpage";
@@ -68,6 +70,15 @@ public partial class MapInfoDefinition
     private static readonly string GameDimColorName = "dimcolor";
     private static readonly string GameDimAmountName = "dimamount";
     private static readonly string GameForceKillScriptsName = "ForceKillScripts";
+    private static readonly string GamePrecacheClassesName = "PrecacheClasses";
+    private static readonly string GameStatScreenSingleName = "StatScreen_Single";
+    private static readonly string GameNoRandomPlayerClassName = "NoRandomPlayerClass";
+    private static readonly string GameMessageBoxClassName = "MessageBoxClass";
+    private static readonly string GameMenuDelegateClassName = "MenuDelegateClass";
+    private static readonly string GameNormForwardMoveName = "NormForwardMove";
+    private static readonly string GameNormSideMoveName = "NormSideMove";
+    private static readonly string GameDefaultBloodColorName = "DefaultBloodColor";
+    private static readonly string GameDefaultBloodParticleColorName = "DefaultBloodParticleColor";
 
 
     private static readonly HashSet<string> GameInfoNames = new(StringComparer.OrdinalIgnoreCase)
@@ -108,6 +119,15 @@ public partial class MapInfoDefinition
         GameDimColorName,
         GameDimAmountName,
         GameForceKillScriptsName,
+        GamePrecacheClassesName,
+        GameStatScreenSingleName,
+        GameNoRandomPlayerClassName,
+        GameMessageBoxClassName,
+        GameMenuDelegateClassName,
+        GameNormForwardMoveName,
+        GameNormSideMoveName,
+        GameDefaultBloodColorName,
+        GameDefaultBloodParticleColorName,
 
     };
 
@@ -217,6 +237,7 @@ public partial class MapInfoDefinition
     private static readonly string Skill_PlayerRespawnName = "PlayerRespawn";
     private static readonly string Skill_SpawnMulti = "SpawnMulti";
     private static readonly string Skill_SpawnMultiCoopOnly = "SpawnMultiCoopOnly";
+    private static readonly string Skill_InstantReactionName = "InstantReaction";
 
     private static readonly HashSet<string> SkillNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -254,7 +275,8 @@ public partial class MapInfoDefinition
         Skill_NoMenuName,
         Skill_PlayerRespawnName,
         Skill_SpawnMulti,
-        Skill_SpawnMultiCoopOnly
+        Skill_SpawnMultiCoopOnly,
+        Skill_InstantReactionName
     };
 
     private static readonly string EndGame_PicName = "pic";
@@ -292,6 +314,8 @@ public partial class MapInfoDefinition
         { "noclustertext",          new MapOptionSet { Option = MapOptions.NeedClusterText, Value = false } },
         { "needclustertext",        new MapOptionSet { Option = MapOptions.NeedClusterText, Value = true } },
         { "allowmonstertelefrags",  new MapOptionSet { Option = MapOptions.AllowMonsterTelefrags, Value = true } },
+        { "allowrespawn",           new MapOptionSet { Option = MapOptions.AllowRespawn, Value = true } },
+        { "norespawn",              new MapOptionSet { Option = MapOptions.AllowRespawn, Value = false } },
         { "compat_missileclip",     new MapOptionSet { Option = MapOptions.CompatMissileClip, Value = true } },
         { "compat_shorttex",        new MapOptionSet { Option = MapOptions.CompatShortestTexture, Value = true } },
         { "compat_floormove",       new MapOptionSet { Option = MapOptions.CompatFloorMove, Value = true } },

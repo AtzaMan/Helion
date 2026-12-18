@@ -187,7 +187,7 @@ public partial class DecorateParser
         string frames = ConsumeActorFrameSequence();
         var (ticks, randMin, randMax) = ConsumeActorFrameTicks();
         ActorFrameProperties properties = ConsumeActorFrameKeywordsIfAny(frameLineNumber);
-        ActorActionFunction? actionFunction = ConsumeActionFunctionIfAny();
+        ActorActionFunction? actionFunction = ConsumeActionFunctionIfAny(frameLineNumber);
 
         bool keepSprite = sprite == "####" || sprite == "----";
         ActorFrame? prevFrame = m_currentDefinition.States.Frames.Count > 0
@@ -262,6 +262,14 @@ public partial class DecorateParser
             {
                 depth--;
                 argTokens.Add((")", false));
+                continue;
+            }
+
+            if (Peek(Util.Parser.TokenType.QuotedString))
+            {
+                string text = PeekCurrentText() ?? string.Empty;
+                Consume();
+                argTokens.Add((text, true));
                 continue;
             }
 
@@ -383,7 +391,10 @@ public partial class DecorateParser
         return aWord && bWord;
     }
 
-    private ActorActionFunction? ConsumeActionFunctionIfAny()
+    private static bool IsStateFlowKeyword(string upperText) =>
+        upperText is "STOP" or "WAIT" or "LOOP" or "FAIL" or "GOTO";
+
+    private ActorActionFunction? ConsumeActionFunctionIfAny(int frameLineNumber)
     {
         string? text = PeekCurrentText();
         if (text == null)
@@ -398,8 +409,18 @@ public partial class DecorateParser
         // It is possible that no such action function exists and we would
         // be reading a label or frame.
         string upperText = text.ToUpperInvariant();
+        bool isSameLineZeroArgAction =
+            PeekIdentifier() &&
+            GetCurrentToken()?.LineNumber == frameLineNumber &&
+            !IsStateFlowKeyword(upperText) &&
+            PeekNextText() != ":" &&
+            (CurrentTokenIndex + 1 >= Tokens.Count ||
+             Tokens[CurrentTokenIndex + 1].LineNumber != frameLineNumber ||
+             Tokens[CurrentTokenIndex + 1].Text == "}" ||
+             Tokens[CurrentTokenIndex + 1].Text == ";");
+
         if (upperText.StartsWith("A_", StringComparison.Ordinal) || ActionSpecialHelper.Exists(upperText) ||
-            (PeekIdentifier() && PeekNextText() == "("))
+            (PeekIdentifier() && PeekNextText() == "(") || isSameLineZeroArgAction)
         {
             string functionName = string.Intern(ConsumeIdentifier());
             return new ActorActionFunction(functionName, ConsumeActionFunctionArguments());
@@ -432,6 +453,16 @@ public partial class DecorateParser
                     sb.Append(" } ");
                 prev = "}";
                 prevQuoted = false;
+            }
+            else if (Peek(Util.Parser.TokenType.QuotedString))
+            {
+                string text = PeekCurrentText() ?? string.Empty;
+                Consume();
+                sb.Append('"');
+                sb.Append(text);
+                sb.Append('"');
+                prev = "\"";
+                prevQuoted = true;
             }
             else if (ConsumeIf(quote))
             {

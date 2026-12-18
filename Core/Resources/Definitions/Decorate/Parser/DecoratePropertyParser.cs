@@ -678,11 +678,49 @@ public partial class DecorateParser
                 ConsumeWeaponPieceProperty();
                 break;
             default:
-                throw MakeException($"Unknown prefix property '{property}' on actor '{m_currentDefinition.Name}'");
+                ConsumeCustomPrefixedProperty(property);
+                break;
             }
         }
         else
             ConsumeTopLevelPropertyOrCombo(property);
+    }
+
+    private void ConsumeCustomPrefixedProperty(string prefix)
+    {
+        int line = GetCurrentToken()?.LineNumber ?? -1;
+        string subProperty = ConsumeIdentifier();
+        string fullName = $"{prefix}.{subProperty}";
+        var values = new List<string>();
+        while (!Done)
+        {
+            var maybeTok = GetCurrentToken();
+            if (!maybeTok.HasValue)
+                break;
+            var tok = maybeTok.Value;
+            if (tok.LineNumber != line || tok.Text == "}")
+                break;
+            if (ConsumeIf(','))
+            {
+                line = GetCurrentToken()?.LineNumber ?? line;
+                continue;
+            }
+            if (PeekString())
+            {
+                values.Add(ConsumeString());
+            }
+            else if (tok.Type is Util.Parser.TokenType.Integer or Util.Parser.TokenType.FloatingPoint or Util.Parser.TokenType.Minus or Util.Parser.TokenType.Plus or Util.Parser.TokenType.Period)
+            {
+                double num = ConsumeSignedFloat();
+                values.Add(num.ToString(CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                values.Add(tok.Text);
+                Consume();
+            }
+        }
+        m_currentDefinition.CustomProperties[fullName] = values;
     }
 
     private void ConsumeAmmoProperty()
@@ -1259,7 +1297,9 @@ public partial class DecorateParser
                 m_currentDefinition.Properties.CameraHeight = ConsumeFloat();
                 break;
             case "CONVERSATIONID":
-                m_currentDefinition.Properties.ConversationID = ConsumeInteger();
+                m_currentDefinition.Properties.ConversationID = ConsumeSignedInteger();
+                while (ConsumeIf(','))
+                    ConsumeSignedInteger();
                 break;
             case "CRUSHPAINSOUND":
                 m_currentDefinition.Properties.CrushPainSound = ConsumeString();
@@ -1531,16 +1571,10 @@ public partial class DecorateParser
                 m_currentDefinition.Properties.WallBounceSound = ConsumeString();
                 break;
             case "WEAVEINDEXXY":
-                int weaveXY = ConsumeInteger();
-                if (weaveXY < 0 || weaveXY >= 64)
-                    throw MakeException($"Actor property WeaveIndexXY must be in the range [0, 63] on actor '{m_currentDefinition.Name}'");
-                m_currentDefinition.Properties.WeaveIndexXY = weaveXY;
+                m_currentDefinition.Properties.WeaveIndexXY = ConsumeSignedInteger() & 63;
                 break;
             case "WEAVEINDEXZ":
-                int weaveZ = ConsumeInteger();
-                if (weaveZ < 0 || weaveZ >= 64)
-                    throw MakeException($"Actor property WeaveIndexZ must be in the range [0, 63] on actor '{m_currentDefinition.Name}'");
-                m_currentDefinition.Properties.WeaveIndexZ = weaveZ;
+                m_currentDefinition.Properties.WeaveIndexZ = ConsumeSignedInteger() & 63;
                 break;
             case "WOUNDHEALTH":
                 m_currentDefinition.Properties.WoundHealth = ConsumeInteger();

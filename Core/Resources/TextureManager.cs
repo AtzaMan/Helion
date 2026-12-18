@@ -39,7 +39,8 @@ public partial class TextureManager : ITickable
     private readonly List<Animation> m_animations = [];
     private readonly HashSet<int> m_animatedTextures = [];
     private readonly HashSet<int> m_processedEntityDefinitions = [];
-    private readonly Dictionary<int, Entry[]> m_spriteIndexEntries = [];
+    private readonly Dictionary<int, string[]> m_spriteIndexNames = [];
+    private readonly Dictionary<string, Texture> m_spriteTextureLookup = new(StringComparer.OrdinalIgnoreCase);
     private readonly BitArray m_loadedTextures;
     private int m_skyIndex;
     private Texture? m_defaultSkyTexture;
@@ -71,7 +72,6 @@ public partial class TextureManager : ITickable
     {
         SkyTextureName = skyTexture;
         m_archiveCollection = archiveCollection;
-        m_cacheAllSprites = cacheAllSprites;
         m_unitTest = unitTest;
     
         m_textureLookupBySpan = m_textureLookup.GetAlternateLookup<ReadOnlySpan<char>>();
@@ -85,12 +85,15 @@ public partial class TextureManager : ITickable
         m_loadedTextures = new(count);
 
         var spriteEntries = m_archiveCollection.Entries.GetAllByNamespace(ResourceNamespace.Sprites);
-        var spriteNames = spriteEntries.Where(entry => entry.Path.Name.Length > 3)
-            .Select(x => x.Path.Name[0..4])
-            .Distinct()
-            .ToList();
+        var textureDefSprites = m_archiveCollection.Definitions.Textures.GetValues(ResourceNamespace.Sprites).ToList();
+        const int MaxAutoCacheSpriteEntries = 10000;
+        m_cacheAllSprites = cacheAllSprites && (spriteEntries.Count + textureDefSprites.Count) <= MaxAutoCacheSpriteEntries;
+        if (cacheAllSprites && !m_cacheAllSprites)
+            Log.Info($"Large sprite archive detected ({spriteEntries.Count + textureDefSprites.Count} entries); switching to on-demand sprite loading.");
 
-        InitTextureArrays(m_archiveCollection.Definitions.Textures.GetValues(), flatEntries, out var flatIndexStart);
+        var wallTextureDefs = m_archiveCollection.Definitions.Textures.GetValues(ResourceNamespace.Textures);
+        var flatTextureDefs = m_archiveCollection.Definitions.Textures.GetValues(ResourceNamespace.Flats);
+        InitTextureArrays(wallTextureDefs, flatEntries, flatTextureDefs, out var flatIndexStart);
 
         SetSkyFireTextures();
 
@@ -103,10 +106,18 @@ public partial class TextureManager : ITickable
 
         InitAnimations();
         InitSwitches();
-        MapSpriteIndexToEntries(spriteEntries, spriteNames);
+        MapSpriteIndexToEntries(spriteEntries, textureDefSprites);
 
+        SpriteDefinitions.Resize(m_archiveCollection.EntityFrameTable.SpriteIndexCount + 32);
         if (m_cacheAllSprites)
+        {
+            var spriteNames = spriteEntries.Where(entry => entry.Path.Name.Length > 3)
+                .Select(x => x.Path.Name[0..4])
+                .Concat(textureDefSprites.Where(td => td.Name.Length > 3).Select(td => td.Name[0..4]))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
             InitSprites(spriteNames);
+        }
     }
 
     public void MapInit(MapInfoDef mapInfo)
@@ -117,12 +128,34 @@ public partial class TextureManager : ITickable
         MapSkyFlat(m_archiveCollection.GameInfo.SkyFlatName, m_skyIndex, mapInfo);
     }
 
-    private void MapSpriteIndexToEntries(List<Entry> spriteEntries, List<string> spriteNames)
+    private void MapSpriteIndexToEntries(List<Entry> spriteEntries, List<TextureDefinition> textureDefSprites)
     {
-        foreach (var spriteName in spriteNames)
+        var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        static void AddSpriteName(Dictionary<string, List<string>> map, string name)
         {
-            int spriteIndex = m_archiveCollection.EntityFrameTable.GetSpriteIndex(spriteName);
-            m_spriteIndexEntries[spriteIndex] = spriteEntries.Where(entry => entry.Path.Name.StartsWithIgnoreCase(spriteName)).ToArray();
+            if (name.Length < 4)
+                return;
+            string prefix = name[..4];
+            if (!map.TryGetValue(prefix, out var list))
+            {
+                list = [];
+                map[prefix] = list;
+            }
+            list.Add(name);
+        }
+
+        for (int i = 0; i < spriteEntries.Count; i++)
+            AddSpriteName(grouped, spriteEntries[i].Path.Name);
+
+        // Include ZDoom TEXTURES lump "Sprite" definitions after raw archive entries so composite/scaled
+        // sprites (e.g. Project Brutality TEXTURES.pickups powerups & pickups) are discovered and take precedence.
+        for (int i = 0; i < textureDefSprites.Count; i++)
+            AddSpriteName(grouped, textureDefSprites[i].Name);
+
+        foreach (var kv in grouped)
+        {
+            int spriteIndex = m_archiveCollection.EntityFrameTable.GetSpriteIndex(kv.Key);
+            m_spriteIndexNames[spriteIndex] = kv.Value.ToArray();
         }
     }
 
@@ -538,13 +571,13 @@ public partial class TextureManager : ITickable
 
     private SpriteDefinition? CreateSpriteDefinition(int spriteIndex)
     {
-        if (spriteIndex >= SpriteDefinitions.Capacity)
+        if (spriteIndex >= SpriteDefinitions.Length)
             SpriteDefinitions.Resize(spriteIndex + 32);
 
-        if (!m_spriteIndexEntries.TryGetValue(spriteIndex, out var entries))
+        if (!m_spriteIndexNames.TryGetValue(spriteIndex, out var spriteNames))
             return null;
 
-        SpriteDefinitions.Data[spriteIndex] = new SpriteDefinition(entries, ImageRetriever, m_archiveCollection);
+        SpriteDefinitions.Data[spriteIndex] = new SpriteDefinition(spriteNames, ImageRetriever, m_archiveCollection, m_spriteTextureLookup);
         return SpriteDefinitions.Data[spriteIndex];
     }
 
@@ -589,6 +622,10 @@ public partial class TextureManager : ITickable
             int baseTextureIndex = GetTexture(animTexture.Name, animTexture.Namespace).Index;
             if (baseTextureIndex == Constants.NoTextureIndex)
                 baseTextureIndex = GetTexture(animTexture.Name, ResourceNamespace.Global).Index;
+            if (baseTextureIndex == Constants.NoTextureIndex)
+                baseTextureIndex = GetTexture(animTexture.Name, ResourceNamespace.Graphics).Index;
+            if (baseTextureIndex == Constants.NoTextureIndex)
+                baseTextureIndex = GetTexture(animTexture.Name, ResourceNamespace.Sprites).Index;
 
             foreach (var component in animTexture.Components)
             {
@@ -604,12 +641,21 @@ public partial class TextureManager : ITickable
                 int compIndex = GetTexture(component.Texture, animTexture.Namespace).Index;
                 if (compIndex == Constants.NoTextureIndex)
                     compIndex = GetTexture(component.Texture, ResourceNamespace.Global).Index;
+                if (compIndex == Constants.NoTextureIndex)
+                    compIndex = GetTexture(component.Texture, ResourceNamespace.Graphics).Index;
+                if (compIndex == Constants.NoTextureIndex)
+                    compIndex = GetTexture(component.Texture, ResourceNamespace.Sprites).Index;
                 component.TextureIndex = compIndex;
             }
 
             if (baseTextureIndex == Constants.NoTextureIndex || animTexture.Components[0].TextureIndex == Constants.NoTextureIndex)
             {
-                if (!animTexture.Optional)
+                // HUD/UI graphics (e.g. GRAPHICS/HUDBESRK.png animated with SPRITES/DFIRA0..L0) are resolved on-demand
+                // outside the world wall/flat texture table; skip silently when both entries exist in the archive.
+                bool existsAsArchiveGraphic =
+                    m_archiveCollection.Entries.FindByName(animTexture.Name) != null &&
+                    m_archiveCollection.Entries.FindByName(animTexture.Components[0].Texture) != null;
+                if (!animTexture.Optional && !existsAsArchiveGraphic)
                     HelionLog.Warn($"Bad animdefs texture {animTexture.Name}");
                 continue;
             }
@@ -694,7 +740,8 @@ public partial class TextureManager : ITickable
     private bool HasAnimation(int translationIndex) =>
         m_animations.Any(x => x.TranslationIndex == translationIndex);
 
-    private void InitTextureArrays(IEnumerable<TextureDefinition> textures, List<Entry> flatEntries, out int flatIndexStart)
+    private void InitTextureArrays(IEnumerable<TextureDefinition> textures, List<Entry> flatEntries,
+        IEnumerable<TextureDefinition> flatTextureDefs, out int flatIndexStart)
     {
         var noTexture = new Texture(Constants.NoTexture, ResourceNamespace.Textures, Constants.NoTextureIndex);
         m_textures.Add(noTexture);
@@ -731,6 +778,17 @@ public partial class TextureManager : ITickable
             m_flatLookup[flat.Path.Name] = m_textures[index];
 
             if (flat.Path.Name.Equals(skyFlatName, StringComparison.OrdinalIgnoreCase))
+                m_skyIndex = index;
+
+            index++;
+        }
+
+        foreach (var flatDef in flatTextureDefs.OrderBy(x => x.Index))
+        {
+            m_textures.Add(new Texture(flatDef.Name, ResourceNamespace.Flats, index));
+            m_flatLookup[flatDef.Name] = m_textures[index];
+
+            if (flatDef.Name.Equals(skyFlatName, StringComparison.OrdinalIgnoreCase))
                 m_skyIndex = index;
 
             index++;

@@ -2,20 +2,31 @@ using System;
 using System.Collections.Generic;
 using Helion.Resources.Archives.Entries;
 using Helion.Util.Configs;
+using Helion.Util.Configs.Impl;
 using Helion.Util.Parser;
 using Helion.Window.Input;
 
 namespace Helion.Resources.Definitions.ZDoom;
 
 /// <summary>
-/// Parses UZDoom KEYCONF lumps (alias, clearplayerclasses, addplayerclass, defaultbind).
+/// Parses UZDoom KEYCONF lumps (alias, clearplayerclasses, addplayerclass, defaultbind, addkeysection, addmenukey).
 /// </summary>
 public sealed class KeyConfDefinition
 {
+    public sealed record KeyConfMenuKey(string Label, string Command);
+
+    public sealed class KeyConfSection(string title, string name)
+    {
+        public string Title { get; set; } = title;
+        public string Name { get; } = name;
+        public List<KeyConfMenuKey> Keys { get; } = [];
+    }
+
     public Dictionary<string, string> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> PlayerClasses { get; } = [];
     public Dictionary<string, string> DefaultBinds { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<int, List<string>> WeaponSlots { get; } = [];
+    public List<KeyConfSection> KeySections { get; } = [];
 
     public void Parse(Entry entry) => Parse(entry.ReadDataAsString());
 
@@ -23,6 +34,7 @@ public sealed class KeyConfDefinition
     {
         var parser = new SimpleParser();
         parser.Parse(text);
+        KeyConfSection? currentSection = null;
 
         while (!parser.IsDone())
         {
@@ -88,6 +100,36 @@ public sealed class KeyConfDefinition
                     ConsumeRestOfLine(parser, line);
                 }
             }
+            else if (kw.Equals("addkeysection", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!parser.IsDone() && parser.GetCurrentLine() == line)
+                {
+                    string title = parser.ConsumeString();
+                    string sectionName = (!parser.IsDone() && parser.GetCurrentLine() == line)
+                        ? parser.ConsumeString()
+                        : title;
+                    if (!string.IsNullOrWhiteSpace(title))
+                        currentSection = GetOrAddKeySection(title, sectionName);
+                }
+                ConsumeRestOfLine(parser, line);
+            }
+            else if (kw.Equals("addmenukey", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!parser.IsDone() && parser.GetCurrentLine() == line)
+                {
+                    string label = parser.ConsumeString();
+                    if (!parser.IsDone() && parser.GetCurrentLine() == line)
+                    {
+                        string command = parser.ConsumeString();
+                        if (!string.IsNullOrWhiteSpace(label) && !string.IsNullOrWhiteSpace(command))
+                        {
+                            currentSection ??= GetOrAddKeySection("Mod Controls", "ModControls");
+                            AddOrUpdateMenuKey(currentSection, label, command);
+                        }
+                    }
+                }
+                ConsumeRestOfLine(parser, line);
+            }
             else if (kw.Equals("clearweaponsections", StringComparison.OrdinalIgnoreCase))
             {
                 WeaponSlots.Clear();
@@ -126,6 +168,37 @@ public sealed class KeyConfDefinition
         }
     }
 
+    private KeyConfSection GetOrAddKeySection(string title, string name)
+    {
+        for (int i = 0; i < KeySections.Count; i++)
+        {
+            if (KeySections[i].Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrWhiteSpace(title))
+                    KeySections[i].Title = title;
+                return KeySections[i];
+            }
+        }
+
+        var section = new KeyConfSection(title, name);
+        KeySections.Add(section);
+        return section;
+    }
+
+    private static void AddOrUpdateMenuKey(KeyConfSection section, string label, string command)
+    {
+        for (int i = 0; i < section.Keys.Count; i++)
+        {
+            if (section.Keys[i].Command.Equals(command, StringComparison.OrdinalIgnoreCase))
+            {
+                section.Keys[i] = new KeyConfMenuKey(label, command);
+                return;
+            }
+        }
+
+        section.Keys.Add(new KeyConfMenuKey(label, command));
+    }
+
     private static void ConsumeRestOfLine(SimpleParser parser, int line)
     {
         while (!parser.IsDone() && parser.GetCurrentLine() == line)
@@ -134,7 +207,7 @@ public sealed class KeyConfDefinition
 
     public void ApplyDefaultBinds(IConfigKeyMapping keys, Func<string, bool>? isCommandActive = null)
     {
-        if (DefaultBinds.Count == 0)
+        if (DefaultBinds.Count == 0 && KeySections.Count == 0 && Aliases.Count == 0)
             return;
 
         var effective = keys.GetEffectiveKeyMapping();
@@ -144,22 +217,50 @@ public sealed class KeyConfDefinition
             if (string.IsNullOrWhiteSpace(command) || !TryParseZDoomKey(keyName, out Key key))
                 continue;
 
-            bool cmdAlreadyBound = false;
-            for (int i = 0; i < effective.Count; i++)
-            {
-                if (effective[i].Command.Equals(command, StringComparison.OrdinalIgnoreCase))
-                {
-                    cmdAlreadyBound = true;
-                    break;
-                }
-            }
-            if (cmdAlreadyBound)
+            ApplySingleDefaultBind(keys, key, command, isCommandActive, ref effective, persistent);
+        }
+
+        // GZDoom provides a built-in default R -> +Reload; apply it as a session-only default/override
+        // for KEYCONF mods whenever +Reload isn't already bound and Key.R is unbound or holds only orphaned bindings.
+        if (isCommandActive != null)
+            ApplySingleDefaultBind(keys, Key.R, "+Reload", isCommandActive, ref effective, persistent);
+    }
+
+    private void ApplySingleDefaultBind(
+        IConfigKeyMapping keys,
+        Key key,
+        string command,
+        Func<string, bool>? isCommandActive,
+        ref IList<KeyCommandItem> effective,
+        IList<KeyCommandItem> persistent)
+    {
+        for (int i = 0; i < effective.Count; i++)
+        {
+            if (effective[i].Command.Equals(command, StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+
+        bool keyBoundInEffective = false;
+        bool keyHasActiveBinding = false;
+        List<string>? orphanedPersistentCommands = null;
+
+        // Check effective bindings first so a session default/override already applied by an earlier
+        // KEYCONF defaultbind (e.g. Brutal Doom's "defaultbind R reload") is respected as active.
+        for (int i = 0; i < effective.Count; i++)
+        {
+            if (effective[i].Key != key)
                 continue;
 
-            bool keyBoundInEffective = false;
-            bool keyHasActiveBinding = false;
-            List<string>? orphanedPersistentCommands = null;
+            keyBoundInEffective = true;
+            if (IsBindingActive(effective[i].Command, isCommandActive))
+            {
+                keyHasActiveBinding = true;
+                break;
+            }
+        }
 
+        if (!keyHasActiveBinding)
+        {
             for (int i = 0; i < persistent.Count; i++)
             {
                 if (persistent[i].Key != key)
@@ -177,48 +278,57 @@ public sealed class KeyConfDefinition
                     orphanedPersistentCommands.Add(existingCmd);
                 }
             }
+        }
 
-            if (!keyBoundInEffective)
+        if (!keyBoundInEffective)
+        {
+            if (isCommandActive != null)
+                keys.AddSessionDefault(key, command);
+            else
+                keys.Add(key, command);
+        }
+        else if (!keyHasActiveBinding && isCommandActive != null && orphanedPersistentCommands != null)
+        {
+            // All persistent bindings on this key are orphaned commands from another mod (e.g. switching from Doom EXP to Project Brutality).
+            // Apply a session-only override so the active mod's controls work without clobbering the user's saved config.ini bindings.
+            keys.SetSessionOverride(key, orphanedPersistentCommands[0], command);
+        }
+        else if (isCommandActive != null && IsZDoomUserButtonCommand(command))
+        {
+            // Allow KEYCONF +User1..4/+Reload/+Zoom defaults (e.g. Project Brutality "defaultbind Alt +User3" for Dash)
+            // to coexist as a session default when the key only holds legacy Strafe (which is non-conflicting under WASD).
+            bool onlyLegacyStrafe = true;
+            for (int i = 0; i < effective.Count; i++)
             {
-                for (int i = 0; i < effective.Count; i++)
+                if (effective[i].Key == key &&
+                    !effective[i].Command.Equals(Helion.Util.Constants.Input.Strafe, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (effective[i].Key == key)
-                    {
-                        keyBoundInEffective = true;
-                        keyHasActiveBinding = true;
-                        break;
-                    }
+                    onlyLegacyStrafe = false;
+                    break;
                 }
             }
-
-            if (!keyBoundInEffective)
-            {
-                if (isCommandActive != null)
-                    keys.AddSessionDefault(key, command);
-                else
-                    keys.Add(key, command);
-            }
-            else if (!keyHasActiveBinding && isCommandActive != null && orphanedPersistentCommands != null)
-            {
-                // All persistent bindings on this key are orphaned commands from another mod (e.g. switching from Doom EXP to Brutal Doom).
-                // Apply a session-only override so the active mod's controls work without clobbering the user's saved config.ini bindings.
-                keys.SetSessionOverride(key, orphanedPersistentCommands[0], command);
-            }
-
-            effective = keys.GetEffectiveKeyMapping();
+            if (onlyLegacyStrafe)
+                keys.AddSessionDefault(key, command);
         }
+
+        effective = keys.GetEffectiveKeyMapping();
     }
 
-    private bool IsBindingActive(string rawCommand, Func<string, bool>? isCommandActive)
+    private static bool IsZDoomUserButtonCommand(string rawCommand) =>
+        rawCommand.Equals("+Reload", StringComparison.OrdinalIgnoreCase) ||
+        rawCommand.Equals("+Zoom", StringComparison.OrdinalIgnoreCase) ||
+        rawCommand.Equals("+User1", StringComparison.OrdinalIgnoreCase) ||
+        rawCommand.Equals("+User2", StringComparison.OrdinalIgnoreCase) ||
+        rawCommand.Equals("+User3", StringComparison.OrdinalIgnoreCase) ||
+        rawCommand.Equals("+User4", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsBindingActive(string rawCommand, Func<string, bool>? isCommandActive)
     {
         if (string.IsNullOrWhiteSpace(rawCommand))
             return false;
 
         if (Helion.Util.Constants.BaseCommands.Contains(rawCommand) ||
-            rawCommand.Equals("+User1", StringComparison.OrdinalIgnoreCase) ||
-            rawCommand.Equals("+User2", StringComparison.OrdinalIgnoreCase) ||
-            rawCommand.Equals("+User3", StringComparison.OrdinalIgnoreCase) ||
-            rawCommand.Equals("+User4", StringComparison.OrdinalIgnoreCase))
+            IsZDoomUserButtonCommand(rawCommand))
         {
             return true;
         }
@@ -226,17 +336,17 @@ public sealed class KeyConfDefinition
         if (isCommandActive == null)
             return true;
 
+        bool hasAnySegment = false;
         foreach (string seg in rawCommand.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
+            hasAnySegment = true;
             int space = seg.IndexOf(' ');
             string verb = space >= 0 ? seg[..space] : seg;
-            if (Aliases.ContainsKey(verb))
-                return true;
-            if (isCommandActive(seg))
-                return true;
+            if (!Aliases.ContainsKey(verb) && !isCommandActive(seg))
+                return false;
         }
 
-        return false;
+        return hasAnySegment;
     }
 
     public static bool TryParseZDoomKey(string name, out Key key)

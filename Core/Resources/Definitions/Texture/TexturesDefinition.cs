@@ -43,6 +43,10 @@ namespace Helion.Resources.Definitions.Texture
                     string replacement = parser.ConsumeString();
                     Remaps[target] = replacement;
                 }
+                else if (item.EqualsIgnoreCase("notrim"))
+                {
+                    parser.ConsumeString();
+                }
                 else
                     throw new ParserException(parser.GetCurrentLine(), parser.GetCurrentCharOffset(), 0, $"Invalid texture item: {item}");
             }
@@ -50,6 +54,7 @@ namespace Helion.Resources.Definitions.Texture
 
         private void ParseTexture(SimpleParser parser, ResourceNamespace ns)
         {
+            parser.ConsumeIf("optional");
             string name = parser.ConsumeString();
             Dimension dimension = new(GetInt(parser), GetInt(parser));
 
@@ -78,6 +83,7 @@ namespace Helion.Resources.Definitions.Texture
                 }
                 else if (item.EqualsIgnoreCase("Offset"))
                 {
+                    CheckSetUseTextureOptions(ref useOptions, ref m_options);
                     ParseOffset(parser, out double x, out double y);
                     m_options.Offset = new(x, y);
                 }
@@ -214,6 +220,13 @@ namespace Helion.Resources.Definitions.Texture
                 m_componentOptions.Translation = TextureComponentTranslation.Inverse;
             else if (item.EqualsIgnoreCase("Red"))
                 m_componentOptions.Translation = TextureComponentTranslation.Red;
+            else if (item.Contains('=') && item.Contains(':'))
+            {
+                // ZDoom palette-range translation string (e.g. "160:167=251:254", "0:255=251:251");
+                // may also be followed by comma-separated extra ranges.
+                while (parser.ConsumeIf(","))
+                    parser.ConsumeString();
+            }
             else
                 Log.Warn($"Invalid texture translation: {item}");
         }

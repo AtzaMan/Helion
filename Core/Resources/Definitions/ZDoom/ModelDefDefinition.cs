@@ -29,7 +29,9 @@ public readonly record struct ModelDefFrameMapping(
     int SpriteFrame,
     int ModelIndex,
     int ModelFrameIndex,
-    string? ModelFrameName);
+    string? ModelFrameName,
+    string? SkinPath = null,
+    IReadOnlyDictionary<int, string>? SurfaceSkins = null);
 
 public sealed class ModelDefBlock
 {
@@ -60,11 +62,11 @@ public sealed class ModelDefDefinition
 
     public List<ModelDefBlock> Blocks { get; } = [];
 
-    public void Parse(Entry entry)
+    public void Parse(Entry entry, Func<string, string?>? includeResolver = null)
     {
         try
         {
-            Parse(entry.ReadDataAsString(), entry.Path.FullPath);
+            Parse(entry.ReadDataAsString(), entry.Path.FullPath, includeResolver);
         }
         catch (Exception ex)
         {
@@ -72,14 +74,28 @@ public sealed class ModelDefDefinition
         }
     }
 
-    public void Parse(string text, string sourceName = "MODELDEF")
+    public void Parse(string text, string sourceName = "MODELDEF", Func<string, string?>? includeResolver = null, HashSet<string>? visited = null)
     {
+        visited ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        visited.Add(sourceName.Replace('\\', '/').TrimStart('/'));
+
         var parser = new SimpleParser();
         parser.Parse(text);
 
         while (!parser.IsDone())
         {
             string kw = parser.ConsumeString();
+            if (kw.Equals("#include", StringComparison.OrdinalIgnoreCase) && !parser.IsDone())
+            {
+                string incPath = parser.ConsumeString().Replace('\\', '/').TrimStart('/');
+                if (includeResolver != null && visited.Add(incPath))
+                {
+                    string? incText = includeResolver(incPath);
+                    if (incText != null)
+                        Parse(incText, incPath, includeResolver, visited);
+                }
+                continue;
+            }
             if (!kw.Equals("Model", StringComparison.OrdinalIgnoreCase))
                 continue;
 
@@ -91,25 +107,28 @@ public sealed class ModelDefDefinition
                 continue;
 
             var block = new ModelDefBlock { ActorName = actorName };
+            string currentPath = string.Empty;
             while (!parser.IsDone() && !parser.Peek('}'))
             {
                 string prop = parser.ConsumeString();
                 switch (prop.ToUpperInvariant())
                 {
                     case "PATH":
-                        block.Path = parser.ConsumeString().Replace('\\', '/').Trim('/');
+                        currentPath = parser.ConsumeString().Replace('\\', '/').Trim('/');
+                        if (string.IsNullOrEmpty(block.Path))
+                            block.Path = currentPath;
                         break;
                     case "MODEL":
                     {
                         int idx = ParseIntOrDefault(parser.ConsumeString(), 0);
-                        string file = parser.ConsumeString();
+                        string file = CombinePath(currentPath, parser.ConsumeString());
                         block.Models[idx] = file;
                         break;
                     }
                     case "SKIN":
                     {
                         int idx = ParseIntOrDefault(parser.ConsumeString(), 0);
-                        string file = parser.ConsumeString();
+                        string file = CombinePath(currentPath, parser.ConsumeString());
                         block.Skins[idx] = file;
                         break;
                     }
@@ -117,7 +136,7 @@ public sealed class ModelDefDefinition
                     {
                         int modelIdx = ParseIntOrDefault(parser.ConsumeString(), 0);
                         int surfIdx = ParseIntOrDefault(parser.ConsumeString(), 0);
-                        string file = parser.ConsumeString();
+                        string file = CombinePath(currentPath, parser.ConsumeString());
                         block.SurfaceSkins[(modelIdx, surfIdx)] = file;
                         break;
                     }
@@ -176,7 +195,10 @@ public sealed class ModelDefDefinition
                         int frameIdx = ParseIntOrDefault(parser.ConsumeString(), 0);
                         int spriteFrame = frameStr.Length > 0 ? char.ToUpperInvariant(frameStr[0]) - 'A' : 0;
                         if (sprite.Length >= 4 && spriteFrame >= 0 && spriteFrame < 29)
-                            block.Frames.Add(new ModelDefFrameMapping(sprite[..4], spriteFrame, modelIdx, frameIdx, null));
+                            block.Frames.Add(new ModelDefFrameMapping(
+                                sprite[..4], spriteFrame, modelIdx, frameIdx, null,
+                                block.Skins.GetValueOrDefault(modelIdx),
+                                SnapshotSurfaceSkins(block.SurfaceSkins, modelIdx)));
                         break;
                     }
                     case "FRAME":
@@ -187,7 +209,10 @@ public sealed class ModelDefDefinition
                         string frameName = parser.ConsumeString();
                         int spriteFrame = frameStr.Length > 0 ? char.ToUpperInvariant(frameStr[0]) - 'A' : 0;
                         if (sprite.Length >= 4 && spriteFrame >= 0 && spriteFrame < 29)
-                            block.Frames.Add(new ModelDefFrameMapping(sprite[..4], spriteFrame, modelIdx, -1, frameName));
+                            block.Frames.Add(new ModelDefFrameMapping(
+                                sprite[..4], spriteFrame, modelIdx, -1, frameName,
+                                block.Skins.GetValueOrDefault(modelIdx),
+                                SnapshotSurfaceSkins(block.SurfaceSkins, modelIdx)));
                         break;
                     }
                     case "PITCHFROMMOMENTUM":
@@ -234,6 +259,34 @@ public sealed class ModelDefDefinition
             if (block.Frames.Count > 0 && block.Models.Count > 0)
                 Blocks.Add(block);
         }
+    }
+
+    private static string CombinePath(string basePath, string file)
+    {
+        string cleanFile = file.Replace('\\', '/').TrimStart('/');
+        if (string.IsNullOrEmpty(basePath))
+            return cleanFile;
+        if (cleanFile.StartsWith(basePath + "/", StringComparison.OrdinalIgnoreCase))
+            return cleanFile;
+        return $"{basePath}/{cleanFile}";
+    }
+
+    private static Dictionary<int, string>? SnapshotSurfaceSkins(
+        Dictionary<(int ModelIndex, int SurfaceIndex), string> surfaceSkins,
+        int modelIdx)
+    {
+        if (surfaceSkins.Count == 0)
+            return null;
+
+        Dictionary<int, string>? snapshot = null;
+        foreach (var ((m, s), path) in surfaceSkins)
+        {
+            if (m != modelIdx)
+                continue;
+            snapshot ??= [];
+            snapshot[s] = path;
+        }
+        return snapshot;
     }
 
     private static int ParseIntOrDefault(string s, int fallback) =>

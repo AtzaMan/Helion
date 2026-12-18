@@ -13,7 +13,7 @@ namespace Helion.Resources.Definitions.Language;
 
 public class LanguageDefinition
 {
-    private static readonly string[] NewLineSplit = ["\n", "\r\n"];
+    private static readonly string[] NewLineSplit = ["\r\n", "\n", "\r"];
 
     public CultureInfo CultureInfo { get; set; } = CultureInfo.CurrentCulture;
 
@@ -142,34 +142,53 @@ public class LanguageDefinition
             return data;
 
         string twoLetter = CultureInfo.TwoLetterISOLanguageName;
-        int matchIndex = -1;
-        int defaultIndex = -1;
+        var matchedSections = new List<int>();
+        var defaultSections = new List<int>();
 
         for (int i = 0; i < matches.Count; i++)
         {
             string[] tags = matches[i].Groups[1].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            bool isMatch = false;
+            bool isDefault = false;
             foreach (string tag in tags)
             {
                 if (tag.Equals("default", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (defaultIndex == -1)
-                        defaultIndex = i;
-                }
+                    isDefault = true;
                 else if (tag.StartsWith(twoLetter, StringComparison.OrdinalIgnoreCase) && tag.Length <= 3)
-                {
-                    if (matchIndex == -1)
-                        matchIndex = i;
-                }
+                    isMatch = true;
             }
+
+            if (isMatch)
+                matchedSections.Add(i);
+            else if (isDefault)
+                defaultSections.Add(i);
         }
 
-        int chosen = matchIndex != -1 ? matchIndex : defaultIndex;
-        if (chosen == -1)
+        // Include all default sections first, then all locale-matched sections so repeated
+        // [enu default] blocks within a single LANGUAGE lump (like Project Brutality's language.enu)
+        // are all parsed rather than dropping blocks after the first header.
+        if (defaultSections.Count == 0 && matchedSections.Count == 0)
             return string.Empty;
 
-        int startIndex = matches[chosen].Index + matches[chosen].Length;
-        int endIndex = chosen + 1 < matches.Count ? matches[chosen + 1].Index : data.Length;
-        return data[startIndex..endIndex];
+        var sb = new StringBuilder(data.Length);
+        for (int i = 0; i < defaultSections.Count; i++)
+        {
+            int idx = defaultSections[i];
+            int startIndex = matches[idx].Index + matches[idx].Length;
+            int endIndex = idx + 1 < matches.Count ? matches[idx + 1].Index : data.Length;
+            sb.Append(data, startIndex, endIndex - startIndex);
+            sb.Append('\n');
+        }
+        for (int i = 0; i < matchedSections.Count; i++)
+        {
+            int idx = matchedSections[i];
+            int startIndex = matches[idx].Index + matches[idx].Length;
+            int endIndex = idx + 1 < matches.Count ? matches[idx + 1].Index : data.Length;
+            sb.Append(data, startIndex, endIndex - startIndex);
+            sb.Append('\n');
+        }
+
+        return sb.ToString();
     }
 
     public static string[] SplitMessageByNewLines(string text) => text.Split(NewLineSplit, StringSplitOptions.None);
