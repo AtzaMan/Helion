@@ -3967,6 +3967,7 @@ actor Wave2Child : Wave2Base {
 
         if (player.Weapon != null)
         {
+            RunAction(player, "A_Overlay", 5, "Ready");
             RunAction(player, "A_OverlayOffset", 5, 10.0, 20.0, 0);
             RunAction(player, "A_OverlayAlpha", 5, 0.5);
             RunAction(player, "A_OverlayScale", 5, 1.5, 2.0, 0);
@@ -3974,6 +3975,7 @@ actor Wave2Child : Wave2Base {
             player.Weapon.OverlayMeta![5].Offset.Should().Be(new Vec2D(10.0, 20.0));
             player.Weapon.OverlayMeta[5].Alpha.Should().BeApproximately(0.5f, 1e-4f);
             player.Weapon.OverlayMeta[5].Scale.Should().Be(new Vec2D(1.5, 2.0));
+            player.Weapon.ClearOverlays(5, 5);
         }
 
         player.Inventory.Add(composer.GetByName("InfiniteAmmo")!, 1);

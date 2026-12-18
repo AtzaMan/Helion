@@ -56,6 +56,26 @@ public sealed class Weapons
                     m_weaponSlotLookup[exactDef.Id] = new(item.Key, subSlot++);
             }
         }
+
+        // Also map exact unreplaced base weapon definitions (e.g. vanilla SuperShotgun from an older savegame)
+        // to their replacement's slot without polluting GetWeaponDefinitionNames() with vanilla weapon names.
+        foreach (var def in composer.GetEntityDefinitions())
+        {
+            if (m_weaponSlotLookup.ContainsKey(def.Id) || !def.IsType(Inventory.WeaponClassName))
+                continue;
+            var replacement = composer.GetByName(def.Name);
+            if (replacement != null && replacement.Id != def.Id &&
+                m_weaponSlotLookup.TryGetValue(replacement.Id, out var repSlot))
+            {
+                int nextSub = 0;
+                foreach (var existing in m_weaponSlotLookup.Values)
+                {
+                    if (existing.Slot == repSlot.Slot && existing.SubSlot >= nextSub)
+                        nextSub = existing.SubSlot + 1;
+                }
+                m_weaponSlotLookup[def.Id] = new(repSlot.Slot, nextSub);
+            }
+        }
     }
 
     public WeaponSlot GetWeaponSlot(EntityDefinition def)

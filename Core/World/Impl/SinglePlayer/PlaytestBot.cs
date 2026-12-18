@@ -3123,13 +3123,14 @@ public sealed class PlaytestBot
                 }
 
                 bool atImmediateSwitch = hasActiveWp && activeWp.IsExitOrSwitch && dist <= 96.0 && player.Health > 45;
-                if (hasDodge && !inJumpManeuver && !intentionalDrop && !playerOnTightropeNav && !atImmediateSwitch && !(m_rushingTimedKey && player.Health > 45))
+                bool applyNavDodge = hasDodge && !inJumpManeuver && !intentionalDrop && !playerOnTightropeNav && !atImmediateSwitch && !(m_rushingTimedKey && player.Health > 45);
+                if (applyNavDodge)
                     moveGoalDir = dodgeVec;
 
                 // Allow stepping off a cliff ONLY for an explicit BFS drop-down waypoint (when not dodging,
                 // or while evading around a solid decoration like a torch on a raised alcove when the evade
                 // direction steps safely onto dry ground at or above the intended landing floor!).
-                if (intentionalDrop && !hasDodge)
+                if (intentionalDrop && !applyNavDodge)
                 {
                     if (m_rushingTimedKey || m_evadeTicks == 0)
                     {

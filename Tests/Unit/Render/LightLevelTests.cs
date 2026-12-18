@@ -66,7 +66,7 @@ public class LightLevelTests
             wallFrag.Should().NotContain("fragColor.rgb += spotlightColor");
 
             string voxelFrag = FragFunction.FragColorFunction(FragColorFunctionOptions.Spotlight);
-            voxelFrag.Should().Contain("fragColor.rgb *= min(vec3(1.0), vec3(lightLevel) + spotlightLight);");
+            voxelFrag.Should().Contain("fragColor.rgb *= clamp(vec3(lightLevel) + spotlightLight, vec3(0.0), vec3(1.0));");
 
             string floodFillFrag = FragFunction.FragColorFunction(FragColorFunctionOptions.Brightmaps);
             floodFillFrag.Should().NotContain("spotlightLight");

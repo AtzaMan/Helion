@@ -1402,6 +1402,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         {
             var composer = world!.EntityManager.DefinitionComposer;
             var player = world.Player;
+            player.Flags.SetInvulnerable(); // prevent alerted MAP01 zombies from killing the player mid-HUD test
 
             // Mirror StatusBarRenderer's ID24 lookups and StatusBarConditionResolver
             var pickupLookup = new Dictionary<int, Helion.World.Entities.Definition.EntityDefinition>();
