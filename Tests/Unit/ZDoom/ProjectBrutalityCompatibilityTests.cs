@@ -2139,7 +2139,8 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
             targetDef.Should().NotBeNull();
             var monster = world.EntityManager.Create(targetDef!, targetPos, 0, aimAngle + Math.PI, 0, default);
             monster.Should().NotBeNull();
-            int initialHealth = monster!.Health;
+            int monsterId = monster!.Id;
+            int initialHealth = monster.Health;
             output.WriteLine($"Spawned monster: {monster.Definition.Name}, shootable={monster.Flags.Shootable()}, health={initialHealth}, pos={monster.Position}, height={monster.Height}");
 
             void AimAt(Helion.World.Entities.Entity target)
@@ -2225,10 +2226,11 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
                 world.Tick();
             }
 
-            if (monster.IsDisposed || monster.IsDead())
+            if (monster.IsDisposed || monster.Id != monsterId || monster.IsDead() || !monster.Flags.Shootable())
             {
                 monster = world.EntityManager.Create(targetDef!, targetPos, 0, aimAngle + Math.PI, 0, default)!;
                 monster.Should().NotBeNull();
+                monsterId = monster.Id;
             }
 
             for (int paintStep = 1; paintStep <= 2; paintStep++)
@@ -3084,6 +3086,156 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
                         legacyCeil, legacyModel, new Helion.Geometry.Vectors.Vec3F(0f, 0f, (float)legacyModel.Scale.Z), (float)legacyModel.Offset.Z)
                         .Should().Be(0f);
                 }
+            }
+        }
+        finally
+        {
+            world?.Dispose();
+            archives?.Dispose();
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: Lock-on Rocket Launcher preserves overlays across save/load (including legacy saves) and spawns single hitscan lock puffs")]
+    public void ProjectBrutality_LockOnRocketLauncherOverlaysPersistAcrossSaveLoadAndSinglePuff()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP06", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var composer = world!.EntityManager.DefinitionComposer;
+            var player = world.Player;
+            player.Inventory.Remove("sae_extcam", 99);
+
+            var rlDef = composer.GetByName("PB_RocketLauncher")!;
+            var roundsDef = composer.GetByName("RocketRounds")!;
+            var homingDef = composer.GetByName("RocketLauncher_Homing")!;
+            player.GiveItem(rlDef, null);
+            player.Inventory.Remove("RocketAmmo", 999);
+            player.Inventory.Remove("PB_RocketAmmo", 999);
+            player.Inventory.Remove("RocketRounds", 999);
+            player.GiveItem(roundsDef, null, amount: 7);
+            player.Inventory.Remove("RocketLauncher_Standard", 99);
+            player.Inventory.Remove("RocketLauncher_Laser", 99);
+            player.GiveItem(homingDef, null, amount: 1);
+
+            var rl = player.Inventory.Weapons.GetWeapon("PB_RocketLauncher")!;
+            player.Weapon = rl;
+            player.AnimationWeapon = rl;
+            player.PendingWeapon = null;
+            rl.FrameState.SetState(player, rl.Definition, "WeaponSpecial");
+            for (int t = 0; t < 35; t++)
+            {
+                player.TickCommand = new TickCommand();
+                world.Tick();
+            }
+
+            rl.Overlays.Should().NotBeNull();
+            rl.Overlays!.ContainsKey(-99).Should().BeTrue("Homing Ready3 must activate LockOn_Overlay (-99)");
+
+            // Verify entity hitscan spawns exactly 1 LockOnPuff_Painted_1 (not 2).
+            var targetDef = composer.GetByName("PB_ShotgunGuyHelmet") ?? composer.GetByName("PB_Zombieman")!;
+            var targetPos = player.Position + new Vec3D(Math.Cos(player.AngleRadians) * 200.0, Math.Sin(player.AngleRadians) * 200.0, 0);
+            var target = world.EntityManager.Create(targetDef!, targetPos, 0, player.AngleRadians + Math.PI, 0, default)!;
+            void AimAt(Helion.World.Impl.SinglePlayer.SinglePlayerWorld w, Helion.World.Entities.Entity tgt)
+            {
+                var p = w.Player;
+                double dx = tgt.Position.X - p.Position.X;
+                double dy = tgt.Position.Y - p.Position.Y;
+                double d2 = Math.Sqrt(dx * dx + dy * dy);
+                double dz = (tgt.Position.Z + tgt.Height * 0.5) - (p.Position.Z + p.ViewHeight);
+                p.AngleRadians = Math.Atan2(dy, dx);
+                p.PitchRadians = Math.Atan2(dz, d2);
+            }
+
+            // Round-trip via WorldModel JSON (normal new savegame) AND legacy null-WeaponOverlays savegame.
+            var rawModel = world.ToWorldModel();
+            rawModel.Players[0].WeaponOverlays.Should().NotBeNull();
+            rawModel.Players[0].WeaponOverlays!.Any(o => o.Layer == -99).Should().BeTrue("LockOn_Overlay (-99) must serialize into PlayerModel.WeaponOverlays");
+
+            byte[] serialized = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                rawModel, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel);
+
+            var mapDef = archives!.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
+            var map = archives.FindMap("MAP06")!;
+            var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+            var sk = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+
+            foreach (bool simulateLegacySave in new[] { false, true })
+            {
+                var loadedModel = System.Text.Json.JsonSerializer.Deserialize(
+                    serialized, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+                if (simulateLegacySave)
+                    loadedModel.Players[0].WeaponOverlays = null;
+
+                using var gd = new GlobalData();
+                using var loadedWorld = WorldLayer.CreateWorldGeometry(
+                    gd, WorldAllocator.CreateConfig(), new MockAudioSystem(), archives, new Profiler(),
+                    mapDef, sk, om, null, loadedModel, new DoomRandom(), unitTest: true)!;
+                loadedWorld.Start(loadedModel);
+                loadedWorld.Finalize(false);
+
+                var lp = loadedWorld.Player;
+                var lrl = lp.Weapon!;
+                lrl.Overlays.Should().NotBeNull($"LockOn_Overlay must exist after reload (legacy={simulateLegacySave})");
+                lrl.Overlays!.ContainsKey(-99).Should().BeTrue($"LockOn_Overlay (-99) must be active after reload (legacy={simulateLegacySave})");
+
+                Helion.World.Entities.Entity? loadedTarget = null;
+                for (var e = loadedWorld.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (e.Definition.Name.Equals(targetDef!.Name, StringComparison.OrdinalIgnoreCase) &&
+                        e.Position.XY.Distance(targetPos.XY) < 64.0)
+                    {
+                        loadedTarget = e;
+                        break;
+                    }
+                }
+                loadedTarget.Should().NotBeNull();
+
+                // Right-click (AltAttack) to paint with 0 reserve rockets and 7 loaded RocketRounds
+                AimAt(loadedWorld, loadedTarget!);
+                var altCmd = new TickCommand();
+                altCmd.Add(TickCommands.AltAttack);
+                lp.TickCommand = altCmd;
+                loadedWorld.Tick();
+
+                int paintedPuffCount = 0;
+                for (var e = loadedWorld.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (e.Definition.Name.Equals("LockOnPuff_Painted_1", StringComparison.OrdinalIgnoreCase))
+                        paintedPuffCount++;
+                }
+                paintedPuffCount.Should().Be(1, $"entity hitscan must spawn exactly 1 LockOnPuff_Painted_1 (legacy={simulateLegacySave})");
+                lp.Inventory.Amount("RocketLauncher_LockOnTargets").Should().Be(1, $"AltAttack must paint target after reload (legacy={simulateLegacySave})");
+
+                // Release AltAttack for a couple tics, then Left-click (Attack) to fire homing rocket
+                for (int t = 0; t < 4; t++)
+                {
+                    AimAt(loadedWorld, loadedTarget!);
+                    lp.TickCommand = new TickCommand();
+                    loadedWorld.Tick();
+                }
+
+                bool firedHoming = false;
+                for (int t = 0; t < 4; t++)
+                {
+                    AimAt(loadedWorld, loadedTarget!);
+                    var fireCmd = new TickCommand();
+                    if (t < 2)
+                        fireCmd.Add(TickCommands.Attack);
+                    lp.TickCommand = fireCmd;
+                    loadedWorld.Tick();
+                    for (var e = loadedWorld.EntityManager.Head; e != null; e = e.Next)
+                    {
+                        if (e.Definition.Name.Equals("PB_HomingRocket_1", StringComparison.OrdinalIgnoreCase))
+                            firedHoming = true;
+                    }
+                }
+
+                firedHoming.Should().BeTrue($"Left-click after right-click paint must fire PB_HomingRocket_1 (legacy={simulateLegacySave})");
+                lp.Inventory.Amount("RocketRounds").Should().Be(6, $"firing homing rocket must consume 1 loaded rocket (legacy={simulateLegacySave})");
             }
         }
         finally

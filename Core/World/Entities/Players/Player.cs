@@ -524,6 +524,7 @@ public class Player : Entity
         playerModel.WeaponSubSlot = WeaponSubSlot;
         playerModel.AnimationWeaponFrame = AnimationWeapon?.FrameState.ToFrameStateModel();
         playerModel.WeaponFlashFrame = AnimationWeapon?.FlashState.ToFrameStateModel();
+        playerModel.WeaponOverlays = AnimationWeapon?.ToOverlayModels();
         playerModel.AttackDown = AttackDown;
         playerModel.Refire = Refire;
         playerModel.ArmorDefinition = ArmorDefinition?.Name;

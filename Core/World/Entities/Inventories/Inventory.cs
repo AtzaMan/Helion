@@ -102,9 +102,12 @@ public sealed class Inventory
             EntityDefinition? definition = EntityDefinitionComposer.GetByExactName(weaponName);
             if (definition != null)
             {
-                Weapon? added = weaponName.Equals(playerModel.AnimationWeapon, StringComparison.OrdinalIgnoreCase)
+                bool isAnimWeapon = weaponName.Equals(playerModel.AnimationWeapon, StringComparison.OrdinalIgnoreCase);
+                Weapon? added = isAnimWeapon
                     ? Weapons.Add(definition, owner, playerModel.AnimationWeaponFrame, playerModel.WeaponFlashFrame)
                     : Weapons.Add(definition, owner);
+                if (added != null && isAnimWeapon && playerModel.WeaponOverlays != null)
+                    added.RestoreOverlays(playerModel.WeaponOverlays);
                 if (added != null &&
                     playerModel.Inventory.WeaponAmounts != null &&
                     playerModel.Inventory.WeaponAmounts.TryGetValue(weaponName, out int savedAmount) &&

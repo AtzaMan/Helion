@@ -749,5 +749,81 @@ public class Weapon : InventoryItem, ITickable
             Log.Warn("Unable to find Fire state for weapon {0}", Definition.Name);
     }
 
+    public List<WeaponOverlayModel>? ToOverlayModels()
+    {
+        if (Overlays == null || Overlays.Count == 0)
+            return null;
+
+        var list = new List<WeaponOverlayModel>(Overlays.Count);
+        foreach (var kv in Overlays)
+        {
+            if (kv.Value.Frame.IsNullFrame)
+                continue;
+
+            var meta = OverlayMeta != null && OverlayMeta.TryGetValue(kv.Key, out var existing)
+                ? existing
+                : OverlayMetadata.DefaultOverlay;
+
+            list.Add(new WeaponOverlayModel
+            {
+                Layer = kv.Key,
+                Frame = kv.Value.ToFrameStateModel(),
+                OffsetX = meta.Offset.X,
+                OffsetY = meta.Offset.Y,
+                ScaleX = meta.Scale.X,
+                ScaleY = meta.Scale.Y,
+                PivotX = meta.Pivot.X,
+                PivotY = meta.Pivot.Y,
+                Rotation = meta.Rotation,
+                Alpha = meta.Alpha,
+                Flags = meta.Flags,
+                RenderStyle = (int)meta.RenderStyle,
+                SpriteIndexOverride = meta.SpriteIndexOverride >= 0 ? meta.SpriteIndexOverride : null,
+                FrameOverride = meta.FrameOverride >= 0 ? meta.FrameOverride : null
+            });
+        }
+
+        return list.Count > 0 ? list : null;
+    }
+
+    public void RestoreOverlays(List<WeaponOverlayModel>? overlayModels)
+    {
+        if (overlayModels == null || overlayModels.Count == 0)
+            return;
+
+        Overlays ??= new Dictionary<int, FrameState>(overlayModels.Count);
+        OverlayMeta ??= new Dictionary<int, OverlayMetadata>(overlayModels.Count);
+
+        for (int i = 0; i < overlayModels.Count; i++)
+        {
+            var m = overlayModels[i];
+            if ((uint)m.Frame.FrameIndex >= (uint)WorldStatic.Frames.Count)
+                continue;
+
+            var frameModel = m.Frame;
+            frameModel.PlayerSprite = true;
+            var ov = new FrameState(Owner, frameModel);
+            if (ov.Frame.IsNullFrame)
+                continue;
+
+            Overlays[m.Layer] = ov;
+            var offset = new Vec2D(m.OffsetX, m.OffsetY);
+            OverlayMeta[m.Layer] = new OverlayMetadata
+            {
+                Offset = offset,
+                PrevOffset = offset,
+                Scale = new Vec2D(m.ScaleX == 0 ? 1.0 : m.ScaleX, m.ScaleY == 0 ? 1.0 : m.ScaleY),
+                Pivot = new Vec2D(m.PivotX, m.PivotY),
+                Rotation = m.Rotation,
+                Alpha = m.Alpha,
+                Flags = m.Flags,
+                RenderStyle = (RenderStyle)m.RenderStyle,
+                SpriteIndexOverride = m.SpriteIndexOverride ?? -1,
+                FrameOverride = m.FrameOverride ?? -1,
+                SpawnedThisTick = false
+            };
+        }
+    }
+
     public override string ToString() => Definition.Name;
 }

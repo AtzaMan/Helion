@@ -28,6 +28,41 @@ public abstract partial class WorldBase
     {
         if (ZScriptRuntime != null && worldModel.ZScriptState.Length > 0)
             ZScriptSerializer.Load(ZScriptRuntime, worldModel.ZScriptState);
+
+        RecoverLegacyWeaponOverlays(worldModel);
+    }
+
+    private void RecoverLegacyWeaponOverlays(WorldModel worldModel)
+    {
+        if (worldModel.Players == null || EntityManager.Players.Count == 0)
+            return;
+
+        for (int i = 0; i < worldModel.Players.Count; i++)
+        {
+            var pm = worldModel.Players[i];
+            if (pm.WeaponOverlays != null)
+                continue;
+
+            var player = EntityManager.GetRealPlayer(pm.Number);
+            var wep = player?.AnimationWeapon;
+            if (player == null || wep == null || (wep.Overlays != null && wep.Overlays.Count > 0))
+                continue;
+
+            // Pre-overlay-serialization saves restored PB weapons directly onto ReadyToFire / LockOn
+            // without layer -99 (LockOn_Overlay) or -16 (LaserOverlay). Re-running Ready3's 0-tic
+            // setup after ZScriptState restores invoker.rocketLauncherMode revives those overlays.
+            var labels = wep.Definition.States.Labels;
+            if (!labels.TryGetValue("Ready3", out int ready3Idx))
+                continue;
+
+            int curIdx = wep.FrameState.FrameIndex;
+            bool inReadyToFire = (labels.TryGetValue("ReadyToFire", out int rtfIdx) && curIdx == rtfIdx) ||
+                curIdx == ready3Idx + 2;
+            bool inLockOn = labels.TryGetValue("LockOn", out int lockIdx) &&
+                curIdx >= lockIdx && curIdx <= lockIdx + 4;
+            if (inReadyToFire || inLockOn)
+                wep.FrameState.SetFrameIndex(player, ready3Idx);
+        }
     }
 
     private void LoadSavedServerCVars(WorldModel worldModel)

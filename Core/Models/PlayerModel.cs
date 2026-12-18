@@ -44,6 +44,7 @@ public class PlayerModel : EntityModel
     public InventoryModel Inventory = null!;
     public FrameStateModel? AnimationWeaponFrame;
     public FrameStateModel? WeaponFlashFrame;
+    public List<WeaponOverlayModel>? WeaponOverlays;
     public List<int> Cheats = null!;
     public bool AttackDown;
     public PlayerStats PlayerStats;
@@ -59,4 +60,22 @@ public class PlayerModel : EntityModel
     public string? MorphWeapon;
     public int? ActiveMorphStyle;
     public string? ActiveUnmorphFlash;
+}
+
+public struct WeaponOverlayModel
+{
+    public int Layer;
+    public FrameStateModel Frame;
+    public double OffsetX;
+    public double OffsetY;
+    public double ScaleX;
+    public double ScaleY;
+    public double PivotX;
+    public double PivotY;
+    public double Rotation;
+    public float Alpha;
+    public int Flags;
+    public int RenderStyle;
+    public int? SpriteIndexOverride;
+    public int? FrameOverride;
 }
