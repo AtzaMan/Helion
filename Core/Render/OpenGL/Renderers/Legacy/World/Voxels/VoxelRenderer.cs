@@ -793,6 +793,7 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         program.UseSectorFog(renderInfo.Uniforms.SectorFogIndex);
         program.ColorClamp(1f);
         program.Spotlight(renderInfo.Uniforms.Spotlight);
+        program.DynamicPointLights(renderInfo.Uniforms.DynamicPointLights);
 
         float maxDistanceSquared = renderInfo.Uniforms.MaxDistance * renderInfo.Uniforms.MaxDistance;
         program.MaxDistanceSquared(maxDistanceSquared);

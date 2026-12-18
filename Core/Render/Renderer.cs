@@ -23,6 +23,7 @@ using Helion.Render.OpenGL.Texture;
 using Helion.Render.OpenGL.Texture.Legacy;
 using Helion.Render.OpenGL.Util;
 using Helion.Resources.Archives.Collection;
+using Helion.Resources.Definitions.Zdoom;
 using Helion.Util;
 using Helion.Util.Configs;
 using Helion.Util.Configs.Components;
@@ -77,6 +78,7 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
     private readonly HudRenderer m_hudRenderer;
     private readonly RenderInfo m_renderInfo = new();
     private readonly FramebufferRenderer m_framebufferRenderer = new();
+    private readonly CustomPostProcessRenderer m_customPostProcessRenderer;
     private readonly LegacyAutomapRenderer m_automapRenderer;
     private readonly TransitionRenderer m_transitionRenderer;
     private readonly RenderPrograms m_renderPrograms;
@@ -122,6 +124,7 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
         m_worldRenderer = new LegacyWorldRenderer(config, archiveCollection, Textures, m_renderPrograms.WorldRenderPrograms, RenderProfiler);
         m_hudRenderer = new LegacyHudRenderer(config, Textures, m_renderPrograms.HudProgram, RenderProfiler);
         m_automapRenderer = new LegacyAutomapRenderer(archiveCollection, profiler.Automap);
+        m_customPostProcessRenderer = new CustomPostProcessRenderer(archiveCollection);
         m_transitionRenderer = new TransitionRenderer(window);
         Default = new(window, this, profiler);
         m_useVirtualBuffer = ShouldUseVirtualBuffer();
@@ -256,6 +259,10 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
         if (m_config.Render.PostProcessingEffects.Value)
             return true;
 
+        // GLDEFS HardwareShader PostProcess passes sample the world color attachment before HUD draw.
+        if (m_archiveCollection.Definitions.GldefsDefinition.HasPostProcessShaders)
+            return true;
+
         // This value is cached since it doesn't take affect until a new world is loaded.
         if (!m_vanillaRender)
             return false;
@@ -355,6 +362,7 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
         float mix = 0.0f;
         var colorMix = GetColorMix(renderInfo.ViewerEntity, renderInfo.Camera);
         var spotlight = GetActiveSpotlight(renderInfo.ViewerEntity, renderInfo.Camera);
+        var dynamicPointLights = GetDynamicPointLights(renderInfo.ViewerEntity, renderInfo.Camera);
         PaletteIndex paletteIndex = PaletteIndex.Normal;
         ColorMapUniforms colorMapUniforms = default;
 
@@ -423,7 +431,302 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
             GetDownScaleAmount(config, renderInfo),
             spotlight,
             powerupColormap,
-            blackColorMapIndex);
+            blackColorMapIndex,
+            dynamicPointLights);
+    }
+
+    private static readonly float[] s_pointLightPosRadius = new float[DynamicPointLightsUniforms.MaxLights * 4];
+    private static readonly float[] s_pointLightColorFlags = new float[DynamicPointLightsUniforms.MaxLights * 4];
+    private static readonly float[] s_pointLightDistSq = new float[DynamicPointLightsUniforms.MaxLights];
+
+    private static DynamicPointLightsUniforms GetDynamicPointLights(Entity viewer, OldCamera camera)
+    {
+        var world = viewer.World;
+        if (world == null)
+            return default;
+
+        var gldefs = world.ArchiveCollection.Definitions.GldefsDefinition;
+        var lightEntities = world.EntityManager.DynamicLightEntities;
+        bool hasPlayerWeapon = viewer.PlayerObj?.Weapon != null;
+        if (lightEntities.Count == 0 && !hasPlayerWeapon)
+            return default;
+
+        Vec3F camPos = camera.PositionInterpolated;
+        float gameTimeSec = world.Gametick / (float)Constants.TicksPerSecond;
+        int gameTick = world.Gametick;
+        int count = 0;
+
+        // Player weapon / flash / overlay GLDEFS Light("...") states (muzzle flashes, glowing weapons)
+        if (hasPlayerWeapon && gldefs.HasDynamicLights)
+        {
+            var weapon = viewer.PlayerObj!.Weapon!;
+            Vec3F muzzlePos = camPos + (camera.Direction * 16f);
+            AddWeaponStateLight(gldefs, weapon.FrameState.Frame.Properties.Light, muzzlePos, viewer, gameTimeSec, gameTick, camPos, ref count);
+            if (!weapon.FlashState.Frame.IsNullFrame)
+                AddWeaponStateLight(gldefs, weapon.FlashState.Frame.Properties.Light, muzzlePos, viewer, gameTimeSec, gameTick, camPos, ref count);
+            if (weapon.Overlays != null)
+            {
+                foreach (var overlay in weapon.Overlays.Values)
+                {
+                    if (!overlay.Frame.IsNullFrame)
+                        AddWeaponStateLight(gldefs, overlay.Frame.Properties.Light, muzzlePos, viewer, gameTimeSec, gameTick, camPos, ref count);
+                }
+            }
+        }
+
+        const float MaxLightDistanceSq = 2048f * 2048f;
+        for (int i = 0; i < lightEntities.Count; i++)
+        {
+            var entity = lightEntities[i];
+            if (entity.IsDisposed || entity.Flags.Dormant())
+                continue;
+
+            float ex = (float)entity.Position.X;
+            float ey = (float)entity.Position.Y;
+            float ez = (float)entity.Position.Z;
+            float dx = ex - camPos.X;
+            float dy = ey - camPos.Y;
+            float dz = ez - camPos.Z;
+            float distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq > MaxLightDistanceSq)
+                continue;
+
+            // 1. Placeable PointLight / PulseLight / FlickerLight actor subclasses
+            if (entity.Definition.IsDynamicLight && !entity.Definition.IsSpotlight && entity.Args.Arg3 > 0)
+            {
+                float radius = entity.Args.Arg3 * 2f;
+                Vec3F color = (entity.Args.Arg0 == 0 && entity.Args.Arg1 == 0 && entity.Args.Arg2 == 0)
+                    ? Vec3F.One
+                    : new Vec3F(
+                        Math.Clamp(entity.Args.Arg0, 0, 255) / 255f,
+                        Math.Clamp(entity.Args.Arg1, 0, 255) / 255f,
+                        Math.Clamp(entity.Args.Arg2, 0, 255) / 255f);
+                TryInsertPointLight(ex, ey, ez, radius, color.X, color.Y, color.Z, 1f, distSq, ref count);
+            }
+
+            // 2. Script-attached lights via A_AttachLight / A_AttachLightDef
+            if (entity.AttachedLights != null && entity.AttachedLights.Count > 0)
+            {
+                for (int j = 0; j < entity.AttachedLights.Count; j++)
+                {
+                    ref readonly var attached = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(entity.AttachedLights)[j];
+                    float radius = EvaluateDynamicLightRadius(
+                        attached.Type, attached.Size, attached.SecondarySize, attached.Interval,
+                        attached.Chance, 1f, entity, gameTimeSec, gameTick);
+                    if (radius <= 0.5f)
+                        continue;
+
+                    ComputeLightWorldPos(entity, attached.Offset, attached.IsWorldOffset, out float lx, out float ly, out float lz);
+                    float ldx = lx - camPos.X;
+                    float ldy = ly - camPos.Y;
+                    float ldz = lz - camPos.Z;
+                    float lDistSq = ldx * ldx + ldy * ldy + ldz * ldz;
+                    float intensity = attached.Subtractive ? -1f : 1f;
+                    TryInsertPointLight(lx, ly, lz, radius * 2f, attached.Color.X, attached.Color.Y, attached.Color.Z, intensity, lDistSq, ref count);
+                }
+            }
+
+            // 3. GLDEFS state Light("...") property and GLDEFS object { frame { light } } bindings
+            if (gldefs.HasDynamicLights)
+            {
+                var frame = entity.FrameState.Frame;
+                if (!string.IsNullOrEmpty(frame.Properties.Light) &&
+                    gldefs.DynamicLights.TryGetValue(frame.Properties.Light, out var frameLightDef))
+                {
+                    AddGldefsLightDef(frameLightDef, entity, gameTimeSec, gameTick, camPos, ref count);
+                }
+
+                string spriteName = frame.Sprite;
+                int frameIdx = entity.ScriptFrame >= 0 ? entity.ScriptFrame : frame.Frame;
+                if (TryResolveObjectLightNames(gldefs, entity.Definition, spriteName, frameIdx, out var objectLightNames))
+                {
+                    for (int j = 0; j < objectLightNames!.Count; j++)
+                    {
+                        if (gldefs.DynamicLights.TryGetValue(objectLightNames[j], out var objLightDef))
+                            AddGldefsLightDef(objLightDef, entity, gameTimeSec, gameTick, camPos, ref count);
+                    }
+                }
+            }
+        }
+
+        if (count == 0)
+            return default;
+
+        return new DynamicPointLightsUniforms(count, s_pointLightPosRadius, s_pointLightColorFlags);
+    }
+
+    private static void AddWeaponStateLight(
+        GldefsDefinition gldefs,
+        string? lightName,
+        in Vec3F muzzlePos,
+        Entity viewer,
+        float gameTimeSec,
+        int gameTick,
+        in Vec3F camPos,
+        ref int count)
+    {
+        if (string.IsNullOrEmpty(lightName) || !gldefs.DynamicLights.TryGetValue(lightName, out var def))
+            return;
+
+        float radius = EvaluateDynamicLightRadius(def.Type, def.Size, def.SecondarySize, def.Interval, def.Chance, def.Scale, viewer, gameTimeSec, gameTick);
+        if (radius <= 0.5f)
+            return;
+
+        float dx = muzzlePos.X - camPos.X;
+        float dy = muzzlePos.Y - camPos.Y;
+        float dz = muzzlePos.Z - camPos.Z;
+        float intensity = def.Subtractive ? -1f : (def.Additive ? 1.15f : 1f);
+        TryInsertPointLight(muzzlePos.X, muzzlePos.Y, muzzlePos.Z, radius * 2f, def.Color.X, def.Color.Y, def.Color.Z, intensity, dx * dx + dy * dy + dz * dz, ref count);
+    }
+
+    private static bool TryResolveObjectLightNames(
+        GldefsDefinition gldefs,
+        World.Entities.Definition.EntityDefinition def,
+        string spriteName,
+        int frameIdx,
+        out System.Collections.Generic.List<string>? lightNames)
+    {
+        if (gldefs.TryGetObjectLightNames(def.Name, spriteName, frameIdx, out lightNames))
+            return true;
+
+        var parents = def.ParentClassNames;
+        for (int i = 0; i < parents.Count; i++)
+        {
+            if (gldefs.TryGetObjectLightNames(parents[i], spriteName, frameIdx, out lightNames))
+                return true;
+        }
+
+        lightNames = null;
+        return false;
+    }
+
+    private static void AddGldefsLightDef(
+        DynamicLightDefinition def,
+        Entity entity,
+        float gameTimeSec,
+        int gameTick,
+        in Vec3F camPos,
+        ref int count)
+    {
+        float radius = EvaluateDynamicLightRadius(def.Type, def.Size, def.SecondarySize, def.Interval, def.Chance, def.Scale, entity, gameTimeSec, gameTick);
+        if (radius <= 0.5f)
+            return;
+
+        ComputeLightWorldPos(entity, def.Offset, isWorldOffset: false, out float lx, out float ly, out float lz);
+        float dx = lx - camPos.X;
+        float dy = ly - camPos.Y;
+        float dz = lz - camPos.Z;
+        float intensity = def.Subtractive ? -1f : (def.Additive ? 1.15f : 1f);
+        TryInsertPointLight(lx, ly, lz, radius * 2f, def.Color.X, def.Color.Y, def.Color.Z, intensity, dx * dx + dy * dy + dz * dz, ref count);
+    }
+
+    private static void ComputeLightWorldPos(Entity entity, in Vec3F offset, bool isWorldOffset, out float x, out float y, out float z)
+    {
+        if (isWorldOffset)
+        {
+            x = (float)entity.Position.X + offset.X;
+            y = (float)entity.Position.Y + offset.Y;
+            z = (float)entity.Position.Z + offset.Z;
+            return;
+        }
+
+        float baseZ = (float)(entity.Position.Z + (entity.Height * 0.5));
+        if (offset.X == 0f && offset.Y == 0f)
+        {
+            x = (float)entity.Position.X;
+            y = (float)entity.Position.Y;
+            z = baseZ + offset.Z;
+            return;
+        }
+
+        float cosA = (float)Math.Cos(entity.AngleRadians);
+        float sinA = (float)Math.Sin(entity.AngleRadians);
+        // offset.X = right (+sinA, -cosA), offset.Y = forward (cosA, sinA), offset.Z = up
+        x = (float)entity.Position.X + (offset.Y * cosA) + (offset.X * sinA);
+        y = (float)entity.Position.Y + (offset.Y * sinA) - (offset.X * cosA);
+        z = baseZ + offset.Z;
+    }
+
+    private static float EvaluateDynamicLightRadius(
+        DynamicLightType type,
+        float size,
+        float secondarySize,
+        float interval,
+        float chance,
+        float scale,
+        Entity entity,
+        float gameTimeSec,
+        int gameTick)
+    {
+        switch (type)
+        {
+            case DynamicLightType.Pulse:
+            {
+                float period = interval > 0.01f ? interval : 1f;
+                float phase = 0.5f + 0.5f * (float)Math.Sin((gameTimeSec + (entity.Id * 0.137f)) * (2.0 * Math.PI / period));
+                return size + (secondarySize - size) * phase;
+            }
+            case DynamicLightType.Flicker:
+            {
+                uint h = (uint)((gameTick >> 1) * 2654435761u ^ (uint)(entity.Id * 2246822519u));
+                float rnd = (h & 0xFFFF) / 65535f;
+                return rnd < chance ? secondarySize : size;
+            }
+            case DynamicLightType.Flicker2:
+            {
+                int stepTics = Math.Max(1, (int)(interval * Constants.TicksPerSecond));
+                int step = gameTick / stepTics;
+                uint h = (uint)(step * 2654435761u ^ (uint)(entity.Id * 3266489917u));
+                float rnd = (h & 0xFFFF) / 65535f;
+                return size + (secondarySize - size) * rnd;
+            }
+            case DynamicLightType.Sector:
+            {
+                float sectorLight = entity.Sector?.LightLevel ?? 128;
+                return Math.Max(0f, sectorLight * (scale > 0f ? scale : 1f) * 0.5f);
+            }
+            default:
+                return size;
+        }
+    }
+
+    private static void TryInsertPointLight(
+        float x, float y, float z, float radius,
+        float r, float g, float b, float intensity,
+        float distSq, ref int count)
+    {
+        int slot;
+        if (count < DynamicPointLightsUniforms.MaxLights)
+        {
+            slot = count++;
+        }
+        else
+        {
+            int farthestSlot = 0;
+            float farthestDistSq = s_pointLightDistSq[0];
+            for (int i = 1; i < DynamicPointLightsUniforms.MaxLights; i++)
+            {
+                if (s_pointLightDistSq[i] > farthestDistSq)
+                {
+                    farthestDistSq = s_pointLightDistSq[i];
+                    farthestSlot = i;
+                }
+            }
+            if (distSq >= farthestDistSq)
+                return;
+            slot = farthestSlot;
+        }
+
+        s_pointLightDistSq[slot] = distSq;
+        int idx = slot * 4;
+        s_pointLightPosRadius[idx] = x;
+        s_pointLightPosRadius[idx + 1] = y;
+        s_pointLightPosRadius[idx + 2] = z;
+        s_pointLightPosRadius[idx + 3] = radius;
+        s_pointLightColorFlags[idx] = r;
+        s_pointLightColorFlags[idx + 1] = g;
+        s_pointLightColorFlags[idx + 2] = b;
+        s_pointLightColorFlags[idx + 3] = intensity;
     }
 
     private static SpotlightUniforms GetActiveSpotlight(Entity viewer, OldCamera camera)
@@ -449,7 +752,12 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
             bool attachedToViewer = IsAttachedToViewer(entity, viewer, distanceSquared);
             if (attachedToViewer)
             {
-                if (distanceSquared < closestAttachedDistanceSquared)
+                bool closer = distanceSquared + 16.0 < closestAttachedDistanceSquared;
+                bool tiedAndBrighter = attachedSpotlight != null &&
+                    Math.Abs(distanceSquared - closestAttachedDistanceSquared) <= 16.0 &&
+                    (entity.Args.Arg0 + entity.Args.Arg1 + entity.Args.Arg2) >
+                    (attachedSpotlight.Args.Arg0 + attachedSpotlight.Args.Arg1 + attachedSpotlight.Args.Arg2);
+                if (attachedSpotlight == null || closer || tiedAndBrighter)
                 {
                     closestAttachedDistanceSquared = distanceSquared;
                     attachedSpotlight = entity;
@@ -1144,6 +1452,8 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
             GL.DepthFunc(DepthFunction.Less);
             GL.Disable(EnableCap.DepthTest);
         }
+
+        m_customPostProcessRenderer.Apply(cmd.World, m_worldFramebuffer);
     }
 
     private static void HandleViewportCommand(ViewportCommand viewportCommand, out Rectangle viewport)
@@ -1280,6 +1590,7 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
         m_hudRenderer.Dispose();
         m_worldRenderer.Dispose();
         m_framebufferRenderer.Dispose();
+        m_customPostProcessRenderer.Dispose();
         m_automapRenderer.Dispose();
         m_transitionRenderer.Dispose();
         m_sectorLightsBuffer?.Dispose();

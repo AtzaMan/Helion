@@ -381,6 +381,30 @@ public partial class LegacyWorldRenderer : WorldRenderer
                 TraverseBsp(world, renderInfo);
             }
             m_renderProfiler.WorldTraversal.Stop();
+
+            var texturedParticles = world.Particles.ActiveParticles;
+            for (int i = 0; i < texturedParticles.Length; i++)
+            {
+                ref readonly var p = ref texturedParticles[i];
+                if (!string.IsNullOrEmpty(p.TextureName))
+                    m_entityRenderer.RenderTexturedParticle(in p, world, (i + 1) & 0xFFF);
+            }
+
+            var visualThinkers = world.ZScriptRuntime?.VisualThinkers;
+            if (visualThinkers != null && visualThinkers.Count > 0)
+            {
+                for (int i = 0; i < visualThinkers.Count; i++)
+                {
+                    var thinker = visualThinkers[i];
+                    if (thinker.IsDestroyed || thinker.NativeHost is not ZScript.Runtime.ZScriptVisualThinkerHost vt)
+                        continue;
+
+                    double vdx = vt.Pos.X - m_renderData.ViewPosInterpolated.X;
+                    double vdy = vt.Pos.Y - m_renderData.ViewPosInterpolated.Y;
+                    if (vdx * vdx + vdy * vdy <= m_renderData.MaxDistanceSquared)
+                        m_entityRenderer.RenderVisualThinker(vt, world, (i + 1) & 0xFFF);
+                }
+            }
         }
 
         PopulatePrimitives(world, renderInfo);
@@ -1012,6 +1036,8 @@ public partial class LegacyWorldRenderer : WorldRenderer
             for (int i = 0; i < particles.Length; i++)
             {
                 ref readonly var p = ref particles[i];
+                if (!string.IsNullOrEmpty(p.TextureName))
+                    continue;
                 float half = MathF.Max(0.25f, p.Size * 0.5f);
                 Vec3F pos = p.PrevPosition + (p.Position - p.PrevPosition) * frac;
                 m_primitiveRenderer.AddParticleQuad(pos, camRight * half, camUp * half, p.Color, p.Alpha);
@@ -1067,6 +1093,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
         program.LightLevelMix(renderInfo.Uniforms.Mix);
         program.ExtraLight(renderInfo.Uniforms.ExtraLightOrColorMapIndex);
         program.Spotlight(renderInfo.Uniforms.Spotlight);
+        program.DynamicPointLights(renderInfo.Uniforms.DynamicPointLights);
         program.DistanceOffset(renderInfo.Uniforms.DistanceOffset);
         program.ColorMix(renderInfo.Uniforms.ColorMix.Global);
         program.PaletteIndex((int)renderInfo.Uniforms.PaletteIndex);
@@ -1110,6 +1137,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
         program.LightLevelMix(renderInfo.Uniforms.Mix);
         program.ExtraLight(renderInfo.Uniforms.ExtraLightOrColorMapIndex);
         program.Spotlight(renderInfo.Uniforms.Spotlight);
+        program.DynamicPointLights(renderInfo.Uniforms.DynamicPointLights);
         program.DistanceOffset(renderInfo.Uniforms.DistanceOffset);
         program.ColorMix(renderInfo.Uniforms.ColorMix.Global);
         program.PaletteIndex((int)renderInfo.Uniforms.PaletteIndex);

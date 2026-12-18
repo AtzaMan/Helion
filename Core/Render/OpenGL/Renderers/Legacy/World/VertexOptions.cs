@@ -95,9 +95,9 @@ public static class VertexOptions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static unsafe float EntityPackOrientation(int orientMode, bool flipV, double angleRadians)
+    public static unsafe float EntityPackOrientation(int orientMode, bool flipV, double angleRadians, bool rollCenter = false)
     {
-        if (orientMode == EntityOrientYBillboard && !flipV)
+        if (orientMode == EntityOrientYBillboard && !flipV && !rollCenter && angleRadians == 0.0)
             return 0f;
 
         const double TwoPi = Math.PI * 2.0;
@@ -109,8 +109,9 @@ public static class VertexOptions
         // Bit 24 marks non-default orientation and guarantees IEEE-754 exponent 2..3 (normal finite float).
         // Bits 0..1: orientMode (0=YBillboard, 1=XYBillboard, 2=FlatSprite, 3=WallSprite)
         // Bit 2: flipV
+        // Bit 3: rollCenter (rotate around visual sprite center instead of anchor offset)
         // Bits 8..23: 16-bit angle in [0, 2*PI)
-        int packed = (1 << 24) | (angle16 << 8) | ((flipV ? 1 : 0) << 2) | (orientMode & 0x3);
+        int packed = (1 << 24) | (angle16 << 8) | ((rollCenter ? 1 : 0) << 3) | ((flipV ? 1 : 0) << 2) | (orientMode & 0x3);
         return *(float*)&packed;
     }
 }

@@ -379,11 +379,14 @@ public sealed class ModelRenderer : StyleRendererBase, IDisposable
             float oy = offset.Y + (float)entity.WorldOffset.Y;
             float oz = offset.Z + (float)entity.WorldOffset.Z;
 
-            // Clamp floor bloodspots cleanly above the floor plane to prevent z-fighting
-            Vec3F pos = new((float)entity.Position.X + ox, (float)entity.Position.Y + oy, (float)entity.Position.Z + oz);
+            // Keep flat ceiling decals (e.g. PB_BloodSpotCeiling whose post-spawn bOnCeiling leaves a positive
+            // Z offset plus BloodSpot.obj's +0.1 Z) cleanly below the ceiling plane so they aren't occluded.
+            float ceilShift = ComputeCeilingDecalZShift(entity, item.Frame, row2, oz);
+            float posZ = (float)entity.Position.Z + oz + ceilShift;
+            Vec3F pos = new((float)entity.Position.X + ox, (float)entity.Position.Y + oy, posZ);
             Vec3F prevPos = (item.Frame.Flags & ModelDefFlags.NoInterpolation) != 0
                 ? pos
-                : new((float)entity.PrevPosition.X + ox, (float)entity.PrevPosition.Y + oy, (float)entity.PrevPosition.Z + oz);
+                : new((float)entity.PrevPosition.X + ox, (float)entity.PrevPosition.Y + oy, (float)entity.PrevPosition.Z + oz + ceilShift);
 
             var inst = new VoxelInstanceVertex
             {
@@ -537,6 +540,40 @@ public sealed class ModelRenderer : StyleRendererBase, IDisposable
                 m_hasDirectBlend = true;
                 break;
         }
+    }
+
+    public static float ComputeCeilingDecalZShift(
+        Entity entity,
+        ResolvedModelFrame frame,
+        in Vec3F row2,
+        float oz)
+    {
+        if (!entity.Flags.SpawnCeiling() && !entity.CeilingHugger)
+            return 0f;
+
+        bool ignoreScale = (frame.Flags & ModelDefFlags.IgnoreScale) != 0;
+        double actorScaleY = (!ignoreScale && entity.Scale.Y != 0) ? Math.Abs(entity.Scale.Y) : 1.0;
+        float bz = (frame.BoundsMax.Z - frame.BoundsMin.Z) * (float)(Math.Abs(frame.Scale.Z) * actorScaleY);
+        if (bz > 4.0f)
+            return 0f;
+
+        double ceilZ = entity.LowestCeilingZ;
+        if (entity.Position.Z < ceilZ - 1.0 || ceilZ - entity.HighestFloorZ <= 8.0)
+            return 0f;
+
+        float cxL = 0.5f * (frame.BoundsMin.X + frame.BoundsMax.X);
+        float cyL = 0.5f * (frame.BoundsMin.Y + frame.BoundsMax.Y);
+        float czL = 0.5f * (frame.BoundsMin.Z + frame.BoundsMax.Z);
+        float exL = 0.5f * (frame.BoundsMax.X - frame.BoundsMin.X);
+        float eyL = 0.5f * (frame.BoundsMax.Y - frame.BoundsMin.Y);
+        float ezL = 0.5f * (frame.BoundsMax.Z - frame.BoundsMin.Z);
+        float zCenter = row2.X * cxL + row2.Y * cyL + row2.Z * czL;
+        float zExtent = MathF.Abs(row2.X) * exL + MathF.Abs(row2.Y) * eyL + MathF.Abs(row2.Z) * ezL;
+
+        float maxZ = (float)entity.Position.Z + oz + zCenter + zExtent;
+        float decalBias = 0.15f + (entity.Id & 0x3F) * 0.004f;
+        float limitZ = (float)ceilZ - decalBias;
+        return maxZ > limitZ ? limitZ - maxZ : 0f;
     }
 
     private static void ComputeModelMatrix(

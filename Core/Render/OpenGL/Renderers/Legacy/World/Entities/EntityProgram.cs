@@ -160,6 +160,7 @@ public class EntityProgram : RenderProgramBase
             int orientInt = floatBitsToInt(orientation);
             int orientMode = orientInt & 3;
             int flipV = (orientInt >> 2) & 1;
+            int rollCenter = (orientInt >> 3) & 1;
             float orientAngle = float((orientInt >> 8) & 0xFFFF) * 0.00009587379924285257;
 
             ${SectorColorMapVertexFunction}
@@ -177,6 +178,16 @@ public class EntityProgram : RenderProgramBase
                 float s = sin(orientAngle);
                 float c = cos(orientAngle);
                 rightAxis = vec3(s, -c, 0.0);
+            }
+            vec3 unrotRight = rightAxis;
+            vec3 unrotUp = upAxis;
+            if (orientMode <= 1 && orientAngle != 0.0) {
+                float s = sin(orientAngle);
+                float c = cos(orientAngle);
+                vec3 r = rightAxis * c + upAxis * s;
+                vec3 u = upAxis * c - rightAxis * s;
+                rightAxis = r;
+                upAxis = u;
             }
 
             vec3 interpolatedPos = mix(prevPos, pos, timeFrac);
@@ -244,7 +255,13 @@ public class EntityProgram : RenderProgramBase
             float worldWidth  = calcU * boundTextureSize.x * scale.x;
             float worldHeight = calcV * boundTextureSize.y * scale.y;
             zPosFrag = interpolatedPos.z;
-            vec3 originPos = interpolatedPos - (rightAxis * offsetXYOption) + (upAxis * offsetZ);
+            vec3 originPos;
+            if (rollCenter != 0 && orientMode <= 1 && orientAngle != 0.0) {
+                vec3 spriteCenter = interpolatedPos + (unrotRight * (worldWidth * 0.5 - offsetXYOption)) + (unrotUp * (offsetZ + worldHeight * 0.5));
+                originPos = spriteCenter - (rightAxis * (worldWidth * 0.5)) - (upAxis * (worldHeight * 0.5));
+            } else {
+                originPos = interpolatedPos - (rightAxis * offsetXYOption) + (upAxis * offsetZ);
+            }
             vec3 minPos = originPos;
             vec3 maxPos = originPos + (rightAxis * worldWidth) + (upAxis * worldHeight);
             vec3 cornerPos = originPos + (rightAxis * (worldWidth * xSelect)) + (upAxis * (worldHeight * ySelect));";

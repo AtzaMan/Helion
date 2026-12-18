@@ -47,6 +47,9 @@ public abstract class RenderProgramBase : RenderProgram
     private readonly int m_spotlightInnerCosLocation;
     private readonly int m_spotlightOuterCosLocation;
     private readonly int m_spotlightColorLocation;
+    private readonly int m_pointLightCountLocation;
+    private readonly int m_pointLightPosRadiusLocation;
+    private readonly int m_pointLightColorLocation;
     private readonly int m_hasPowerupColormapLocation;
     private readonly int m_powerupColormapStartLocation;
     private readonly int m_powerupColormapEndLocation;
@@ -92,6 +95,9 @@ public abstract class RenderProgramBase : RenderProgram
         m_spotlightInnerCosLocation = Uniforms.GetLocation("spotlightInnerCos");
         m_spotlightOuterCosLocation = Uniforms.GetLocation("spotlightOuterCos");
         m_spotlightColorLocation = Uniforms.GetLocation("spotlightColor");
+        m_pointLightCountLocation = Uniforms.GetLocation("pointLightCount");
+        m_pointLightPosRadiusLocation = Uniforms.GetLocation("pointLightPosRadius");
+        m_pointLightColorLocation = Uniforms.GetLocation("pointLightColor");
         m_hasPowerupColormapLocation = Uniforms.GetLocation("hasPowerupColormap");
         m_powerupColormapStartLocation = Uniforms.GetLocation("powerupColormapStart");
         m_powerupColormapEndLocation = Uniforms.GetLocation("powerupColormapEnd");
@@ -140,6 +146,17 @@ public abstract class RenderProgramBase : RenderProgram
         ProgramUniforms.Set(spotlight.InnerCos, m_spotlightInnerCosLocation);
         ProgramUniforms.Set(spotlight.OuterCos, m_spotlightOuterCosLocation);
         ProgramUniforms.Set(spotlight.Color, m_spotlightColorLocation);
+    }
+
+    public void DynamicPointLights(DynamicPointLightsUniforms lights)
+    {
+        int count = lights.PosRadius != null && lights.ColorFlags != null ? lights.Count : 0;
+        ProgramUniforms.Set(count, m_pointLightCountLocation);
+        if (count > 0)
+        {
+            ProgramUniforms.SetVec4Array(lights.PosRadius!, count, m_pointLightPosRadiusLocation);
+            ProgramUniforms.SetVec4Array(lights.ColorFlags!, count, m_pointLightColorLocation);
+        }
     }
 
     public void PowerupColormap(PowerupColormapUniforms colormap)

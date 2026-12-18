@@ -182,6 +182,12 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
             // use the provided namespace since if we ask for a flat, but get a
             // texture, and then index it as a flat... things probably go bad.
             image = ArchiveCollection.ImageRetriever.Get(name, priorityNamespace);
+            if (image == null && name.Contains('/'))
+            {
+                image = ArchiveCollection.ImageRetriever.GetByFullPath(name, priorityNamespace)
+                    ?? ArchiveCollection.ImageRetriever.GetByFullPath(name, ResourceNamespace.Graphics)
+                    ?? ArchiveCollection.ImageRetriever.GetByFullPath(name, ResourceNamespace.Global);
+            }
             if (image != null)
                 fetchedNamespace = image.Namespace;
         }
@@ -303,6 +309,8 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
             fitImage.ClearPixels();
             fitImage.CopyPixelsFrom(image);
+            fitImage.LogicalDimension = image.LogicalDimension;
+            fitImage.TextureScale = image.TextureScale;
             fitImage.Offset = image.Offset;
             fitImage.BlankRowsFromBottom = image.BlankRowsFromBottom;
             fitImage.BlankRowsFromTop = image.BlankRowsFromTop;

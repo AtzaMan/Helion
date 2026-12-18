@@ -42,6 +42,11 @@ public interface IRenderableTextureHandle
     Dimension LogicalDimension { get; }
 
     /// <summary>
+    /// World/HUD display scale multiplier per texture pixel (e.g. 1 / XScale, 1 / YScale from ZDoom TEXTURES).
+    /// </summary>
+    Vec2D TextureScale => Vec2D.One;
+
+    /// <summary>
     /// The offset that was used in the image this was built from.
     /// </summary>
     Vec2I Offset { get; }

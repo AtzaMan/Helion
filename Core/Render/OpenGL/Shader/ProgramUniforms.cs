@@ -24,6 +24,11 @@ public class ProgramUniforms
             Debug.Assert(!m_nameToLocation.ContainsKey(name), $"Trying to add duplicate uniform name: {name}");
 
             m_nameToLocation[name] = location;
+            if (name.EndsWith("[0]", StringComparison.Ordinal))
+            {
+                string baseName = name[..^3];
+                m_nameToLocation.TryAdd(baseName, location);
+            }
         }
     }
 
@@ -35,6 +40,11 @@ public class ProgramUniforms
     public void Set(float value, string name) => Set(value, GetLocation(name));
     public static void Set(float[] value, int location) => GL.Uniform1(location, value.Length, value);
     public void Set(float[] value, string name) => Set(value, GetLocation(name));
+    public static void SetVec4Array(float[] value, int vec4Count, int location)
+    {
+        if (location >= 0 && vec4Count > 0)
+            GL.Uniform4(location, vec4Count, value);
+    }
     public static void Set(Vec2F value, int location) => GL.Uniform2(location, value.X, value.Y);
     public void Set(Vec2F value, string name) => Set(value, GetLocation(name));
     public static void Set(Vec3F value, int location) => GL.Uniform3(location, value.X, value.Y, value.Z);

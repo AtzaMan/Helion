@@ -27,6 +27,7 @@ public abstract class GLTexture : IRenderableTextureHandle, IDisposable
     public Box2F UV => (Vec2F.Zero, Vec2F.One);
     public Dimension Dimension { get; }
     public Dimension LogicalDimension { get; set; }
+    public Vec2D TextureScale { get; set; } = Vec2D.One;
     public Vec2I Offset { get; }
     public readonly int TextureId;
     public string Name;

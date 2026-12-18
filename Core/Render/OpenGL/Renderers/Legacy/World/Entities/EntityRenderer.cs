@@ -147,10 +147,10 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         return unchecked((viewAngle - entityAngle + SpriteFrameRotationAngle) >> 29);
     }
 
-    private int GetOffsetZ(Entity entity, GLLegacyTexture texture, bool isFlatSprite)
+    private int GetOffsetZ(Entity entity, GLLegacyTexture texture, bool isFlatSprite, bool isRollSprite)
     {
         int offsetAmount = texture.Offset.Y - texture.Height;
-        if (isFlatSprite || m_vanillaRender)
+        if (isFlatSprite || isRollSprite || m_vanillaRender)
             return offsetAmount;
 
         if (offsetAmount >= 0 || entity.Definition.Flags.Missile() || entity.Definition.Flags.NoGravity())
@@ -160,10 +160,11 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
             return offsetAmount;
 
         bool isInventoryPickup = entity.Definition.IsInventory && entity.ScriptSpriteIndex < 0;
-        if (!m_spriteClip || texture.Height < m_spriteClipMin || isInventoryPickup)
+        double texScaleY = texture.TextureScale.Y > 0 ? texture.TextureScale.Y : 1.0;
+        if (!m_spriteClip || texture.Height * texScaleY < m_spriteClipMin || isInventoryPickup)
             return MathHelper.Max(offsetAmount, -texture.BlankRowsFromBottom);
 
-        if (entity.Position.Z - entity.HighestFloorSector.Floor.Z < texture.Offset.Y * entity.Scale.Y)
+        if (entity.Position.Z - entity.HighestFloorSector.Floor.Z < texture.Offset.Y * entity.Scale.Y * texScaleY)
         {
             // Truncate to integer pixel amount. This helps the jumpiness for the stock large torches.
             int maxHeight = (int)((texture.Height - texture.BlankRowsFromBottom) * m_spriteClipFactorMax);
@@ -248,6 +249,8 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
             (renderFlags & (int)ZScriptRenderFlags.ForceYBillboard) == 0;
         bool flipX = (renderFlags & (int)ZScriptRenderFlags.XFlip) != 0;
         bool flipY = (renderFlags & (int)ZScriptRenderFlags.YFlip) != 0;
+        bool isRollSprite = (renderFlags & (int)ZScriptRenderFlags.RollSprite) != 0;
+        bool isRollCenter = isRollSprite && (renderFlags & (int)ZScriptRenderFlags.RollCenter) != 0;
 
         var mirrorRotation = entity.Flags.Mirror();
         if (mirrorRotation)
@@ -272,7 +275,14 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         }
 
         var disableFullbright = spriteRotation.BrightmapNoFullbright;
-        var offsetZ = GetOffsetZ(entity, texture, isFlatSprite);
+        double texScaleX = texture.TextureScale.X > 0 ? texture.TextureScale.X : 1.0;
+        double texScaleY = texture.TextureScale.Y > 0 ? texture.TextureScale.Y : 1.0;
+        var offsetZ = GetOffsetZ(entity, texture, isFlatSprite, isRollSprite);
+        if (entity.SpriteOffset.X != 0 || entity.SpriteOffset.Y != 0)
+        {
+            offsetX -= (int)Math.Round(entity.SpriteOffset.X / texScaleX);
+            offsetZ -= (int)Math.Round(entity.SpriteOffset.Y / texScaleY);
+        }
 
         int fuzz;
         RenderStyle renderStyle;
@@ -375,17 +385,17 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         ref var vertex = ref arrayData.Data[length];
         // Multiply the X offset by the rightNormal X/Y to move the sprite according to the player's view
         // Doom graphics are drawn left to right and not centered
-        vertex.Pos.X = (float)entity.Position.X;
-        vertex.Pos.Y = (float)entity.Position.Y;
-        vertex.Pos.Z = posZ;
-        vertex.PrevPos.X = (float)entity.PrevPosition.X;
-        vertex.PrevPos.Y = (float)entity.PrevPosition.Y;
-        vertex.PrevPos.Z = prevPosZ;
+        vertex.Pos.X = (float)(entity.Position.X + entity.WorldOffset.X);
+        vertex.Pos.Y = (float)(entity.Position.Y + entity.WorldOffset.Y);
+        vertex.Pos.Z = posZ + (float)entity.WorldOffset.Z;
+        vertex.PrevPos.X = (float)(entity.PrevPosition.X + entity.WorldOffset.X);
+        vertex.PrevPos.Y = (float)(entity.PrevPosition.Y + entity.WorldOffset.Y);
+        vertex.PrevPos.Z = prevPosZ + (float)entity.WorldOffset.Z;
         vertex.SurfaceOptions = VertexOptions.EntityPackSurface(alpha, fuzz, flipU, colorMapIndex, lightLevel);
         vertex.RenderOptions = VertexOptions.EntityPackRender(
             Renderer.GetLightBufferIndex(sector, WorldStatic.Sector3D && sector.Sectors3D.Length > 0 ? LightBufferType.Wall : LightBufferType.Floor), renderIndex);
-        float scaleX = (float)entity.Scale.X;
-        float scaleY = (float)entity.Scale.Y;
+        float scaleX = (float)(entity.Scale.X * texScaleX);
+        float scaleY = (float)(entity.Scale.Y * texScaleY);
         vertex.TextureInfo = VertexOptions.EntityPackTextureInfo(texture.Width, texture.Height);
         vertex.ArrayIndex = texture.ArrayIndex;
         vertex.Scale = new Vec2F(scaleX, scaleY);
@@ -407,21 +417,186 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
                 : isForceXY
                     ? VertexOptions.EntityOrientXYBillboard
                     : VertexOptions.EntityOrientYBillboard;
-        double orientAngle = isFlatSprite ? (entity.AngleRadians - entity.RollRadians) : entity.AngleRadians;
+        double orientAngle = isFlatSprite
+            ? (entity.AngleRadians - entity.RollRadians)
+            : isWallSprite
+                ? entity.AngleRadians
+                : isRollSprite
+                    ? entity.RollRadians
+                    : 0.0;
 
         vertex.OffsetXYZ = VertexOptions.EntityPackXYZ(offsetX, offsetZ);
         vertex.ShadeColor = VertexOptions.EntityPackShadeColor(shadeColor, shadeMode);
-        vertex.Orientation = VertexOptions.EntityPackOrientation(orientMode, flipY, orientAngle);
+        vertex.Orientation = VertexOptions.EntityPackOrientation(orientMode, flipY, orientAngle, isRollCenter);
         arrayData.Length = length + 1;
 
         if (m_healthBars && entity.Flags.Shootable() && (m_healthBarLimit <= 0 || m_healthBarLimit <= entity.Properties.Health))
             RenderHealthBar(entity, texture, offsetZ, vertex);
     }
 
+    public void RenderTexturedParticle(in Helion.World.Particles.WorldParticle particle, IWorld world, int renderIndex)
+    {
+        string? texName = particle.TextureName;
+        if (string.IsNullOrEmpty(texName))
+            return;
+
+        if (!m_textureManager.TryGet(texName, ResourceNamespace.Sprites, out GLLegacyTexture texture) &&
+            !m_textureManager.TryGet(texName, ResourceNamespace.Undefined, out texture))
+            return;
+
+        if (texture == m_textureManager.NullTexture || texture == m_textureManager.TransparentNullTexture ||
+            texture.Width <= 0 || texture.Height <= 0)
+            return;
+
+        RenderStyle renderStyle = particle.RenderStyle;
+        if (renderStyle == RenderStyle.None)
+            renderStyle = RenderStyle.Translucent;
+        if (renderStyle == RenderStyle.Normal && (particle.Alpha < 0.995f || texture.HasPartialAlpha))
+            renderStyle = RenderStyle.Translucent;
+
+        uint rByte = (uint)Math.Clamp((int)MathF.Round(particle.Color.X * 255f), 0, 255);
+        uint gByte = (uint)Math.Clamp((int)MathF.Round(particle.Color.Y * 255f), 0, 255);
+        uint bByte = (uint)Math.Clamp((int)MathF.Round(particle.Color.Z * 255f), 0, 255);
+        uint rgb24 = (rByte << 16) | (gByte << 8) | bByte;
+
+        int shadeMode;
+        uint shadeColor;
+        if (renderStyle is RenderStyle.Shaded or RenderStyle.AddShaded)
+        {
+            shadeMode = VertexOptions.EntityShadeModeShaded;
+            shadeColor = rgb24;
+        }
+        else if (renderStyle is RenderStyle.Stencil or RenderStyle.AddStencil)
+        {
+            shadeMode = VertexOptions.EntityShadeModeStencil;
+            shadeColor = rgb24;
+        }
+        else if (rgb24 != 0x00FFFFFFu && rgb24 != 0u)
+        {
+            shadeMode = VertexOptions.EntityShadeModeFreezeTint;
+            shadeColor = rgb24;
+        }
+        else
+        {
+            shadeMode = VertexOptions.EntityShadeModeNone;
+            shadeColor = 0u;
+        }
+
+        var sector = world.ToSubsector(particle.Position.X, particle.Position.Y).Sector.GetRenderSector(m_transferHeightView);
+        int lightLevel = particle.Fullbright ? 255 : ((sector.TransferFloorLightSector.LightLevel + sector.TransferCeilingLightSector.LightLevel) / 2);
+
+        var arrayTexture = texture.ParentArrayTexture ?? texture;
+        var renderData = m_dataManager.GetByRenderStyle(renderStyle, arrayTexture);
+        var arrayData = renderData.ArrayData;
+        int length = arrayData.Length;
+        if (arrayData.Capacity < length + 1)
+            arrayData.EnsureCapacity(length + 1);
+
+        float maxDim = Math.Max(1, Math.Max(texture.Width, texture.Height));
+        float scale = MathF.Max(0.01f, particle.Size / maxDim);
+        int offsetX = texture.Width / 2;
+        int offsetZ = -(texture.Height / 2);
+
+        ref var vertex = ref arrayData.Data[length];
+        vertex.Pos = particle.Position;
+        vertex.PrevPos = particle.PrevPosition;
+        vertex.SurfaceOptions = VertexOptions.EntityPackSurface(Math.Clamp(particle.Alpha, 0f, 1f), 0, 0, 0, lightLevel);
+        vertex.RenderOptions = VertexOptions.EntityPackRender(
+            Renderer.GetLightBufferIndex(sector, WorldStatic.Sector3D && sector.Sectors3D.Length > 0 ? LightBufferType.Wall : LightBufferType.Floor), renderIndex);
+        vertex.TextureInfo = VertexOptions.EntityPackTextureInfo(texture.Width, texture.Height);
+        vertex.ArrayIndex = texture.ArrayIndex;
+        vertex.Scale = new Vec2F(scale, scale);
+        vertex.OffsetXYZ = VertexOptions.EntityPackXYZ(offsetX, offsetZ);
+        vertex.ShadeColor = VertexOptions.EntityPackShadeColor(shadeColor, shadeMode);
+        vertex.Orientation = VertexOptions.EntityPackOrientation(VertexOptions.EntityOrientXYBillboard, false, particle.RollRadians);
+        arrayData.Length = length + 1;
+    }
+
+    public void RenderVisualThinker(ZScriptVisualThinkerHost vt, IWorld world, int renderIndex)
+    {
+        if (string.IsNullOrEmpty(vt.TextureName) || vt.Alpha <= 0.001 || vt.RenderStyle == RenderStyle.None)
+            return;
+
+        if (!m_textureManager.TryGet(vt.TextureName, ResourceNamespace.Sprites, out var texture) &&
+            !m_textureManager.TryGet(vt.TextureName, ResourceNamespace.Graphics, out texture) &&
+            !m_textureManager.TryGet(vt.TextureName, ResourceNamespace.Global, out texture))
+        {
+            return;
+        }
+
+        if (texture == null || texture == m_textureManager.NullTexture)
+            return;
+
+        RenderStyle renderStyle = vt.RenderStyle;
+        if (renderStyle == RenderStyle.Normal && (vt.Alpha < 0.995 || texture.HasPartialAlpha))
+            renderStyle = RenderStyle.Translucent;
+
+        uint rgb24 = vt.SColor & 0x00FFFFFFu;
+        int shadeMode;
+        uint shadeColor;
+        if (renderStyle is RenderStyle.Shaded or RenderStyle.AddShaded)
+        {
+            shadeMode = VertexOptions.EntityShadeModeShaded;
+            shadeColor = rgb24 == 0u ? 0x00FFFFFFu : rgb24;
+        }
+        else if (renderStyle is RenderStyle.Stencil or RenderStyle.AddStencil)
+        {
+            shadeMode = VertexOptions.EntityShadeModeStencil;
+            shadeColor = rgb24 == 0u ? 0x00FFFFFFu : rgb24;
+        }
+        else if (rgb24 != 0x00FFFFFFu && rgb24 != 0u)
+        {
+            shadeMode = VertexOptions.EntityShadeModeFreezeTint;
+            shadeColor = rgb24;
+        }
+        else
+        {
+            shadeMode = VertexOptions.EntityShadeModeNone;
+            shadeColor = 0u;
+        }
+
+        var sector = world.ToSubsector(vt.Pos.X, vt.Pos.Y).Sector.GetRenderSector(m_transferHeightView);
+        bool fullbright = (vt.Flags & 1) != 0; // SPF_FULLBRIGHT
+        int lightLevel = fullbright
+            ? 255
+            : (vt.LightLevel >= 0
+                ? Math.Clamp(vt.LightLevel, 0, 255)
+                : ((sector.TransferFloorLightSector.LightLevel + sector.TransferCeilingLightSector.LightLevel) / 2));
+
+        var arrayTexture = texture.ParentArrayTexture ?? texture;
+        var renderData = m_dataManager.GetByRenderStyle(renderStyle, arrayTexture);
+        var arrayData = renderData.ArrayData;
+        int length = arrayData.Length;
+        if (arrayData.Capacity < length + 1)
+            arrayData.EnsureCapacity(length + 1);
+
+        float scaleX = MathF.Max(0.01f, MathF.Abs((float)(vt.Scale.X * texture.TextureScale.X)));
+        float scaleY = MathF.Max(0.01f, MathF.Abs((float)(vt.Scale.Y * texture.TextureScale.Y)));
+        int offsetX = texture.Offset.X != 0 ? texture.Offset.X : texture.Width / 2;
+        int offsetZ = texture.Offset.Y != 0 ? (texture.Offset.Y - texture.Height) : -(texture.Height / 2);
+
+        float rollRadians = (vt.Flags & 64) != 0 ? (float)(vt.Roll * (Math.PI / 180.0)) : 0f; // SPF_ROLL
+        Vec3D prevPos = vt.HasTicked ? vt.Prev : vt.Pos;
+
+        ref var vertex = ref arrayData.Data[length];
+        vertex.Pos = new Vec3F((float)vt.Pos.X, (float)vt.Pos.Y, (float)vt.Pos.Z);
+        vertex.PrevPos = new Vec3F((float)prevPos.X, (float)prevPos.Y, (float)prevPos.Z);
+        vertex.SurfaceOptions = VertexOptions.EntityPackSurface(Math.Clamp((float)vt.Alpha, 0f, 1f), 0, 0, 0, lightLevel);
+        vertex.RenderOptions = VertexOptions.EntityPackRender(
+            Renderer.GetLightBufferIndex(sector, WorldStatic.Sector3D && sector.Sectors3D.Length > 0 ? LightBufferType.Wall : LightBufferType.Floor), renderIndex);
+        vertex.TextureInfo = VertexOptions.EntityPackTextureInfo(texture.Width, texture.Height);
+        vertex.ArrayIndex = texture.ArrayIndex;
+        vertex.Scale = new Vec2F(scaleX, scaleY);
+        vertex.OffsetXYZ = VertexOptions.EntityPackXYZ(offsetX, offsetZ);
+        vertex.ShadeColor = VertexOptions.EntityPackShadeColor(shadeColor, shadeMode);
+        vertex.Orientation = VertexOptions.EntityPackOrientation(VertexOptions.EntityOrientXYBillboard, false, rollRadians);
+        arrayData.Length = length + 1;
+    }
+
     private void RenderHealthBar(Entity entity, GLLegacyTexture texture, float offsetZ, in EntityVertex entityVertex)
     {
         // Don't let the bar bounce back and forth in height (eg Lost Soul)
-        var offset = (int)((offsetZ + texture.Height - texture.BlankRowsFromTop) * (float)entity.Scale.Y) + 4;
+        var offset = (int)((offsetZ + texture.Height - texture.BlankRowsFromTop) * (float)(entity.Scale.Y * texture.TextureScale.Y)) + 4;
         if (offset > entity.Properties.HealthBarOffset)
             entity.Properties.HealthBarOffset = offset;
         else
@@ -465,6 +640,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         program.SectorFogTexture(BindTextures.SectorFog);
         program.ExtraLight(renderInfo.Uniforms.ExtraLightOrColorMapIndex);
         program.Spotlight(renderInfo.Uniforms.Spotlight);
+        program.DynamicPointLights(renderInfo.Uniforms.DynamicPointLights);
         program.HasInvulnerability(renderInfo.Uniforms.DrawInvulnerability);
         program.PowerupColormap(renderInfo.Uniforms.PowerupColormap);
         program.LightLevelMix(renderInfo.Uniforms.Mix);

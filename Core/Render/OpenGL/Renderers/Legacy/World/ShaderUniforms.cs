@@ -8,6 +8,10 @@ namespace Helion.Render.OpenGL.Renderers.Legacy.World;
 public record struct ColorMapUniforms(int GlobalIndex, int SkyIndex, int SectorIndex);
 public record struct ColorMixUniforms(Vec3F Global, Vec3F Sky, Vec3F Sector);
 public record struct SpotlightUniforms(bool Active, Vec3F Position, Vec3F Direction, float Range, float InnerCos, float OuterCos, Vec3F Color);
+public record struct DynamicPointLightsUniforms(int Count, float[]? PosRadius, float[]? ColorFlags)
+{
+    public const int MaxLights = 32;
+}
 public record struct PowerupColormapUniforms(bool Active, Vec3F Start, Vec3F End);
 
 public struct ShaderUniforms(
@@ -32,7 +36,8 @@ public struct ShaderUniforms(
     float downScaleAmount,
     SpotlightUniforms spotlight,
     PowerupColormapUniforms powerupColormap = default,
-    int blackColorMapIndex = 0)
+    int blackColorMapIndex = 0,
+    DynamicPointLightsUniforms dynamicPointLights = default)
 {
     public const int ViewBlendFog = 2;
     public const int NoViewBlendSectorIndex = -1;
@@ -64,6 +69,7 @@ public struct ShaderUniforms(
     public int ViewBlendFogSectorIndex = viewBlendSectorFogIndex;
     public float DownScaleAmount = downScaleAmount;
     public SpotlightUniforms Spotlight = spotlight;
+    public DynamicPointLightsUniforms DynamicPointLights = dynamicPointLights;
     public PowerupColormapUniforms PowerupColormap = powerupColormap;
     public int BlackColorMapIndex = blackColorMapIndex;
 }

@@ -380,26 +380,26 @@ public class FragFunction
         if ((options & FragColorFunctionOptions.Brightmaps) == 0)
         {
             return hasSpotlight
-                ? "fragColor.rgb *= min(vec3(1.0), vec3(lightLevel) + spotlightLight);"
+                ? "fragColor.rgb *= clamp(vec3(lightLevel) + spotlightLight, vec3(0.0), vec3(1.0));"
                 : "fragColor.rgb *= lightLevel;";
         }
 
         string baseLight = hasSpotlight
-            ? "min(vec3(1.0), vec3(lightLevel) + spotlightLight)"
+            ? "clamp(vec3(lightLevel) + spotlightLight, vec3(0.0), vec3(1.0))"
             : "lightLevel";
 
         if ((options & FragColorFunctionOptions.EntityShade) != 0)
         {
             return $@"
             if (useBrightmaps == 1 && shadeColorFrag.a < 1.5)
-                fragColor.rgb *= min(vec3(1.0), texture(brightmapTexture, vec3(texUV, boundTextureIndex)).rgb + vec3(lightLevel){dynamicLight});
+                fragColor.rgb *= clamp(texture(brightmapTexture, vec3(texUV, boundTextureIndex)).rgb + vec3(lightLevel){dynamicLight}, vec3(0.0), vec3(1.0));
             else
                 fragColor.rgb *= {baseLight};";
         }
 
         return $@"
             if (useBrightmaps == 1)
-                fragColor.rgb *= min(vec3(1.0), texture(brightmapTexture, vec3(texUV, boundTextureIndex)).rgb + vec3(lightLevel){dynamicLight});
+                fragColor.rgb *= clamp(texture(brightmapTexture, vec3(texUV, boundTextureIndex)).rgb + vec3(lightLevel){dynamicLight}, vec3(0.0), vec3(1.0));
             else
                 fragColor.rgb *= {baseLight};";
     }
