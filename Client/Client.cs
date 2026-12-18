@@ -206,8 +206,9 @@ public partial class Client : IDisposable, IInputManagement
         if (string.IsNullOrEmpty(verb))
             return false;
 
-        // netevent only applies when the active mod defines ZScript EventHandlers.
-        if (verb.Equals("netevent", StringComparison.OrdinalIgnoreCase))
+        // event / netevent only apply when the active mod defines ZScript EventHandlers.
+        if (verb.Equals("netevent", StringComparison.OrdinalIgnoreCase) ||
+            verb.Equals("event", StringComparison.OrdinalIgnoreCase))
             return m_archiveCollection.HasZScriptEventHandlers();
 
         if (m_archiveCollection.IsModCommandActive(segment))
@@ -640,8 +641,13 @@ public partial class Client : IDisposable, IInputManagement
             PrepareTransition();
         }
 
-        AddLoadingLayer($"Loading {load.MapInfoDef.GetDisplayNameWithPrefix(m_archiveCollection.Language)}...",
+        var loadingLayer = AddLoadingLayer($"Loading {load.MapInfoDef.GetDisplayNameWithPrefix(m_archiveCollection.Language)}...",
             m_layerManager.WorldLayer == null ? m_archiveCollection.GameInfo.TitlePage : string.Empty);
+        if (m_layerManager.WorldLayer == null && m_archiveCollection.StartupScreen?.StartupImage != null)
+        {
+            loadingLayer.StartupScreen = m_archiveCollection.StartupScreen;
+            loadingLayer.AutoAnimateProgress = true;
+        }
 
         var worldLayer = m_layerManager.WorldLayer;
         if (worldLayer != null)

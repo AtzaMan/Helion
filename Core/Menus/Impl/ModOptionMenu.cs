@@ -30,6 +30,8 @@ public sealed class ModOptionMenu : Menu
     private readonly MenuLayer m_parent;
     private readonly MenuDefOptionMenu m_def;
     private string? m_rebindingCommand;
+    private string? m_editingTextCVar;
+    private string m_editingTextBuffer = string.Empty;
     private IMenuComponent? m_sliderHoldComponent;
     private int m_sliderHoldDirection;
     private int m_sliderHoldRepeats;
@@ -49,7 +51,8 @@ public sealed class ModOptionMenu : Menu
     public bool IsBuyRelatedMenu { get; }
     public int ScrollOffset { get; private set; }
     public int VisibleRowCount { get; set; } = MaxVisibleRows;
-    public bool IsCapturingKey => m_rebindingCommand != null;
+    public bool IsCapturingKey => m_rebindingCommand != null || m_editingTextCVar != null;
+    public bool IsEditingText => m_editingTextCVar != null;
     public string? CapturingCommand => m_rebindingCommand;
 
     private static Key[] BuildBindableKeys()
@@ -86,7 +89,7 @@ public sealed class ModOptionMenu : Menu
         foreach (var item in def.Items)
         {
             string label = ResolveLabel(item.Label);
-            string? tooltip = string.IsNullOrWhiteSpace(item.Tooltip) ? null : ResolveLabel(item.Tooltip);
+            string? tooltip = string.IsNullOrWhiteSpace(item.Tooltip) ? ResolveAutoTooltip(item.CommandOrCVar) : ResolveLabel(item.Tooltip);
             switch (item.Kind)
             {
                 case MenuDefItemKind.StaticText:
@@ -146,6 +149,33 @@ public sealed class ModOptionMenu : Menu
                         valueProvider: () => FormatOptionValue(cvarName, optValuesName),
                         leftAction: () => StepOption(cvarName, optValuesName, -1),
                         rightAction: () => StepOption(cvarName, optValuesName, +1),
+                        tooltip: tooltip));
+                    break;
+                }
+
+                case MenuDefItemKind.FlagOption:
+                {
+                    string cvarName = item.CommandOrCVar;
+                    string optValuesName = item.OptionValuesName;
+                    int flagBit = item.FlagBit;
+                    components.Add(new MenuModRowComponent(
+                        label,
+                        action: () => { ToggleFlagOption(cvarName, flagBit); return null; },
+                        valueProvider: () => FormatFlagOptionValue(cvarName, optValuesName, flagBit),
+                        leftAction: () => ToggleFlagOption(cvarName, flagBit),
+                        rightAction: () => ToggleFlagOption(cvarName, flagBit),
+                        tooltip: tooltip));
+                    break;
+                }
+
+                case MenuDefItemKind.TextField:
+                {
+                    string cvarName = item.CommandOrCVar;
+                    components.Add(new MenuModRowComponent(
+                        label,
+                        action: () => { BeginTextEdit(cvarName); return null; },
+                        valueProvider: () => FormatTextFieldValue(cvarName),
+                        deleteAction: () => { SetCVarString(cvarName, string.Empty); return null; },
                         tooltip: tooltip));
                     break;
                 }
@@ -216,6 +246,13 @@ public sealed class ModOptionMenu : Menu
 
     public override void HandleInput(IConsumableInput input)
     {
+        if (m_editingTextCVar != null)
+        {
+            HandleTextEditInput(input);
+            input.ConsumeAll();
+            return;
+        }
+
         if (m_rebindingCommand != null)
         {
             HandleKeyCaptureInput(input);
@@ -648,9 +685,159 @@ public sealed class ModOptionMenu : Menu
     {
         if (string.IsNullOrEmpty(raw))
             return string.Empty;
+
+        string text = raw;
         if (raw.StartsWith('$'))
-            return ArchiveCollection.Language.GetMessage(raw);
-        return raw;
+        {
+            string looked = ArchiveCollection.Language.GetMessage(raw);
+            text = !string.IsNullOrEmpty(looked) ? looked : raw[1..];
+        }
+
+        return SanitizeMenuLabel(text);
+    }
+
+    private string? ResolveAutoTooltip(string commandOrCVar)
+    {
+        if (string.IsNullOrWhiteSpace(commandOrCVar))
+            return null;
+
+        string key = "$TIP_" + commandOrCVar.Trim().Replace(' ', '_');
+        string looked = ArchiveCollection.Language.GetMessage(key);
+        if (string.IsNullOrEmpty(looked))
+            return null;
+
+        string sanitized = SanitizeMenuLabel(looked);
+        return string.IsNullOrEmpty(sanitized) ? null : sanitized;
+    }
+
+    public static string SanitizeMenuLabel(string raw)
+    {
+        if (string.IsNullOrEmpty(raw))
+            return string.Empty;
+
+        var sb = new System.Text.StringBuilder(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            if ((c == '\\' && i + 1 < raw.Length && (raw[i + 1] == 'c' || raw[i + 1] == 'C')) || c == '\x1c')
+            {
+                int next = c == '\\' ? i + 2 : i + 1;
+                if (next < raw.Length && raw[next] == '[')
+                {
+                    int close = raw.IndexOf(']', next + 1);
+                    if (close >= 0)
+                    {
+                        i = close;
+                        continue;
+                    }
+                }
+                if (next < raw.Length)
+                {
+                    i = next;
+                    continue;
+                }
+            }
+            if (c == '\r' || c == '\n')
+            {
+                if (sb.Length > 0 && sb[^1] != ' ')
+                    sb.Append(' ');
+                continue;
+            }
+            if (c == '↳' || c == '→')
+            {
+                sb.Append("> ");
+                continue;
+            }
+            if (c >= 0x20 && c <= 0x7E)
+                sb.Append(c);
+        }
+
+        return sb.ToString().Trim();
+    }
+
+    private void BeginTextEdit(string cvarName)
+    {
+        m_editingTextCVar = cvarName;
+        m_editingTextBuffer = GetCVarString(cvarName);
+        if (m_editingTextBuffer == "0" &&
+            (!ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(cvarName, out var entry) || entry.DefaultValue.Length == 0))
+            m_editingTextBuffer = string.Empty;
+        SoundManager.PlayStaticSound(Constants.MenuSounds.Choose);
+    }
+
+    private void HandleTextEditInput(IConsumableInput input)
+    {
+        if (input.ConsumeKeyPressed(Key.Escape))
+        {
+            m_editingTextCVar = null;
+            SoundManager.PlayStaticSound(Constants.MenuSounds.Backup);
+            return;
+        }
+
+        if (input.ConsumeKeyPressed(Key.Enter))
+        {
+            string target = m_editingTextCVar!;
+            m_editingTextCVar = null;
+            SetCVarString(target, m_editingTextBuffer);
+            SoundManager.PlayStaticSound(Constants.MenuSounds.Choose);
+            return;
+        }
+
+        if (input.ConsumePressOrMenuHold(Key.Backspace))
+        {
+            if (m_editingTextBuffer.Length > 0)
+                m_editingTextBuffer = m_editingTextBuffer[..^1];
+        }
+
+        var typed = input.ConsumeTypedCharacters();
+        if (!typed.IsEmpty)
+        {
+            for (int i = 0; i < typed.Length; i++)
+            {
+                char ch = typed[i];
+                if (ch >= 0x20 && ch <= 0x7E && m_editingTextBuffer.Length < 48)
+                    m_editingTextBuffer += ch;
+            }
+        }
+    }
+
+    private string FormatTextFieldValue(string cvarName)
+    {
+        if (m_editingTextCVar != null && m_editingTextCVar.Equals(cvarName, StringComparison.OrdinalIgnoreCase))
+            return m_editingTextBuffer + "_";
+
+        string raw = GetCVarString(cvarName);
+        return string.IsNullOrEmpty(raw) ? "(empty)" : raw;
+    }
+
+    private string FormatFlagOptionValue(string cvarName, string valuesName, int flagBit)
+    {
+        int mask = 1 << Math.Clamp(flagBit, 0, 30);
+        int currentInt = 0;
+        if (double.TryParse(GetCVarString(cvarName), NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
+            currentInt = (int)Math.Round(d);
+
+        bool isSet = (currentInt & mask) != 0;
+        string targetVal = isSet ? "1" : "0";
+        var choices = GetOptionChoices(valuesName);
+        foreach (var (val, lbl) in choices)
+        {
+            if (ValuesMatch(targetVal, val))
+                return ResolveLabel(lbl);
+        }
+
+        return isSet ? "On" : "Off";
+    }
+
+    private void ToggleFlagOption(string cvarName, int flagBit)
+    {
+        int mask = 1 << Math.Clamp(flagBit, 0, 30);
+        int currentInt = 0;
+        if (double.TryParse(GetCVarString(cvarName), NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
+            currentInt = (int)Math.Round(d);
+
+        int nextInt = currentInt ^ mask;
+        SetCVarString(cvarName, nextInt.ToString(CultureInfo.InvariantCulture));
     }
 
     private string GetCVarString(string name)

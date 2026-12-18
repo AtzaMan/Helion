@@ -13,6 +13,7 @@ using Helion.Render.OpenGL.Renderers.Legacy.World.Shader;
 using Helion.Render.OpenGL.Texture.Fonts;
 using Helion.Render.OpenGL.Util;
 using Helion.Resources;
+using Helion.Resources.Definitions.Decorate.Properties.Enums;
 using Helion.Resources.Definitions.Decorate.States;
 using Helion.Resources.Definitions.MapInfo;
 using Helion.Resources.Definitions.StatusBar;
@@ -77,6 +78,8 @@ public partial class WorldLayer
     private readonly List<WorldMessage> m_messages = [];
 
     private readonly Dictionary<(int SpriteIndex, int Frame), string> m_weaponSpriteNameCache = [];
+    private readonly List<(int Layer, FrameState State)> m_weaponLayerBuffer = [];
+    private static readonly int[] s_quadIndices = [0, 1, 2, 0, 2, 3];
     private string m_renderMessageBufferString = StringBuffer.GetString();
     
     private readonly SpanString m_fpsString = new();
@@ -193,10 +196,15 @@ public partial class WorldLayer
                     cam);
             }
 
-            bool useFullscreenSbar = sbarInfo.HasFullscreen && !automapVisible && !isHiddenLayout && isMinimalLayout;
+            bool hasCustomZScriptStatusBar = World.ZScriptRuntime?.HasCustomStatusBar == true;
+            bool useFullscreenSbar = !hasCustomZScriptStatusBar && sbarInfo.HasFullscreen && !automapVisible && !isHiddenLayout && isMinimalLayout;
             bool visorOverlayRendered = false;
             HudOccupiedRegions activeRegions;
-            if (useFullscreenSbar)
+            if (hasCustomZScriptStatusBar)
+            {
+                activeRegions = HudOccupiedRegions.Empty(hud.Dimension.Height);
+            }
+            else if (useFullscreenSbar)
             {
                 sbarInfo.RenderFullscreen(hud, World, World.GetCameraPlayer(), m_scale);
                 visorOverlayRendered = sbarInfo.LastRenderedVisorOverlay;
@@ -281,6 +289,7 @@ public partial class WorldLayer
                 m_zscriptViewPos.X = cam.Position.X;
                 m_zscriptViewPos.Y = cam.Position.Y;
                 m_zscriptViewPos.Z = cam.Position.Z;
+                int zscriptHudState = isHiddenLayout ? 2 : (isClassicStatusBar ? 0 : 1);
                 World.ZScriptRuntime.RenderOverlay(
                     m_zscriptScreenDrawer,
                     m_zscriptViewPos,
@@ -288,7 +297,8 @@ public partial class WorldLayer
                     -cam.PitchRadians * ZScriptMath.RadToDeg,
                     cam.RollRadians * ZScriptMath.RadToDeg,
                     m_lastTickInfo.Fraction,
-                    cam);
+                    cam,
+                    zscriptHudState);
             }
             hud.DrawPalette(false);
 
@@ -805,17 +815,33 @@ public partial class WorldLayer
 
             // Push the gun sprite up based on the status bar height
             int yOffset = HudView.GetWeaponOffset(GetActiveStatusBarLayout());
-            DrawHudWeapon(hud, Player.AnimationWeapon.FrameState, yOffset);
-            if (Player.AnimationWeapon.FlashState.Frame.BranchType != ActorStateBranch.Stop)
-                DrawHudWeapon(hud, Player.AnimationWeapon.FlashState, yOffset);
+            var animWeapon = Player.AnimationWeapon;
+            m_weaponLayerBuffer.Clear();
+            m_weaponLayerBuffer.Add((1, animWeapon.FrameState));
+            if (!animWeapon.FlashState.Frame.IsNullFrame && animWeapon.FlashState.Frame.BranchType != ActorStateBranch.Stop)
+                m_weaponLayerBuffer.Add((1000, animWeapon.FlashState));
 
-            if (Player.AnimationWeapon.Overlays != null && Player.AnimationWeapon.Overlays.Count > 0)
+            if (animWeapon.Overlays != null && animWeapon.Overlays.Count > 0)
             {
-                foreach (var ov in Player.AnimationWeapon.Overlays.Values)
+                foreach (var (layerId, ov) in animWeapon.Overlays)
                 {
-                    if (!ov.Frame.IsNullFrame && !ov.Frame.IsInvisible && ov.Frame.BranchType != ActorStateBranch.Stop)
-                        DrawHudWeapon(hud, ov, yOffset);
+                    if (layerId == 1 || layerId == 1000)
+                        continue;
+                    if (!ov.Frame.IsNullFrame && ov.Frame.BranchType != ActorStateBranch.Stop)
+                        m_weaponLayerBuffer.Add((layerId, ov));
                 }
+            }
+
+            if (m_weaponLayerBuffer.Count > 1)
+                m_weaponLayerBuffer.Sort(static (a, b) => a.Layer.CompareTo(b.Layer));
+
+            for (int i = 0; i < m_weaponLayerBuffer.Count; i++)
+            {
+                var (layerId, fs) = m_weaponLayerBuffer[i];
+                Weapon.OverlayMetadata meta = animWeapon.OverlayMeta != null && animWeapon.OverlayMeta.TryGetValue(layerId, out var existingMeta)
+                    ? existingMeta
+                    : (layerId == 1 ? Weapon.OverlayMetadata.DefaultWeapon : Weapon.OverlayMetadata.DefaultOverlay);
+                DrawHudWeapon(hud, fs, yOffset, layerId, meta);
             }
 
             hudContext.DrawColorMap = false;
@@ -832,17 +858,30 @@ public partial class WorldLayer
         return (short)((sector.SetTransferFloorLightSector.LightLevel + sector.SetTransferCeilingLightSector.LightLevel) / 2);
     }
 
-    private void DrawHudWeapon(IHudRenderContext hud, in FrameState frameState, int yOffset)
+    private void DrawHudWeapon(IHudRenderContext hud, in FrameState frameState, int yOffset, int layerId, in Weapon.OverlayMetadata meta)
     {
         if (Player.IsChaseCamera())
             return;
 
-        // Skip 2D weapon sprite when rendered as a 3D HUD voxel model in the world perspective pass
-        if (m_config.Render.Voxels &&
-            World.ArchiveCollection.Voxels.GetVoxel(frameState.Frame.SpriteIndex, frameState.Frame.Frame) != null)
+        if (meta.RenderStyle == RenderStyle.None || meta.Alpha <= 0.001f)
             return;
 
-        string sprite = GetHudWeaponSpriteString(frameState);
+        int spriteIndex = meta.SpriteIndexOverride >= 0 ? meta.SpriteIndexOverride : frameState.Frame.SpriteIndex;
+        int frameNum = meta.FrameOverride >= 0 ? meta.FrameOverride : frameState.Frame.Frame;
+
+        if (spriteIndex == World.ArchiveCollection.EntityFrameTable.InvisibleSpriteIndex)
+            return;
+        if (meta.SpriteIndexOverride < 0 && frameState.Frame.IsInvisible)
+            return;
+
+        // Skip 2D weapon sprite when rendered as a 3D HUD voxel model in the world perspective pass
+        if (layerId == 1 && m_config.Render.Voxels &&
+            World.ArchiveCollection.Voxels.GetVoxel(spriteIndex, frameNum) != null)
+            return;
+
+        string sprite = GetHudWeaponSpriteString(frameState, spriteIndex, frameNum);
+        if (string.IsNullOrEmpty(sprite))
+            return;
 
         if (!hud.Textures.TryGet(sprite, out var handle, SpriteLookupNamespace))
             return;
@@ -876,35 +915,134 @@ public partial class WorldLayer
         if (colorMixUniforms.Sector != Vec3F.One)
             colorMix = colorMixUniforms.Sector;
 
-        var lightLevelColor =
+        Color lightLevelColor =
             ((byte)Math.Min(lightLevel * colorMix.X, 255),
             (byte)Math.Min(lightLevel * colorMix.Y, 255),
             (byte)Math.Min(lightLevel * colorMix.Z, 255));
 
-        var offset = handle.Offset;
+        Vec2D texScale = handle.TextureScale;
+        var offset = (Math.Abs(texScale.X - 1.0) > 1e-6 || Math.Abs(texScale.Y - 1.0) > 1e-6)
+            ? new Vec2I((int)Math.Round(handle.Offset.X * texScale.X), (int)Math.Round(handle.Offset.Y * texScale.Y))
+            : handle.Offset;
         offset.Y += yOffset;
         offset = TranslateDoomOffset(offset);
-        var hudBox = GetInterpolatePlayerWeaponBox(hud, handle, offset);
+        var hudBox = GetInterpolatePlayerWeaponBox(hud, handle, offset, layerId, meta);
 
-        hud.Image(sprite, hudBox, color: lightLevelColor, colorMapIndex: colorMapIndex, resourceNamespace: SpriteLookupNamespace, brightmap: brightmap, flipX: Player.WeaponFlipX);
+        bool flagFlip = (meta.Flags & (Weapon.PsprFlagFlip | Weapon.PsprFlagMirror)) != 0;
+        bool flipX = layerId == 1 ? (Player.WeaponFlipX ^ flagFlip) : flagFlip;
+        float alpha = ((meta.Flags & (Weapon.PsprFlagAlpha | Weapon.PsprFlagForceAlpha)) != 0 || meta.Alpha < 0.999f)
+            ? Math.Clamp(meta.Alpha, 0f, 1f)
+            : 1f;
+
+        if (Math.Abs(meta.Rotation) > 0.01)
+        {
+            DrawRotatedHudWeapon(hud, sprite, hudBox, meta.Pivot, meta.Rotation, lightLevelColor, alpha, flipX);
+            return;
+        }
+
+        hud.Image(sprite, hudBox, color: lightLevelColor, alpha: alpha, colorMapIndex: colorMapIndex, resourceNamespace: SpriteLookupNamespace, brightmap: brightmap, flipX: flipX);
     }
 
-    private HudBox GetInterpolatePlayerWeaponBox(IHudRenderContext hud, IRenderableTextureHandle handle, Vec2I offset)
+    private static void DrawRotatedHudWeapon(IHudRenderContext hud, string sprite, HudBox hudBox, Vec2D pivot,
+        double rotationDegrees, Color color, float alpha, bool flipX)
+    {
+        float x0 = hudBox.Min.X;
+        float y0 = hudBox.Min.Y;
+        float x1 = hudBox.Max.X;
+        float y1 = hudBox.Max.Y;
+        float px = x0 + (x1 - x0) * (float)Math.Clamp(pivot.X, 0.0, 1.0);
+        float py = y0 + (y1 - y0) * (float)Math.Clamp(pivot.Y, 0.0, 1.0);
+
+        double rad = -rotationDegrees * (Math.PI / 180.0);
+        float cos = (float)Math.Cos(rad);
+        float sin = (float)Math.Sin(rad);
+
+        static Vec2F Rotate(float x, float y, float cx, float cy, float c, float s)
+        {
+            float dx = x - cx;
+            float dy = y - cy;
+            return new Vec2F(cx + dx * c - dy * s, cy + dx * s + dy * c);
+        }
+
+        Vec2F[] positions =
+        [
+            Rotate(x0, y0, px, py, cos, sin),
+            Rotate(x1, y0, px, py, cos, sin),
+            Rotate(x1, y1, px, py, cos, sin),
+            Rotate(x0, y1, px, py, cos, sin)
+        ];
+
+        float u0 = flipX ? 1f : 0f;
+        float u1 = flipX ? 0f : 1f;
+        Vec2F[] uvs =
+        [
+            new Vec2F(u0, 0f),
+            new Vec2F(u1, 0f),
+            new Vec2F(u1, 1f),
+            new Vec2F(u0, 1f)
+        ];
+
+        hud.TexturedTriangles(sprite, positions, uvs, s_quadIndices, SpriteLookupNamespace, color: color, alpha: alpha);
+    }
+
+    private HudBox GetInterpolatePlayerWeaponBox(IHudRenderContext hud, IRenderableTextureHandle handle, Vec2I offset,
+        int layerId, in Weapon.OverlayMetadata meta)
     {
         Vec2D scale = GetDoomScale(hud, out int centeredOffsetX);
-        var prevWeaponOffset = Player.PrevWeaponOffset + Player.PrevWeaponBobOffset;
-        var weaponOffset = Player.WeaponOffset + Player.WeaponBobOffset;
+        bool addBob = (meta.Flags & Weapon.PsprFlagAddBob) != 0 && !Player.WeaponNoBob;
+        Vec2D prevWeaponOffset;
+        Vec2D weaponOffset;
 
-        var prevBox = TranslateDoomImageDimensions(offset.X + prevWeaponOffset.X,
-            offset.Y + prevWeaponOffset.Y,
-            handle.Dimension.Width,
-            handle.Dimension.Height,
+        if (layerId == 1)
+        {
+            prevWeaponOffset = Player.PrevWeaponOffset;
+            weaponOffset = Player.WeaponOffset;
+        }
+        else
+        {
+            prevWeaponOffset = meta.PrevOffset;
+            weaponOffset = meta.Offset;
+            if ((meta.Flags & Weapon.PsprFlagAddWeapon) != 0)
+            {
+                prevWeaponOffset += new Vec2D(Player.PrevWeaponOffset.X, Player.PrevWeaponOffset.Y - Constants.WeaponTop);
+                weaponOffset += new Vec2D(Player.WeaponOffset.X, Player.WeaponOffset.Y - Constants.WeaponTop);
+            }
+        }
+
+        if (addBob)
+        {
+            prevWeaponOffset += Player.PrevWeaponBobOffset;
+            weaponOffset += Player.WeaponBobOffset;
+        }
+
+        double w = handle.Dimension.Width * handle.TextureScale.X;
+        double h = handle.Dimension.Height * handle.TextureScale.Y;
+        double sx = meta.Scale.X;
+        double sy = meta.Scale.Y;
+        double scaledW = w;
+        double scaledH = h;
+        double scaleShiftX = 0.0;
+        double scaleShiftY = 0.0;
+        if (Math.Abs(sx - 1.0) > 0.0001 || Math.Abs(sy - 1.0) > 0.0001)
+        {
+            double pivotLocalX = (meta.Pivot.X >= 0.0 && meta.Pivot.X <= 1.0) ? w * meta.Pivot.X : meta.Pivot.X;
+            double pivotLocalY = (meta.Pivot.Y >= 0.0 && meta.Pivot.Y <= 1.0) ? h * meta.Pivot.Y : meta.Pivot.Y;
+            scaleShiftX = pivotLocalX * (1.0 - sx);
+            scaleShiftY = pivotLocalY * (1.0 - sy);
+            scaledW = w * sx;
+            scaledH = h * sy;
+        }
+
+        var prevBox = TranslateDoomImageDimensions(offset.X + prevWeaponOffset.X + scaleShiftX,
+            offset.Y + prevWeaponOffset.Y + scaleShiftY,
+            scaledW,
+            scaledH,
             scale);
 
-        var box = TranslateDoomImageDimensions(offset.X + weaponOffset.X,
-            offset.Y + weaponOffset.Y,
-            handle.Dimension.Width,
-            handle.Dimension.Height,
+        var box = TranslateDoomImageDimensions(offset.X + weaponOffset.X + scaleShiftX,
+            offset.Y + weaponOffset.Y + scaleShiftY,
+            scaledW,
+            scaledH,
             scale);
 
         var prevBoxMin = prevBox.Min.Double;
@@ -918,7 +1056,7 @@ public partial class WorldLayer
         return new HudBox(interpolatedMin + centeredOffset, interpolatedMax + centeredOffset);
     }
 
-    private static HudBox TranslateDoomImageDimensions(double x, double y, int width, int height, Vec2D scale)
+    private static HudBox TranslateDoomImageDimensions(double x, double y, double width, double height, Vec2D scale)
     {
         var start = (new Vec2D(x, y) * scale).Int;
         var end = (new Vec2D(x + width, y + height) * scale).Int;
@@ -943,13 +1081,19 @@ public partial class WorldLayer
         return scale;
     }
 
-    private string GetHudWeaponSpriteString(in FrameState frameState)
+    private string GetHudWeaponSpriteString(in FrameState frameState, int spriteIndex, int frameNum)
     {
-        var key = (frameState.Frame.SpriteIndex, frameState.Frame.Frame);
+        var key = (spriteIndex, frameNum);
         if (m_weaponSpriteNameCache.TryGetValue(key, out string? cached))
             return cached;
 
-        string sprite = $"{frameState.Frame.Sprite}{(char)(frameState.Frame.Frame + 'A')}0";
+        string? spriteName = spriteIndex == frameState.Frame.SpriteIndex
+            ? frameState.Frame.Sprite
+            : World.ArchiveCollection.EntityFrameTable.GetSpriteName(spriteIndex);
+        if (string.IsNullOrEmpty(spriteName))
+            return string.Empty;
+
+        string sprite = $"{spriteName}{(char)(frameNum + 'A')}0";
         m_weaponSpriteNameCache[key] = sprite;
         return sprite;
     }

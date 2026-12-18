@@ -131,12 +131,15 @@ public class ConsumableInput : IConsumableInput
 
     public void IterateCommands(IList<KeyCommandItem> commands, Func<IConsumableInput, KeyCommandItem, bool> onCommand)
     {
+        if (m_allConsumed)
+            return;
+
         m_iteratePressedKeys.Clear();
         Manager.GetPressedKeys(m_iteratePressedKeys);
         for (int i = 0; i < m_iteratePressedKeys.Length; i++)
         {
             var key = m_iteratePressedKeys[i];
-            if (!Manager.IsKeyDown(key))
+            if (m_inputDownConsumed.Contains(key) || !Manager.IsKeyDown(key))
                 continue;
 
             bool executed = false;

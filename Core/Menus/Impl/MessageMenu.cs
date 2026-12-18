@@ -29,11 +29,18 @@ public class MessageMenu : Menu
         ClearMenus = clearMenus;
         m_confirmWithEnter = confirmWithEnter;
 
+        int linePadding = text.Count > 5 ? 4 : 8;
         for (int i = 0; i < text.Count; i++)
         {
+            if (string.IsNullOrWhiteSpace(text[i]))
+            {
+                Components = Components.Add(new MenuPaddingComponent(linePadding + 2));
+                continue;
+            }
+
             Components = Components.Add(new MenuSmallTextComponent(text[i], font: font, lineWrap: true));
             if (i != text.Count - 1)
-                Components = Components.Add(new MenuPaddingComponent(8));
+                Components = Components.Add(new MenuPaddingComponent(linePadding));
         }
 
         SetToFirstActiveComponent();

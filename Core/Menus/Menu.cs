@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Helion.Audio.Sounds;
 using Helion.Menus.Base;
 using Helion.Resources.Archives.Collection;
+using Helion.Resources.Definitions.ZDoom;
 using Helion.Util;
 using Helion.Util.Configs;
 using Helion.Util.Consoles;
@@ -27,6 +28,7 @@ public abstract class Menu
     public readonly bool LeftAlign;
     public readonly bool ClearOnClose;
     public bool RowLocked { get; protected set; }
+    public MenuDefListMenu? CustomListMenu { get; protected set; }
 
     public ImmutableList<IMenuComponent> Components = [];
 

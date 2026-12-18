@@ -110,6 +110,19 @@ public partial class Client
         world.Summon(world.Player, def, options);
     }
 
+    [ConsoleCommand("event", "Dispatches a ZScript EventHandler ConsoleProcess event")]
+    private void ConsoleEventCommand(ConsoleCommandEventArgs args)
+    {
+        if (m_layerManager.WorldLayer == null || args.Args.Count < 1)
+            return;
+
+        var world = m_layerManager.WorldLayer.World;
+        int a0 = args.Args.Count > 1 && int.TryParse(args.Args[1], out int p0) ? p0 : 0;
+        int a1 = args.Args.Count > 2 && int.TryParse(args.Args[2], out int p1) ? p1 : 0;
+        int a2 = args.Args.Count > 3 && int.TryParse(args.Args[3], out int p2) ? p2 : 0;
+        world.ZScriptRuntime?.Events.OnConsoleProcess(world.Player.PlayerNumber, args.Args[0], isManual: true, a0, a1, a2);
+    }
+
     [ConsoleCommand("netevent", "Dispatches a ZScript EventHandler NetworkProcess event")]
     private void NetEvent(ConsoleCommandEventArgs args)
     {
@@ -117,7 +130,10 @@ public partial class Client
             return;
 
         var world = m_layerManager.WorldLayer.World;
-        world.ZScriptRuntime?.Events.OnNetworkEvent(world.Player.PlayerNumber, args.Args[0], isManual: true);
+        int a0 = args.Args.Count > 1 && int.TryParse(args.Args[1], out int p0) ? p0 : 0;
+        int a1 = args.Args.Count > 2 && int.TryParse(args.Args[2], out int p1) ? p1 : 0;
+        int a2 = args.Args.Count > 3 && int.TryParse(args.Args[3], out int p2) ? p2 : 0;
+        world.ZScriptRuntime?.Events.OnNetworkEvent(world.Player.PlayerNumber, args.Args[0], isManual: true, a0, a1, a2);
     }
 
     [ConsoleCommand("pukename", "Executes a named ACS script")]

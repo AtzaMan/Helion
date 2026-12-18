@@ -37,6 +37,14 @@ public class MainMenu : Menu
         m_soundManager = soundManager;
         m_optionsLayer = optionsLayer;
 
+        if (archiveCollection.Definitions.MenuDef.ListMenuDefs.TryGetValue("MainMenu", out var customMainDef) &&
+            customMainDef.IsFullReplacement &&
+            customMainDef.Items.Count > 0)
+        {
+            BuildCustomMainMenu(window, config, soundManager, archiveCollection, saveManager, screenshotGenerator, customMainDef);
+            return;
+        }
+
         int offsetY = 64;
         if (archiveCollection.IWadType != IWadBaseType.Doom1 && archiveCollection.IWadType != IWadBaseType.ChexQuest)
             offsetY += 8;
@@ -48,9 +56,9 @@ public class MainMenu : Menu
         ];
 
         // Surface custom MENUDEF MainMenu entries (e.g. Doom EXP's M_BUY -> BuyMenu, Brutal Doom Options)
+        HashSet<string> seenCustomTargets = new(StringComparer.OrdinalIgnoreCase);
         if (archiveCollection.Definitions.MenuDef.ListMenus.TryGetValue("MainMenu", out var customMainItems))
         {
-            HashSet<string> seenCustomTargets = new(StringComparer.OrdinalIgnoreCase);
             foreach (var item in customMainItems)
             {
                 if (IsBuiltInMainMenuTarget(item.TargetMenu))
@@ -64,7 +72,7 @@ public class MainMenu : Menu
                 string patch = item.IsPatch ? item.PatchOrText : string.Empty;
                 string title = item.IsPatch
                     ? item.TargetMenu
-                    : (item.PatchOrText.StartsWith('$') ? archiveCollection.Language.GetMessage(item.PatchOrText) : item.PatchOrText);
+                    : ResolveMainMenuLabel(archiveCollection, item.PatchOrText);
                 components.Add(new MenuImageComponent(
                     patch, OffsetX, PaddingY, "M_SKULL1", "M_SKULL2",
                     CreateModMenuAction(target),
@@ -83,7 +91,7 @@ public class MainMenu : Menu
         if (archiveCollection.Definitions.MenuDef.OptionMenus.TryGetValue("OptionsMenu", out var extraOptions))
         {
             List<MenuDefItem> modOptionSubmenus = [];
-            HashSet<string> seenTargets = new(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> seenTargets = new(seenCustomTargets, StringComparer.OrdinalIgnoreCase);
             foreach (var item in extraOptions.Items)
             {
                 if (item.Kind != MenuDefItemKind.Submenu || string.IsNullOrEmpty(item.CommandOrCVar))
@@ -100,9 +108,7 @@ public class MainMenu : Menu
             {
                 var item = modOptionSubmenus[0];
                 string target = item.CommandOrCVar;
-                string label = item.Label.StartsWith('$')
-                    ? archiveCollection.Language.GetMessage(item.Label)
-                    : item.Label;
+                string label = ResolveMainMenuLabel(archiveCollection, item.Label);
                 components.Add(new MenuImageComponent(
                     string.Empty, OffsetX, PaddingY, "M_SKULL1", "M_SKULL2",
                     CreateModMenuAction(target),
@@ -149,6 +155,135 @@ public class MainMenu : Menu
         Components = Components.AddRange(components);
 
         SetToFirstActiveComponent();
+    }
+
+    private void BuildCustomMainMenu(IWindow window, IConfig config, SoundManager soundManager,
+        ArchiveCollection archiveCollection, SaveGameManager saveManager, IScreenshotGenerator screenshotGenerator,
+        MenuDefListMenu customMainDef)
+    {
+        CustomListMenu = customMainDef;
+        string selector = customMainDef.SelectorPatch ?? "M_SKULL1";
+        string selectorInactive = customMainDef.HasSelector ? selector : "M_SKULL2";
+        int itemX = customMainDef.PositionX ?? OffsetX;
+        int rowHeight = customMainDef.LineSpacing ?? MenuItemHeight;
+
+        List<IMenuComponent> components = [];
+        HashSet<string> seenTargets = new(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in customMainDef.Items)
+        {
+            if (item.RequiresReadThis && !archiveCollection.Definitions.MapInfoDefinition.GameDefinition.DrawReadThis)
+                continue;
+
+            Func<Menu?>? action = ResolveMainMenuTargetAction(item.TargetMenu, window, config, soundManager, saveManager, screenshotGenerator);
+            if (action == null)
+                continue;
+
+            seenTargets.Add(item.TargetMenu);
+            string patch = item.IsPatch ? item.PatchOrText : string.Empty;
+            string title = item.IsPatch
+                ? item.TargetMenu
+                : ResolveMainMenuLabel(archiveCollection, item.PatchOrText);
+
+            components.Add(new MenuImageComponent(
+                patch, itemX, PaddingY, selector, selectorInactive,
+                action,
+                imageAlign: Align.TopLeft,
+                overrideY: rowHeight,
+                title: title,
+                upscaleWithText: true));
+        }
+
+        // Surface any additional mod AddOptionMenu "OptionsMenu" submenus not already present in ListMenu "MainMenu".
+        if (archiveCollection.Definitions.MenuDef.OptionMenus.TryGetValue("OptionsMenu", out var extraOptions))
+        {
+            List<MenuDefItem> modOptionSubmenus = [];
+            foreach (var item in extraOptions.Items)
+            {
+                if (item.Kind != MenuDefItemKind.Submenu || string.IsNullOrEmpty(item.CommandOrCVar))
+                    continue;
+                if (!archiveCollection.Definitions.MenuDef.OptionMenus.ContainsKey(item.CommandOrCVar))
+                    continue;
+                if (!seenTargets.Add(item.CommandOrCVar))
+                    continue;
+                modOptionSubmenus.Add(item);
+            }
+
+            if (modOptionSubmenus.Count == 1)
+            {
+                var item = modOptionSubmenus[0];
+                int insertIdx = Math.Max(0, components.Count - 1);
+                components.Insert(insertIdx, new MenuImageComponent(
+                    string.Empty, itemX, PaddingY, selector, selectorInactive,
+                    CreateModMenuAction(item.CommandOrCVar),
+                    imageAlign: Align.TopLeft,
+                    overrideY: rowHeight,
+                    title: ResolveMainMenuLabel(archiveCollection, item.Label),
+                    upscaleWithText: true));
+            }
+            else if (modOptionSubmenus.Count > 1)
+            {
+                var groupedDef = new MenuDefOptionMenu { Name = "ModOptionsMenu", Title = "Mod Options" };
+                foreach (var item in modOptionSubmenus)
+                {
+                    groupedDef.Items.Add(new MenuDefItem
+                    {
+                        Kind = MenuDefItemKind.Submenu,
+                        Label = item.Label,
+                        CommandOrCVar = item.CommandOrCVar,
+                        Tooltip = item.Tooltip
+                    });
+                }
+
+                int insertIdx = Math.Max(0, components.Count - 1);
+                components.Insert(insertIdx, new MenuImageComponent(
+                    string.Empty, itemX, PaddingY, selector, selectorInactive,
+                    () => new ModOptionMenu(m_parent, Window, Config, Console, SoundManager, ArchiveCollection, groupedDef),
+                    imageAlign: Align.TopLeft,
+                    overrideY: rowHeight,
+                    title: "Mod Options",
+                    upscaleWithText: true));
+            }
+        }
+
+        Components = Components.AddRange(components);
+        SetToFirstActiveComponent();
+    }
+
+    private Func<Menu?>? ResolveMainMenuTargetAction(string target, IWindow window, IConfig config,
+        SoundManager soundManager, SaveGameManager saveManager, IScreenshotGenerator screenshotGenerator)
+    {
+        if (target.EqualsIgnoreCase("PlayerclassMenu") ||
+            target.EqualsIgnoreCase("EpisodeMenu") ||
+            target.EqualsIgnoreCase("SkillMenu") ||
+            target.EqualsIgnoreCase("NewGameMenu"))
+        {
+            return CreateNewGameMenu();
+        }
+        if (target.EqualsIgnoreCase("OptionsMenu"))
+            return CreateOptionsLayer();
+        if (target.EqualsIgnoreCase("LoadGameMenu"))
+            return () => new SaveMenu(m_parent, window, config, Console, soundManager, ArchiveCollection, saveManager, screenshotGenerator, false, false, false);
+        if (target.EqualsIgnoreCase("SaveGameMenu"))
+            return CreateSaveMenu(saveManager, screenshotGenerator);
+        if (target.EqualsIgnoreCase("ReadThisMenu"))
+            return ShowReadThis();
+        if (target.EqualsIgnoreCase("QuitMenu"))
+            return () => new QuitGameMenu(window, config, Console, soundManager, ArchiveCollection);
+        if (ArchiveCollection.Definitions.MenuDef.OptionMenus.ContainsKey(target))
+            return CreateModMenuAction(target);
+
+        return null;
+    }
+
+    private static string ResolveMainMenuLabel(ArchiveCollection archiveCollection, string raw)
+    {
+        if (string.IsNullOrEmpty(raw))
+            return string.Empty;
+        string text = raw.StartsWith('$') ? archiveCollection.Language.GetMessage(raw) : raw;
+        if (string.IsNullOrEmpty(text) && raw.StartsWith('$'))
+            text = raw[1..];
+        return ModOptionMenu.SanitizeMenuLabel(text);
     }
 
     private static bool IsBuiltInMainMenuTarget(string target) =>

@@ -10,6 +10,7 @@ using Helion.Render.Common;
 using Helion.Render.Common.Enums;
 using Helion.Render.Common.Renderers;
 using Helion.Render.Common.Textures;
+using Helion.Resources.Definitions.ZDoom;
 using Helion.Strings;
 using Helion.Util;
 using Helion.Util.Configs.Extensions;
@@ -62,7 +63,7 @@ public partial class MenuLayer
             return;
         }
 
-        DrawDarkBackground(hud);
+        DrawDarkBackground(hud, topMenu);
 
         PushVirtualResolution(hud);
         m_renderVirtualHudAction(hud);
@@ -78,7 +79,22 @@ public partial class MenuLayer
 
         if (menu != null || TryPeekMenu(out menu))
         {
-            if (menu.CurrentComponent is MenuSaveRowComponent || menu is MessageMenu)
+            if (menu.CustomListMenu != null)
+            {
+                int rowCount = 0;
+                for (int i = 0; i < menu.Components.Count; i++)
+                {
+                    if (menu.Components[i].HasAction)
+                        rowCount++;
+                }
+                int lineSpacing = menu.CustomListMenu.LineSpacing ?? 17;
+                int minNeeded = 76 + rowCount * lineSpacing + 20;
+                int height = Math.Max(400, minNeeded);
+                int width = (int)Math.Round(height * (640.0 / 400.0));
+                dimension = new(width, height);
+                aspectRatio = dimension.Width / (float)dimension.Height;
+            }
+            else if (menu.CurrentComponent is MenuSaveRowComponent || menu is MessageMenu)
             {
                 // Save/load menu is rendering true type fonts which look terrible using Doom's stretched aspect ratio.
                 // Use a normal 4:3 ratio instead.
@@ -101,7 +117,9 @@ public partial class MenuLayer
 
     public static int ComputeLegacyMenuRequiredHeight(Menu menu)
     {
-        int y = menu.TopPixelPadding;
+        int y = menu.CustomListMenu != null
+            ? (menu.CustomListMenu.PositionY ?? 64)
+            : menu.TopPixelPadding;
         int maxBottom = 0;
         for (int i = 0; i < menu.Components.Count; i++)
         {
@@ -166,9 +184,15 @@ public partial class MenuLayer
         return fontSize;
     }
 
-    private static void DrawDarkBackground(IHudRenderContext hud)
+    private static void DrawDarkBackground(IHudRenderContext hud, Menu? menu = null)
     {
-        hud.FillBox((0, 0, hud.Width, hud.Height), Color.Black, alpha: 0.5f);
+        float alpha = menu switch
+        {
+            MessageMenu => 0.78f,
+            SaveMenu => 0.58f,
+            _ => 0.48f
+        };
+        hud.FillBox((0, 0, hud.Width, hud.Height), Color.Black, alpha: alpha);
     }
 
     private void RenderVirtualHud(IHudRenderContext hud)
@@ -182,7 +206,7 @@ public partial class MenuLayer
             PushVirtualResolution(hud, m_menus[^2]);
             RenderMenu(hud, m_menus[^2], checkMouse: false);
             hud.PopVirtualDimension();
-            DrawDarkBackground(hud);
+            DrawDarkBackground(hud, menu);
             PushVirtualResolution(hud, menu);
         }
 
@@ -192,11 +216,23 @@ public partial class MenuLayer
 
     private void RenderMenu(IHudRenderContext hud, Menu menu, bool checkMouse)
     {
+        if (menu.CustomListMenu != null)
+        {
+            RenderCustomListMenu(hud, menu, menu.CustomListMenu, checkMouse);
+            return;
+        }
+
         m_mouseMenu.Clear();
         m_mouseMenu.SetLocked(menu.RowLocked);
 
         var saveMenu = menu.CurrentComponent is MenuSaveRowComponent;
         var offsetY = menu.TopPixelPadding;
+        if (menu is MessageMenu messageMenu)
+        {
+            int messageHeight = ComputeMessageMenuTotalHeight(hud, messageMenu);
+            if (offsetY + messageHeight > hud.Dimension.Height - 12)
+                offsetY = Math.Max(12, (hud.Dimension.Height - messageHeight) / 2);
+        }
         var detailsEnabled = m_config.Game.ExtendedSaveGameInfo;
         var firstRow = true;
         var isLegacyMenu = menu is MainMenu || menu is NewGamePlayerClassMenu || menu is NewGameEpisodeMenu || menu is NewGameSkillMenu;
@@ -260,6 +296,168 @@ public partial class MenuLayer
 
         if (checkMouse)
             FinalizeMenuMouse(menu, scaleHeight);
+    }
+
+    private void RenderCustomListMenu(IHudRenderContext hud, Menu menu, MenuDefListMenu listDef, bool checkMouse)
+    {
+        m_mouseMenu.Clear();
+        m_mouseMenu.SetLocked(menu.RowLocked);
+
+        int centerX = hud.Dimension.Width / 2;
+        int centerY = hud.Dimension.Height / 2;
+
+        // Compute centered virtual viewport rectangle in window pixels for accurate widescreen mouse hit testing
+        int clientW = m_window.ClientDimension.Width;
+        int clientH = m_window.ClientDimension.Height;
+        float targetAspect = hud.Dimension.Width / (float)Math.Max(1, hud.Dimension.Height);
+        float clientAspect = clientW / (float)Math.Max(1, clientH);
+        float viewW, viewH, viewX, viewY;
+        if (clientAspect > targetAspect)
+        {
+            viewH = clientH;
+            viewW = clientH * targetAspect;
+            viewX = (clientW - viewW) * 0.5f;
+            viewY = 0f;
+        }
+        else
+        {
+            viewW = clientW;
+            viewH = clientW / targetAspect;
+            viewX = 0f;
+            viewY = (clientH - viewH) * 0.5f;
+        }
+        float scaleX = viewW / hud.Dimension.Width;
+        float scaleY = viewH / hud.Dimension.Height;
+
+        string fontName = ResolveCustomListMenuFont(listDef.FontName);
+        var fontObj = m_archiveCollection.GetFont(fontName);
+        int fontSize = fontObj != null && fontObj.LogicalMaxHeight > 0
+            ? Math.Clamp(fontObj.LogicalMaxHeight, 12, 24)
+            : 16;
+        int lineSpacing = listDef.LineSpacing ?? Math.Max(16, fontSize - 2);
+        Color normalColor = MenuDefDefinition.ResolveColor(listDef.NormalColorName, new Color(224, 28, 24));
+        Color selectedColor = MenuDefDefinition.ResolveColor(listDef.SelectedColorName, Color.White);
+
+        // Draw static patches (e.g. StaticPatch 160, -2, "M_DOOMPB", 1)
+        int maxStaticPatchBottom = 0;
+        for (int i = 0; i < listDef.StaticPatches.Count; i++)
+        {
+            var sp = listDef.StaticPatches[i];
+            string resolvedPatch = ResolveAnimatedGraphic(sp.Patch);
+            if (!hud.Textures.TryGet(resolvedPatch, out var patchHandle))
+                continue;
+
+            int drawW = patchHandle.LogicalDimension.Width > 0 ? patchHandle.LogicalDimension.Width : patchHandle.Dimension.Width;
+            int drawH = patchHandle.LogicalDimension.Height > 0 ? patchHandle.LogicalDimension.Height : patchHandle.Dimension.Height;
+            int px = centerX + (sp.X - 160);
+            if (sp.Centered)
+                px -= drawW / 2;
+            int py = sp.Y;
+            hud.Image(resolvedPatch, (px, py), both: Align.TopLeft);
+            if (py + drawH > maxStaticPatchBottom)
+                maxStaticPatchBottom = py + drawH;
+        }
+
+        int selectableCount = 0;
+        for (int i = 0; i < menu.Components.Count; i++)
+        {
+            if (menu.Components[i].HasAction)
+                selectableCount++;
+        }
+
+        int baseX = centerX + ((listDef.PositionX ?? 85) - 160);
+        int totalItemsHeight = selectableCount * lineSpacing;
+        int rawStartY = centerY + ((listDef.PositionY ?? 66) - 100);
+        int minStartY = listDef.StaticTexts.Count > 0 ? 52 : 24;
+        int maxStartY = Math.Max(minStartY, hud.Dimension.Height - totalItemsHeight - 16);
+        int startY = Math.Clamp(rawStartY, minStartY, maxStartY);
+
+        // Draw static texts (e.g. StaticTextCentered 160, 15, "Select Difficulty")
+        for (int i = 0; i < listDef.StaticTexts.Count; i++)
+        {
+            var st = listDef.StaticTexts[i];
+            string rawText = st.Text.StartsWith('$') ? m_archiveCollection.Language.GetMessage(st.Text) : st.Text;
+            string label = ModOptionMenu.SanitizeMenuLabel(rawText);
+            if (string.IsNullOrWhiteSpace(label))
+                continue;
+
+            Color textColor = MenuDefDefinition.ResolveColor(st.ColorName, normalColor);
+            int maxTitleW = Math.Max(100, hud.Dimension.Width - 32);
+            int titleSize = FitLegacyMenuTextSize(hud, label, fontName, fontSize, 10, maxTitleW, out string displayTitle, out Dimension measured);
+            int tx = centerX + (st.X - 160);
+            if (st.Centered)
+                tx -= measured.Width / 2;
+            int relOffset = Math.Max(26, (listDef.PositionY ?? 50) - st.Y);
+            int ty = Math.Max(12, startY - relOffset);
+            hud.Text(displayTitle, fontName, titleSize, (tx, ty), color: textColor, both: Align.TopLeft);
+        }
+
+        int y = startY;
+        const int RightMargin = 16;
+        int maxRowWidth = Math.Max(120, hud.Dimension.Width - baseX - RightMargin);
+
+        for (int i = 0; i < menu.Components.Count; i++)
+        {
+            if (menu.Components[i] is not MenuImageComponent img || img.Action == null)
+                continue;
+
+            bool isSelected = ReferenceEquals(menu.CurrentComponent, img);
+            int rowWidth = 140;
+
+            if (!string.IsNullOrEmpty(img.ImageName) &&
+                hud.Textures.TryGet(ResolveAnimatedGraphic(img.ImageName), out var itemHandle))
+            {
+                string itemTex = ResolveAnimatedGraphic(img.ImageName);
+                var offset = TranslateDoomOffset(itemHandle.Offset);
+                hud.Image(itemTex, (baseX + offset.X, y + offset.Y), both: Align.TopLeft);
+                rowWidth = itemHandle.LogicalDimension.Width > 0 ? itemHandle.LogicalDimension.Width : itemHandle.Dimension.Width;
+            }
+            else if (!string.IsNullOrEmpty(img.Title))
+            {
+                int rowFontSize = FitLegacyMenuTextSize(hud, img.Title, fontName, fontSize, 10, maxRowWidth, out string displayText, out Dimension measured);
+                Color itemColor = isSelected ? selectedColor : normalColor;
+                hud.Text(displayText, fontName, rowFontSize, (baseX, y), color: itemColor, both: Align.TopLeft);
+                rowWidth = measured.Width;
+            }
+
+            if (isSelected)
+            {
+                string selectorBase = listDef.SelectorPatch ?? (ShouldDrawActive ? img.ActiveImage : img.InactiveImage) ?? "M_SKULL1";
+                string selectorTex = ResolveAnimatedGraphic(selectorBase);
+                if (hud.Textures.TryGet(selectorTex, out var selHandle))
+                {
+                    Vec2I selOffset = TranslateDoomOffset(selHandle.Offset);
+                    Vec2I selPos = selOffset + (baseX + listDef.SelectorOffsetX, y + listDef.SelectorOffsetY);
+                    hud.Image(selectorTex, selPos, both: Align.TopLeft);
+                }
+                m_previousSelectedComponent = img;
+            }
+
+            int hitRight = Math.Min(hud.Dimension.Width - RightMargin, baseX + Math.Max(140, rowWidth));
+            var hitBox = new Box2I(
+                ((int)(viewX + baseX * scaleX), (int)(viewY + y * scaleY)),
+                ((int)(viewX + hitRight * scaleX), (int)(viewY + (y + lineSpacing) * scaleY)));
+            m_mouseMenu.Add(hitBox, i);
+
+            y += lineSpacing;
+        }
+
+        if (checkMouse)
+            FinalizeMenuMouse(menu, scaleY);
+    }
+
+    private string ResolveCustomListMenuFont(string? fontName)
+    {
+        if (!string.IsNullOrWhiteSpace(fontName) && m_archiveCollection.GetFont(fontName) != null)
+            return fontName;
+        return Constants.Fonts.Small;
+    }
+
+    private string ResolveAnimatedGraphic(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return name;
+        return m_archiveCollection.Animdefs.ResolveAnimatedGraphicFrame(name, m_stopwatch.Elapsed.TotalSeconds);
     }
 
     private void FinalizeMenuMouse(Menu menu, float scaleHeight)
@@ -576,7 +774,12 @@ public partial class MenuLayer
         string footerHint;
         Color footerColor = new Color(176, 172, 168);
         bool currentSupportsKeepOpen = menu.CurrentComponent is MenuModRowComponent { SupportsKeepOpen: true };
-        if (menu.CurrentComponent is MenuModRowComponent { IsControl: true })
+        if (menu.IsEditingText)
+        {
+            footerHint = "Type value   |   Backspace: Delete   |   Enter: Save   |   Esc: Cancel";
+            footerColor = new Color(245, 210, 88);
+        }
+        else if (menu.CurrentComponent is MenuModRowComponent { IsControl: true })
         {
             footerHint = menu.IsCapturingKey
                 ? "Press any key to bind   |   Esc: Cancel"
@@ -744,6 +947,33 @@ public partial class MenuLayer
         }
     }
 
+    private static int ComputeMessageMenuTotalHeight(IHudRenderContext hud, MessageMenu menu)
+    {
+        int totalHeight = 0;
+        int maxWrapWidth = Math.Max(64, hud.Dimension.Width - 24);
+        for (int i = 0; i < menu.Components.Count; i++)
+        {
+            switch (menu.Components[i])
+            {
+                case MenuPaddingComponent padding:
+                    totalHeight += padding.PixelAmount;
+                    break;
+                case MenuTextComponent text:
+                    if (text.LineWrap)
+                    {
+                        hud.LineWrap(text.Text, text.FontName, text.Size, maxWrapWidth, m_lineWrapLines, out int wrappedHeight);
+                        totalHeight += wrappedHeight + text.Offset.Y;
+                    }
+                    else
+                    {
+                        totalHeight += hud.MeasureText(text.Text, text.FontName, text.Size).Height + text.Offset.Y;
+                    }
+                    break;
+            }
+        }
+        return totalHeight;
+    }
+
     private static void DrawText(IHudRenderContext hud, MenuTextComponent text, ref int offsetY)
     {
         var align = text.Align ?? Align.TopMiddle;
@@ -848,7 +1078,8 @@ public partial class MenuLayer
 
     private void DrawSelectedImage(IHudRenderContext hud, MenuImageComponent image, int drawY, int offsetX)
     {
-        string selectedName = (ShouldDrawActive ? image.ActiveImage : image.InactiveImage) ?? "";
+        string rawName = (ShouldDrawActive ? image.ActiveImage : image.InactiveImage) ?? "";
+        string selectedName = ResolveAnimatedGraphic(rawName);
         if (!hud.Textures.TryGet(selectedName, out var selectedHandle))
             return;
 

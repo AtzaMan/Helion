@@ -61,7 +61,15 @@ public class NewGameEpisodeMenu : Menu
             return;
         }
 
-        Components = Components.Add(new MenuImageComponent("M_EPISOD", 54, 6, imageAlign: Align.TopLeft, overrideY: 24, upscaleWithText: true));
+        if (archiveCollection.Definitions.MenuDef.ListMenuDefs.TryGetValue("EpisodeMenu", out var customEpDef) &&
+            customEpDef.IsFullReplacement &&
+            !string.IsNullOrEmpty(customEpDef.FontName))
+        {
+            CustomListMenu = customEpDef;
+        }
+
+        if (CustomListMenu == null)
+            Components = Components.Add(new MenuImageComponent("M_EPISOD", 54, 6, imageAlign: Align.TopLeft, overrideY: 24, upscaleWithText: true));
 
         foreach (EpisodeDef episode in episodes)
         {

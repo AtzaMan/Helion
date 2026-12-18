@@ -258,7 +258,7 @@ public class OptionsLayer : IGameLayer, IAnimationLayer
         }
 
         // Key bindings are a special type of option section handled specially.
-        sectionMap[OptionSectionType.Keys] = new KeyBindingSection(m_config, m_soundManager);
+        sectionMap[OptionSectionType.Keys] = new KeyBindingSection(m_config, m_soundManager, m_archiveCollection, m_manager.IsCommandActive);
 
         // We want to sort by the section type where the lower the enumeration
         // value, the closer to the front of the list it is. This is because

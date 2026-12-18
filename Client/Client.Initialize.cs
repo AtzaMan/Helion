@@ -55,7 +55,27 @@ public partial class Client
                 return;
             }
 
-            var status = await Task.Run(LoadFiles);
+            void OnStartupScreenReady(object? sender, Helion.Resources.Definitions.Zdoom.StartupScreenInfo info) =>
+                loadingLayer.StartupScreen = info;
+            void OnLoadProgressChanged(float progress, string stage)
+            {
+                loadingLayer.Progress = progress;
+                loadingLayer.LoadingText = stage;
+            }
+
+            m_archiveCollection.StartupScreenReady += OnStartupScreenReady;
+            m_archiveCollection.LoadProgressChanged += OnLoadProgressChanged;
+            LoadFileStatus status;
+            try
+            {
+                status = await Task.Run(LoadFiles);
+            }
+            finally
+            {
+                m_archiveCollection.StartupScreenReady -= OnStartupScreenReady;
+                m_archiveCollection.LoadProgressChanged -= OnLoadProgressChanged;
+            }
+
             if (status == LoadFileStatus.IWadFail)
             {
                 m_archiveCollection.Load([]);
@@ -63,14 +83,17 @@ public partial class Client
                 return;
             }
 
+            loadingLayer.Progress = 0.96f;
+            if (status == LoadFileStatus.Success)
+                m_audioSystem.PreloadSounds();
+
+            loadingLayer.Progress = 1.0f;
             m_layerManager.Remove(m_layerManager.LoadingLayer);
             if (status != LoadFileStatus.Success)
             {
                 ShowConsole();
                 return;
             }
-
-            m_audioSystem.PreloadSounds();
 
             if (m_commandLineArgs.Skill.HasValue)
                 SetSkill(m_commandLineArgs.Skill.Value);

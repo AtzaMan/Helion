@@ -91,12 +91,63 @@ public partial class WorldLayer
 
     public void AddCommand(TickCommands cmd) => GetTickCommand().Add(cmd);
 
+    private readonly DynamicArray<Key> m_zscriptPressedKeys = new();
+    private readonly List<Key> m_zscriptHeldKeys = [];
+    private readonly List<(Key Key, string MinusCommand, string BaseCommand)> m_heldPlusAliases = [];
+
     public void HandleInput(IConsumableInput input)
     {
         if (!AnyLayerObscuring && !World.DrawPause)
         {
             if (input.HandleKeyInput)
             {
+                if (m_heldPlusAliases.Count > 0)
+                {
+                    for (int i = m_heldPlusAliases.Count - 1; i >= 0; i--)
+                    {
+                        var held = m_heldPlusAliases[i];
+                        if (!input.Manager.IsKeyDown(held.Key))
+                        {
+                            m_heldPlusAliases.RemoveAt(i);
+                            m_parent.SubmitConsoleText(held.MinusCommand, held.Key, held.BaseCommand);
+                        }
+                    }
+                }
+
+                if (World.ZScriptRuntime?.Events is { HasInputProcessHandlers: true } zsEvents)
+                {
+                    for (int i = m_zscriptHeldKeys.Count - 1; i >= 0; i--)
+                    {
+                        var heldKey = m_zscriptHeldKeys[i];
+                        if (!input.Manager.IsKeyDown(heldKey))
+                        {
+                            m_zscriptHeldKeys.RemoveAt(i);
+                            zsEvents.OnInputProcess(3, (int)heldKey, KeyToAsciiChar(heldKey)); // InputEvent.Type_KeyUp = 3
+                        }
+                    }
+
+                    m_zscriptPressedKeys.Clear();
+                    input.Manager.GetPressedKeys(m_zscriptPressedKeys);
+                    for (int i = 0; i < m_zscriptPressedKeys.Length; i++)
+                    {
+                        var key = m_zscriptPressedKeys[i];
+                        if (!m_zscriptHeldKeys.Contains(key))
+                            m_zscriptHeldKeys.Add(key);
+                        if (zsEvents.OnInputProcess(1, (int)key, KeyToAsciiChar(key))) // InputEvent.Type_KeyDown = 1
+                        {
+                            input.ConsumeKeyPressed(key);
+                            input.ConsumeKeyDown(key);
+                        }
+                    }
+
+                    int scroll = input.Scroll;
+                    if (scroll != 0)
+                    {
+                        Key wheelKey = scroll > 0 ? Key.MouseWheelUp : Key.MouseWheelDown;
+                        if (zsEvents.OnInputProcess(1, (int)wheelKey, 0))
+                            input.ConsumeScroll();
+                    }
+                }
                 if (DrawAutomap)
                     HandleAutoMapInput(input);
                 HandleCommandInput(input);
@@ -151,7 +202,9 @@ public partial class WorldLayer
         if (BaseCommands.Contains(cmd.Command))
             return false;
 
-        if (cmd.Command.Equals("+User1", StringComparison.OrdinalIgnoreCase) ||
+        if (cmd.Command.Equals("+Reload", StringComparison.OrdinalIgnoreCase) ||
+            cmd.Command.Equals("+Zoom", StringComparison.OrdinalIgnoreCase) ||
+            cmd.Command.Equals("+User1", StringComparison.OrdinalIgnoreCase) ||
             cmd.Command.Equals("+User2", StringComparison.OrdinalIgnoreCase) ||
             cmd.Command.Equals("+User3", StringComparison.OrdinalIgnoreCase) ||
             cmd.Command.Equals("+User4", StringComparison.OrdinalIgnoreCase))
@@ -161,7 +214,46 @@ public partial class WorldLayer
 
         string effectiveCommand = World.Config.Keys.ResolveTransientRebind(cmd.Key, cmd.Command);
         m_parent.SubmitConsoleText(effectiveCommand, cmd.Key, cmd.Command);
+        if (effectiveCommand.Length > 1 && effectiveCommand[0] == '+')
+        {
+            string trimmed = effectiveCommand.Trim();
+            int space = trimmed.IndexOf(' ');
+            string verb = space >= 0 ? trimmed[..space] : trimmed;
+            string minusVerb = "-" + verb[1..];
+            if (World.ArchiveCollection.Definitions.KeyConf.Aliases.ContainsKey(minusVerb))
+            {
+                string minusCmd = space >= 0 ? minusVerb + trimmed[space..] : minusVerb;
+                bool alreadyHeld = false;
+                for (int i = 0; i < m_heldPlusAliases.Count; i++)
+                {
+                    if (m_heldPlusAliases[i].Key == cmd.Key && m_heldPlusAliases[i].MinusCommand.Equals(minusCmd, StringComparison.OrdinalIgnoreCase))
+                    {
+                        alreadyHeld = true;
+                        break;
+                    }
+                }
+                if (!alreadyHeld)
+                    m_heldPlusAliases.Add((cmd.Key, minusCmd, cmd.Command));
+            }
+        }
         return true;
+    }
+
+    private static int KeyToAsciiChar(Key key)
+    {
+        if (key >= Key.A && key <= Key.Z)
+            return 'a' + (key - Key.A);
+        if (key >= Key.Zero && key <= Key.Nine)
+            return '0' + (key - Key.Zero);
+        return key switch
+        {
+            Key.Space => ' ',
+            Key.Enter => '\r',
+            Key.Tab => '\t',
+            Key.Escape => 27,
+            Key.Backspace => 8,
+            _ => 0
+        };
     }
 
     private void HandlePausePress()

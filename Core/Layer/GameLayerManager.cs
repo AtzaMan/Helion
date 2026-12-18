@@ -55,6 +55,29 @@ public class GameLayerManager : IGameLayerManager
 
     public bool LockInput { get; set; }
 
+    public bool IsCommandActive(string segment)
+    {
+        int space = segment.IndexOf(' ');
+        string verb = space >= 0 ? segment[..space] : segment;
+        if (string.IsNullOrEmpty(verb))
+            return false;
+
+        if (verb.Equals("netevent", StringComparison.OrdinalIgnoreCase) ||
+            verb.Equals("event", StringComparison.OrdinalIgnoreCase))
+            return m_archiveCollection.HasZScriptEventHandlers();
+
+        if (m_archiveCollection.IsModCommandActive(segment))
+            return true;
+
+        if (m_consoleCommands.TryGet(verb, out _))
+            return true;
+
+        if (m_config.TryGetComponent(verb, out _))
+            return true;
+
+        return false;
+    }
+
     public ConsoleLayer? ConsoleLayer { get; private set; }
     public OptionsLayer? OptionsLayer { get; private set; }
     public MenuLayer? MenuLayer { get; private set; }

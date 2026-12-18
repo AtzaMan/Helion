@@ -15,11 +15,50 @@ public partial class IntermissionLayer
         if (m_gameLayerManager.HasMenuOrConsole())
             return;
 
+        if (m_customStatusScreen != null && World.ZScriptRuntime is { } rt)
+        {
+            HandleCustomStatusScreenInput(input, rt);
+            return;
+        }
+
         if (m_keys.ConsumeCommandKeyPress(input, Constants.Input.Use, Constants.Input.Attack))
         {
             AdvanceToNextStateForcefully();
             PlayPressedKeySound();
         }
+    }
+
+    private void HandleCustomStatusScreenInput(IConsumableInput input, Helion.ZScript.Runtime.ZScriptWorldRuntime rt)
+    {
+        bool enterPressed = input.ConsumeKeyPressed(Helion.Window.Input.Key.Enter);
+        bool spacePressed = input.ConsumeKeyPressed(Helion.Window.Input.Key.Space);
+        bool cmdPressed = m_keys.ConsumeCommandKeyPress(input, Constants.Input.Use, Constants.Input.Attack);
+        if (!enterPressed && !spacePressed && !cmdPressed)
+            return;
+
+        bool accelerated = false;
+        if (m_customOnEventMethod != null && rt.Program.FindClass("InputEvent") is { } evtCls)
+        {
+            try
+            {
+                var evtObj = evtCls.CreateInstance(0);
+                SetStatusField(evtObj, "Type", Helion.ZScript.Runtime.ZScriptValue.FromInt(1)); // Type_KeyDown
+                int keyScan = enterPressed
+                    ? (int)Helion.Window.Input.Key.Enter
+                    : (spacePressed ? (int)Helion.Window.Input.Key.Space : (int)Helion.Window.Input.Key.Enter);
+                SetStatusField(evtObj, "KeyScan", Helion.ZScript.Runtime.ZScriptValue.FromInt(keyScan));
+                Span<Helion.ZScript.Runtime.ZScriptValue> args = [Helion.ZScript.Runtime.ZScriptValue.FromRef(evtObj)];
+                var res = rt.Vm.InvokeMethod(m_customOnEventMethod, m_customStatusScreen!, args);
+                accelerated = res.AsBool();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn(ex, "Custom ZScript StatusScreen OnEvent failed.");
+            }
+        }
+
+        if (!accelerated)
+            SetStatusField(m_customStatusScreen!, "acceleratestage", Helion.ZScript.Runtime.ZScriptValue.FromInt(1));
     }
 
     private void SetMaxStats()

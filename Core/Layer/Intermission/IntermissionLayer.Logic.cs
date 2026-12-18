@@ -26,6 +26,13 @@ public partial class IntermissionLayer
             return;
 
         m_tics++;
+
+        if (m_customStatusScreen != null && World.ZScriptRuntime is { } rt)
+        {
+            TickCustomStatusScreen(rt);
+            return;
+        }
+
         AnimationTick();
 
         if (m_delayStateTics > 0)
@@ -168,4 +175,42 @@ public partial class IntermissionLayer
     }
 
     private bool SkipTallyCount => !m_archiveCollection.GameInfo.IntermissionCounter;
+
+    private void TickCustomStatusScreen(Helion.ZScript.Runtime.ZScriptWorldRuntime rt)
+    {
+        try
+        {
+            if (m_customTickerMethod != null)
+                rt.Vm.InvokeMethod(m_customTickerMethod, m_customStatusScreen!, ReadOnlySpan<Helion.ZScript.Runtime.ZScriptValue>.Empty);
+
+            int curState = CustomStatusScreenState;
+            if (curState == 1 && IntermissionState < IntermissionState.NextMap)
+            {
+                IntermissionState = IntermissionState.NextMap;
+                if (NextMapInfo != null && !string.IsNullOrEmpty(NextMapInfo.EnterPic))
+                    IntermissionPic = NextMapInfo.EnterPic;
+            }
+            else if (curState >= 3)
+            {
+                IntermissionState = IntermissionState.Complete;
+            }
+
+            if (World is Helion.World.WorldBase { PlaytestBot: not null } && m_tics >= (int)Constants.TicksPerSecond * 3)
+            {
+                SetStatusField(m_customStatusScreen!, "acceleratestage", Helion.ZScript.Runtime.ZScriptValue.FromInt(1));
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn(ex, "Custom ZScript StatusScreen Ticker failed; falling back to built-in intermission.");
+            m_customStatusScreen = null;
+            return;
+        }
+
+        if (IntermissionState == IntermissionState.Complete)
+        {
+            m_exited = true;
+            Exited?.Invoke(this, EventArgs.Empty);
+        }
+    }
 }

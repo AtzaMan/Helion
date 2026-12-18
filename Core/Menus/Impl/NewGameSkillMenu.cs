@@ -33,11 +33,21 @@ public class NewGameSkillMenu : Menu
         m_console = console;
         m_episode = episode;
 
-        Components = Components.AddRange(new[]
+        if (archiveCollection.Definitions.MenuDef.ListMenuDefs.TryGetValue("SkillMenu", out var customSkillDef) &&
+            customSkillDef.IsFullReplacement &&
+            !string.IsNullOrEmpty(customSkillDef.FontName))
         {
-            CreateMenuOption("M_NEWG", 96, 8, overrideY: 16),
-            CreateMenuOption("M_SKILL", 54, 8, paddingBottomY: 8, overrideY: 24),
-        });
+            CustomListMenu = customSkillDef;
+        }
+
+        if (CustomListMenu == null)
+        {
+            Components = Components.AddRange(new[]
+            {
+                CreateMenuOption("M_NEWG", 96, 8, overrideY: 16),
+                CreateMenuOption("M_SKILL", 54, 8, paddingBottomY: 8, overrideY: 24),
+            });
+        }
 
         var defaultSkillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(SkillLevel.None);
         int indexOffset = 0;
@@ -85,10 +95,12 @@ public class NewGameSkillMenu : Menu
             {
                 m_confirmSkillLevel = skillDef;
                 string mustConfirmMessage = skillDef.MustConfirmMessage ?? "$NIGHTMARE";
-                string[] confirm = ArchiveCollection.Definitions.Language.GetMessages(mustConfirmMessage)
-                    .Union(ArchiveCollection.Definitions.Language.GetMessages("$CONFIRM_YN")).ToArray();
+                var msgLines = new List<string>(ArchiveCollection.Definitions.Language.GetMessages(mustConfirmMessage));
+                if (msgLines.Count > 0 && !string.IsNullOrWhiteSpace(msgLines[^1]))
+                    msgLines.Add(string.Empty);
+                msgLines.AddRange(ArchiveCollection.Definitions.Language.GetMessages("$CONFIRM_YN"));
 
-                var messageMenu = new MessageMenu(window, config, Console, soundManager, ArchiveCollection, confirm, true, confirmWithEnter: true);
+                var messageMenu = new MessageMenu(window, config, Console, soundManager, ArchiveCollection, msgLines, true, confirmWithEnter: true);
                 messageMenu.Cleared += MessageMenu_Cleared;
                 return messageMenu;
             };

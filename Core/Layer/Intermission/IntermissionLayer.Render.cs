@@ -36,7 +36,39 @@ public partial class IntermissionLayer
 
         hud.RenderFullscreenImage(IntermissionPic);
 
+        if (m_customStatusScreen != null && m_customDrawerMethod != null && World.ZScriptRuntime is { } rt)
+        {
+            RenderCustomStatusScreen(hud, rt);
+            return;
+        }
+
         hud.DoomVirtualResolution(m_renderVirtualIntermissionAction, hud);
+    }
+
+    private void RenderCustomStatusScreen(IHudRenderContext hud, Helion.ZScript.Runtime.ZScriptWorldRuntime rt)
+    {
+        if (m_customScreenDrawer == null)
+            m_customScreenDrawer = new Helion.ZScript.UI.ZScriptHudScreenDrawer(hud, hud.Dimension.Height, rt);
+        else
+            m_customScreenDrawer.Reset(hud, hud.Dimension.Height, rt);
+
+        rt.LastScreenWidth = hud.Dimension.Width;
+        rt.LastScreenHeight = hud.Dimension.Height;
+        var prevUi = rt.Vm.UiContext;
+        rt.Vm.UiContext = m_customScreenDrawer;
+        try
+        {
+            rt.Vm.InvokeMethod(m_customDrawerMethod!, m_customStatusScreen!, System.ReadOnlySpan<Helion.ZScript.Runtime.ZScriptValue>.Empty);
+        }
+        catch (System.Exception ex)
+        {
+            Log.Warn(ex, "Custom ZScript StatusScreen Drawer failed; falling back to built-in intermission.");
+            m_customStatusScreen = null;
+        }
+        finally
+        {
+            rt.Vm.UiContext = prevUi;
+        }
     }
 
     private void RenderVirtualIntermission(IHudRenderContext hud)

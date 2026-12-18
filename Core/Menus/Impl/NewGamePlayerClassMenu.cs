@@ -99,15 +99,25 @@ public class NewGamePlayerClassMenu : Menu
         Choices = classes;
         MenuTitle = GetMenuTitle(archiveCollection);
 
-        Components = Components.Add(new MenuImageComponent(
-            string.Empty,
-            offsetX: 0,
-            paddingTopY: 4,
-            imageAlign: Align.TopMiddle,
-            paddingBottomY: 16,
-            overrideY: 18,
-            title: MenuTitle,
-            upscaleWithText: true));
+        if (archiveCollection.Definitions.MenuDef.ListMenuDefs.TryGetValue("PlayerclassMenu", out var customClassDef) &&
+            customClassDef.IsFullReplacement &&
+            !string.IsNullOrEmpty(customClassDef.FontName))
+        {
+            CustomListMenu = customClassDef;
+        }
+
+        if (CustomListMenu == null)
+        {
+            Components = Components.Add(new MenuImageComponent(
+                string.Empty,
+                offsetX: 0,
+                paddingTopY: 4,
+                imageAlign: Align.TopMiddle,
+                paddingBottomY: 16,
+                overrideY: 18,
+                title: MenuTitle,
+                upscaleWithText: true));
+        }
 
         int selectedOffset = 0;
         string? currentSelected = config.Game.SelectedPlayerClass;
@@ -133,7 +143,7 @@ public class NewGamePlayerClassMenu : Menu
                 upscaleWithText: true));
         }
 
-        if (classes.Count > 1)
+        if (classes.Count > 1 && !archiveCollection.Definitions.GameInfoDefinition.NoRandomPlayerClass)
         {
             string randomLabel = archiveCollection.Language.GetMessage("$MNU_RANDOM");
             if (string.IsNullOrWhiteSpace(randomLabel) || randomLabel.Equals("$MNU_RANDOM", StringComparison.OrdinalIgnoreCase))

@@ -111,6 +111,7 @@ public partial class MenuLayer : IGameLayer, IAnimationLayer
         bool suppressClose = keepOpen && HasActionableCommand(expanded);
         var world = suppressClose ? Manager.WorldLayer?.World : null;
         int msgSeqBefore = world?.AcsExecutor.Hud.LastMessageSequence ?? 0;
+        int resetCount = 0;
 
         foreach (string cmd in expanded)
         {
@@ -137,10 +138,25 @@ public partial class MenuLayer : IGameLayer, IAnimationLayer
             if (verb.Equals("wait", StringComparison.OrdinalIgnoreCase))
                 continue;
 
+            if (verb.Equals("resetcvar", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(arg))
+            {
+                ResetModCVar(arg);
+                resetCount++;
+                continue;
+            }
+
             if (suppressClose && world != null && TryExecuteImmediateAcsCommand(world, verb, arg))
                 continue;
 
             m_console.SubmitInputText(cmd);
+        }
+
+        if (resetCount > 0)
+        {
+            if (m_config is Helion.Util.Configs.Impl.FileConfig fileConfig)
+                fileConfig.Write(null, false);
+            m_soundManager.PlayStaticSound(Constants.MenuSounds.Change);
+            sourceMenu?.SetStatusFeedback("Options reset to default.", isError: false);
         }
 
         if (suppressClose)
@@ -171,6 +187,39 @@ public partial class MenuLayer : IGameLayer, IAnimationLayer
                     sourceMenu.SetStatusFeedback(cleaned, IsErrorStatusMessage(cleaned));
             }
         }
+    }
+
+    private void ResetModCVar(string rawArg)
+    {
+        string cvarName = rawArg.Trim().Trim('"', ';');
+        if (string.IsNullOrEmpty(cvarName))
+            return;
+
+        string defaultValue = "0";
+        var defaultType = Resources.Definitions.ZDoom.CVarInfoType.String;
+        if (m_archiveCollection.Definitions.CVarInfo.Entries.TryGetValue(cvarName, out var entry))
+        {
+            defaultValue = entry.DefaultValue;
+            defaultType = entry.Type;
+        }
+        else if (Helion.World.WorldBase.TryGetBuiltInCVarDefault(cvarName, out string builtIn))
+        {
+            defaultValue = builtIn;
+        }
+
+        var world = Manager.WorldLayer?.World;
+        var rt = world?.ZScriptRuntime;
+        if (rt != null)
+        {
+            var cv = rt.GetCVar(cvarName);
+            if (cv != null)
+                cv.SetString(defaultValue);
+            else
+                rt.SetOrCreateCVar(cvarName, defaultType, defaultValue);
+        }
+
+        m_config.SetSavedCVarValue(cvarName, defaultValue);
+        world?.OnModCVarChanged(cvarName);
     }
 
     private static bool HasActionableCommand(List<string> expanded)

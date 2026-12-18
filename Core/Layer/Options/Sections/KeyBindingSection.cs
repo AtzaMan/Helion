@@ -6,8 +6,11 @@ using Helion.Geometry;
 using Helion.Geometry.Boxes;
 using Helion.Geometry.Vectors;
 using Helion.Graphics;
+using Helion.Menus.Impl;
 using Helion.Render.Common.Enums;
 using Helion.Render.Common.Renderers;
+using Helion.Resources.Archives.Collection;
+using Helion.Resources.Definitions.ZDoom;
 using Helion.Util.Configs;
 using Helion.Util.Configs.Extensions;
 using Helion.Util.Configs.Impl;
@@ -45,6 +48,12 @@ public class KeyBindingSection : IOptionSection
         }
     }
 
+    private sealed class CommandGroup(string title)
+    {
+        public string Title { get; } = title;
+        public List<CommandKeys> Commands { get; } = [];
+    }
+
     public event EventHandler<LockEvent>? OnLockChanged;
     public event EventHandler<RowEvent>? OnRowChanged;
     public event EventHandler<string>? OnError;
@@ -55,11 +64,13 @@ public class KeyBindingSection : IOptionSection
     public bool CurrentlyBinding => m_updatingKeyBinding;
     private readonly Key[] AllKeys = Enum.GetValues<Key>();
     private readonly IConfig m_config;
+    private readonly ArchiveCollection? m_archiveCollection;
+    private readonly Func<string, bool>? m_isCommandActive;
     private readonly BoxList m_menuPositionList = new();
     private readonly SoundManager m_soundManager;
+    private readonly List<CommandGroup> m_groups = [];
     private readonly List<CommandKeys> m_commandToKeys = new();
-    private readonly HashSet<string> m_mappedCommands = new();
-    private readonly HashSet<string> m_customCommands = new();
+    private readonly Dictionary<string, int> m_commandToIndex = new(StringComparer.OrdinalIgnoreCase);
     private Vec2I m_mousePos;
     private int m_renderHeight;
     private (int, int) m_selectedRender;
@@ -70,11 +81,33 @@ public class KeyBindingSection : IOptionSection
     private bool m_updateMouse;
     private bool m_configUpdated;
 
-    public KeyBindingSection(IConfig config, SoundManager soundManager)
+    public KeyBindingSection(
+        IConfig config,
+        SoundManager soundManager,
+        ArchiveCollection? archiveCollection = null,
+        Func<string, bool>? isCommandActive = null)
     {
         m_config = config;
         m_soundManager = soundManager;
+        m_archiveCollection = archiveCollection;
+        m_isCommandActive = isCommandActive ?? (archiveCollection != null ? archiveCollection.IsModCommandActive : null);
         m_configUpdated = true;
+    }
+
+    public IReadOnlyList<(string Group, string Label, string Command, IReadOnlyList<Key> Keys)> GetDisplayEntries()
+    {
+        CheckForConfigUpdates();
+        var entries = new List<(string, string, string, IReadOnlyList<Key>)>(m_commandToKeys.Count);
+        for (int g = 0; g < m_groups.Count; g++)
+        {
+            var group = m_groups[g];
+            for (int i = 0; i < group.Commands.Count; i++)
+            {
+                var cmd = group.Commands[i];
+                entries.Add((group.Title, cmd.Name, cmd.Command, cmd.Keys));
+            }
+        }
+        return entries;
     }
 
     public void OnShow()
@@ -89,40 +122,122 @@ public class KeyBindingSection : IOptionSection
     public bool OnClickableItem(Vec2I mousePosition) =>
         m_menuPositionList.GetIndex(mousePosition, out _);
 
-    private void MapCommands()
+    private string ResolveLanguageLabel(string raw)
     {
-        m_commandToKeys.Clear();
-        m_mappedCommands.Clear();
-        m_customCommands.Clear();
+        if (string.IsNullOrEmpty(raw))
+            return string.Empty;
 
-        // These should always exist, and should report being unbound if not by
-        // having an empty list of keys assigned to it.
-        foreach (string command in BaseCommands)
-            MapCommand(command);
-
-        // Search for items that were bound by the user
-        foreach ((_, string command) in m_config.Keys.GetKeyMapping())
+        string text = raw;
+        if (raw.StartsWith('$') && m_archiveCollection != null)
         {
-            MapCommand(command);
+            string looked = m_archiveCollection.Language.GetMessage(raw);
+            text = !string.IsNullOrEmpty(looked) ? looked : raw[1..];
         }
+
+        string sanitized = ModOptionMenu.SanitizeMenuLabel(text);
+        return string.IsNullOrEmpty(sanitized) ? raw : sanitized;
     }
 
-    private void MapCommand(string command)
+    private static bool KeySectionsContainCommand(KeyConfDefinition? keyConf, string command)
     {
-        if (string.IsNullOrWhiteSpace(command) || m_mappedCommands.Contains(command))
+        if (keyConf == null)
+            return false;
+
+        for (int s = 0; s < keyConf.KeySections.Count; s++)
+        {
+            var keys = keyConf.KeySections[s].Keys;
+            for (int k = 0; k < keys.Count; k++)
+            {
+                if (keys[k].Command.Equals(command, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void AddCommandToGroup(CommandGroup group, string command, string label)
+    {
+        if (string.IsNullOrWhiteSpace(command) || m_commandToIndex.ContainsKey(command))
             return;
 
-        if (CommandUILabels.TryGetValue(command, out string? label))
+        var entry = new CommandKeys(command, label);
+        m_commandToIndex[command] = m_commandToKeys.Count;
+        m_commandToKeys.Add(entry);
+        group.Commands.Add(entry);
+    }
+
+    private void MapCommands()
+    {
+        m_groups.Clear();
+        m_commandToKeys.Clear();
+        m_commandToIndex.Clear();
+
+        var keyConf = m_archiveCollection?.Definitions.KeyConf;
+        bool hasZDoomModControls = keyConf != null &&
+            (keyConf.KeySections.Count > 0 || keyConf.Aliases.Count > 0 || keyConf.DefaultBinds.Count > 0);
+
+        // Standard Helion control groups (always shown, even when unbound)
+        foreach (var (groupName, groupCommands) in CommandsByGroup)
         {
-            m_commandToKeys.Add(new(command, label));
-        }
-        else
-        {
-            m_commandToKeys.Add(new(command, command));
-            m_customCommands.Add(command);
+            var group = new CommandGroup(groupName);
+            for (int i = 0; i < groupCommands.Length; i++)
+            {
+                string cmd = groupCommands[i];
+                string label = CommandUILabels.TryGetValue(cmd, out string? uiLabel) ? uiLabel : cmd;
+                AddCommandToGroup(group, cmd, label);
+            }
+
+            if (hasZDoomModControls && groupName.Equals("Weapons And Inventory", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!KeySectionsContainCommand(keyConf, "+Reload"))
+                    AddCommandToGroup(group, "+Reload", "Reload");
+                if (!KeySectionsContainCommand(keyConf, "+Zoom"))
+                    AddCommandToGroup(group, "+Zoom", "Zoom");
+            }
+
+            if (group.Commands.Count > 0)
+                m_groups.Add(group);
         }
 
-        m_mappedCommands.Add(command);
+        // Active mod KEYCONF sections (AddKeySection / AddMenuKey)
+        if (keyConf != null)
+        {
+            for (int s = 0; s < keyConf.KeySections.Count; s++)
+            {
+                var section = keyConf.KeySections[s];
+                string sectionTitle = ResolveLanguageLabel(section.Title);
+                var group = new CommandGroup(string.IsNullOrWhiteSpace(sectionTitle) ? section.Name : sectionTitle);
+                for (int k = 0; k < section.Keys.Count; k++)
+                {
+                    var menuKey = section.Keys[k];
+                    string label = ResolveLanguageLabel(menuKey.Label);
+                    AddCommandToGroup(group, menuKey.Command, string.IsNullOrWhiteSpace(label) ? menuKey.Command : label);
+                }
+
+                if (group.Commands.Count > 0)
+                    m_groups.Add(group);
+            }
+        }
+
+        // Remaining active custom bindings from config (excluding orphaned commands from other unloaded mods)
+        var customGroup = new CommandGroup("Custom");
+        var effectiveBindings = m_config.Keys.GetEffectiveKeyMapping();
+        for (int i = 0; i < effectiveBindings.Count; i++)
+        {
+            string command = effectiveBindings[i].Command;
+            if (string.IsNullOrWhiteSpace(command) || m_commandToIndex.ContainsKey(command))
+                continue;
+
+            if (keyConf != null && m_isCommandActive != null && !keyConf.IsBindingActive(command, m_isCommandActive))
+                continue;
+
+            string label = CommandUILabels.TryGetValue(command, out string? uiLabel) ? uiLabel : command;
+            AddCommandToGroup(customGroup, command, label);
+        }
+
+        if (customGroup.Commands.Count > 0)
+            m_groups.Add(customGroup);
     }
 
     private void CheckForConfigUpdates()
@@ -132,40 +247,21 @@ public class KeyBindingSection : IOptionSection
 
         m_configUpdated = false;
         MapCommands();
-        foreach ((Key key, string command) in m_config.Keys.GetKeyMapping())
-        {
-            List<Key> keys;
-            string name = CommandUILabels.TryGetValue(command, out string? label) ? label : command;
 
-            if (!m_mappedCommands.Contains(command))
+        var effectiveBindings = m_config.Keys.GetEffectiveKeyMapping();
+        for (int i = 0; i < effectiveBindings.Count; i++)
+        {
+            var (key, command) = effectiveBindings[i];
+            if (!m_commandToIndex.TryGetValue(command, out int index))
                 continue;
 
-            int index = 0;
-            for (; index < m_commandToKeys.Count; index++)
-                if (command == m_commandToKeys[index].Command)
-                    break;
-
-            if (index != m_commandToKeys.Count)
-            {
-                keys = m_commandToKeys[index].Keys;
-            }
-            else
-            {
-                keys = new();
-                m_commandToKeys.Add(new(command, name, keys));
-                m_mappedCommands.Add(command);
-            }
-
+            var keys = m_commandToKeys[index].Keys;
             if (!keys.Contains(key))
                 keys.Add(key);
         }
 
-        foreach (string command in BaseCommands.Where(cmd => !m_mappedCommands.Contains(cmd)))
-        {
-            string name = CommandUILabels[command];
-            m_commandToKeys.Add(new(command, name));
-            m_mappedCommands.Add(command);
-        }
+        if (m_currentRow > m_commandToKeys.Count)
+            m_currentRow = m_commandToKeys.Count;
     }
 
 
@@ -181,6 +277,8 @@ public class KeyBindingSection : IOptionSection
             if (TryConsumeAnyKey(input, out var key))
             {
                 var commandKeys = m_commandToKeys[m_currentRow];
+                bool isAutoMapCmd = commandKeys.Command.StartsWith("AutoMap", StringComparison.OrdinalIgnoreCase);
+
                 if (!commandKeys.Keys.Contains(key))
                 {
                     m_configUpdated = true;
@@ -199,8 +297,7 @@ public class KeyBindingSection : IOptionSection
                             continue;
 
                         // Don't unbind if key is in automap section and this key is not
-                        if (item.Command.StartsWith("AutoMap", StringComparison.OrdinalIgnoreCase) !=
-                            commandKeys.Command.StartsWith("AutoMap", StringComparison.OrdinalIgnoreCase))
+                        if (item.Command.StartsWith("AutoMap", StringComparison.OrdinalIgnoreCase) != isAutoMapCmd)
                             continue;
 
                         unbound = item;
@@ -210,8 +307,30 @@ public class KeyBindingSection : IOptionSection
                     }
                 }
 
+                // Also clear any hidden/orphaned persistent bindings on the same key (e.g. from another unloaded mod)
+                // so pressing the newly bound key won't execute stale commands alongside the new binding.
+                var persistent = m_config.Keys.GetKeyMapping();
+                List<string>? hiddenConflicts = null;
+                for (int i = 0; i < persistent.Count; i++)
+                {
+                    var existing = persistent[i];
+                    if (existing.Key != key || existing.Command.EqualsIgnoreCase(commandKeys.Command))
+                        continue;
+                    if (existing.Command.StartsWith("AutoMap", StringComparison.OrdinalIgnoreCase) != isAutoMapCmd)
+                        continue;
+
+                    hiddenConflicts ??= [];
+                    hiddenConflicts.Add(existing.Command);
+                }
+                if (hiddenConflicts != null)
+                {
+                    for (int i = 0; i < hiddenConflicts.Count; i++)
+                        m_config.Keys.Remove(key, hiddenConflicts[i]);
+                    m_configUpdated = true;
+                }
+
                 if (unbound != null)
-                    OnError?.Invoke(this, $"{key.ToString()} was unbound from {unbound.Value.Command}");
+                    OnError?.Invoke(this, $"{key.ToString()} was unbound from {unbound.Value.Name}");
 
                 WriteConfigFile();
             }
@@ -265,6 +384,7 @@ public class KeyBindingSection : IOptionSection
     private void ResetCurrentRowDefault()
     {
         m_config.Keys.ReloadDefaults(m_commandToKeys[m_currentRow].Command);
+        m_archiveCollection?.Definitions.KeyConf.ApplyDefaultBinds(m_config.Keys, m_isCommandActive);
         WriteConfigFile();
         m_configUpdated = true;
     }
@@ -375,23 +495,19 @@ public class KeyBindingSection : IOptionSection
         y += enterArea.Height;
 
         int cmdIndex = 0;
-        for (int groupIndex = 0; groupIndex < CommandGroupLabels.Count && cmdIndex < m_commandToKeys.Count; groupIndex++)
+        for (int groupIndex = 0; groupIndex < m_groups.Count && cmdIndex < m_commandToKeys.Count; groupIndex++)
         {
-            string group = CommandGroupLabels[groupIndex];
+            var group = m_groups[groupIndex];
             y += m_config.Window.GetMenuScaled(8);
 
-            hud.Text(group, Font, fontSize, (-xOffset, y), out Dimension commandArea,
+            hud.Text(group.Title, Font, fontSize, (-xOffset, y), out Dimension commandArea,
                 window: Align.TopMiddle, anchor: Align.TopRight, color: Color.White);
             y += commandArea.Height;
 
-            // Assume that "custom" command bindings are at the end of m_commandToKeys
-            IEnumerable<string> commands = group == "Custom"
-                ? m_customCommands
-                : CommandsByGroup[group];
-
-            foreach (string command in commands)
+            for (int i = 0; i < group.Commands.Count && cmdIndex < m_commandToKeys.Count; i++)
             {
-                string label = CommandUILabels.TryGetValue(command, out string? cmdLabel) ? cmdLabel : command;
+                CommandKeys commandKeys = m_commandToKeys[cmdIndex];
+                string label = commandKeys.Name;
                 hud.Text(label, Font, fontSize, (-xOffset, y), out commandArea,
                     window: Align.TopMiddle, anchor: Align.TopRight,
                     color: cmdIndex == m_currentRow && m_updatingKeyBinding ? Color.Yellow : Color.Red);
@@ -409,8 +525,6 @@ public class KeyBindingSection : IOptionSection
                     hud.Text("<", Font, fontSize, arrowRight, window: Align.TopMiddle,
                         anchor: Align.TopRight, color: Color.White);
                 }
-
-                CommandKeys commandKeys = m_commandToKeys[cmdIndex];
 
                 if (commandKeys.Keys.Empty())
                 {
@@ -476,6 +590,7 @@ public class KeyBindingSection : IOptionSection
     private void ResetAllKeyBindings()
     {
         m_config.Keys.SetInitialDefaultKeyBindings();
+        m_archiveCollection?.Definitions.KeyConf.ApplyDefaultBinds(m_config.Keys, m_isCommandActive);
         m_configUpdated = true;
         WriteConfigFile();
     }
