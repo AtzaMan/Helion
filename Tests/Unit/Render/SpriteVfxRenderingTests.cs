@@ -52,10 +52,11 @@ public class SpriteVfxRenderingTests
     [Fact]
     public void EntityPackOrientation_RoundTripsAllModesFlipVAndAngleAsFiniteFloats()
     {
-        VertexOptions.EntityPackOrientation(VertexOptions.EntityOrientYBillboard, false, 1.23).Should().Be(0f);
+        VertexOptions.EntityPackOrientation(VertexOptions.EntityOrientYBillboard, false, 0.0).Should().Be(0f);
 
         (int mode, bool flipV, double angle)[] cases =
         [
+            (VertexOptions.EntityOrientYBillboard, false, 1.23),
             (VertexOptions.EntityOrientYBillboard, true, 0.0),
             (VertexOptions.EntityOrientXYBillboard, false, 0.0),
             (VertexOptions.EntityOrientXYBillboard, true, 0.5),

@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.IO.Compression;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -81,5 +83,49 @@ public class AudioDecodeTests
             decoded.Length.Should().Be(pcm.Length);
             decoded.AsSpan().ToArray().Should().Equal(pcm);
         });
+    }
+
+    [Fact(DisplayName = "OpenALBuffer.TryDecode decodes Project Brutality OGG sounds to full duration")]
+    public void TryDecodeProjectBrutalityOggFullDuration()
+    {
+        string pbPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Wads", "Project_Brutality-0.4.1.zip"));
+        if (!File.Exists(pbPath))
+            return;
+
+        (string suffix, double expectedSeconds, int expectedSampleRate)[] samples =
+        [
+            ("SOUNDS/COMBAT/Atmosphere/distant/ext/ar/ar_atmo_ext_dist_1.ogg", 4.740, 48000),
+            ("SOUNDS/COMBAT/WEAPONS/Rifle caliber weapons/DMR/arf4.ogg", 4.011, 44100),
+            ("SOUNDS/COMBAT/WEAPONS/Rifle caliber weapons/DMR/Sniper_Single_Shot.ogg", 5.408, 44100),
+            ("SOUNDS/COMBAT/WEAPONS/Shotguns/Pump Shotgun/3AWFIRE1.ogg", 4.230, 44100),
+        ];
+
+        using var zip = ZipFile.OpenRead(pbPath);
+        foreach (var (suffix, expectedSeconds, expectedSampleRate) in samples)
+        {
+            var entry = zip.Entries.FirstOrDefault(e => e.FullName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+            entry.Should().NotBeNull($"expected entry {suffix}");
+            using var ms = new MemoryStream();
+            using (var s = entry!.Open())
+                s.CopyTo(ms);
+            byte[] data = ms.ToArray();
+
+            OpenALBuffer.TryDecode(data, out var decoded, out var error).Should().BeTrue($"decode failed for {suffix}: {error}");
+            error.Should().BeNull();
+            decoded.SampleRate.Should().Be(expectedSampleRate, suffix);
+            int bytesPerFrame = decoded.Format switch
+            {
+                ALFormat.Mono8 => 1,
+                ALFormat.Mono16 => 2,
+                ALFormat.Stereo8 => 2,
+                ALFormat.Stereo16 => 4,
+                ALFormat.MonoFloat32Ext => 4,
+                ALFormat.StereoFloat32Ext => 8,
+                _ => throw new InvalidOperationException($"Unexpected format {decoded.Format}")
+            };
+            double actualSeconds = decoded.Length / (double)(decoded.SampleRate * bytesPerFrame);
+            actualSeconds.Should().BeApproximately(expectedSeconds, 0.05,
+                $"{suffix} decoded as {decoded.Format} sr={decoded.SampleRate} len={decoded.Length} -> {actualSeconds:F3}s vs expected {expectedSeconds:F3}s");
+        }
     }
 }

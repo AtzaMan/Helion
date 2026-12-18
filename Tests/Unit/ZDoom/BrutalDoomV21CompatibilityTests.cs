@@ -3058,6 +3058,89 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
     }
 
+    [Fact(DisplayName = "Brutal Doom v21 zero-damage DetectCeilCrater/DetectFloorCrater pass through actors instead of rendering mid-air")]
+    public void BrutalDoomV21ZeroDamageBlastMarkDetectorsNeverDetonateMidAirOnActors()
+    {
+        if (!TryLoadBrutalV21Map("MAP01", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var composer = world!.EntityManager.DefinitionComposer;
+            var ceilCraterDef = composer.GetByExactName("DetectCeilCrater")!;
+            var floorCraterDef = composer.GetByExactName("DetectFloorCrater")!;
+            var demonDef = composer.GetByExactName("BullDemon")!;
+            var rocketDef = composer.GetByExactName("Rocket2")!;
+
+            // MAP01 starting room has high headroom (floor 0, ceiling >= 128)
+            var basePos = world.Player.Position + new Helion.Geometry.Vectors.Vec3D(96, 0, 0);
+            var sector = world.ToSubsector(basePos.X, basePos.Y).Sector;
+            double floorZ = sector.Floor.Z;
+            double ceilZ = sector.Ceiling.Z;
+            (ceilZ - floorZ).Should().BeGreaterThanOrEqualTo(100, "test sector needs high headroom above the demon");
+
+            // Place a living Pinky Demon (Height 56, Solid + Shootable) at basePos on the floor
+            var demon = world.EntityManager.Create(demonDef, new Helion.Geometry.Vectors.Vec3D(basePos.X, basePos.Y, floorZ), 0, 0, 0, default)!;
+            demon.Flags.SetDormant(); // keep stationary at basePos
+            demon.Flags.Solid().Should().BeTrue();
+            demon.Flags.Shootable().Should().BeTrue();
+            int demonStartHealth = demon.Health;
+
+            // 1. DetectCeilCrater spawned at floor height inside the demon must pass straight up through it and vanish (not freeze mid-air)
+            var midAirCeilCrater = world.EntityManager.Create(ceilCraterDef, new Helion.Geometry.Vectors.Vec3D(basePos.X, basePos.Y, floorZ), 0, 0, 0, default)!;
+            midAirCeilCrater.IsZeroDamage().Should().BeTrue();
+            int midAirCeilCraterId = midAirCeilCrater.Id;
+
+            // 2. DetectCeilCrater spawned 6 units below the ceiling must still hit the ceiling and enter Death (XXX1) flush with ceiling
+            var realCeilCrater = world.EntityManager.Create(ceilCraterDef, new Helion.Geometry.Vectors.Vec3D(basePos.X + 48, basePos.Y, ceilZ - 6), 0, 0, 0, default)!;
+            int realCeilCraterId = realCeilCrater.Id;
+
+            // 3. DetectFloorCrater spawned 45 units up (too high to reach floor within 4 tics) inside the demon must not explode on the demon's head
+            var midAirFloorCrater = world.EntityManager.Create(floorCraterDef, new Helion.Geometry.Vectors.Vec3D(basePos.X, basePos.Y, floorZ + 45), 0, 0, 0, default)!;
+            midAirFloorCrater.IsZeroDamage().Should().BeTrue();
+            int midAirFloorCraterId = midAirFloorCrater.Id;
+
+            // 4. DetectFloorCrater spawned 6 units above the floor inside the demon must pass through the demon and attach to the floor
+            var realFloorCrater = world.EntityManager.Create(floorCraterDef, new Helion.Geometry.Vectors.Vec3D(basePos.X, basePos.Y, floorZ + 6), 0, 0, 0, default)!;
+            int realFloorCraterId = realFloorCrater.Id;
+
+            for (int t = 0; t < 12; t++)
+                world.Tick();
+
+            world.EntityManager.FindById(midAirCeilCraterId).Should().BeNull(
+                "DetectCeilCrater rising through a monster far below the ceiling must vanish instead of rendering a blast mark mid-air");
+            world.EntityManager.FindById(midAirFloorCraterId).Should().BeNull(
+                "DetectFloorCrater falling through a monster far above the floor must vanish instead of freezing mid-air on top of the monster");
+
+            var liveCeilCrater = world.EntityManager.FindById(realCeilCraterId);
+            liveCeilCrater.Should().NotBeNull("DetectCeilCrater near the ceiling must still attach to the ceiling");
+            liveCeilCrater!.Position.Z.Should().BeApproximately(ceilZ - liveCeilCrater.Height, 0.01);
+            liveCeilCrater.FrameState.Frame.Sprite.Should().BeEquivalentTo("XXX1");
+
+            var liveFloorCrater = world.EntityManager.FindById(realFloorCraterId);
+            liveFloorCrater.Should().NotBeNull("DetectFloorCrater near the floor must still attach to the floor even inside a monster");
+            liveFloorCrater!.Position.Z.Should().BeApproximately(floorZ, 0.01);
+            liveFloorCrater.FrameState.Frame.Sprite.Should().BeEquivalentTo("XXX1");
+
+            // 5. A damaging vertical missile (Velocity.XY == 0, !IsZeroDamage()) must still hit and damage the demon below it
+            demon.Flags.ClearDormant();
+            var verticalRocket = world.EntityManager.Create(rocketDef, new Helion.Geometry.Vectors.Vec3D(basePos.X, basePos.Y, floorZ + 64), 0, 0, 0, default)!;
+            verticalRocket.IsZeroDamage().Should().BeFalse();
+            verticalRocket.Velocity = new Helion.Geometry.Vectors.Vec3D(0, 0, -16);
+            verticalRocket.SetOwner(world.Player);
+
+            for (int t = 0; t < 6; t++)
+                world.Tick();
+
+            demon.Health.Should().BeLessThan(demonStartHealth,
+                "damaging missiles moving straight vertically must still collide with and damage actors");
+        }
+        finally
+        {
+            archives?.DisposeArchives();
+        }
+    }
+
     private static int CountByName(SinglePlayerWorld world, string name)
     {
         int count = 0;
