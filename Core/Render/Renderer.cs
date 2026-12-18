@@ -1440,6 +1440,11 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
             GL.DepthFunc(DepthFunction.Greater);
             GL.Enable(EnableCap.DepthTest);
             GL.ClearDepth(0.0);
+            // WorldLayer.RenderWorld issues ctx.ClearDepth() before HandleRenderWorldCommand while
+            // ClearDepth is restored to 1.0 for 2D/UI passes; re-clear depth to 0.0 for Reversed-Z.
+            m_worldFramebuffer.Bind();
+            GL.DepthMask(true);
+            GL.Clear(ClearBufferMask.DepthBufferBit);
         }
 
         m_lastDrawWorldCmd = cmd;
