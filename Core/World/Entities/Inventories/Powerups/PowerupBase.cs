@@ -151,6 +151,11 @@ public class PowerupBase : IPowerup
     }
 
     public PowerupBase(Player player, EntityDefinition powerupDef, PowerupModel model, EntityDefinition? giverDef = null, EntityDefinition? itemDef = null)
+        : this(player, powerupDef, itemDef, model, giverDef)
+    {
+    }
+
+    public PowerupBase(Player player, EntityDefinition powerupDef, EntityDefinition? itemDef, PowerupModel model, EntityDefinition? giverDef = null)
     {
         m_player = player;
         m_giverDef = giverDef;
@@ -239,7 +244,8 @@ public class PowerupBase : IPowerup
     {
         return new PowerupModel()
         {
-            Name = PowerupDefinition.Name.ToString(),
+            Name = PowerupDefinition.Name,
+            ItemName = ItemDefinition?.Name ?? string.Empty,
             PowerupType = (int)PowerupType,
             PowerupColor = ColorModel.ToColorModel(PowerupColor),
             DrawColor = ColorModel.ToColorModel(DrawColor),
@@ -629,5 +635,28 @@ public class PowerupBase : IPowerup
         DrawColor = PowerupColor;
         DrawAlpha = PowerupAlpha;
         SetTics();
+    }
+
+    public override bool Equals(object? obj)
+    {
+        if (obj is not PowerupBase powerup)
+            return false;
+
+        return powerup.PowerupDefinition == PowerupDefinition && 
+            powerup.ItemDefinition == ItemDefinition && 
+            powerup.PowerupType == PowerupType &&
+            powerup.DrawAlpha == DrawAlpha &&
+            powerup.DrawColor == DrawColor &&
+            powerup.DrawEffectActive == DrawEffectActive &&
+            powerup.DrawPowerupEffect == DrawPowerupEffect &&
+            powerup.EffectTicks == EffectTicks &&
+            powerup.EffectType == EffectType &&
+            powerup.PowerupAlpha == PowerupAlpha &&
+            powerup.PowerupColor == PowerupColor;
+    }
+
+    public override int GetHashCode()
+    {
+        return base.GetHashCode();
     }
 }

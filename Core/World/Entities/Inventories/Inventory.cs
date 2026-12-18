@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Helion.Graphics;
 using Helion.Models;
 using Helion.Util.Container;
@@ -121,7 +122,10 @@ public sealed class Inventory
             if (definition == null)
                 continue;
 
-            Powerups.Add(new PowerupBase(owner, definition, powerupModel));
+            EntityDefinition? itemDefinition = powerupModel.ItemName.Length > 0
+                ? EntityDefinitionComposer.GetByExactName(powerupModel.ItemName)
+                : null;
+            Powerups.Add(new PowerupBase(owner, definition, itemDefinition, powerupModel));
         }
 
         SortKeys();
@@ -1091,5 +1095,61 @@ public sealed class Inventory
         ItemList.Add(item);
         if (definition.IsType(KeyClassName))
             Keys.Add(item);
+    }
+
+    public override bool Equals(object? obj)
+    {
+        if (obj is not Inventory inventory)
+            return false;
+
+        if (inventory.ItemList.Count != ItemList.Count)
+            return false;
+
+        if (inventory.Powerups.Count != Powerups.Count)
+            return false;
+
+        if (inventory.Keys.Count != Keys.Count)
+            return false;
+
+        foreach (var item in ItemList)
+        {
+            if (inventory.Amount(item.Definition) != Amount(item.Definition))
+                return false;
+        }
+
+        foreach (var powerup in Powerups)
+        {
+            var find = inventory.Powerups.FirstOrDefault(x => x.PowerupDefinition == powerup.PowerupDefinition);
+            if (find == null)
+                return false;
+
+            if (!find.Equals(powerup))
+                return false;
+        }
+
+        foreach (var key in Keys)
+        {
+            if (!inventory.Keys.Exists(x => x.Definition == key.Definition))
+                return false;
+        }
+
+        var weapons = Weapons.GetWeaponsInSelectionOrder();
+        var otherWeapons = inventory.Weapons.GetWeaponsInSelectionOrder();
+
+        if (weapons.Count != otherWeapons.Count)
+            return false;
+
+        for (int i = 0; i < weapons.Count; i++)
+        {
+            if (weapons[i].Definition != otherWeapons[i].Definition)
+                return false;
+        }
+
+        return true;
+    }
+
+    public override int GetHashCode()
+    {
+        return base.GetHashCode();
     }
 }
