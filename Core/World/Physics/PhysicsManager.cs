@@ -412,39 +412,48 @@ public sealed partial class PhysicsManager
                 var thingTopZ = thingZ + entity.GetClampHeight();
                 if (thingTopZ > entity.LowestCeilingZ)
                 {
+                    if (entity.Flags.NoBlockmap() || (entity.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0)
+                        continue;
+
                     if (entity.Flags.Dropped())
                     {
                         m_entityManager.Destroy(entity);
                         continue;
                     }
 
-                    // Need to gib things even when not crushing and do not count as blocking
-                    if (entity.Flags.Corpse() && !entity.Flags.DontGib() && entity.Health <= 0)
+                    // Need to gib things even when not crushing and do not count as blocking.
+                    // ZDoom/GZDoom shootable corpses (e.g. Project Brutality / Brutal Doom) set +CORPSE with Health > 0 and define Crush:.
+                    if (entity.Flags.Corpse() && !entity.Flags.DontGib())
                     {
                         SetToGiblets(entity);
                         continue;
                     }
 
-                    // Doom checked against shootable instead of solid...
+                    // Doom checked against shootable instead of solid (in vanilla Doom all shootable actors were also solid).
+                    // ZDoom mods (e.g. Brutal Doom / Project Brutality) define -SOLID +SHOOTABLE gibs, limbs, and corpses;
+                    // non-solid actors must not block lifts, doors, or crushers.
                     if (!entity.Flags.Shootable())
                         continue;
 
                     if (moveData.Crush != null)
                     {
-                        status |= SectorMoveStatus.Crushed;
-
-                        if (moveData.Crush.Value.CrushMode == ZDoomCrushMode.Hexen || moveData.Crush.Value.Damage == 0)
+                        if (entity.Flags.Solid())
                         {
-                            highestBlockEntity = entity;
-                            highestBlockHeight = entity.Height;
-                            highestBlockEntityWasCrushing = entityMoveData.WasCrushing;
-                            status |= SectorMoveStatus.Blocked;
+                            status |= SectorMoveStatus.Crushed;
+
+                            if (moveData.Crush.Value.CrushMode == ZDoomCrushMode.Hexen || moveData.Crush.Value.Damage == 0)
+                            {
+                                highestBlockEntity = entity;
+                                highestBlockHeight = entity.Height;
+                                highestBlockEntityWasCrushing = entityMoveData.WasCrushing;
+                                status |= SectorMoveStatus.Blocked;
+                            }
                         }
-                        
+
                         if (sector.Sector3D == null || ValidateCrush3D(sectorPlane, moveType, entity, thingTopZ))
                             m_crushEntities.Add(entity);
                     }
-                    else if (CheckSectorMoveBlock(entity, moveType, entityMoveData.SaveZ))
+                    else if (entity.Flags.Solid() && CheckSectorMoveBlock(entity, moveType, entityMoveData.SaveZ))
                     {
                         highestBlockEntity = entity;
                         highestBlockHeight = entity.Height;
@@ -930,7 +939,7 @@ public sealed partial class PhysicsManager
             Entity crushEntity = m_stackCrush[i];
             m_world.HandleEntityHit(crushEntity, crushEntity.Velocity, null);
 
-            if (!crushEntity.IsDead() && m_world.DamageEntity(crushEntity, null, crush.Damage, DamageType.Normal) &&
+            if (!crushEntity.IsDead() && m_world.DamageEntity(crushEntity, null, crush.Damage, DamageType.Normal, customDamageType: "Crush") &&
                 !crushEntity.Flags.NoBlood() && !crushEntity.IsDisposed)
             {
                 Vec3D pos = crushEntity.Position;
@@ -962,7 +971,8 @@ public sealed partial class PhysicsManager
     {
         if (entity.SetCrushState())
         {
-            entity.Flags.SetCrushGiblets();
+            if (!entity.IsDisposed)
+                entity.Flags.SetCrushGiblets();
             return;
         }
 
@@ -2795,7 +2805,18 @@ doneLinkToSectors:
         // Passing MoveLinked emulates some vanilla functionality where things are not checked against linked sectors when they haven't moved
         ClampBetweenFloorAndCeiling(entity, null, smoothZ: true, entity.MoveLinked || floatZ > 0);
 
-        if (!bouncedInMoveXY && entity.Flags.Missile() && !entity.Flags.NoClip() && !entity.Flags.ThruActors() && entity.BlockingEntity == null &&
+        // Re-evaluate gravity after ClampBetweenFloorAndCeiling updates OnGround so ZDoom missiles
+        // launching or bouncing upward off the floor (e.g. DOOMBOUNCE debris such as ShotgunWad)
+        // match GZDoom P_ZMovement instead of getting a free gravity-less tick that injects energy
+        // into every bounce. Keep player jump and MBF bouncer pre-move gravity timing unchanged.
+        if (!shouldApplyGravity && !noVelocity && entity.Velocity.Z > 0 && entity.Flags.Missile() && !entity.Flags.MbfBouncer())
+            shouldApplyGravity = entity.ShouldApplyGravity();
+
+        // Match GZDoom AActor::Tick / P_ZMovement: zero-damage missiles moving vertically (e.g. Brutal Doom's
+        // DetectFloorCrater / DetectCeilCrater / DetectFloorBullet / DetectCeilBullet) pass straight up/down
+        // through actors without colliding so blast/bullet marks only attach to actual floors or ceilings.
+        if (!bouncedInMoveXY && entity.Flags.Missile() && !entity.Flags.NoClip() && !entity.Flags.ThruActors() &&
+            entity.BlockingEntity == null && !entity.IsZeroDamage() &&
             (previousVelocity.Z != 0 || floatZ != 0 || (previousVelocity.X == 0 && previousVelocity.Y == 0)))
         {
             var hitEntity = FindVerticalMissileHitEntity(entity);

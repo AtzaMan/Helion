@@ -99,7 +99,7 @@ public static partial class EntityActionFunctions
             return;
         int channel = args.EvalInt(0, entity, 4);
         float vol = (float)Math.Clamp(args.EvalDouble(1, entity, 1.0), 0.0, 1.0);
-        WorldStatic.SoundManager.SetSoundVolumeBySource(entity, ToSoundChannel(channel), vol);
+        WorldStatic.SoundManager.SetSoundVolumeBySource(entity, NormalizeChannelId(channel, stripFlags: false), vol);
     }
 
     private static void ZD_SoundPitch(Entity entity)
@@ -109,7 +109,7 @@ public static partial class EntityActionFunctions
             return;
         int channel = args.EvalInt(0, entity, 4);
         float pitch = (float)Math.Clamp(args.EvalDouble(1, entity, 1.0), 0.05, 8.0);
-        WorldStatic.SoundManager.SetSoundPitchBySource(entity, ToSoundChannel(channel), pitch);
+        WorldStatic.SoundManager.SetSoundPitchBySource(entity, NormalizeChannelId(channel, stripFlags: false), pitch);
     }
 
     // --- Look / Chase Variants ---
@@ -1494,6 +1494,75 @@ public static partial class EntityActionFunctions
         weapon.SetOverlayScale(layer, sx, sy, flags);
     }
 
+    private static void ZD_OverlayRotate(Entity entity)
+    {
+        var weapon = entity.PlayerObj?.AnimationWeapon ?? entity.PlayerObj?.Weapon;
+        var args = GetActionArgs(entity);
+        if (weapon == null || args.Count < 1) return;
+        int layer = args.EvalInt(0, entity, 1);
+        double degrees = args.Count > 1 ? args.EvalDouble(1, entity, 0.0) : 0.0;
+        int flags = args.Count > 2 ? args.EvalInt(2, entity, 0) : 0;
+        weapon.SetOverlayRotate(layer, degrees, flags);
+    }
+
+    private static void ZD_OverlayPivotAlign(Entity entity)
+    {
+        var weapon = entity.PlayerObj?.AnimationWeapon ?? entity.PlayerObj?.Weapon;
+        var args = GetActionArgs(entity);
+        if (weapon == null || args.Count < 3) return;
+        int layer = args.EvalInt(0, entity, 1);
+        int halign = args.EvalInt(1, entity, 0);
+        int valign = args.EvalInt(2, entity, 0);
+        weapon.SetOverlayPivotAlign(layer, halign, valign);
+    }
+
+    private static void ZD_SpriteOffset(Entity entity)
+    {
+        var args = GetActionArgs(entity);
+        double x = args.Count > 0 ? args.EvalDouble(0, entity, 0.0) : 0.0;
+        double y = args.Count > 1 ? args.EvalDouble(1, entity, 0.0) : 0.0;
+        entity.SpriteOffset = new Vec2D(x, y);
+    }
+
+    private static void ZD_AttachLightDef(Entity entity)
+    {
+        if (entity.IsDisposed)
+            return;
+        var args = GetActionArgs(entity);
+        if (args.Count < 2)
+            return;
+        string lightId = args.GetString(0);
+        string lightDefName = args.GetString(1);
+        if (string.IsNullOrEmpty(lightId) || string.IsNullOrEmpty(lightDefName))
+            return;
+        if (!entity.World.ArchiveCollection.Definitions.GldefsDefinition.DynamicLights.TryGetValue(lightDefName, out var def))
+            return;
+        entity.AttachDynamicLight(new Entity.AttachedDynamicLight
+        {
+            Id = lightId,
+            Type = def.Type,
+            Color = def.Color,
+            Size = def.Size,
+            SecondarySize = def.SecondarySize,
+            Interval = def.Interval,
+            Chance = def.Chance,
+            Offset = def.Offset,
+            Subtractive = def.Subtractive,
+            DontLightSelf = def.DontLightSelf,
+            IsWorldOffset = false,
+            SpawnTick = entity.World.Gametick
+        });
+    }
+
+    private static void ZD_RemoveLight(Entity entity)
+    {
+        if (entity.IsDisposed)
+            return;
+        var args = GetActionArgs(entity);
+        if (args.Count > 0)
+            entity.RemoveDynamicLight(args.GetString(0));
+    }
+
     // --- Setters & User Variables ---
 
     private static void SetEntityArg(Entity entity, int idx, int val)
@@ -1704,7 +1773,14 @@ public static partial class EntityActionFunctions
     {
         var args = GetActionArgs(entity);
         if (args.Count > 0)
-            entity.ScriptTranslation = args.GetString(0);
+        {
+            string transName = args.GetString(0);
+            entity.ScriptTranslation = transName;
+            if (string.IsNullOrEmpty(transName))
+                entity.Properties.ColormapIndex = null;
+            else if (WorldStatic.World.ArchiveCollection.Definitions.NamedTranslations.TryGetValue(transName, out int cmapIdx))
+                entity.Properties.ColormapIndex = cmapIdx;
+        }
     }
 
     private static void ZD_SetUserVar(Entity entity)

@@ -1,5 +1,6 @@
 using System;
 using Helion.Geometry.Vectors;
+using Helion.Resources.Definitions.Decorate.Properties.Enums;
 
 namespace Helion.World.Particles;
 
@@ -10,18 +11,24 @@ public struct WorldParticle
     public Vec3F Velocity;
     public Vec3F Accel;
     public Vec3F Color;
+    public string? TextureName;
+    public RenderStyle RenderStyle;
     public float Size;
     public float SizeStep;
     public float Alpha;
     public float FadeStep;
+    public float RollRadians;
+    public float PrevRollRadians;
+    public float RollVelRadians;
+    public float RollAccelRadians;
     public int TicsLeft;
     public bool Fullbright;
     public bool NoTimeFreeze;
 }
 
 /// <summary>
-/// Allocation-free fixed-capacity particle pool backing ZScript/DECORATE A_SpawnParticle
-/// (e.g. Doom EXP _ZTracer / MonsterTracer bullet trails and Ice shatter effects).
+/// Allocation-free fixed-capacity particle pool backing ZScript/DECORATE A_SpawnParticle,
+/// A_SpawnParticleEx, and Level.SpawnParticle (both solid point particles and textured particles).
 /// </summary>
 public sealed class WorldParticleManager
 {
@@ -51,7 +58,12 @@ public sealed class WorldParticleManager
         float fadeStep,
         int lifetime,
         bool fullbright,
-        bool noTimeFreeze)
+        bool noTimeFreeze,
+        string? textureName = null,
+        RenderStyle renderStyle = RenderStyle.Translucent,
+        float startRollRadians = 0f,
+        float rollVelRadians = 0f,
+        float rollAccelRadians = 0f)
     {
         if (lifetime <= 0 || alpha <= 0f || size <= 0f)
             return;
@@ -73,10 +85,16 @@ public sealed class WorldParticleManager
         p.Velocity = vel;
         p.Accel = accel;
         p.Color = color;
+        p.TextureName = textureName;
+        p.RenderStyle = renderStyle;
         p.Size = size;
         p.SizeStep = sizeStep;
         p.Alpha = Math.Clamp(alpha, 0f, 1f);
         p.FadeStep = fadeStep;
+        p.RollRadians = startRollRadians;
+        p.PrevRollRadians = startRollRadians;
+        p.RollVelRadians = rollVelRadians;
+        p.RollAccelRadians = rollAccelRadians;
         p.TicsLeft = lifetime;
         p.Fullbright = fullbright;
         p.NoTimeFreeze = noTimeFreeze;
@@ -90,6 +108,7 @@ public sealed class WorldParticleManager
             if (globalFreeze && !p.NoTimeFreeze)
             {
                 p.PrevPosition = p.Position;
+                p.PrevRollRadians = p.RollRadians;
                 continue;
             }
 
@@ -105,6 +124,9 @@ public sealed class WorldParticleManager
             p.Velocity += p.Accel;
             p.Alpha -= p.FadeStep;
             p.Size += p.SizeStep;
+            p.PrevRollRadians = p.RollRadians;
+            p.RollRadians += p.RollVelRadians;
+            p.RollVelRadians += p.RollAccelRadians;
 
             if (p.Alpha <= 0f || p.Size <= 0f)
                 RemoveAtSwap(i);

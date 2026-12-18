@@ -238,7 +238,11 @@ public static class DefinitionPropertyApplier
         }
 
         if (properties.Weapons.AmmoType != null)
+        {
             definition.Properties.Weapons.AmmoType = properties.Weapons.AmmoType;
+            if (properties.Weapons.AmmoType1 == null)
+                definition.Properties.Weapons.AmmoType1 = properties.Weapons.AmmoType;
+        }
         if (properties.Weapons.AmmoType1 != null)
         {
             definition.Properties.Weapons.AmmoType1 = properties.Weapons.AmmoType1;

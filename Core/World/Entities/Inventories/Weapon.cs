@@ -15,16 +15,60 @@ public class Weapon : InventoryItem, ITickable
 {
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
-    public const int PsprFlagPowDouble = 4; // ZDoom PSPF_POWDOUBLE
+    public const int PsprFlagAddWeapon = 1;       // ZDoom PSPF_ADDWEAPON
+    public const int PsprFlagAddBob = 2;          // ZDoom PSPF_ADDBOB
+    public const int PsprFlagPowDouble = 4;       // ZDoom PSPF_POWDOUBLE
+    public const int PsprFlagFlip = 16;           // ZDoom PSPF_FLIP
+    public const int PsprFlagMirror = 32;         // ZDoom PSPF_MIRROR
+    public const int PsprFlagAlpha = 64;          // ZDoom PSPF_ALPHA
+    public const int PsprFlagRenderStyle = 128;   // ZDoom PSPF_RENDERSTYLE
+    public const int PsprFlagForceStyle = 256;    // ZDoom PSPF_FORCESTYLE
+    public const int PsprFlagForceAlpha = 512;    // ZDoom PSPF_FORCEALPHA
+    public const int PsprFlagInterpolate = 1024;  // ZDoom PSPF_INTERPOLATE
+    public const int PsprFlagPivotPercent = 4096; // ZDoom PSPF_PIVOTPERCENT
 
     public struct OverlayMetadata
     {
         public Vec2D Offset;
+        public Vec2D PrevOffset;
         public Vec2D Scale;
+        public Vec2D Pivot;
+        public double Rotation;
         public float Alpha;
         public int Flags;
         public RenderStyle RenderStyle;
-        public static OverlayMetadata Default => new() { Scale = Vec2D.One, Alpha = 1f, Flags = PsprFlagPowDouble, RenderStyle = RenderStyle.Normal };
+        public int SpriteIndexOverride;
+        public int FrameOverride;
+        public bool SpawnedThisTick;
+
+        public static OverlayMetadata Default => DefaultOverlay;
+
+        public static OverlayMetadata DefaultOverlay => new()
+        {
+            Offset = new Vec2D(0, Constants.WeaponTop),
+            PrevOffset = new Vec2D(0, Constants.WeaponTop),
+            Scale = Vec2D.One,
+            Pivot = Vec2D.Zero,
+            Alpha = 1f,
+            Flags = PsprFlagAddWeapon | PsprFlagAddBob | PsprFlagPowDouble,
+            RenderStyle = RenderStyle.Normal,
+            SpriteIndexOverride = -1,
+            FrameOverride = -1,
+            SpawnedThisTick = false
+        };
+
+        public static OverlayMetadata DefaultWeapon => new()
+        {
+            Offset = new Vec2D(0, Constants.WeaponTop),
+            PrevOffset = new Vec2D(0, Constants.WeaponTop),
+            Scale = Vec2D.One,
+            Pivot = Vec2D.Zero,
+            Alpha = 1f,
+            Flags = PsprFlagAddBob | PsprFlagPowDouble,
+            RenderStyle = RenderStyle.Normal,
+            SpriteIndexOverride = -1,
+            FrameOverride = -1
+        };
     }
 
     public readonly Player Owner;
@@ -53,6 +97,7 @@ public class Weapon : InventoryItem, ITickable
 
     private bool m_tryingToFire;
     private bool m_tryingToAltFire;
+    private int m_pendingActionStateFrame = -1;
 
     public int KickBack => Definition.Properties.Weapons.DefaultKickBack ? WorldStatic.World.GameInfo.DefKickBack : 
         Definition.Properties.Weapons.KickBack;
@@ -97,9 +142,18 @@ public class Weapon : InventoryItem, ITickable
 
     public void SetFlashState(EntityFrame frame)
     {
+        int prevLayer = FrameState.ActivePlayerSpriteLayer;
+        FrameState.ActivePlayerSpriteLayer = 1000;
         Owner.WeaponFlashState = true;
-        FlashState.SetState(Owner, frame);
-        Owner.WeaponFlashState = false;
+        try
+        {
+            FlashState.SetState(Owner, frame);
+        }
+        finally
+        {
+            Owner.WeaponFlashState = false;
+            FrameState.ActivePlayerSpriteLayer = prevLayer;
+        }
     }
 
     public void RequestFire()
@@ -110,6 +164,11 @@ public class Weapon : InventoryItem, ITickable
     public void RequestAltFire()
     {
         m_tryingToAltFire = true;
+    }
+
+    public void RequestActionState(int frameIndex)
+    {
+        m_pendingActionStateFrame = frameIndex;
     }
 
     public void SetFireState()
@@ -127,12 +186,21 @@ public class Weapon : InventoryItem, ITickable
 
     public void SetFlashState(int offset = 0)
     {
+        int prevLayer = FrameState.ActivePlayerSpriteLayer;
+        FrameState.ActivePlayerSpriteLayer = 1000;
         Owner.WeaponFlashState = true;
-        string label = IsAltFire && offset == 0 && Definition.States.Labels.ContainsKey(Constants.FrameStates.AltFlash)
-            ? Constants.FrameStates.AltFlash
-            : Constants.FrameStates.Flash;
-        FlashState.SetState(Owner, Definition, label, offset, false);
-        Owner.WeaponFlashState = false;
+        try
+        {
+            string label = IsAltFire && offset == 0 && Definition.States.Labels.ContainsKey(Constants.FrameStates.AltFlash)
+                ? Constants.FrameStates.AltFlash
+                : Constants.FrameStates.Flash;
+            FlashState.SetState(Owner, Definition, label, offset, false);
+        }
+        finally
+        {
+            Owner.WeaponFlashState = false;
+            FrameState.ActivePlayerSpriteLayer = prevLayer;
+        }
     }
 
     public void SetFlashState(string label)
@@ -142,9 +210,18 @@ public class Weapon : InventoryItem, ITickable
             SetFlashState();
             return;
         }
+        int prevLayer = FrameState.ActivePlayerSpriteLayer;
+        FrameState.ActivePlayerSpriteLayer = 1000;
         Owner.WeaponFlashState = true;
-        FlashState.SetState(Owner, Definition, label, 0, false);
-        Owner.WeaponFlashState = false;
+        try
+        {
+            FlashState.SetState(Owner, Definition, label, 0, false);
+        }
+        finally
+        {
+            Owner.WeaponFlashState = false;
+            FrameState.ActivePlayerSpriteLayer = prevLayer;
+        }
     }
 
     public void SetReadyState()
@@ -153,12 +230,68 @@ public class Weapon : InventoryItem, ITickable
         FrameState.SetState(Owner, Definition, Constants.FrameStates.Ready);
     }
 
+    public bool HasOverlayLayer(int layer)
+    {
+        if (layer == 1)
+            return true;
+        if (layer == 1000)
+            return !FlashState.Frame.IsNullFrame && FlashState.Frame.BranchType != Resources.Definitions.Decorate.States.ActorStateBranch.Stop;
+        return Overlays != null && Overlays.ContainsKey(layer);
+    }
+
     public bool SetOverlay(int layer, string stateLabel, bool noOverride = false)
     {
+        if (layer == 1)
+        {
+            if (string.IsNullOrEmpty(stateLabel))
+                return false;
+            if (noOverride && !FrameState.Frame.IsNullFrame)
+                return false;
+            ClearOverlaySpriteOverrides(1);
+            return FrameState.SetState(Owner, Definition, stateLabel, 0, warn: false);
+        }
+
+        if (layer == 1000)
+        {
+            if (string.IsNullOrEmpty(stateLabel))
+            {
+                FlashState.SetState(Owner, Definition, "NULL", 0, warn: false);
+                OverlayMeta?.Remove(1000);
+                return false;
+            }
+            bool flashExisted = HasOverlayLayer(1000);
+            if (noOverride && flashExisted)
+                return false;
+            OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
+            if (!flashExisted)
+                OverlayMeta[1000] = OverlayMetadata.DefaultOverlay;
+            else
+                ClearOverlaySpriteOverrides(1000);
+            int prevFlashLayer = FrameState.ActivePlayerSpriteLayer;
+            FrameState.ActivePlayerSpriteLayer = 1000;
+            Owner.WeaponFlashState = true;
+            bool flashOk;
+            try
+            {
+                flashOk = FlashState.SetState(Owner, Definition, stateLabel, 0, warn: false);
+            }
+            finally
+            {
+                Owner.WeaponFlashState = false;
+                FrameState.ActivePlayerSpriteLayer = prevFlashLayer;
+            }
+            if (!flashOk || FlashState.Frame.IsNullFrame)
+                OverlayMeta.Remove(1000);
+            return flashOk;
+        }
+
         if (string.IsNullOrEmpty(stateLabel))
         {
-            if (layer != 0 && Overlays != null)
-                Overlays.Remove(layer);
+            if (layer != 0)
+            {
+                Overlays?.Remove(layer);
+                OverlayMeta?.Remove(layer);
+            }
             return false;
         }
 
@@ -166,21 +299,75 @@ public class Weapon : InventoryItem, ITickable
             layer = m_nextAutoOverlayLayer++;
 
         Overlays ??= new Dictionary<int, FrameState>();
-        if (noOverride && Overlays.ContainsKey(layer))
+        bool existed = Overlays.ContainsKey(layer);
+        if (noOverride && existed)
             return false;
 
+        OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
+        bool deferSameTick = layer > 1;
+        if (!existed)
+        {
+            var defMeta = OverlayMetadata.DefaultOverlay;
+            defMeta.SpawnedThisTick = deferSameTick;
+            OverlayMeta[layer] = defMeta;
+        }
+        else
+        {
+            ClearOverlaySpriteOverrides(layer);
+            var existingMeta = OverlayMeta.TryGetValue(layer, out var m) ? m : OverlayMetadata.DefaultOverlay;
+            existingMeta.SpawnedThisTick = deferSameTick;
+            OverlayMeta[layer] = existingMeta;
+        }
+
+        // Register the layer before SetState so tick-0 actions on the target state
+        // (e.g. A_OverlayFlags / A_OverlayOffset / A_SetOverlaySprite) can find and configure it.
         var ov = new FrameState(FrameStateOptions.PlayerSprite);
+        Overlays[layer] = ov;
+        int prevLayer = FrameState.ActivePlayerSpriteLayer;
+        FrameState.ActivePlayerSpriteLayer = layer;
         Owner.WeaponFlashState = true;
-        bool ok = ov.SetState(Owner, Definition, stateLabel, 0, warn: false);
-        Owner.WeaponFlashState = false;
+        bool ok;
+        try
+        {
+            ok = ov.SetState(Owner, Definition, stateLabel, 0, warn: false);
+        }
+        finally
+        {
+            Owner.WeaponFlashState = false;
+            FrameState.ActivePlayerSpriteLayer = prevLayer;
+        }
         if (!ok)
+        {
+            if (!existed)
+            {
+                Overlays.Remove(layer);
+                OverlayMeta.Remove(layer);
+            }
             return false;
+        }
 
         if (!ov.Frame.IsNullFrame)
+        {
             Overlays[layer] = ov;
+        }
         else
+        {
             Overlays.Remove(layer);
+            OverlayMeta.Remove(layer);
+        }
         return true;
+    }
+
+    public void ClearOverlaySpriteOverrides(int layer)
+    {
+        if (OverlayMeta == null || !OverlayMeta.TryGetValue(layer, out var meta))
+            return;
+        if (meta.SpriteIndexOverride != -1 || meta.FrameOverride != -1)
+        {
+            meta.SpriteIndexOverride = -1;
+            meta.FrameOverride = -1;
+            OverlayMeta[layer] = meta;
+        }
     }
 
     public void ClearOverlays(int start = int.MinValue, int stop = int.MaxValue)
@@ -190,7 +377,13 @@ public class Weapon : InventoryItem, ITickable
         if (start == int.MinValue && stop == int.MaxValue)
         {
             Overlays.Clear();
-            OverlayMeta?.Clear();
+            if (OverlayMeta != null)
+            {
+                bool hasWeaponMeta = OverlayMeta.TryGetValue(1, out var weaponMeta);
+                OverlayMeta.Clear();
+                if (hasWeaponMeta)
+                    OverlayMeta[1] = weaponMeta;
+            }
             return;
         }
         m_overlayKeysBuffer ??= new List<int>(4);
@@ -207,47 +400,176 @@ public class Weapon : InventoryItem, ITickable
 
     public void SetOverlayOffset(int layer, double x, double y, int flags = 0)
     {
-        OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
-        var meta = OverlayMeta.TryGetValue(layer, out var existing) ? existing : OverlayMetadata.Default;
         bool keepX = (flags & 1) != 0;
         bool keepY = (flags & 2) != 0;
         bool add = (flags & 4) != 0;
+        bool interp = (flags & 8) != 0; // WOF_INTERPOLATE
+
+        if (layer == 1)
+        {
+            if (!keepX) Owner.WeaponOffset.X = add ? Owner.WeaponOffset.X + x : x;
+            if (!keepY) Owner.WeaponOffset.Y = add ? Owner.WeaponOffset.Y + y : y;
+            if (!interp) Owner.PrevWeaponOffset = Owner.WeaponOffset;
+            return;
+        }
+
+        if (!HasOverlayLayer(layer))
+            return;
+
+        OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
+        var meta = OverlayMeta.TryGetValue(layer, out var existing) ? existing : OverlayMetadata.DefaultOverlay;
         if (!keepX) meta.Offset.X = add ? meta.Offset.X + x : x;
         if (!keepY) meta.Offset.Y = add ? meta.Offset.Y + y : y;
+        if (!interp) meta.PrevOffset = meta.Offset;
+        OverlayMeta[layer] = meta;
+    }
+
+    public void SetOverlayPrevOffset(int layer, double? x, double? y)
+    {
+        if (layer == 1)
+        {
+            if (x.HasValue) Owner.PrevWeaponOffset.X = x.Value;
+            if (y.HasValue) Owner.PrevWeaponOffset.Y = y.Value;
+            return;
+        }
+
+        if (!HasOverlayLayer(layer))
+            return;
+
+        OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
+        var meta = OverlayMeta.TryGetValue(layer, out var existing) ? existing : OverlayMetadata.DefaultOverlay;
+        if (x.HasValue) meta.PrevOffset.X = x.Value;
+        if (y.HasValue) meta.PrevOffset.Y = y.Value;
+        OverlayMeta[layer] = meta;
+    }
+
+    public void ResetOverlayInterpolation(int layer)
+    {
+        if (layer == 1)
+        {
+            Owner.PrevWeaponOffset = Owner.WeaponOffset;
+            return;
+        }
+
+        if (OverlayMeta != null && OverlayMeta.TryGetValue(layer, out var meta))
+        {
+            meta.PrevOffset = meta.Offset;
+            OverlayMeta[layer] = meta;
+        }
+    }
+
+    public void SetOverlaySprite(int layer, int spriteIndex)
+    {
+        if (!HasOverlayLayer(layer))
+            return;
+        OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
+        var meta = OverlayMeta.TryGetValue(layer, out var existing)
+            ? existing
+            : (layer == 1 ? OverlayMetadata.DefaultWeapon : OverlayMetadata.DefaultOverlay);
+        meta.SpriteIndexOverride = spriteIndex;
+        OverlayMeta[layer] = meta;
+    }
+
+    public void SetOverlayFrame(int layer, int frame)
+    {
+        if (!HasOverlayLayer(layer))
+            return;
+        OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
+        var meta = OverlayMeta.TryGetValue(layer, out var existing)
+            ? existing
+            : (layer == 1 ? OverlayMetadata.DefaultWeapon : OverlayMetadata.DefaultOverlay);
+        meta.FrameOverride = frame;
         OverlayMeta[layer] = meta;
     }
 
     public void SetOverlayAlpha(int layer, float alpha)
     {
+        if (!HasOverlayLayer(layer))
+            return;
         OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
-        var meta = OverlayMeta.TryGetValue(layer, out var existing) ? existing : OverlayMetadata.Default;
+        var meta = OverlayMeta.TryGetValue(layer, out var existing)
+            ? existing
+            : (layer == 1 ? OverlayMetadata.DefaultWeapon : OverlayMetadata.DefaultOverlay);
         meta.Alpha = System.Math.Clamp(alpha, 0f, 1f);
         OverlayMeta[layer] = meta;
     }
 
     public void SetOverlayFlags(int layer, int flags, bool set)
     {
+        if (!HasOverlayLayer(layer))
+            return;
         OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
-        var meta = OverlayMeta.TryGetValue(layer, out var existing) ? existing : OverlayMetadata.Default;
+        var meta = OverlayMeta.TryGetValue(layer, out var existing)
+            ? existing
+            : (layer == 1 ? OverlayMetadata.DefaultWeapon : OverlayMetadata.DefaultOverlay);
         meta.Flags = set ? (meta.Flags | flags) : (meta.Flags & ~flags);
         OverlayMeta[layer] = meta;
     }
 
     public void SetOverlayRenderStyle(int layer, RenderStyle style)
     {
+        if (!HasOverlayLayer(layer))
+            return;
         OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
-        var meta = OverlayMeta.TryGetValue(layer, out var existing) ? existing : OverlayMetadata.Default;
+        var meta = OverlayMeta.TryGetValue(layer, out var existing)
+            ? existing
+            : (layer == 1 ? OverlayMetadata.DefaultWeapon : OverlayMetadata.DefaultOverlay);
         meta.RenderStyle = style;
         OverlayMeta[layer] = meta;
     }
 
     public void SetOverlayScale(int layer, double sx, double sy, int flags = 0)
     {
+        if (!HasOverlayLayer(layer))
+            return;
         OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
-        var meta = OverlayMeta.TryGetValue(layer, out var existing) ? existing : OverlayMetadata.Default;
+        var meta = OverlayMeta.TryGetValue(layer, out var existing)
+            ? existing
+            : (layer == 1 ? OverlayMetadata.DefaultWeapon : OverlayMetadata.DefaultOverlay);
         bool add = (flags & 4) != 0;
         meta.Scale.X = add ? meta.Scale.X + sx : sx;
         meta.Scale.Y = add ? meta.Scale.Y + sy : sy;
+        OverlayMeta[layer] = meta;
+    }
+
+    public void SetOverlayRotate(int layer, double degrees, int flags = 0)
+    {
+        if (!HasOverlayLayer(layer))
+            return;
+        OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
+        var meta = OverlayMeta.TryGetValue(layer, out var existing)
+            ? existing
+            : (layer == 1 ? OverlayMetadata.DefaultWeapon : OverlayMetadata.DefaultOverlay);
+        bool add = (flags & 4) != 0;
+        meta.Rotation = add ? meta.Rotation + degrees : degrees;
+        OverlayMeta[layer] = meta;
+    }
+
+    public void SetOverlayPivot(int layer, double px, double py, int flags = 0)
+    {
+        if (!HasOverlayLayer(layer))
+            return;
+        OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
+        var meta = OverlayMeta.TryGetValue(layer, out var existing)
+            ? existing
+            : (layer == 1 ? OverlayMetadata.DefaultWeapon : OverlayMetadata.DefaultOverlay);
+        bool add = (flags & 4) != 0;
+        meta.Pivot.X = add ? meta.Pivot.X + px : px;
+        meta.Pivot.Y = add ? meta.Pivot.Y + py : py;
+        OverlayMeta[layer] = meta;
+    }
+
+    public void SetOverlayPivotAlign(int layer, int halign, int valign)
+    {
+        if (!HasOverlayLayer(layer))
+            return;
+        OverlayMeta ??= new Dictionary<int, OverlayMetadata>();
+        var meta = OverlayMeta.TryGetValue(layer, out var existing)
+            ? existing
+            : (layer == 1 ? OverlayMetadata.DefaultWeapon : OverlayMetadata.DefaultOverlay);
+        double px = halign switch { 1 => 0.5, 2 => 1.0, _ => 0.0 };
+        double py = valign switch { 1 => 0.5, 2 => 1.0, _ => 0.0 };
+        meta.Pivot = new Vec2D(px, py);
         OverlayMeta[layer] = meta;
     }
 
@@ -256,38 +578,95 @@ public class Weapon : InventoryItem, ITickable
         ReadyState = false;
         ReadyToFire = false;
         ReadyToAltFire = false;
+        m_pendingActionStateFrame = -1;
 
         // CF_DOUBLEFIRINGSPEED (524288) or PowerDoubleFiringSpeed: match GZDoom PSprite::Tick (bPowDouble)
         bool doubleSpeed = (Owner.ScriptCheatsMask & 524288) != 0 ||
             Owner.Inventory.IsPowerupActive(Powerups.PowerupType.DoubleFiringSpeed);
 
-        FrameState.TickPlayerSprite(Owner, doubleSpeed && !FrameState.Frame.IsNullFrame);
-
+        // Tick overlays with layer < 1 before the main weapon (matching GZDoom PSprite ascending-layer order)
         Owner.WeaponFlashState = true;
-        FlashState.TickPlayerSprite(Owner, doubleSpeed && !FlashState.Frame.IsNullFrame);
-        TickOverlays(doubleSpeed);
+        TickOverlays(doubleSpeed, belowWeapon: true);
         Owner.WeaponFlashState = false;
 
-        if (m_tryingToFire && ReadyToFire)
+        if (FrameState.CurrentTick == 1 || (doubleSpeed && FrameState.CurrentTick == 2))
+            ClearOverlaySpriteOverrides(1);
+        int prevLayer = FrameState.ActivePlayerSpriteLayer;
+        FrameState.ActivePlayerSpriteLayer = 1;
+        try
         {
-            SetToFireState();
+            FrameState.TickPlayerSprite(Owner, doubleSpeed && !FrameState.Frame.IsNullFrame);
+        }
+        finally
+        {
+            FrameState.ActivePlayerSpriteLayer = prevLayer;
+        }
+
+        Owner.WeaponFlashState = true;
+        if (OverlayMeta != null && OverlayMeta.TryGetValue(1000, out var flashMeta))
+        {
+            flashMeta.PrevOffset = flashMeta.Offset;
+            if (FlashState.CurrentTick == 1 || (doubleSpeed && FlashState.CurrentTick == 2))
+            {
+                flashMeta.SpriteIndexOverride = -1;
+                flashMeta.FrameOverride = -1;
+            }
+            OverlayMeta[1000] = flashMeta;
+        }
+        FrameState.ActivePlayerSpriteLayer = 1000;
+        try
+        {
+            FlashState.TickPlayerSprite(Owner, doubleSpeed && !FlashState.Frame.IsNullFrame);
+        }
+        finally
+        {
+            FrameState.ActivePlayerSpriteLayer = prevLayer;
+        }
+        TickOverlays(doubleSpeed, belowWeapon: false);
+        Owner.WeaponFlashState = false;
+
+        if (m_pendingActionStateFrame >= 0)
+        {
+            int targetFrame = m_pendingActionStateFrame;
+            m_pendingActionStateFrame = -1;
             ReadyState = false;
             ReadyToFire = false;
             ReadyToAltFire = false;
+            ClearOverlaySpriteOverrides(1);
+            int prevActionLayer = FrameState.ActivePlayerSpriteLayer;
+            FrameState.ActivePlayerSpriteLayer = 1;
+            try
+            {
+                FrameState.SetFrameIndex(Owner, targetFrame);
+            }
+            finally
+            {
+                FrameState.ActivePlayerSpriteLayer = prevActionLayer;
+            }
+        }
+        else if (m_tryingToFire && ReadyToFire)
+        {
+            ReadyState = false;
+            ReadyToFire = false;
+            ReadyToAltFire = false;
+            ClearOverlaySpriteOverrides(1);
+            SetToFireState();
         }
         else if (m_tryingToAltFire && ReadyToAltFire)
         {
-            SetAltFireState();
             ReadyState = false;
             ReadyToFire = false;
             ReadyToAltFire = false;
+            ClearOverlaySpriteOverrides(1);
+            SetAltFireState();
         }
 
         m_tryingToFire = false;
         m_tryingToAltFire = false;
+        m_pendingActionStateFrame = -1;
     }
 
-    private void TickOverlays(bool doubleSpeed)
+    private void TickOverlays(bool doubleSpeed, bool belowWeapon)
     {
         if (Overlays == null || Overlays.Count == 0)
             return;
@@ -295,21 +674,71 @@ public class Weapon : InventoryItem, ITickable
         m_overlayKeysBuffer ??= new List<int>(4);
         m_overlayKeysBuffer.Clear();
         foreach (int key in Overlays.Keys)
-            m_overlayKeysBuffer.Add(key);
+        {
+            if (belowWeapon ? key < 1 : key > 1)
+                m_overlayKeysBuffer.Add(key);
+        }
+        if (m_overlayKeysBuffer.Count > 1)
+            m_overlayKeysBuffer.Sort();
 
+        int prevLayer = FrameState.ActivePlayerSpriteLayer;
         for (int i = 0; i < m_overlayKeysBuffer.Count; i++)
         {
             int key = m_overlayKeysBuffer[i];
             if (!Overlays.TryGetValue(key, out var ov))
                 continue;
 
-            bool ovDouble = doubleSpeed && !ov.Frame.IsNullFrame &&
-                (OverlayMeta == null || !OverlayMeta.TryGetValue(key, out var meta) || (meta.Flags & PsprFlagPowDouble) != 0);
-            ov.TickPlayerSprite(Owner, ovDouble);
-            if (ov.Frame.IsNullFrame || ov.Frame.BranchType == Resources.Definitions.Decorate.States.ActorStateBranch.Stop)
-                Overlays.Remove(key);
+            if (OverlayMeta != null && OverlayMeta.TryGetValue(key, out var curMeta))
+            {
+                if (curMeta.SpawnedThisTick)
+                {
+                    curMeta.SpawnedThisTick = false;
+                    OverlayMeta[key] = curMeta;
+                    continue;
+                }
+
+                bool ovDouble = doubleSpeed && !ov.Frame.IsNullFrame && (curMeta.Flags & PsprFlagPowDouble) != 0;
+                curMeta.PrevOffset = curMeta.Offset;
+                if (ov.CurrentTick == 1 || (ovDouble && ov.CurrentTick == 2))
+                {
+                    curMeta.SpriteIndexOverride = -1;
+                    curMeta.FrameOverride = -1;
+                }
+                OverlayMeta[key] = curMeta;
+
+                FrameState.ActivePlayerSpriteLayer = key;
+                try
+                {
+                    ov.TickPlayerSprite(Owner, ovDouble);
+                }
+                finally
+                {
+                    FrameState.ActivePlayerSpriteLayer = prevLayer;
+                }
+            }
             else
+            {
+                bool ovDouble = doubleSpeed && !ov.Frame.IsNullFrame;
+                FrameState.ActivePlayerSpriteLayer = key;
+                try
+                {
+                    ov.TickPlayerSprite(Owner, ovDouble);
+                }
+                finally
+                {
+                    FrameState.ActivePlayerSpriteLayer = prevLayer;
+                }
+            }
+
+            if (ov.Frame.IsNullFrame)
+            {
+                Overlays.Remove(key);
+                OverlayMeta?.Remove(key);
+            }
+            else
+            {
                 Overlays[key] = ov;
+            }
         }
     }
 

@@ -32,7 +32,7 @@ public class ConfigAudio: ConfigElement<ConfigAudio>
 
     [ConfigInfo("Maximum number of sounds that can be played at once.")]
     [OptionMenu(OptionSectionType.Audio, "Max Sounds")]
-    public readonly ConfigValue<int> MaxSounds = new(32, GreaterOrEqual(1));
+    public readonly ConfigValue<int> MaxSounds = new(128, GreaterOrEqual(1));
 
     [ConfigInfo("Limit same sounds. 0 = off.")]
     [OptionMenu(OptionSectionType.Audio, "Same Sound Limit")]

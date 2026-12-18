@@ -204,15 +204,24 @@ public class OpenALAudioSource : IAudioSource
             return;
         }
 
+        float maxAudible = MaxAudibleDistance;
+        float refDist = DefaultReference;
+        if (m_audioData.SoundInfo != null && m_audioData.SoundInfo.RolloffMaxDistance > MaxAudibleDistance)
+        {
+            maxAudible = m_audioData.SoundInfo.RolloffMaxDistance;
+            if (m_audioData.SoundInfo.RolloffMinDistance > 0f)
+                refDist = Math.Min(m_audioData.SoundInfo.RolloffMinDistance, maxAudible - 1f);
+        }
+
         var dist = updateParams.DistanceFromListener * m_audioData.AttenuationFactor;
-        if (dist > MaxAudibleDistance)
+        if (dist > maxAudible)
         {
             AL.Source(m_sourceId, ALSourcef.Gain, NoGain);
         }
         else
-        { 
+        {
             // Doom's original linear scaling
-            var linearGain = (MaxAudibleDistance - dist) / (MaxAudibleDistance - DefaultReference);
+            var linearGain = (maxAudible - dist) / Math.Max(maxAudible - refDist, 1f);
             // Push curve to dropoff faster to sound more appropriate
             var gain = Math.Clamp(linearGain * Math.Min(linearGain * 2f, linearGain), 0.005f, 1f);
             AL.Source(m_sourceId, ALSourcef.Gain, Math.Max(gain * m_gain * m_audioData.Volume, NoGain));

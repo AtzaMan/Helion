@@ -79,6 +79,8 @@ public class EntityManager : IDisposable
     public List<Entity> MusicChangers = [];
     public List<Entity> Spotlights = [];
     public List<Entity> DynamicLights = [];
+    public List<Entity> DynamicLightEntities = [];
+    private readonly HashSet<int> m_dynamicLightEntityIds = [];
     private readonly LookupArray<Player?> RealPlayersByNumber = new();
     private readonly Dictionary<int, Entity> ActivatorLookup = new(1024);
     private IEntityIdLookup? m_activeLoadLookup;
@@ -358,13 +360,13 @@ public class EntityManager : IDisposable
         }
     }
 
-    public Entity? Create(ReadOnlySpan<char> className, in Vec3D pos, bool initSpawn = false)
+    public Entity? Create(ReadOnlySpan<char> className, in Vec3D pos, bool initSpawn = false, Action<Entity>? beforeInit = null, bool skipNoDelay = false)
     {
         var def = DefinitionComposer.GetByName(className);
-        return def != null ? Create(def, pos, 0.0, 0.0, 0, default, initSpawn: initSpawn) : null;
+        return def != null ? Create(def, pos, 0.0, 0.0, 0, default, initSpawn: initSpawn, beforeInit: beforeInit, skipNoDelay: skipNoDelay) : null;
     }
 
-    public Entity Create(EntityDefinition definition, Vec3D position, double zHeight, double angle, int tid, in SpecialArgs args, bool initSpawn = false, int editorId = -1)
+    public Entity Create(EntityDefinition definition, Vec3D position, double zHeight, double angle, int tid, in SpecialArgs args, bool initSpawn = false, int editorId = -1, Action<Entity>? beforeInit = null, bool skipNoDelay = false)
     {
         if (World.SkillDefinition.ReplaceActors.Count > 0 &&
             World.SkillDefinition.ReplaceActors.TryGetValue(definition.Name, out string? skillRepName))
@@ -407,7 +409,7 @@ public class EntityManager : IDisposable
             entity.PrevPosition = entity.Position;
         }
 
-        FinishCreatingEntity(entity, zHeight, false, true, initSpawn);
+        FinishCreatingEntity(entity, zHeight, false, true, initSpawn, beforeInit, skipNoDelay);
         return entity;
     }
 
@@ -518,6 +520,9 @@ public class EntityManager : IDisposable
 
         if (entity.Definition.IsDynamicLight)
             DynamicLights.Remove(entity);
+
+        if (m_dynamicLightEntityIds.Remove(entity.Id))
+            DynamicLightEntities.Remove(entity);
 
         if (entity.PlayerObj != null)
             Players.Remove(entity.PlayerObj);
@@ -1049,7 +1054,7 @@ public class EntityManager : IDisposable
         entity.ResetInterpolation();
     }
 
-    private void FinishCreatingEntity(Entity entity, double zHeight, bool clamp, bool checkOnGround, bool initSpawn)
+    private void FinishCreatingEntity(Entity entity, double zHeight, bool clamp, bool checkOnGround, bool initSpawn, Action<Entity>? beforeInit = null, bool skipNoDelay = false)
     {
         AddEntityToList(entity);
 
@@ -1075,17 +1080,17 @@ public class EntityManager : IDisposable
             entity.Flags.FlipMirror();
         }
 
-        // Vanilla did not execute action functions on creation unless ZDoom's NoDelay state keyword is set.
-        if (entity.Definition.SpawnState != null)
-        {
-            int spawnIdx = entity.Definition.SpawnState.Value;
-            if (spawnIdx >= 0 && spawnIdx < WorldStatic.Frames.Count && WorldStatic.Frames[spawnIdx].Properties.NoDelay)
-                entity.FrameState.SetFrameIndex(entity, spawnIdx);
-            else
-                entity.FrameState.SetFrameIndexNoAction(entity, spawnIdx);
-        }
+        // Match GZDoom spawn lifecycle:
+        // 1. Place actor on SpawnState without executing actions yet.
+        // 2. Apply caller pre-initialization (Target/Master/Tracer/Owner/Angle/Velocity/etc. from SpawnBlood/A_SpawnItemEx).
+        // 3. Run PostProcessEntity and ZScript BeginPlay/PostBeginPlay/WorldThingSpawned.
+        // 4. Execute ZDoom's NoDelay Spawn action only after pointers and BeginPlay/PostBeginPlay have run.
+        int spawnIdx = entity.Definition.SpawnState ?? -1;
+        bool hasNoDelay = !skipNoDelay && spawnIdx >= 0 && spawnIdx < WorldStatic.Frames.Count && WorldStatic.Frames[spawnIdx].Properties.NoDelay;
+        if (spawnIdx >= 0)
+            entity.FrameState.SetFrameIndexNoAction(entity, spawnIdx);
 
-        // A NoDelay spawn state may destroy the entity during creation (returning it to DataCache with Definition = null).
+        beforeInit?.Invoke(entity);
         if (entity.IsDisposed)
             return;
 
@@ -1103,6 +1108,11 @@ public class EntityManager : IDisposable
 
         PostProcessEntity(entity);
         World.ZScriptRuntime?.OnEntityCreated(entity);
+        if (entity.IsDisposed)
+            return;
+
+        if (hasNoDelay && entity.FrameState.FrameIndex == spawnIdx)
+            entity.FrameState.SetFrameIndex(entity, spawnIdx);
     }
 
     public int GetCorpseQueueLimit()
@@ -1403,6 +1413,73 @@ public class EntityManager : IDisposable
 
         if (entity.Definition.IsDynamicLight && !DynamicLights.Contains(entity))
             DynamicLights.Add(entity);
+
+        if ((entity.Definition.IsDynamicLight && !entity.Definition.IsSpotlight) ||
+            DefinitionHasGldefsLight(entity.Definition))
+        {
+            RegisterDynamicLightEntity(entity);
+        }
+    }
+
+    public void RegisterDynamicLightEntity(Entity entity)
+    {
+        if (entity.IsDisposed)
+            return;
+        if (m_dynamicLightEntityIds.Add(entity.Id))
+            DynamicLightEntities.Add(entity);
+    }
+
+    private bool DefinitionHasGldefsLight(EntityDefinition def)
+    {
+        if (def.HasGldefsLightCache >= 0)
+            return def.HasGldefsLightCache != 0;
+
+        var gldefs = World.ArchiveCollection.Definitions.GldefsDefinition;
+        if (!gldefs.HasDynamicLights)
+        {
+            def.HasGldefsLightCache = 0;
+            return false;
+        }
+
+        if (gldefs.ObjectLights.ContainsKey(def.Name))
+        {
+            def.HasGldefsLightCache = 1;
+            return true;
+        }
+
+        foreach (string parent in def.ParentClassNames)
+        {
+            if (gldefs.ObjectLights.ContainsKey(parent))
+            {
+                def.HasGldefsLightCache = 1;
+                return true;
+            }
+        }
+
+        // Check if any state belonging to this actor definition references Light("...")
+        var frames = WorldStatic.Frames;
+        if (def.States.Labels.Count > 0)
+        {
+            foreach (int startIdx in def.States.Labels.Values)
+            {
+                int idx = startIdx;
+                for (int steps = 0; steps < 64 && (uint)idx < (uint)frames.Count; steps++)
+                {
+                    var fr = frames[idx];
+                    if (!string.IsNullOrEmpty(fr.Properties.Light))
+                    {
+                        def.HasGldefsLightCache = 1;
+                        return true;
+                    }
+                    if (fr.NextFrameIndex == idx || fr.NextFrameIndex == Constants.NullFrameIndex)
+                        break;
+                    idx = fr.NextFrameIndex;
+                }
+            }
+        }
+
+        def.HasGldefsLightCache = 0;
+        return false;
     }
 
     private void AddToThingLookup(Entity entity, int thingId)
@@ -1471,6 +1548,8 @@ public class EntityManager : IDisposable
         MusicChangers.Clear();
         Spotlights.Clear();
         DynamicLights.Clear();
+        DynamicLightEntities.Clear();
+        m_dynamicLightEntityIds.Clear();
         RealPlayersByNumber.SetAll(null);
         ActivatorLookup.Clear();
         m_activeLoadLookup = null;

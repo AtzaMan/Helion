@@ -10,6 +10,7 @@ public class EntityFrameTable
 {
     private readonly Dictionary<string, FrameSet> m_frameSets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> m_spriteNameToIndex = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> m_indexToSpriteName = [];
     private int m_spriteIndex;
     private bool m_vileHealFrameSet;
     private EntityFrame? m_vileHealFrame;
@@ -53,11 +54,15 @@ public class EntityFrameTable
         {
             spriteIndex = m_spriteIndex;
             m_spriteNameToIndex[spriteName] = spriteIndex;
+            m_indexToSpriteName.Add(spriteName);
             m_spriteIndex++;
         }
 
         return spriteIndex;
     }
+
+    public string? GetSpriteName(int spriteIndex) =>
+        (uint)spriteIndex < (uint)m_indexToSpriteName.Count ? m_indexToSpriteName[spriteIndex] : null;
 
     public int SpriteIndexCount => m_spriteNameToIndex.Count;
 

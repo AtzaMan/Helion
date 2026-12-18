@@ -101,10 +101,16 @@ public sealed class Inventory
             EntityDefinition? definition = EntityDefinitionComposer.GetByExactName(weaponName);
             if (definition != null)
             {
-                if (weaponName.Equals(playerModel.AnimationWeapon, StringComparison.OrdinalIgnoreCase))
-                    Weapons.Add(definition, owner, playerModel.AnimationWeaponFrame, playerModel.WeaponFlashFrame);
-                else
-                    Weapons.Add(definition, owner);
+                Weapon? added = weaponName.Equals(playerModel.AnimationWeapon, StringComparison.OrdinalIgnoreCase)
+                    ? Weapons.Add(definition, owner, playerModel.AnimationWeaponFrame, playerModel.WeaponFlashFrame)
+                    : Weapons.Add(definition, owner);
+                if (added != null &&
+                    playerModel.Inventory.WeaponAmounts != null &&
+                    playerModel.Inventory.WeaponAmounts.TryGetValue(weaponName, out int savedAmount) &&
+                    savedAmount > 1)
+                {
+                    added.Amount = savedAmount;
+                }
             }
         }
 
@@ -141,8 +147,18 @@ public sealed class Inventory
 
         var weapons = Weapons.GetOwnedWeapons();
         model.Weapons.EnsureCapacity(weapons.Count);
+        Dictionary<string, int>? weaponAmounts = null;
         for (int i = 0; i < weapons.Count; i++)
-            model.Weapons.Add(weapons[i].Definition.Name);
+        {
+            var weapon = weapons[i];
+            model.Weapons.Add(weapon.Definition.Name);
+            if (weapon.Amount > 1)
+            {
+                weaponAmounts ??= new(StringComparer.OrdinalIgnoreCase);
+                weaponAmounts[weapon.Definition.Name] = weapon.Amount;
+            }
+        }
+        model.WeaponAmounts = weaponAmounts;
 
         for (int i = 0; i < Powerups.Count; i++)
             model.Powerups.Add(Powerups[i].ToPowerupModel());
@@ -227,6 +243,7 @@ public sealed class Inventory
             Powerups.RemoveAt(last);
             if (powerup.ItemDefinition != null)
                 Remove(powerup.ItemDefinition.Name, 1);
+            powerup.Destroy();
         }
         PowerupEffectColor = null;
         PowerupEffectColorMap = null;
@@ -849,7 +866,7 @@ public sealed class Inventory
         }
 
         var weapon = Weapons.GetWeapon(name);
-        return weapon == null ? 0 : 1;
+        return weapon == null ? 0 : Math.Max(1, weapon.Amount);
     }
 
     public int Amount(string name) => TryGetItemByName(name, out var item) ? item.Amount : 0;
@@ -927,7 +944,14 @@ public sealed class Inventory
 
         // If we didn't find it, then it's possibly indexed in some other
         // data structure (ex: weapons).
-        Weapons.Remove(name);
+        var weapon = Weapons.GetWeapon(name);
+        if (weapon != null)
+        {
+            if (amount < weapon.Amount)
+                weapon.Amount -= amount;
+            else
+                Weapons.Remove(name);
+        }
     }
 
     public bool CheckAmmo(Weapon weapon, int ammoCount = -1) =>
@@ -1022,9 +1046,12 @@ public sealed class Inventory
             }
         }
 
-        // Merge GameInfo default / Dehacked slots
+        // Merge GameInfo default / Dehacked slots only for slots not already overridden by the
+        // custom player class's Player.WeaponSlot or KEYCONF setslot declarations.
         foreach (var kv in WorldStatic.World.GameInfo.WeaponSlots)
         {
+            if (preferPlayerSlots && slots.ContainsKey(kv.Key))
+                continue;
             foreach (string w in kv.Value)
                 AddToSlot(kv.Key, w);
         }

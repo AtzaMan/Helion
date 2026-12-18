@@ -598,7 +598,7 @@ public class Player : Entity
                 if (player.IsMorphed && !string.IsNullOrEmpty(player.MorphWeaponName) &&
                     weapon.Definition.Name.Equals(player.MorphWeaponName, StringComparison.OrdinalIgnoreCase))
                     continue;
-                GiveWeapon(weapon.Definition, giveDefaultAmmo: false, autoSwitch: false);
+                GiveWeapon(weapon.Definition, giveDefaultAmmo: false, autoSwitch: false, amount: weapon.Amount);
             }
 
             string? restoreWeaponName = player.IsMorphed && !string.IsNullOrEmpty(player.PreMorphWeaponName)
@@ -681,7 +681,7 @@ public class Player : Entity
             {
                 if (Inventory.Weapons.GetWeaponSlot(weapon.Definition).Slot < 0)
                     continue;
-                GiveWeapon(weapon.Definition, giveDefaultAmmo: false, autoSwitch: false);
+                GiveWeapon(weapon.Definition, giveDefaultAmmo: false, autoSwitch: false, amount: weapon.Amount);
             }
 
             string? respawnWeaponName = previousPlayer.IsMorphed && !string.IsNullOrEmpty(previousPlayer.PreMorphWeaponName)
@@ -1075,7 +1075,8 @@ public class Player : Entity
         double playerAngle = AngleRadians;
         double playerPitch = PitchRadians;
 
-        if (!m_strafeCommand && !WorldStatic.World.Config.ShouldInterpolateMouse() && !IsMaxFpsTickRate())
+        if (!m_strafeCommand && !WorldStatic.World.Config.ShouldInterpolateMouse() && !IsMaxFpsTickRate() &&
+            !IsFrozen() && (ScriptCheatsMask & 2048) == 0)
         {
             playerAngle += ViewAngleRadians;
             playerPitch = MathHelper.Clamp(playerPitch + ViewPitchRadians, -MaxPitch, MaxPitch);
@@ -1354,11 +1355,20 @@ public class Player : Entity
 
     public override void SoundCreated(SoundInfo soundInfo, IAudioSource? audioSource, SoundChannel channel)
     {
-        SoundChannels[(int)channel] = audioSource;
+        if (audioSource != null && (uint)audioSource.AudioDataRef().ChannelId >= (uint)SoundChannels.Length)
+            return;
+        if ((uint)channel < (uint)SoundChannels.Length)
+            SoundChannels[(int)channel] = audioSource;
     }
 
     public override bool TryClearSound(string sound, SoundChannel channel, out IAudioSource? clearedSound)
     {
+        if ((uint)channel >= (uint)SoundChannels.Length)
+        {
+            clearedSound = null;
+            return false;
+        }
+
         IAudioSource? audioSource = SoundChannels[(int)channel];
         if (audioSource != null &&
             (string.IsNullOrEmpty(sound) || audioSource.AudioDataRef().SoundInfo.Name.Equals(sound, StringComparison.OrdinalIgnoreCase)))
@@ -1374,13 +1384,15 @@ public class Player : Entity
 
     public override bool HasSound(string sound, SoundChannel channel)
     {
+        if ((uint)channel >= (uint)SoundChannels.Length)
+            return false;
         var audioSource = SoundChannels[(int)channel];
         return audioSource != null && audioSource.AudioDataRef().SoundInfo.Name.EqualsIgnoreCase(sound);
     }
 
     public override void ClearSound(IAudioSource audioSource, SoundChannel channel)
     {
-        if (ReferenceEquals(SoundChannels[(int)channel], audioSource))
+        if ((uint)channel < (uint)SoundChannels.Length && ReferenceEquals(SoundChannels[(int)channel], audioSource))
             SoundChannels[(int)channel] = null;
     }
 
@@ -1923,7 +1935,7 @@ public class Player : Entity
 
         bool success = definition.Properties.Inventory.NoItem || definition.Properties.Inventory.MessageOnly;
         if (!success)
-            success = GiveWeapon(definition, flags, autoSwitch: !dead);
+            success = GiveWeapon(definition, flags, autoSwitch: !dead, amount: amount);
         if (!success)
             success = GiveItemBase(definition, flags, autoSwitchWeapon: !dead, amount: amount);
 
@@ -2530,9 +2542,15 @@ public class Player : Entity
         return true;
     }
 
-    public bool GiveWeapon(EntityDefinition definition, EntityFlags? flags = null, bool giveDefaultAmmo = true, bool autoSwitch = true)
+    public bool GiveWeapon(EntityDefinition definition, EntityFlags? flags = null, bool giveDefaultAmmo = true, bool autoSwitch = true, int amount = -1)
     {
-        if (IsWeapon(definition) && !Inventory.Weapons.OwnsWeapon(definition))
+        if (!IsWeapon(definition))
+            return false;
+
+        int giveAmount = amount > 0 ? amount : Math.Max(1, definition.Properties.Inventory.Amount);
+        int maxAmount = Math.Max(1, definition.Properties.Inventory.MaxAmount);
+
+        if (!Inventory.Weapons.OwnsWeapon(definition))
         {
             Weapon? addedWeapon = Inventory.Weapons.Add(definition, this);
             if (giveDefaultAmmo)
@@ -2540,9 +2558,21 @@ public class Player : Entity
 
             if (addedWeapon != null)
             {
+                addedWeapon.Amount = Math.Min(giveAmount, maxAmount);
                 if (autoSwitch)
                     CheckAutoSwitchWeapon(definition, false);
                 m_hasNewWeapon = true;
+                return true;
+            }
+        }
+        else if (maxAmount > 1)
+        {
+            Weapon? existing = Inventory.Weapons.GetWeapon(definition.Name);
+            if (existing != null && existing.Amount < maxAmount)
+            {
+                existing.Amount = Math.Min(existing.Amount + giveAmount, maxAmount);
+                if (giveDefaultAmmo)
+                    GiveItemBase(definition, flags, autoSwitchWeapon: false);
                 return true;
             }
         }

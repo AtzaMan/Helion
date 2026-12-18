@@ -2364,9 +2364,11 @@ public partial class WorldExecutor
         float vol = args.Length > 3 ? (float)Math.Clamp(args.GetDouble(3), 0.0, 1.0) : 1.0f;
         bool looping = args.Length > 4 && args.GetBool(4);
         double attn = args.Length > 5 ? args.GetDouble(5) : 1.0;
-        var soundChannel = (SoundChannel)(channel & 7);
+        const int flagMask = 256 | 512 | 1024 | 2048 | 4096 | 8192 | 16384;
+        int channelId = Math.Max(0, channel & ~flagMask);
+        var soundChannel = Helion.Audio.SoundParams.ChannelForId(channelId);
         bool loop = looping || (channel & (256 | 4096)) != 0;
-        bool overlap = (channel & 8192) != 0;
+        bool overlap = (channel & (512 | 8192)) != 0;
         bool noStop = (channel & 16384) != 0;
         if (!loop && vol <= 0f)
             return;
@@ -2375,16 +2377,16 @@ public partial class WorldExecutor
 
         void PlayOnEntity(Entity e)
         {
-            if (noStop && m_world.SoundManager.IsSourcePlayingSound(e, soundChannel))
+            if (noStop && m_world.SoundManager.IsSourcePlayingSound(e, channelId))
                 return;
-            if (loop && m_world.SoundManager.IsSourcePlayingSound(e, soundChannel, sound))
+            if (loop && m_world.SoundManager.IsSourcePlayingSound(e, channelId, sound))
             {
                 float infoVol = m_world.ArchiveCollection.Definitions.SoundInfo.GetSound(sound, out var si) && si != null ? si.Volume : 1.0f;
-                m_world.SoundManager.SetSoundVolumeBySource(e, soundChannel, Math.Clamp(vol * infoVol, 0f, 1f));
+                m_world.SoundManager.SetSoundVolumeBySource(e, channelId, Math.Clamp(vol * infoVol, 0f, 1f));
                 return;
             }
             m_world.SoundManager.CreateSoundOn(e, sound,
-                new Helion.Audio.SoundParams(e, loop: loop, attenuation: attenMode, volume: vol, channel: soundChannel, attenuationFactor: attenFactor, overlap: overlap));
+                new Helion.Audio.SoundParams(e, loop: loop, attenuation: attenMode, volume: vol, channel: soundChannel, attenuationFactor: attenFactor, overlap: overlap, channelId: channelId));
         }
 
         if (tid != 0)
@@ -2402,13 +2404,10 @@ public partial class WorldExecutor
     private void CF_StopSound(ThreadHandle thread, ReadOnlySpan<uint> args)
     {
         int tid = args.Get(0);
-        int channel = args.Length > 1 ? args.Get(1) : 4;
+        int channel = args.Length > 1 ? Math.Max(0, args.Get(1)) : 4;
         ForEachTidOrActivator(thread, tid, ent =>
         {
-            if (channel == 0)
-                m_world.SoundManager.StopAllSoundsBySource(ent);
-            else
-                m_world.SoundManager.StopSoundBySource(ent, (SoundChannel)(channel & 7), string.Empty);
+            m_world.SoundManager.StopSoundBySource(ent, channel, string.Empty);
         });
     }
 
@@ -2427,12 +2426,12 @@ public partial class WorldExecutor
     {
         if (args.Length < 3) return 0;
         int tid = args.Get(0);
-        var chan = (SoundChannel)(args.Get(1) & 7);
+        int channelId = Math.Max(0, args.Get(1));
         float vol = (float)Math.Clamp(args.GetDouble(2), 0.0, 1.0);
         int count = 0;
         ForEachTidOrActivator(thread, tid, ent =>
         {
-            m_world.SoundManager.SetSoundVolumeBySource(ent, chan, vol);
+            m_world.SoundManager.SetSoundVolumeBySource(ent, channelId, vol);
             count++;
         });
         return count;

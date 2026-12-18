@@ -18,6 +18,8 @@ public class PowerupBase : IPowerup
     public EntityDefinition PowerupDefinition { get; private set; }
     public EntityDefinition? ItemDefinition { get; private set; }
     public EntityDefinition? GiverDefinition => m_giverDef;
+    public Player Owner => m_player;
+    public Helion.ZScript.Runtime.ZScriptObject? ScriptInstance { get; private set; }
     public PowerupType PowerupType { get; private set; }
     public Color? DrawColor { get; private set; }
     public float DrawAlpha { get; private set; }
@@ -491,6 +493,17 @@ public class PowerupBase : IPowerup
             }
         }
 
+        if (PowerupDefinition.ScriptClass != null && !player.IsDead())
+        {
+            EnsureScriptInstance(invokeInit: false);
+            if (ScriptInstance != null && !ScriptInstance.IsDestroyed && ScriptInstance.Class.HasCustomDoEffect)
+            {
+                var rt = player.World.ZScriptRuntime;
+                if (rt != null && ScriptInstance.Class.FindMethod("DoEffect") is { NativeImpl: null } doEffect)
+                    rt.SafeInvoke(doEffect, ScriptInstance);
+            }
+        }
+
         if (m_tics <= 0)
         {
             Destroy();
@@ -500,8 +513,33 @@ public class PowerupBase : IPowerup
         return InventoryTickStatus.Continue;
     }
 
+    private bool m_scriptVisualSuppressed;
+
+    public void SuppressScriptVisualEffect()
+    {
+        m_scriptVisualSuppressed = true;
+        DrawPowerupEffect = false;
+        DrawEffectActive = false;
+    }
+
+    public void RestoreScriptVisualEffect()
+    {
+        m_scriptVisualSuppressed = false;
+        if (m_effectTics > 0)
+        {
+            DrawEffectActive = true;
+            CheckDrawPowerupEffect();
+        }
+    }
+
     private void CheckDrawPowerupEffect()
     {
+        if (m_scriptVisualSuppressed)
+        {
+            DrawPowerupEffect = false;
+            DrawEffectActive = false;
+            return;
+        }
         if (PowerupType == PowerupType.Strength && PowerupColor.HasValue)
         {
             DrawAlpha = Math.Clamp(PowerupAlpha * (m_effectTics / (float)BerserkEffectTicks), 0f, PowerupAlpha);
@@ -537,10 +575,35 @@ public class PowerupBase : IPowerup
         {
             m_player.MorphFromPowerup(PowerupDefinition, m_giverDef);
         }
+
+        EnsureScriptInstance(invokeInit: true);
+    }
+
+    private void EnsureScriptInstance(bool invokeInit)
+    {
+        if (ScriptInstance != null && !ScriptInstance.IsDestroyed)
+            return;
+        var scriptCls = PowerupDefinition.ScriptClass;
+        var rt = m_player.World?.ZScriptRuntime;
+        if (scriptCls == null || rt == null)
+            return;
+
+        ScriptInstance = scriptCls.CreateInstance(rt.Thinkers.AllocateObjectId(), this);
+        if (invokeInit && scriptCls.FindMethod("InitEffect") is { NativeImpl: null } initEffect)
+            rt.SafeInvoke(initEffect, ScriptInstance);
     }
 
     public void Destroy()
     {
+        if (ScriptInstance != null && !ScriptInstance.IsDestroyed)
+        {
+            var rt = m_player.World?.ZScriptRuntime;
+            if (rt != null && ScriptInstance.Class.FindMethod("EndEffect") is { NativeImpl: null } endEffect)
+                rt.SafeInvoke(endEffect, ScriptInstance);
+            ScriptInstance.IsDestroyed = true;
+            ScriptInstance = null;
+        }
+
         if (PowerupType == PowerupType.Invisibility)
             m_player.Flags.ClearShadow();
         else if (PowerupType == PowerupType.Flight && m_grantedFlight)

@@ -32,11 +32,16 @@ public class DefinitionStateApplier
         public bool Resolved { get; set; }
     }
 
-    public void Apply(EntityFrameTable entityFrameTable, EntityDefinition definition, IList<ActorDefinition> actorDefinitions)
+    public void Apply(EntityFrameTable entityFrameTable, EntityDefinition definition, IList<ActorDefinition> actorDefinitions, EntityDefinition? zscriptBase = null)
     {
-        if (actorDefinitions.Count < 2 || actorDefinitions[0] == null)
+        if (zscriptBase == null && (actorDefinitions.Count < 2 || actorDefinitions[0] == null))
         {
             Log.Error("Missing actor base class and/or actor definition for {0} (report to a developer!)", definition.Name);
+            return;
+        }
+        if (actorDefinitions.Count == 0 || actorDefinitions[0] == null)
+        {
+            Log.Error("Missing actor definition for {0} (report to a developer!)", definition.Name);
             return;
         }
 
@@ -53,16 +58,6 @@ public class DefinitionStateApplier
         Dictionary<string, FrameLabel> masterLabelTable = new(StringComparer.OrdinalIgnoreCase);
         string vanillaActorName = GetVanillaActorName(actorDefinitions);
 
-        // We always have to apply the first definition to it, which should
-        // be the Actor class. However to reduce code duplication, we'll be
-        // passing itself as the parent. There should be no recursion nor
-        // should there be any Super::Label goto's, so this is okay unless
-        // the user has done something critically wrong.
-        int offset = 0;
-        ActorDefinition baseActor = actorDefinitions[0];
-        ApplyActorDefinition(entityFrameTable, definition, baseActor, baseActor, masterLabelTable, offset, vanillaActorName, true, actorDefinitions, 0);
-        offset += baseActor.States.Frames.Count;
-
         HashSet<ActorDefinition> skipActors = new();
         for (int s = 0; s < actorDefinitions.Count; s++)
         {
@@ -73,16 +68,61 @@ public class DefinitionStateApplier
             }
         }
 
-        for (int i = 0; i < actorDefinitions.Count - 1; i++)
+        int offset = 0;
+        if (zscriptBase != null)
         {
-            ActorDefinition parent = actorDefinitions[i];
-            ActorDefinition current = actorDefinitions[i+1];
-            bool includeGenericLabels = !skipActors.Contains(current);
+            // Seed masterLabelTable with already-resolved frames from the ZScript base class
+            bool skipZScriptGeneric = actorDefinitions.Any(d => d.FlagProperties.SkipSuper == true);
+            foreach (var kv in zscriptBase.States.Labels)
+            {
+                var lbl = new FrameLabel(kv.Value, kv.Value) { Resolved = true };
+                if (!skipZScriptGeneric)
+                    masterLabelTable[kv.Key] = lbl;
+                if (!kv.Key.Contains("::", StringComparison.Ordinal))
+                {
+                    masterLabelTable[string.Intern($"{zscriptBase.Name}::{kv.Key}")] = lbl;
+                    for (int p = 0; p < zscriptBase.ParentClassNames.Count; p++)
+                    {
+                        string ancKey = $"{zscriptBase.ParentClassNames[p]}::{kv.Key}";
+                        masterLabelTable.TryAdd(ancKey, lbl);
+                    }
+                }
+            }
 
-            ApplyActorDefinition(entityFrameTable, definition, current, parent, masterLabelTable, offset, vanillaActorName,
-                includeGenericLabels, actorDefinitions, i + 1);
+            for (int i = 0; i < actorDefinitions.Count; i++)
+            {
+                ActorDefinition current = actorDefinitions[i];
+                string parentName = i == 0 ? zscriptBase.Name : actorDefinitions[i - 1].Name;
+                bool includeGenericLabels = !skipActors.Contains(current);
 
-            offset += current.States.Frames.Count;
+                ApplyActorDefinition(entityFrameTable, definition, current, parentName, masterLabelTable, offset, vanillaActorName,
+                    includeGenericLabels, actorDefinitions, i, zscriptBase);
+
+                offset += current.States.Frames.Count;
+            }
+        }
+        else
+        {
+            // We always have to apply the first definition to it, which should
+            // be the Actor class. However to reduce code duplication, we'll be
+            // passing itself as the parent. There should be no recursion nor
+            // should there be any Super::Label goto's, so this is okay unless
+            // the user has done something critically wrong.
+            ActorDefinition baseActor = actorDefinitions[0];
+            ApplyActorDefinition(entityFrameTable, definition, baseActor, baseActor.Name, masterLabelTable, offset, vanillaActorName, true, actorDefinitions, 0, null);
+            offset += baseActor.States.Frames.Count;
+
+            for (int i = 0; i < actorDefinitions.Count - 1; i++)
+            {
+                ActorDefinition parent = actorDefinitions[i];
+                ActorDefinition current = actorDefinitions[i + 1];
+                bool includeGenericLabels = !skipActors.Contains(current);
+
+                ApplyActorDefinition(entityFrameTable, definition, current, parent.Name, masterLabelTable, offset, vanillaActorName,
+                    includeGenericLabels, actorDefinitions, i + 1, null);
+
+                offset += current.States.Frames.Count;
+            }
         }
 
         // Now that all the labels have been handled/added/pruned/linked,
@@ -324,10 +364,20 @@ public class DefinitionStateApplier
                 lastLabelIndex = absoluteFrameOffset;
 
             EntityFrameProperties properties = new(frame.Properties);
-            ActionFunction? actionFunction = Find(frame.ActionFunction?.FunctionName);
+            string? actionFuncName = frame.ActionFunction?.FunctionName;
+            ActionFunction? actionFunction = Find(actionFuncName, warnIfMissing: false);
+            Helion.ZScript.Runtime.ZScriptMethodInfo? scriptActionMethod = null;
+            if (actionFunction == null && !string.IsNullOrEmpty(actionFuncName))
+            {
+                if (definition.ScriptClass != null)
+                    scriptActionMethod = definition.ScriptClass.FindMethod(actionFuncName);
+                if (scriptActionMethod == null)
+                    Log.Warn("Unable to find action function: {0}", actionFuncName);
+            }
             EntityFrame entityFrame = new(entityFrameTable, frame.Sprite, frame.Frame, frame.Ticks, properties,
                 actionFunction, entityFrameTable.Frames.Count + 1, vanillaActorName, frame.ActionFunction?.Args)
             {
+                ScriptActionMethod = scriptActionMethod,
                 RandomTicksMin = frame.RandomTicksMin,
                 RandomTicksMax = frame.RandomTicksMax,
                 KeepSprite = frame.KeepSprite,
@@ -442,7 +492,7 @@ public class DefinitionStateApplier
     }
 
     private int FindGotoOverrideOffset(IDictionary<string, FrameLabel> masterLabelTable, ActorFlowOverride flowOverride,
-        string immediateParentName, IList<ActorDefinition> actorDefinitions, int currentIndex)
+        string immediateParentName, IList<ActorDefinition> actorDefinitions, int currentIndex, EntityDefinition? zscriptBase)
     {
         if (flowOverride.Label == null)
         {
@@ -475,6 +525,8 @@ public class DefinitionStateApplier
                     return GetProcessedFrameMasterIndex(key) + offset;
                 }
             }
+            if (zscriptBase != null && masterLabelTable.TryGetValue($"{zscriptBase.Name}::{flowOverride.Label}", out var zsSuper) && zsSuper.Resolved)
+                return zsSuper.Index + offset;
             return 0;
         }
 
@@ -501,14 +553,14 @@ public class DefinitionStateApplier
     }
 
     private void HandleGotoFlowOverrides(ActorDefinition current, string upperImmediateParentName,
-        IDictionary<string, FrameLabel> masterLabelTable, IList<ActorDefinition> actorDefinitions, int currentIndex)
+        IDictionary<string, FrameLabel> masterLabelTable, IList<ActorDefinition> actorDefinitions, int currentIndex, EntityDefinition? zscriptBase)
     {
         foreach ((string label, ActorFlowOverride flowOverride) in current.States.FlowOverrides)
         {
             if (flowOverride.BranchType != ActorStateBranch.Goto)
                 continue;
 
-            int index = FindGotoOverrideOffset(masterLabelTable, flowOverride, upperImmediateParentName, actorDefinitions, currentIndex);
+            int index = FindGotoOverrideOffset(masterLabelTable, flowOverride, upperImmediateParentName, actorDefinitions, currentIndex, zscriptBase);
             if (masterLabelTable.TryGetValue(label, out var genericEntry))
             {
                 genericEntry.Index = index;
@@ -524,7 +576,7 @@ public class DefinitionStateApplier
 
     private static void ApplyGotoOffsets(EntityFrameTable entityFrameTable, IEnumerable<UnresolvedGotoFrame> unresolvedGotoFrames,
         Dictionary<string, FrameLabel> masterLabelTable, string upperImmediateParentName, EntityDefinition definition,
-        IList<ActorDefinition> actorDefinitions, int currentIndex)
+        IList<ActorDefinition> actorDefinitions, int currentIndex, EntityDefinition? zscriptBase)
     {
         foreach (UnresolvedGotoFrame unresolved in unresolvedGotoFrames)
         {
@@ -562,6 +614,8 @@ public class DefinitionStateApplier
                     if (masterLabelTable.TryGetValue($"{actorDefinitions[a].Name}::{flowControl.Label}", out foundSuper))
                         break;
                 }
+                if (foundSuper == null && zscriptBase != null)
+                    masterLabelTable.TryGetValue($"{zscriptBase.Name}::{flowControl.Label}", out foundSuper);
                 if (foundSuper != null)
                     entityFrame.NextFrameIndex = foundSuper.Index + flowControl.Offset;
                 else
@@ -578,8 +632,8 @@ public class DefinitionStateApplier
     }
 
     private void ApplyActorDefinition(EntityFrameTable entityFrameTable, EntityDefinition definition, ActorDefinition current,
-        ActorDefinition parent, Dictionary<string, FrameLabel> masterLabelTable, int offset, string vanillaActorName, bool includeGenericLabels,
-        IList<ActorDefinition> actorDefinitions, int currentIndex)
+        string parentName, Dictionary<string, FrameLabel> masterLabelTable, int offset, string vanillaActorName, bool includeGenericLabels,
+        IList<ActorDefinition> actorDefinitions, int currentIndex, EntityDefinition? zscriptBase)
     {
         UnresolvedGotoFrames.Clear();
 
@@ -603,7 +657,7 @@ public class DefinitionStateApplier
         // Any modifications to offsetMasterTable will be automatically applied to masterLabelTable
         AddFrameAndNonGotoFlowControl(entityFrameTable, current, definition, UnresolvedGotoFrames, offsetMasterTable, offset, vanillaActorName);
         PurgeAnyControlFlowStopOverride(current, offsetMasterTable);
-        HandleGotoFlowOverrides(current, parent.Name, offsetMasterTable, actorDefinitions, currentIndex);
-        ApplyGotoOffsets(entityFrameTable, UnresolvedGotoFrames, offsetMasterTable, parent.Name, definition, actorDefinitions, currentIndex);
+        HandleGotoFlowOverrides(current, parentName, offsetMasterTable, actorDefinitions, currentIndex, zscriptBase);
+        ApplyGotoOffsets(entityFrameTable, UnresolvedGotoFrames, offsetMasterTable, parentName, definition, actorDefinitions, currentIndex, zscriptBase);
     }
 }

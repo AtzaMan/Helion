@@ -348,19 +348,21 @@ public sealed class WorldDecalManager
         TrySpawnOnLine(world, line, frontSide, impact, decalName, shadeOverride);
     }
 
-    public void SprayDecal(WorldBase world, Entity source, string decalName, double maxDistance, Vec3D offset)
+    public void SprayDecal(WorldBase world, Entity source, string decalName, double maxDistance, Vec3D offset,
+        double? angleRadians = null, double? pitchRadians = null)
     {
         if (string.IsNullOrWhiteSpace(decalName) || decalName.Equals("none", StringComparison.OrdinalIgnoreCase))
             return;
 
         double dist = maxDistance > 0 ? maxDistance : 172.0;
-        double cos = Math.Cos(source.AngleRadians);
-        double sin = Math.Sin(source.AngleRadians);
+        double angle = angleRadians ?? source.AngleRadians;
+        double cos = Math.Cos(angle);
+        double sin = Math.Sin(angle);
         Vec3D start = new(
             source.Position.X + offset.X * cos - offset.Y * sin,
             source.Position.Y + offset.X * sin + offset.Y * cos,
             source.Position.Z + (source.PlayerObj != null ? source.PlayerObj.ViewHeight : source.Height * 0.5) + offset.Z);
-        double pitch = source.PlayerObj != null ? source.PlayerObj.PitchRadians : source.PitchRadians;
+        double pitch = pitchRadians ?? (source.PlayerObj != null ? source.PlayerObj.PitchRadians : source.PitchRadians);
         double cosP = Math.Cos(pitch);
         Vec3D end = new(start.X + cos * cosP * dist, start.Y + sin * cosP * dist, start.Z + Math.Sin(pitch) * dist);
 

@@ -25,7 +25,15 @@ public class WorldSoundManager : SoundManager, ITickable
 
     private void InitSoundConfig(IWorld world)
     {
-        m_maxConcurrentSounds = world.Config.Audio.MaxSounds;
+        int maxSounds = world.Config.Audio.MaxSounds;
+        // Existing config.ini files saved the legacy default of 32 concurrent sounds, which
+        // quickly starves large ZDoom mods (with multi-second weapon/reverb/gore layers) and
+        // cuts active sounds off mid-playback. Raise to 128 for large soundbanks while leaving
+        // explicit user/test overrides intact.
+        if (maxSounds == 32 && world.ArchiveCollection.Definitions.SoundInfo.Count >= 256)
+            maxSounds = 128;
+
+        m_maxConcurrentSounds = maxSounds;
         m_sameSoundLimit = world.Config.Audio.SameSoundLimit;
         m_sameSoundWindow = world.Config.Audio.SameSoundWindow;
         m_setVelocity = world.Config.Audio.Velocity;
@@ -126,7 +134,14 @@ public class WorldSoundManager : SoundManager, ITickable
 
         bool pitchSet = soundInfo.PitchSet > 0;
         if (pitchSet)
+        {
+            if (soundInfo.PitchSetMax > soundInfo.PitchSet)
+            {
+                float t = m_world.SecondaryRandom.NextByte() / 255f;
+                return pitch * (soundInfo.PitchSet + (soundInfo.PitchSetMax - soundInfo.PitchSet) * t);
+            }
             return pitch * soundInfo.PitchSet;
+        }
 
         if (ShouldRandomizePitch(soundSource))
         {
@@ -258,14 +273,15 @@ public class WorldSoundManager : SoundManager, ITickable
             ref var audioData = ref node.AudioDataRef();
             if (node.IsFinished())
             {
-                audioData.SoundSource.TryClearSound(audioData.SoundInfo.Name, audioData.SoundChannelType, out _);
+                if ((uint)audioData.ChannelId < Constants.MaxSoundChannels)
+                    audioData.SoundSource.TryClearSound(audioData.SoundInfo.Name, audioData.SoundChannelType, out _);
                 PlayingSounds.RemoveAndFree(node, m_world.DataCache);
                 node = nextNode;
                 continue;
             }
 
             var distanceSquared = audioData.SoundSource.GetDistanceSquaredFrom(listener.Entity);
-            if (!CheckDistance(distanceSquared, audioData.Attenuation))
+            if (!CheckDistance(distanceSquared, audioData.Attenuation, audioData.SoundInfo))
             {
                 AddWaitingSoundFromBumpedSound(node);
                 node.Stop();

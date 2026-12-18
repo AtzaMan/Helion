@@ -43,6 +43,7 @@ public class EntityFrame
         }
     }
     public VmFunction? ScriptAction;
+    public ZScriptMethodInfo? ScriptActionMethod;
     public int NextFrameIndex;
     public ActorStateBranch BranchType;
 

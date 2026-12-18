@@ -6,6 +6,7 @@ using Helion.Maps.Specials.ZDoom;
 using Helion.Maps.Shared;
 using Helion.Models;
 using Helion.Resources.Definitions.Decorate.Properties.Enums;
+using Helion.Resources.Definitions.Zdoom;
 using Helion.Resources.Definitions.MapInfo;
 using Helion.Resources.Definitions.SoundInfo;
 using Helion.Util;
@@ -170,6 +171,55 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public bool InChase;
     public string? LastDeathDamageType;
     public Dictionary<string, int>? ActorInventory;
+    public List<AttachedDynamicLight>? AttachedLights;
+
+    public struct AttachedDynamicLight
+    {
+        public string Id;
+        public DynamicLightType Type;
+        public Vec3F Color;
+        public float Size;
+        public float SecondarySize;
+        public float Interval;
+        public float Chance;
+        public Vec3F Offset;
+        public bool Subtractive;
+        public bool DontLightSelf;
+        public bool IsWorldOffset;
+        public int SpawnTick;
+    }
+
+    public void AttachDynamicLight(in AttachedDynamicLight light)
+    {
+        if (IsDisposed || string.IsNullOrEmpty(light.Id))
+            return;
+
+        AttachedLights ??= [];
+        for (int i = 0; i < AttachedLights.Count; i++)
+        {
+            if (string.Equals(AttachedLights[i].Id, light.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                AttachedLights[i] = light;
+                World?.EntityManager.RegisterDynamicLightEntity(this);
+                return;
+            }
+        }
+
+        AttachedLights.Add(light);
+        World?.EntityManager.RegisterDynamicLightEntity(this);
+    }
+
+    public void RemoveDynamicLight(string id)
+    {
+        if (AttachedLights == null || string.IsNullOrEmpty(id))
+            return;
+
+        for (int i = AttachedLights.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(AttachedLights[i].Id, id, StringComparison.OrdinalIgnoreCase))
+                AttachedLights.RemoveAt(i);
+        }
+    }
 
     public void SetCountItemFlag(bool set)
     {
@@ -371,6 +421,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public Vec3D PrevPosition;
     public Vec3D SpawnPoint;
+    public int SpawnGametick;
 
     public Vec3D CenterPoint => new(Position.X, Position.Y, Position.Z + (Height / 2));
     public Vec3D ProjectileAttackPos => new(Position.X, Position.Y, Position.Z + 32 + GetPlayerAttackZDelta());
@@ -401,6 +452,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public int ThingId { get; private set; }
     // Index in Blockmap.BlockLines
     public int BlockingBlockLineIndex;
+    public Line? ScriptBlockingLine;
     public Entity? BlockingEntity;
     public SectorPlane? BlockingSectorPlane;
     public Sector3D? BlockingSector3D;
@@ -528,6 +580,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         Health = definition.Properties.Health;
 
         World = world;
+        SpawnGametick = world.Gametick;
         Index = index;
         Id = id;
         world.EntityManager.SetThingId(this, thingId);
@@ -615,8 +668,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         WasExtremeDeath = false;
         LastDeathDamageType = null;
         ActorInventory?.Clear();
+        AttachedLights?.Clear();
         m_remainingBounces = definition.Properties.BounceCount;
-        m_zdoomBounceActive = definition.Properties.BounceType != DecorateBounceType.None;
+        m_zdoomBounceActive = HasZDoomBounceConfigured(definition.Properties.BounceType, definition.ZDoomFlags, definition.BounceOnCeilings);
         m_bouncedThisHit = false;
         m_lastReflectTick = int.MinValue / 2;
         m_lastReflectDefId = -1;
@@ -664,6 +718,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public void Set(int index, EntityModel entityModel, EntityDefinition definition, IWorld world)
     {
         World = world;
+        SpawnGametick = world.Gametick;
         Index = index;
         IsDisposed = false;
         InPhysicsBlockmap = false;
@@ -772,7 +827,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         WasExtremeDeath = false;
         LastDeathDamageType = null;
         m_remainingBounces = definition.Properties.BounceCount;
-        m_zdoomBounceActive = definition.Properties.BounceType != DecorateBounceType.None;
+        m_zdoomBounceActive = HasZDoomBounceConfigured(definition.Properties.BounceType, definition.ZDoomFlags, definition.BounceOnCeilings);
         m_bouncedThisHit = false;
         m_lastReflectTick = int.MinValue / 2;
         m_lastReflectDefId = -1;
@@ -1206,6 +1261,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         IntersectMidTexLines.Clear();
         BlockingBlockLineIndex = -1;
+        ScriptBlockingLine = null;
         BlockingEntity = null;
         BlockingSectorPlane = null;
         BlockingSector3D = null;
@@ -1301,6 +1357,12 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public void TickBaseFromScript()
     {
+        if (IsDisposed)
+            return;
+
+        if (!IsPlayer && !CanSkipStationaryPhysics())
+            World.PhysicsManager.Move(this);
+
         if (!IsDisposed)
             TickBaseBehavior();
     }
@@ -1614,9 +1676,13 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (FrameState.SetState(this, Definition, Constants.FrameStates.Crush, warn: false) ||
             FrameState.SetState(this, Definition, Constants.FrameStates.GenericCrush, warn: false))
         {
+            if (IsDisposed)
+                return true;
+
             HasCrashed = true;
             Flags.SetDontGib();
             Flags.ClearSolid();
+            Flags.ClearShootable();
             SyncBlockmapPhysicsState();
             Height = 0.0;
             return true;
@@ -1630,7 +1696,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         Flags.Corpse() &&
         !HasCrashed &&
         !IsIceCorpse &&
-        !Flags.Missile() &&
+        (!Flags.Missile() || Flags.NoClip()) &&
         !Flags.NoGravity() &&
         (Definition.CrashState.HasValue || Definition.XCrashState.HasValue || Definition.HasTypedCrashStates);
 
@@ -1698,7 +1764,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public void PlaySeeSound(SoundContext ctx = default)
     {
-        if (Definition.Properties.SeeSound.Length == 0)
+        if (IsDisposed || Definition == null || Definition.Properties.SeeSound.Length == 0)
             return;
 
         Attenuation attenuation = (Flags.FullVolSee() || Flags.Boss()) ? Attenuation.None : Attenuation.Default;
@@ -1708,7 +1774,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public void PlayDeathSound()
     {
-        if (Definition.Properties.DeathSound.Length == 0)
+        if (IsDisposed || Definition == null || Definition.Properties.DeathSound.Length == 0)
             return;
 
         Attenuation attenuation = (Flags.FullVolDeath() || Flags.Boss()) ? Attenuation.None : Attenuation.Default;
@@ -2103,6 +2169,23 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             other.Flags.Solid();
     }
 
+    /// <summary>
+    /// Matches GZDoom AActor::IsZeroDamage(): true when the actor has no damage value,
+    /// no exact/expression DECORATE damage, and no ZScript damage function.
+    /// Zero-damage vertical missiles (such as Brutal Doom's DetectFloorCrater / DetectCeilCrater)
+    /// must pass straight up/down through actors without detonating in mid-air.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsZeroDamage()
+    {
+        if (ScriptDamageOverride >= 0)
+            return ScriptDamageOverride == 0;
+        return Properties.Damage.Value == 0 &&
+               !Properties.Damage.Exact &&
+               Definition.ScriptDamageFunction == null &&
+               string.IsNullOrEmpty(Definition.DamageExpression);
+    }
+
     public bool CanRipEntity(Entity other) =>
         other.Flags.Shootable() && CanCollideWithEntity(other);
 
@@ -2365,6 +2448,18 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasZDoomBounceConfigured(DecorateBounceType bounceType, ZDoomEntityFlags zdoomFlags, bool bounceOnCeilings) =>
+        bounceType != DecorateBounceType.None ||
+        bounceOnCeilings ||
+        (zdoomFlags & (ZDoomEntityFlags.BounceOnFloors | ZDoomEntityFlags.BounceOnWalls)) != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void RefreshZDoomBounceActive()
+    {
+        m_zdoomBounceActive = HasZDoomBounceConfigured(Properties.BounceType, ZDoomFlags, BounceOnCeilings);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void DisableZDoomBounce()
     {
         m_zdoomBounceActive = false;
@@ -2521,6 +2616,12 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public bool ShouldDieOnCollision()
     {
         if (m_bouncedThisHit)
+            return false;
+
+        // Match Doom/GZDoom P_ZMovement: +NOCLIP missiles do not explode on plane/wall/actor
+        // contact, allowing +NOCLIP +MISSILE +CORPSE actors (e.g. NashGore blood droplets)
+        // to fall through to TryEnterCorpseCrash() when landing on the floor.
+        if (Flags.NoClip())
             return false;
 
         if ((NoExplodeFloor || FloorHugger) && Flags.Missile() && IsBlockedOnlyByFloorPlane())
@@ -2713,6 +2814,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         InChase = false;
         LastDeathDamageType = null;
         ActorInventory?.Clear();
+        AttachedLights?.Clear();
         m_remainingBounces = 0;
         m_zdoomBounceActive = false;
         m_bouncedThisHit = false;
@@ -2742,6 +2844,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         HadOnEntity = false;
         ClosetFlags = ClosetFlags.None;
         BlockingBlockLineIndex = -1;
+        ScriptBlockingLine = null;
         BlockingEntity = null;
         BlockingSectorPlane = null;
         BlockingSector3D = null;
@@ -2840,7 +2943,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public virtual bool TryClearSound(string sound, SoundChannel channel, out IAudioSource? clearedSound)
     {
-        if (AudioSource != null && AudioSource.AudioDataRef().SoundChannelType != channel)
+        if (AudioSource != null && AudioSource.AudioDataRef().ChannelId != (int)channel)
         {
             clearedSound = null;
             return false;

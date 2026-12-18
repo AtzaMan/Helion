@@ -57,6 +57,7 @@ public static partial class EntityActionFunctions
         ["SETPLAYERPROPERTY"] = ZD_SetPlayerProperty,
         ["THING_CHANGETID"] = ZD_ThingChangeTid,
         ["THING_DESTROY"] = ZD_ThingDestroy,
+        ["THING_REMOVE"] = ZD_ThingRemove,
         ["THRUSTTHING"] = ZD_ThrustThing,
         ["THRUSTTHINGZ"] = ZD_ThrustThingZ,
         ["A_ACTIVEANDUNBLOCK"] = ZD_ActiveAndUnblock,
@@ -233,8 +234,13 @@ public static partial class EntityActionFunctions
         ["A_OVERLAYALPHA"] = ZD_OverlayAlpha,
         ["A_OVERLAYFLAGS"] = ZD_OverlayFlags,
         ["A_OVERLAYOFFSET"] = ZD_OverlayOffset,
+        ["A_OVERLAYPIVOTALIGN"] = ZD_OverlayPivotAlign,
         ["A_OVERLAYRENDERSTYLE"] = ZD_OverlayRenderstyle,
+        ["A_OVERLAYROTATE"] = ZD_OverlayRotate,
         ["A_OVERLAYSCALE"] = ZD_OverlayScale,
+        ["A_SPRITEOFFSET"] = ZD_SpriteOffset,
+        ["A_ATTACHLIGHTDEF"] = ZD_AttachLightDef,
+        ["A_REMOVELIGHT"] = ZD_RemoveLight,
         ["A_PAIN"] = A_Pain,
         ["A_PAINATTACK"] = A_PainAttack,
         ["A_PAINDIE"] = A_PainDie,
@@ -422,13 +428,14 @@ public static partial class EntityActionFunctions
         ["A_FireRailGun"] = A_FireRailGun
     };
 
-    public static ActionFunction? Find(string? actionFuncName)
+    public static ActionFunction? Find(string? actionFuncName, bool warnIfMissing = true)
     {
         if (actionFuncName != null)
         {
             if (ActionFunctions.TryGetValue(actionFuncName, out ActionFunction? func))
                 return func;
-            Log.Warn("Unable to find action function: {0}", actionFuncName);
+            if (warnIfMissing)
+                Log.Warn("Unable to find action function: {0}", actionFuncName);
         }
 
         return null;
@@ -2215,6 +2222,12 @@ public static partial class EntityActionFunctions
         if (args.Count == 0)
             return;
         string msg = args.GetString(0);
+        if (msg.StartsWith('$'))
+        {
+            string resolved = WorldStatic.World.ArchiveCollection.Language.GetMessage(msg);
+            if (!string.IsNullOrEmpty(resolved))
+                msg = resolved;
+        }
         double time = args.Count > 1 ? args.EvalDouble(1, entity, 3.0) : 3.0;
         string fontName = args.Count > 2 ? args.GetString(2) : string.Empty;
         WorldStatic.World.AcsExecutor.Hud.ShowCenterPrint(msg, fontName, time > 0 ? time : 3.0);
@@ -2355,6 +2368,13 @@ public static partial class EntityActionFunctions
 
     public static void A_WeaponReady(Entity entity)
     {
+        var args = GetActionArgs(entity);
+        int wrfFlags = args.Count > 0 ? args.EvalInt(0, entity, 0) : 0;
+        A_WeaponReady(entity, wrfFlags);
+    }
+
+    public static void A_WeaponReady(Entity entity, int wrfFlags)
+    {
         if (entity.PlayerObj == null || entity.PlayerObj.Weapon == null)
             return;
 
@@ -2376,8 +2396,6 @@ public static partial class EntityActionFunctions
                 new SoundParams(entity, channel: entity.WeaponSoundChannel));
         }
 
-        var args = GetActionArgs(entity);
-        int wrfFlags = args.Count > 0 ? args.EvalInt(0, entity, 0) : 0;
         bool noBob = (wrfFlags & 1) != 0;            // WRF_NOBOB
         bool noSwitch = (wrfFlags & 2) != 0;         // WRF_NOSWITCH
         bool noPrimary = (wrfFlags & 4) != 0;        // WRF_NOPRIMARY
@@ -2406,19 +2424,22 @@ public static partial class EntityActionFunctions
         if (!noSecondary && player.Weapon.HasAltFire && (!noAutoFire || !player.AltAttackDown))
             player.Weapon.ReadyToAltFire = true;
 
-        // Check Reload / Zoom / User1..4 weapon buttons (ZDoom BT_RELOAD=0x40, BT_ZOOM=0x80, BT_USER1..4=0x200000..0x1000000)
+        // Check Reload / Zoom / User1..4 weapon buttons (ZDoom BT_RELOAD=0x40, BT_ZOOM=0x80, BT_USER1..4=0x200000..0x1000000).
+        // Defer state transitions to the end of Weapon.Tick() (matching GZDoom's P_MovePsprites and Helion's
+        // RequestFire/RequestAltFire pattern) so a 0-tic bounce back to Ready (such as reloading with empty
+        // reserve ammo) runs once per tic instead of recursing infinitely inside FrameState.SetFrameIndex.
         int btns = player.ScriptButtons | player.ScriptUserButtons | player.PendingScriptUserButtons;
-        if (allowReload && (btns & 0x40) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "Reload"))
+        if (allowReload && (btns & 0x40) != 0 && TryRequestWeaponActionState(player.Weapon, "Reload"))
             return;
-        if (allowZoom && (btns & 0x80) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "Zoom"))
+        if (allowZoom && (btns & 0x80) != 0 && TryRequestWeaponActionState(player.Weapon, "Zoom"))
             return;
-        if (allowUser1 && (btns & 0x200000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User1"))
+        if (allowUser1 && (btns & 0x200000) != 0 && TryRequestWeaponActionState(player.Weapon, "User1"))
             return;
-        if (allowUser2 && (btns & 0x400000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User2"))
+        if (allowUser2 && (btns & 0x400000) != 0 && TryRequestWeaponActionState(player.Weapon, "User2"))
             return;
-        if (allowUser3 && (btns & 0x800000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User3"))
+        if (allowUser3 && (btns & 0x800000) != 0 && TryRequestWeaponActionState(player.Weapon, "User3"))
             return;
-        if (allowUser4 && (btns & 0x1000000) != 0 && RequestStateJumpByLabel(player.Weapon.Definition, "User4"))
+        if (allowUser4 && (btns & 0x1000000) != 0 && TryRequestWeaponActionState(player.Weapon, "User4"))
             return;
 
         bool primaryHeld = player.TickCommand.Has(TickCommands.Attack);

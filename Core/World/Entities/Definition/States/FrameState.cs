@@ -38,6 +38,7 @@ public struct FrameState
 
     internal static EntityFrame? CurrentActionFrame;
     internal static EntityDefinition? CurrentActionDefinition;
+    internal static int ActivePlayerSpriteLayer = 1;
     internal static int PendingJumpFrameIndex;
     internal static bool? LastCustomInventoryActionResult;
     private static int s_setFrameRecursionDepth;
@@ -236,17 +237,25 @@ public struct FrameState
             // Doom set the offsets only if misc1 wasn't zero; DECORATE Offset(x, y) applies on PlayerSprite frames.
             if ((Options & FrameStateOptions.PlayerSprite) != 0 && entity.PlayerObj != null)
             {
-                if (curFrame.DehackedMisc1 != 0)
+                if (ActivePlayerSpriteLayer == 1)
                 {
-                    entity.PlayerObj.WeaponOffset.X = curFrame.DehackedMisc1;
-                    entity.PlayerObj.WeaponOffset.Y = curFrame.DehackedMisc2;
-                    entity.PlayerObj.PrevWeaponOffset.X = curFrame.DehackedMisc1;
-                    entity.PlayerObj.PrevWeaponOffset.Y = curFrame.DehackedMisc2;
+                    if (curFrame.DehackedMisc1 != 0)
+                    {
+                        entity.PlayerObj.WeaponOffset.X = curFrame.DehackedMisc1;
+                        entity.PlayerObj.WeaponOffset.Y = curFrame.DehackedMisc2;
+                        entity.PlayerObj.PrevWeaponOffset.X = curFrame.DehackedMisc1;
+                        entity.PlayerObj.PrevWeaponOffset.Y = curFrame.DehackedMisc2;
+                    }
+                    else if (curFrame.Properties.Offset.X != 0 || curFrame.Properties.Offset.Y != 0)
+                    {
+                        entity.PlayerObj.WeaponOffset.X = curFrame.Properties.Offset.X;
+                        entity.PlayerObj.WeaponOffset.Y = curFrame.Properties.Offset.Y;
+                    }
                 }
                 else if (curFrame.Properties.Offset.X != 0 || curFrame.Properties.Offset.Y != 0)
                 {
-                    entity.PlayerObj.WeaponOffset.X = curFrame.Properties.Offset.X;
-                    entity.PlayerObj.WeaponOffset.Y = curFrame.Properties.Offset.Y;
+                    var activeWep = entity.PlayerObj.AnimationWeapon ?? entity.PlayerObj.Weapon;
+                    activeWep?.SetOverlayOffset(ActivePlayerSpriteLayer, curFrame.Properties.Offset.X, curFrame.Properties.Offset.Y, flags: 0);
                 }
             }
 
@@ -339,7 +348,7 @@ public struct FrameState
                 }
             }
 
-            if (curFrame.ScriptAction != null && entity != null && !entity.IsDisposed)
+            if ((curFrame.ScriptAction != null || curFrame.ScriptActionMethod != null) && entity != null && !entity.IsDisposed)
             {
                 int res = InvokeScriptAction(entity, curFrame, isOutermost, out int jumpIdx);
                 if (res == 0)
@@ -451,7 +460,9 @@ public struct FrameState
         EntityFrame? jumpTarget;
         try
         {
-            jumpTarget = WorldStatic.World.ZScriptRuntime?.ExecuteStateAction(entity, frame.ScriptAction!, invoker, stateFrameIndex: FrameIndex);
+            jumpTarget = frame.ScriptAction != null
+                ? WorldStatic.World.ZScriptRuntime?.ExecuteStateAction(entity, frame.ScriptAction, invoker, stateFrameIndex: FrameIndex)
+                : WorldStatic.World.ZScriptRuntime?.ExecuteDecorateScriptMethod(entity, frame.ScriptActionMethod!, frame.Args, invoker, stateFrameIndex: FrameIndex);
         }
         catch
         {
@@ -555,8 +566,15 @@ public struct FrameState
     public void TickPlayerSprite(Entity entity, bool doubleSpeed = false)
     {
         FrameIndexCheck();
-        if (CurrentTick == 0 || CurrentTick == -1)
+        if (CurrentTick == -1)
             return;
+
+        if (CurrentTick == 0)
+        {
+            if (Frame.BranchType == ActorStateBranch.Wait && !Frame.IsNullFrame)
+                ExecuteTick(entity);
+            return;
+        }
 
         CurrentTick--;
         // Match GZDoom PSprite::Tick (bPowDouble): only apply the extra decrement when

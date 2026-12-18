@@ -52,16 +52,47 @@ public class EntityDefinitionComposer
 
     public void LoadAllDefinitions()
     {
+        LoadAssetsDefinitions();
+        LoadModDefinitions();
+    }
+
+    public void LoadAssetsDefinitions()
+    {
         List<ActorDefinition> actorDefinitions = m_archiveCollection.Definitions.Decorate.GetActorDefinitions();
-        var normalDefinitions = actorDefinitions.Where(x => string.IsNullOrEmpty(x.Replaces));
-        var replaceDefinitions = actorDefinitions.Where(x => !string.IsNullOrEmpty(x.Replaces));
+        var assetDefs = actorDefinitions.Where(x => x.IsFromAssets);
+        ComposeDefinitionBatch(assetDefs);
+        ResolveWeaponAmmoAndBulletPuff();
+    }
+
+    public void LoadModDefinitions()
+    {
+        List<ActorDefinition> actorDefinitions = m_archiveCollection.Definitions.Decorate.GetActorDefinitions();
+        var modDefs = actorDefinitions.Where(x => !x.IsFromAssets);
+        ComposeDefinitionBatch(modDefs);
+        ResolveWeaponAmmoAndBulletPuff();
+    }
+
+    private void ComposeDefinitionBatch(IEnumerable<ActorDefinition> actorDefinitions)
+    {
+        var normalDefinitions = new List<ActorDefinition>();
+        var replaceDefinitions = new List<ActorDefinition>();
+        foreach (var def in actorDefinitions)
+        {
+            if (string.IsNullOrEmpty(def.Replaces))
+                normalDefinitions.Add(def);
+            else
+                replaceDefinitions.Add(def);
+        }
 
         foreach (var definition in normalDefinitions)
             GetByName(definition.Name);
 
         foreach (var definition in replaceDefinitions)
             GetByName(definition.Name);
+    }
 
+    private void ResolveWeaponAmmoAndBulletPuff()
+    {
         foreach (var def in m_listDefinitions)
         {
             string ammoType = !string.IsNullOrEmpty(def.Properties.Weapons.AmmoType)
@@ -200,6 +231,16 @@ public class EntityDefinitionComposer
         m_editorNumToDefinition[newID] = definition;
     }
 
+    public void ApplyDoomEdNums(IReadOnlyDictionary<int, string> doomEdNums)
+    {
+        foreach (var kv in doomEdNums)
+        {
+            var def = GetByExactName(kv.Value);
+            if (def != null)
+                ChangeEntityEditorID(def, kv.Key);
+        }
+    }
+
     public void SetEntityDefinition(EntityDefinition definition)
     {
         if (definition.EditorId.HasValue)
@@ -265,11 +306,18 @@ public class EntityDefinitionComposer
             foreach (var kv in actorDefinition.UserVariables)
                 definition.DefaultUserVariables[kv.Key] = kv.Value;
         }
+        if (actorDefinition.CustomProperties.Count > 0)
+        {
+            definition.CustomProperties ??= new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in actorDefinition.CustomProperties)
+                definition.CustomProperties[kv.Key] = [.. kv.Value];
+        }
     }
 
-    private bool CreateInheritanceOrderedList(ActorDefinition actorDef, out IList<ActorDefinition> actorDefinitions)
+    private bool CreateInheritanceOrderedList(ActorDefinition actorDef, out IList<ActorDefinition> actorDefinitions, out EntityDefinition? zscriptBase)
     {
         actorDefinitions = Array.Empty<ActorDefinition>();
+        zscriptBase = null;
         LinkedList<ActorDefinition> definitions = new LinkedList<ActorDefinition>();
         definitions.AddLast(actorDef);
 
@@ -279,6 +327,14 @@ public class EntityDefinitionComposer
             ActorDefinition? parent = m_archiveCollection.Definitions.Decorate[current.Parent];
             if (parent == null)
             {
+                // Support DECORATE actors inheriting from ZScript classes (compiled before mod DECORATE)
+                if (m_definitionsByExactName.TryGetValue(current.Parent, out var compiledBase))
+                {
+                    zscriptBase = compiledBase;
+                    actorDefinitions = definitions.ToArray();
+                    return true;
+                }
+
                 Log.Warn("Cannot find entity definition for parent class '{0}'", current.Parent);
                 return false;
             }
@@ -310,15 +366,47 @@ public class EntityDefinitionComposer
         // base definition, and each one after that is a child of the
         // previous until we reach the bottom level. This means if we have
         // A inherits from B inherits from C, the list is: [C, B, A]
-        if (!CreateInheritanceOrderedList(actorDefinition, out IList<ActorDefinition> definitions))
+        if (!CreateInheritanceOrderedList(actorDefinition, out IList<ActorDefinition> definitions, out EntityDefinition? zscriptBase))
         {
             Log.Warn("Unable to create entity '{0}' due to errors with the actor or parents", actorDefinition.Name);
             return null;
         }
 
         int id = m_indexTracker.Next();
-        var parentClassNames = definitions.Select(d => d.Name).ToArray();
+        string[] parentClassNames;
+        if (zscriptBase != null)
+        {
+            var names = new List<string>(zscriptBase.ParentClassNames.Count + definitions.Count);
+            foreach (var p in zscriptBase.ParentClassNames)
+                names.Add(p);
+            foreach (var d in definitions)
+            {
+                if (!names.Contains(d.Name, StringComparer.OrdinalIgnoreCase))
+                    names.Add(d.Name);
+            }
+            parentClassNames = names.ToArray();
+        }
+        else
+        {
+            parentClassNames = definitions.Select(d => d.Name).ToArray();
+        }
+
         EntityDefinition definition = new(id, actorDefinition.Name, actorDefinition.EditorNumber, parentClassNames);
+
+        if (zscriptBase != null)
+        {
+            bool hasSkipSuper = false;
+            for (int i = 0; i < definitions.Count; i++)
+            {
+                if (definitions[i].FlagProperties.SkipSuper == true)
+                {
+                    hasSkipSuper = true;
+                    break;
+                }
+            }
+            Helion.ZScript.Bindings.ZScriptEntityBridge.CopyBaseDefinition(
+                zscriptBase, definition, copyFlagsAndProperties: !hasSkipSuper, copyScriptMetadata: true);
+        }
 
         ApplyFlagsAndPropertiesFrom(definition, definitions);
         // Vanilla DeHackEd sprite-based pickup remapping applies only to built-in actors,
@@ -327,12 +415,7 @@ public class EntityDefinitionComposer
             definition.IgnoreVanillaSpriteLookup = true;
         if (definition.IsType("FastProjectile"))
             definition.ZDoomFlags |= Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.FastProjectile;
-        m_definitionStateApplier.Apply(m_archiveCollection.Definitions.EntityFrameTable, definition, definitions);
-
-        // TODO: Check if well formed after everything was added.
-
-        // TODO: Handle 'replaces'.
-
+        m_definitionStateApplier.Apply(m_archiveCollection.Definitions.EntityFrameTable, definition, definitions, zscriptBase);
 
         return definition;
     }

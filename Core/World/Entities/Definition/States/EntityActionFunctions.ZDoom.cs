@@ -142,7 +142,7 @@ public static partial class EntityActionFunctions
                 }
                 if (def.IsType(Inventory.WeaponClassName))
                 {
-                    gave = player.GiveWeapon(def, null, giveDefaultAmmo: true, autoSwitch: false);
+                    gave = player.GiveWeapon(def, null, giveDefaultAmmo: true, autoSwitch: false, amount: amount);
                 }
                 else if (def.IsType(Inventory.HealthClassName) || def.IsType(Inventory.ArmorClassName) || Inventory.IsPowerup(def))
                 {
@@ -237,61 +237,91 @@ public static partial class EntityActionFunctions
         return RequestStateJumpByLabel(def, str);
     }
 
-    private static bool RequestStateJumpByLabel(EntityDefinition def, string label)
+    private static bool TryResolveStateLabelIndex(EntityDefinition def, string label, out int idx)
     {
-        if (def.States.Labels.TryGetValue(label, out int idx))
-        {
-            FrameState.PendingJumpFrameIndex = idx;
+        if (def.States.Labels.TryGetValue(label, out idx))
             return true;
-        }
 
         foreach (var kv in def.States.Labels)
         {
             if (kv.Key.Equals(label, StringComparison.OrdinalIgnoreCase))
             {
-                FrameState.PendingJumpFrameIndex = kv.Value;
+                idx = kv.Value;
                 return true;
             }
         }
+
+        idx = -1;
         return false;
     }
 
-    private static SoundChannel ToSoundChannel(int channel) => (SoundChannel)(channel & 7);
+    private static bool RequestStateJumpByLabel(EntityDefinition def, string label)
+    {
+        if (TryResolveStateLabelIndex(def, label, out int idx))
+        {
+            FrameState.PendingJumpFrameIndex = idx;
+            return true;
+        }
 
-    private static bool IsLoopChannel(int channel) => (channel & (256 | 4096)) != 0; // CHANF_LOOP (256) or ZDoom CHAN_LOOP (4096)
-    private static bool IsOverlapChannel(int channel) => (channel & 8192) != 0; // CHAN_OVERLAP / CHANF_OVERLAP (8192)
-    private static bool IsNoStopChannel(int channel) => (channel & 16384) != 0; // CHAN_NOSTOP / CHANF_NOSTOP (16384)
+        return false;
+    }
+
+    private static bool TryRequestWeaponActionState(Weapon weapon, string label)
+    {
+        if (!TryResolveStateLabelIndex(weapon.Definition, label, out int idx))
+            return false;
+
+        weapon.RequestActionState(idx);
+        return true;
+    }
+
+    private const int LegacyChannelFlagMask = 256 | 512 | 1024 | 2048 | 4096 | 8192 | 16384;
+
+    private static int NormalizeChannelId(int channel, bool stripFlags)
+    {
+        int id = stripFlags ? (channel & ~LegacyChannelFlagMask) : channel;
+        return id < 0 ? 0 : id;
+    }
+
+    private static bool IsLoopFlags(int flags) => (flags & (256 | 4096)) != 0; // CHANF_LOOP (256) or ZDoom CHAN_LOOP (4096)
+    private static bool IsOverlapFlags(int flags) => (flags & (512 | 8192)) != 0; // CHANF_OVERLAP (512) or ZDoom CHAN_OVERLAP (8192)
+    private static bool IsNoStopFlags(int flags) => (flags & 16384) != 0; // CHAN_NOSTOP / CHANF_NOSTOP (16384)
 
     public static void PlaySoundByName(Entity entity, string sound, int channel = 0, float volume = 1.0f, Attenuation attenuation = Attenuation.Default,
-        bool loop = false, float attenuationFactor = 1.0f, float pitch = 1.0f, bool noStop = false, bool overlap = false)
+        bool loop = false, float attenuationFactor = 1.0f, float pitch = 1.0f, bool noStop = false, bool overlap = false, bool stripChannelFlags = true)
     {
         if (string.IsNullOrEmpty(sound))
             return;
-        bool shouldLoop = loop || IsLoopChannel(channel);
-        bool shouldOverlap = overlap || IsOverlapChannel(channel);
-        bool shouldNoStop = noStop || IsNoStopChannel(channel);
-        var chan = ToSoundChannel(channel);
+        bool shouldLoop = loop || (stripChannelFlags && IsLoopFlags(channel));
+        bool shouldOverlap = overlap || (stripChannelFlags && IsOverlapFlags(channel));
+        bool shouldNoStop = noStop || (stripChannelFlags && IsNoStopFlags(channel));
+        int channelId = NormalizeChannelId(channel, stripChannelFlags);
+        var chan = SoundParams.ChannelForId(channelId);
         float clampedVol = Math.Clamp(volume, 0f, 1f);
         if (!shouldLoop && clampedVol <= 0f)
             return;
 
-        if (shouldNoStop && WorldStatic.SoundManager.IsSourcePlayingSound(entity, chan))
+        if (shouldNoStop && WorldStatic.SoundManager.IsSourcePlayingSound(entity, channelId))
             return;
 
-        if (shouldLoop && WorldStatic.SoundManager.IsSourcePlayingSound(entity, chan, sound))
+        if (shouldLoop && WorldStatic.SoundManager.IsSourcePlayingSound(entity, channelId, sound))
         {
             float infoVol = WorldStatic.World.ArchiveCollection.Definitions.SoundInfo.GetSound(sound, out var si) && si != null ? si.Volume : 1.0f;
-            WorldStatic.SoundManager.SetSoundVolumeBySource(entity, chan, Math.Clamp(clampedVol * infoVol, 0f, 1f));
+            WorldStatic.SoundManager.SetSoundVolumeBySource(entity, channelId, Math.Clamp(clampedVol * infoVol, 0f, 1f));
             if (Math.Abs(pitch - 1.0f) > 0.001f)
-                WorldStatic.SoundManager.SetSoundPitchBySource(entity, chan, pitch);
+                WorldStatic.SoundManager.SetSoundPitchBySource(entity, channelId, pitch);
             return;
         }
 
         var soundParams = new SoundParams(entity, loop: shouldLoop, attenuation: attenuation, volume: clampedVol,
-            channel: chan, attenuationFactor: attenuationFactor > 0f ? attenuationFactor : 1f, overlap: shouldOverlap);
-        WorldStatic.SoundManager.CreateSoundOn(entity, sound, soundParams);
-        if (Math.Abs(pitch - 1.0f) > 0.001f)
-            WorldStatic.SoundManager.SetSoundPitchBySource(entity, chan, pitch);
+            channel: chan, attenuationFactor: attenuationFactor > 0f ? attenuationFactor : 1f, overlap: shouldOverlap, channelId: channelId);
+        var created = WorldStatic.SoundManager.CreateSoundOn(entity, sound, soundParams);
+        if (created != null && Math.Abs(pitch - 1.0f) > 0.001f)
+        {
+            float clampedPitch = Math.Clamp(pitch, 0.05f, 8.0f);
+            created.Pitch = clampedPitch;
+            created.SetPitch(clampedPitch);
+        }
     }
 
     private static EntityDefinition? ResolveOptionalPuff(string puffName)
@@ -542,9 +572,7 @@ public static partial class EntityActionFunctions
         for (int i = 0; i < numBullets; i++)
         {
             int baseDmg = args.Count > 3 ? args.EvalInt(3, entity, 5) : 5;
-            int dmg = noRandom ? baseDmg : baseDmg * ((WorldStatic.Random.NextByte() % 3) + 1);
-            if (dmg <= 0)
-                dmg = 1;
+            int dmg = baseDmg <= 0 ? 0 : (noRandom ? baseDmg : baseDmg * ((WorldStatic.Random.NextByte() % 3) + 1));
 
             double ang = baseAngle;
             double pitch = basePitch;
@@ -890,7 +918,7 @@ public static partial class EntityActionFunctions
         int flags,
         double pitchDeg)
     {
-        if (string.IsNullOrEmpty(missileType))
+        if (entity == null || entity.IsDisposed || entity.Definition == null || string.IsNullOrEmpty(missileType))
             return null;
 
         var projDef = WorldStatic.EntityManager.DefinitionComposer.GetByName(missileType);
@@ -976,19 +1004,20 @@ public static partial class EntityActionFunctions
         }
 
         var proj = WorldStatic.World.FireProjectile(entity, ang, pitch, 0.0, false, projDef, out _, spawnPosOverride: spawnPos);
-        if (proj != null)
+        if (proj == null || proj.IsDisposed || proj.Definition == null)
+            return null;
+
+        if (savePitch)
+            proj.PitchRadians = pitch;
+        if (trackOwner && !entity.IsDisposed && entity.Owner() != null)
         {
-            if (savePitch)
-                proj.PitchRadians = pitch;
-            if (trackOwner && entity.Owner() != null)
-            {
-                proj.SetOwner(entity.Owner());
-                proj.SetTarget(entity.Owner());
-            }
-            if ((projDef.ZDoomFlags & ZDoomEntityFlags.SeekerMissile) != 0 && target != null)
-                proj.SetTracer(target);
-            proj.SetFriendlyFlag(entity.Flags.Friendly());
+            proj.SetOwner(entity.Owner());
+            proj.SetTarget(entity.Owner());
         }
+        if ((projDef.ZDoomFlags & ZDoomEntityFlags.SeekerMissile) != 0 && target != null && !target.IsDisposed)
+            proj.SetTracer(target);
+        if (!entity.IsDisposed)
+            proj.SetFriendlyFlag(entity.Flags.Friendly());
         return proj;
     }
 
@@ -1463,12 +1492,13 @@ public static partial class EntityActionFunctions
         float vol = args.Count > 3 ? (float)args.EvalDouble(3, entity, 1.0) : 1.0f;
         double attn = args.Count > 4 ? args.EvalDouble(4, entity, 1.0) : 1.0;
         float pitch = args.Count > 5 ? (float)args.EvalDouble(5, entity, 0.0) : 0.0f;
-        bool looping = (flags & (256 | 4096)) != 0;
-        bool overlap = (flags & 8192) != 0;
-        bool noStop = (flags & 16384) != 0;
+        bool looping = IsLoopFlags(flags);
+        bool overlap = IsOverlapFlags(flags);
+        bool noStop = IsNoStopFlags(flags);
         PlaySoundByName(entity, sound, channel, vol,
             attn <= 0.0001 ? Attenuation.None : Attenuation.Default,
-            loop: looping, attenuationFactor: (float)Math.Max(0.01, attn), pitch: pitch > 0f ? pitch : 1.0f, noStop: noStop, overlap: overlap);
+            loop: looping, attenuationFactor: (float)Math.Max(0.01, attn), pitch: pitch > 0f ? pitch : 1.0f,
+            noStop: noStop, overlap: overlap, stripChannelFlags: false);
     }
 
     private static void ZD_PlaySoundEx(Entity entity)
@@ -1477,21 +1507,21 @@ public static partial class EntityActionFunctions
         if (args.Count == 0)
             return;
         string sound = args.GetString(0);
-        string chanName = args.Count > 1 ? args.GetString(1) : string.Empty;
+        string chanName = args.Count > 1 ? args.GetString(1).Trim() : string.Empty;
         int attn = args.Count > 2 ? args.EvalInt(2, entity, 0) : 0;
         int chan = chanName.ToUpperInvariant() switch
         {
-            "AUTO" => 0,
-            "WEAPON" => 1,
-            "VOICE" => 2,
-            "ITEM" => 3,
-            "BODY" => 4,
-            "SOUNDCHANNEL5" or "CHAN_5" or "5" => 5,
-            "SOUNDCHANNEL6" or "CHAN_6" or "6" => 6,
-            "SOUNDCHANNEL7" or "CHAN_7" or "7" => 7,
-            _ => 4
+            "AUTO" or "CHAN_AUTO" or "0" => 0,
+            "WEAPON" or "CHAN_WEAPON" or "1" => 1,
+            "VOICE" or "CHAN_VOICE" or "2" => 2,
+            "ITEM" or "CHAN_ITEM" or "3" => 3,
+            "BODY" or "CHAN_BODY" or "4" => 4,
+            "SOUNDCHANNEL5" or "SOUNDSLOT5" or "CHAN_5" or "5" => 5,
+            "SOUNDCHANNEL6" or "SOUNDSLOT6" or "CHAN_6" or "6" => 6,
+            "SOUNDCHANNEL7" or "SOUNDSLOT7" or "CHAN_7" or "7" => 7,
+            _ => int.TryParse(chanName, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedChan) ? parsedChan : 4
         };
-        PlaySoundByName(entity, sound, chan, 1.0f, attn == 2 ? Attenuation.None : Attenuation.Default);
+        PlaySoundByName(entity, sound, chan, 1.0f, attn == 2 ? Attenuation.None : Attenuation.Default, stripChannelFlags: false);
     }
 
     private static void ZD_PlayWeaponSound(Entity entity)
@@ -1599,69 +1629,70 @@ public static partial class EntityActionFunctions
             ? new Vec3D(entity.Position.X + xofs, entity.Position.Y + yofs, entity.Position.Z + zofs)
             : new Vec3D(entity.Position.X + ca * xofs + sa * yofs, entity.Position.Y + sa * xofs - ca * yofs, entity.Position.Z + zofs);
 
-        var spawned = WorldStatic.EntityManager.Create(def, pos, 0, ang, tid, default);
+        var spawned = WorldStatic.EntityManager.Create(def, pos, 0, ang, tid, default, beforeInit: s =>
+        {
+            ClampZDoomSpawnZ(s);
+
+            if (!entity.IsDisposed)
+            {
+                if (!noPointers)
+                {
+                    // In ZDoom A_SpawnItemEx, missiles/sub-actors inherit their shooter (originator) as Owner
+                    // by default; SXF_ORIGINATOR forces the caller itself to be treated as the originator.
+                    s.SetOwner(originator ? entity : (ResolveOriginator(entity.Owner()) ?? entity));
+                    if (transferPointers)
+                    {
+                        s.SetTarget(entity.Target());
+                        s.SetMaster(entity.Master());
+                        s.SetTracer(entity.Tracer());
+                    }
+                    if (setMaster) s.SetMaster(entity);
+                    if (setTarget) s.SetTarget(entity);
+                    if (setTracer) s.SetTracer(entity);
+                    if (isTarget) entity.SetTarget(s);
+                    if (isMaster) entity.SetMaster(s);
+                    if (isTracer) entity.SetTracer(s);
+                }
+
+                if (transferAmbush && entity.Flags.Ambush())
+                    s.Flags.SetAmbush();
+                if (transferPitch)
+                    s.PitchRadians = entity.PitchRadians;
+                if (transferRoll)
+                    s.RollRadians = entity.RollRadians;
+                if (transferScale)
+                    s.Scale = entity.Scale;
+                if (transferAlpha)
+                    s.Alpha = entity.Alpha;
+                if (transferStencil)
+                {
+                    s.ScriptShadeColor = entity.ScriptShadeColor;
+                    s.HasStencilColor = entity.HasStencilColor;
+                }
+                if (transferSpecial)
+                {
+                    s.Special = entity.Special;
+                    s.Args = entity.Args;
+                }
+                if (clearCallerSpec)
+                {
+                    entity.Special = Helion.Maps.Specials.ZDoom.ZDoomLineSpecialType.None;
+                    entity.Args = default;
+                }
+                if (clearCallerTid)
+                    WorldStatic.EntityManager.SetThingId(entity, EntityManager.NoTid);
+            }
+
+            if (xvel != 0 || yvel != 0 || zvel != 0)
+            {
+                double mult = multiplySpeed ? Math.Max(1.0, s.Properties.MissileMovementSpeed) : 1.0;
+                s.Velocity = absVel
+                    ? new Vec3D(xvel * mult, yvel * mult, zvel * mult)
+                    : new Vec3D((ca * xvel + sa * yvel) * mult, (sa * xvel - ca * yvel) * mult, zvel * mult);
+            }
+        });
         if (spawned == null || spawned.IsDisposed)
             return;
-
-        ClampZDoomSpawnZ(spawned);
-
-        if (!entity.IsDisposed)
-        {
-            if (!noPointers)
-            {
-                // In ZDoom A_SpawnItemEx, missiles/sub-actors inherit their shooter (originator) as Owner
-                // by default; SXF_ORIGINATOR forces the caller itself to be treated as the originator.
-                spawned.SetOwner(originator ? entity : (ResolveOriginator(entity.Owner()) ?? entity));
-                if (transferPointers)
-                {
-                    spawned.SetTarget(entity.Target());
-                    spawned.SetMaster(entity.Master());
-                    spawned.SetTracer(entity.Tracer());
-                }
-                if (setMaster) spawned.SetMaster(entity);
-                if (setTarget) spawned.SetTarget(entity);
-                if (setTracer) spawned.SetTracer(entity);
-                if (isTarget) entity.SetTarget(spawned);
-                if (isMaster) entity.SetMaster(spawned);
-                if (isTracer) entity.SetTracer(spawned);
-            }
-
-            if (transferAmbush && entity.Flags.Ambush())
-                spawned.Flags.SetAmbush();
-            if (transferPitch)
-                spawned.PitchRadians = entity.PitchRadians;
-            if (transferRoll)
-                spawned.RollRadians = entity.RollRadians;
-            if (transferScale)
-                spawned.Scale = entity.Scale;
-            if (transferAlpha)
-                spawned.Alpha = entity.Alpha;
-            if (transferStencil)
-            {
-                spawned.ScriptShadeColor = entity.ScriptShadeColor;
-                spawned.HasStencilColor = entity.HasStencilColor;
-            }
-            if (transferSpecial)
-            {
-                spawned.Special = entity.Special;
-                spawned.Args = entity.Args;
-            }
-            if (clearCallerSpec)
-            {
-                entity.Special = Helion.Maps.Specials.ZDoom.ZDoomLineSpecialType.None;
-                entity.Args = default;
-            }
-            if (clearCallerTid)
-                WorldStatic.EntityManager.SetThingId(entity, EntityManager.NoTid);
-        }
-
-        if (xvel != 0 || yvel != 0 || zvel != 0)
-        {
-            double mult = multiplySpeed ? Math.Max(1.0, spawned.Properties.MissileMovementSpeed) : 1.0;
-            spawned.Velocity = absVel
-                ? new Vec3D(xvel * mult, yvel * mult, zvel * mult)
-                : new Vec3D((ca * xvel + sa * yvel) * mult, (sa * xvel - ca * yvel) * mult, zvel * mult);
-        }
 
         WorldStatic.EntityManager.QueueFreshSpawn(spawned);
     }
@@ -2298,11 +2329,8 @@ public static partial class EntityActionFunctions
     private static void ZD_StopSound(Entity entity)
     {
         var args = GetActionArgs(entity);
-        int slot = args.Count > 0 ? args.EvalInt(0, entity, 4) : 4; // CHAN_BODY default
-        if (slot == 0)
-            WorldStatic.SoundManager.StopAllSoundsBySource(entity);
-        else
-            WorldStatic.SoundManager.StopSoundBySource(entity, ToSoundChannel(slot), string.Empty);
+        int slot = args.Count > 0 ? args.EvalInt(0, entity, 2) : 2; // CHAN_VOICE default per ZDoom/GZDoom
+        WorldStatic.SoundManager.StopSoundBySource(entity, NormalizeChannelId(slot, stripFlags: false), string.Empty);
     }
 
     private static void ZD_StopAllSounds(Entity entity)
@@ -2369,22 +2397,37 @@ public static partial class EntityActionFunctions
             RequestStateJump(entity, args, 1);
     }
 
+    internal static bool EvalCheckFloor(Entity entity) =>
+        entity.OnGround || entity.Position.Z <= entity.HighestFloorZ + 0.5;
+
     private static void ZD_CheckFloor(Entity entity)
     {
         var args = GetActionArgs(entity);
         if (args.Count == 0)
             return;
-        if (entity.OnGround || entity.Position.Z <= entity.HighestFloorZ + 0.5)
+        if (EvalCheckFloor(entity))
             RequestStateJump(entity, args, 0);
     }
+
+    internal static bool EvalCheckCeiling(Entity entity) =>
+        entity.Position.Z + entity.Height >= entity.LowestCeilingZ - 0.5;
 
     private static void ZD_CheckCeiling(Entity entity)
     {
         var args = GetActionArgs(entity);
         if (args.Count == 0)
             return;
-        if (entity.Position.Z + entity.Height >= entity.LowestCeilingZ - 0.5)
+        if (EvalCheckCeiling(entity))
             RequestStateJump(entity, args, 0);
+    }
+
+    internal static bool EvalCheckRange(Entity entity, FrameArgs args)
+    {
+        if (args.Count < 1)
+            return false;
+        double dist = args.EvalDouble(0, entity, 0.0);
+        var player = WorldStatic.World.Player;
+        return player != null && entity.Position.Distance(player.Position) > dist;
     }
 
     private static void ZD_CheckRange(Entity entity)
@@ -2392,9 +2435,7 @@ public static partial class EntityActionFunctions
         var args = GetActionArgs(entity);
         if (args.Count < 2)
             return;
-        double dist = args.EvalDouble(0, entity, 0.0);
-        var player = WorldStatic.World.Player;
-        if (player != null && entity.Position.Distance(player.Position) > dist)
+        if (EvalCheckRange(entity, args))
             RequestStateJump(entity, args, 1);
     }
 
@@ -2750,11 +2791,10 @@ public static partial class EntityActionFunctions
             TakeActorInventory(target, itemName, cur - amount);
     }
 
-    private static void ZD_JumpIfTargetInLOS(Entity entity)
+    internal static bool EvalJumpIfTargetInLOS(Entity entity, FrameArgs args)
     {
-        var args = GetActionArgs(entity);
         if (args.Count == 0)
-            return;
+            return false;
         double fov = args.Count > 1 ? args.EvalDouble(1, entity, 0.0) : 0.0;
         int flags = args.Count > 2 ? args.EvalInt(2, entity, 0) : 0;
         double maxDist = args.Count > 3 ? args.EvalDouble(3, entity, 0.0) : 0.0;
@@ -2770,24 +2810,56 @@ public static partial class EntityActionFunctions
         bool flipFov = (flags & 256) != 0;        // JLOSF_FLIPFOV
         bool allyNoJump = (flags & 512) != 0;     // JLOSF_ALLYNOJUMP
         bool combatantOnly = (flags & 1024) != 0; // JLOSF_COMBATANTONLY
+        bool noAutoAim = (flags & 2048) != 0;     // JLOSF_NOAUTOAIM
+        bool checkTracer = (flags & 4096) != 0;   // JLOSF_CHECKTRACER
 
-        Entity? target = checkMaster ? entity.Master() : (entity.Target() ?? entity.PlayerObj?.CrosshairTarget.Get());
+        Entity? target;
+        if (checkMaster)
+        {
+            target = entity.Master();
+        }
+        else if (checkTracer)
+        {
+            target = entity.Tracer();
+        }
+        else if (entity.PlayerObj != null)
+        {
+            double traceDist = maxDist > 0 ? maxDist : Constants.ZDoomPlayerShootDistance;
+            if (noAutoAim || !WorldStatic.World.Config.Game.AutoAim)
+            {
+                target = WorldStatic.World.FireHitscan(
+                    entity, entity.AngleRadians, entity.PitchRadians, traceDist, Constants.HitscanTestDamage);
+            }
+            else
+            {
+                target = entity.PlayerObj.CrosshairTarget.Get()
+                    ?? WorldStatic.World.FireHitscan(
+                        entity, entity.AngleRadians, entity.PitchRadians, traceDist, Constants.HitscanTestDamage);
+            }
+            if (target != null && (target.IsDisposed || !target.Flags.Shootable()))
+                target = null;
+        }
+        else
+        {
+            target = entity.Target();
+        }
+
         if (target == null || target.IsDisposed)
-            return;
+            return false;
         if (deadNoJump && target.IsDead())
-            return;
+            return false;
         if (allyNoJump && entity.IsFriend(target))
-            return;
+            return false;
         if (combatantOnly && !target.IsPlayer && !target.Flags.IsMonster())
-            return;
+            return false;
 
         double dist = entity.Position.Distance(target.Position);
         if (maxDist > 0 && dist > maxDist)
-            return;
+            return false;
 
         bool isClose = closeDist > 0 && dist <= closeDist;
         if (isClose && closeNoJump)
-            return;
+            return false;
 
         Entity observer = targetLos ? target : entity;
         Entity observed = targetLos ? entity : target;
@@ -2798,13 +2870,20 @@ public static partial class EntityActionFunctions
             double diff = Math.Abs(MathHelper.GetNormalAngle(angTo - observer.AngleRadians)) * (180.0 / Math.PI);
             bool inFov = diff <= fov * 0.5;
             if (flipFov ? inFov : !inFov)
-                return;
+                return false;
         }
 
         if (!(noSight || (isClose && closeNoSight)) && !WorldStatic.World.CheckLineOfSight(observer, observed))
-            return;
+            return false;
 
-        RequestStateJump(entity, args, 0);
+        return true;
+    }
+
+    private static void ZD_JumpIfTargetInLOS(Entity entity)
+    {
+        var args = GetActionArgs(entity);
+        if (EvalJumpIfTargetInLOS(entity, args))
+            RequestStateJump(entity, args, 0);
     }
 
     private static void ZD_JumpIfTargetInsideMeleeRange(Entity entity)
@@ -2823,19 +2902,31 @@ public static partial class EntityActionFunctions
             RequestStateJump(entity, args, 0);
     }
 
+    internal static bool EvalJumpIfMasterCloser(Entity entity, FrameArgs args)
+    {
+        var master = entity.Master();
+        return args.Count >= 1 && master != null && !master.IsDisposed &&
+            entity.Position.Distance(master.Position) <= args.EvalDouble(0, entity, 0.0);
+    }
+
     private static void ZD_JumpIfMasterCloser(Entity entity)
     {
         var args = GetActionArgs(entity);
-        var master = entity.Master();
-        if (args.Count >= 2 && master != null && !master.IsDisposed && entity.Position.Distance(master.Position) <= args.EvalDouble(0, entity, 0.0))
+        if (args.Count >= 2 && EvalJumpIfMasterCloser(entity, args))
             RequestStateJump(entity, args, 1);
+    }
+
+    internal static bool EvalJumpIfTracerCloser(Entity entity, FrameArgs args)
+    {
+        var tracer = entity.Tracer();
+        return args.Count >= 1 && tracer != null && !tracer.IsDisposed &&
+            entity.Position.Distance(tracer.Position) <= args.EvalDouble(0, entity, 0.0);
     }
 
     private static void ZD_JumpIfTracerCloser(Entity entity)
     {
         var args = GetActionArgs(entity);
-        var tracer = entity.Tracer();
-        if (args.Count >= 2 && tracer != null && !tracer.IsDisposed && entity.Position.Distance(tracer.Position) <= args.EvalDouble(0, entity, 0.0))
+        if (args.Count >= 2 && EvalJumpIfTracerCloser(entity, args))
             RequestStateJump(entity, args, 1);
     }
 
@@ -3058,6 +3149,33 @@ public static partial class EntityActionFunctions
         Helion.World.Special.Specials.ActionSpecials.ThingDestroy(WorldStatic.World, new Helion.Maps.Specials.SpecialArgs(tid, extreme, tag, 0, 0));
     }
 
+    private static void ZD_ThingRemove(Entity entity)
+    {
+        var args = GetActionArgs(entity);
+        int tid = args.EvalInt(0, entity, 0);
+        if (tid == 0)
+        {
+            if (entity.PlayerObj == null)
+                WorldStatic.World.EntityManager.Destroy(entity);
+            return;
+        }
+
+        List<Entity>? toRemove = null;
+        for (var e = WorldStatic.World.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (e.ThingId == tid && e.PlayerObj == null && !e.IsDisposed)
+            {
+                toRemove ??= [];
+                toRemove.Add(e);
+            }
+        }
+        if (toRemove != null)
+        {
+            for (int i = 0; i < toRemove.Count; i++)
+                WorldStatic.World.EntityManager.Destroy(toRemove[i]);
+        }
+    }
+
     private static void ZD_ThrustThingZ(Entity entity)
     {
         var args = GetActionArgs(entity);
@@ -3082,12 +3200,13 @@ public static partial class EntityActionFunctions
             return;
 
         int pos = 0;
-        ExecuteDecorateBlockRange(entity, code, ref pos, code.Length);
+        bool didReturn = false;
+        ExecuteDecorateBlockRange(entity, code, ref pos, code.Length, ref didReturn);
     }
 
-    private static void ExecuteDecorateBlockRange(Entity entity, string code, ref int pos, int end)
+    private static void ExecuteDecorateBlockRange(Entity entity, string code, ref int pos, int end, ref bool didReturn)
     {
-        while (pos < end && !entity.IsDisposed)
+        while (pos < end && !entity.IsDisposed && !didReturn)
         {
             SkipBlockWs(code, ref pos, end);
             if (pos >= end)
@@ -3102,7 +3221,7 @@ public static partial class EntityActionFunctions
             if (MatchKeywordAt(code, pos, end, "if"))
             {
                 pos += 2;
-                ExecuteDecorateIfChain(entity, code, ref pos, end);
+                ExecuteDecorateIfChain(entity, code, ref pos, end, ref didReturn);
                 continue;
             }
 
@@ -3112,10 +3231,10 @@ public static partial class EntityActionFunctions
                 string cond = ExtractParenContent(code, ref pos, end);
                 var (bodyStart, bodyEnd) = ExtractStatementOrBlock(code, ref pos, end);
                 int guard = 0;
-                while (guard++ < 256 && !entity.IsDisposed && FrameArgs.EvaluateExpression(cond, entity) != 0.0)
+                while (guard++ < 256 && !entity.IsDisposed && !didReturn && FrameArgs.EvaluateExpression(cond, entity) != 0.0)
                 {
                     int bPos = bodyStart;
-                    ExecuteDecorateBlockRange(entity, code, ref bPos, bodyEnd);
+                    ExecuteDecorateBlockRange(entity, code, ref bPos, bodyEnd, ref didReturn);
                 }
                 continue;
             }
@@ -3127,10 +3246,20 @@ public static partial class EntityActionFunctions
                 if (MatchKeywordAt(code, pos, end, "state") || MatchKeywordAt(code, pos, end, "ResolveState"))
                 {
                     pos += MatchKeywordAt(code, pos, end, "state") ? 5 : 12;
-                    string argContent = ExtractParenContent(code, ref pos, end);
-                    string lbl = argContent.Trim().Trim('"');
-                    if (!string.IsNullOrEmpty(lbl))
-                        RequestStateJumpByLabel(GetActionDefinition(entity), lbl);
+                    string argContent = ExtractParenContent(code, ref pos, end).Trim();
+                    bool isQuoted = argContent.Length >= 2 && argContent[0] == '"' && argContent[^1] == '"';
+                    if (!isQuoted && int.TryParse(argContent, NumberStyles.Integer, CultureInfo.InvariantCulture, out int relOffset))
+                    {
+                        int target = GetActionFrame(entity).MasterFrameIndex + relOffset;
+                        if (target >= 0 && target < WorldStatic.Frames.Count)
+                            FrameState.PendingJumpFrameIndex = target;
+                    }
+                    else
+                    {
+                        string lbl = argContent.Trim('"');
+                        if (!string.IsNullOrEmpty(lbl))
+                            RequestStateJumpByLabel(GetActionDefinition(entity), lbl);
+                    }
                 }
                 else
                 {
@@ -3141,6 +3270,7 @@ public static partial class EntityActionFunctions
                     if (retExpr.Length > 0 && !retExpr.Equals("null", StringComparison.OrdinalIgnoreCase))
                         ExecuteDecorateCallStatement(entity, retExpr);
                 }
+                didReturn = true;
                 return;
             }
 
@@ -3171,7 +3301,7 @@ public static partial class EntityActionFunctions
         }
     }
 
-    private static void ExecuteDecorateIfChain(Entity entity, string code, ref int pos, int end)
+    private static void ExecuteDecorateIfChain(Entity entity, string code, ref int pos, int end, ref bool didReturn)
     {
         bool taken = false;
         while (pos < end)
@@ -3184,7 +3314,9 @@ public static partial class EntityActionFunctions
             {
                 taken = true;
                 int bPos = bodyStart;
-                ExecuteDecorateBlockRange(entity, code, ref bPos, bodyEnd);
+                ExecuteDecorateBlockRange(entity, code, ref bPos, bodyEnd, ref didReturn);
+                if (didReturn)
+                    return;
             }
 
             SkipBlockWs(code, ref pos, end);
@@ -3202,7 +3334,7 @@ public static partial class EntityActionFunctions
             if (!taken)
             {
                 int ePos = elseStart;
-                ExecuteDecorateBlockRange(entity, code, ref ePos, elseEnd);
+                ExecuteDecorateBlockRange(entity, code, ref ePos, elseEnd, ref didReturn);
             }
             break;
         }
@@ -3253,7 +3385,24 @@ public static partial class EntityActionFunctions
         }
 
         if (!ActionFunctions.TryGetValue(fnName, out var actionFunc))
+        {
+            // Bridge DECORATE anonymous blocks calling ZScript methods inherited from ZScript base classes (e.g. PB_WeaponBase)
+            var actionDef = GetActionDefinition(entity);
+            var zsMethod = actionDef.ScriptClass?.FindMethod(fnName);
+            if (zsMethod != null && WorldStatic.World.ZScriptRuntime != null)
+            {
+                Helion.ZScript.Runtime.ZScriptObject? invoker = null;
+                if (entity.PlayerObj is { } plr && (plr.AnimationWeapon ?? plr.Weapon) is { } activeWep &&
+                    ReferenceEquals(activeWep.Definition, actionDef))
+                    invoker = WorldStatic.World.ZScriptRuntime.WrapWeapon(activeWep);
+
+                var jump = WorldStatic.World.ZScriptRuntime.ExecuteDecorateScriptMethod(
+                    entity, zsMethod, new FrameArgs(parsedArgs), invoker, GetActionFrame(entity).MasterFrameIndex);
+                if (jump != null)
+                    FrameState.PendingJumpFrameIndex = jump.MasterFrameIndex;
+            }
             return;
+        }
 
         var origFrame = GetActionFrame(entity);
         var syntheticFrame = new EntityFrame(

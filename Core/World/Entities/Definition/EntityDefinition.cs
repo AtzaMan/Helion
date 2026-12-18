@@ -84,10 +84,13 @@ public class EntityDefinition
     public string? DamageExpression;
     public Dictionary<string, double>? DecorateConstants;
     public Dictionary<string, double>? DefaultUserVariables;
+    public Dictionary<string, List<string>>? CustomProperties;
     public ZScriptMethodInfo? ScriptTickMethod;
     public ZScriptFieldInfo[]? ScriptActorRefFields;
     public bool IsSpotlight;
     public bool IsDynamicLight;
+    /// <summary>-1 = unchecked, 0 = no GLDEFS object/frame light, 1 = has GLDEFS object or frame Light().</summary>
+    public sbyte HasGldefsLightCache = -1;
     public bool HasScriptTickOverride;
     public bool HasScriptDoEffect;
     public bool HasScriptModifyDamage;

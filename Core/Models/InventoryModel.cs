@@ -21,5 +21,6 @@ public class InventoryModel
 
     public List<InventoryItemModel> Items { get; set; } = null!;
     public List<string> Weapons { get; set; } = null!;
+    public Dictionary<string, int>? WeaponAmounts { get; set; }
     public List<PowerupModel> Powerups { get; set; } = null!;
 }

@@ -168,7 +168,12 @@ namespace Helion.World.Entities.Definition.States
                 double v = node.ConstVal;
                 return _ => v;
             }
-            return node.Eval!;
+            if (node.IsStringConst)
+            {
+                double v = !string.IsNullOrEmpty(node.ConstStr) ? 1.0 : 0.0;
+                return _ => v;
+            }
+            return node.ToFunc();
         }
 
         public static double EvaluateExpression(string expr, Entity? entity)
@@ -176,7 +181,7 @@ namespace Helion.World.Entities.Definition.States
             if (string.IsNullOrWhiteSpace(expr))
                 return 0.0;
             var parser = new DecorateExprEvaluator(expr, entity, null, null);
-            return parser.ParseOr();
+            return parser.ParseOr().ToDouble();
         }
 
         public static double EvaluateConstantExpression(string expr, IDictionary<string, double>? localConsts = null, IDictionary<string, double>? globalConsts = null)
@@ -184,7 +189,168 @@ namespace Helion.World.Entities.Definition.States
             if (string.IsNullOrWhiteSpace(expr))
                 return 0.0;
             var parser = new DecorateExprEvaluator(expr, null, localConsts, globalConsts);
-            return parser.ParseOr();
+            return parser.ParseOr().ToDouble();
+        }
+
+        private readonly struct DecorateVal
+        {
+            public readonly double Num;
+            public readonly string? Str;
+            public readonly bool IsString;
+
+            public DecorateVal(double num)
+            {
+                Num = num;
+                Str = null;
+                IsString = false;
+            }
+
+            public DecorateVal(string str)
+            {
+                Str = str ?? string.Empty;
+                Num = Str.Length > 0 ? 1.0 : 0.0;
+                IsString = true;
+            }
+
+            public double ToDouble() => Num;
+
+            public bool IsTruthy() => IsString ? !string.IsNullOrEmpty(Str) : Num != 0.0;
+
+            public static bool EqualsOp(in DecorateVal a, in DecorateVal b, bool ignoreCase = false)
+            {
+                if (a.IsString || b.IsString)
+                {
+                    string sa = a.IsString ? (a.Str ?? string.Empty) : a.Num.ToString(CultureInfo.InvariantCulture);
+                    string sb = b.IsString ? (b.Str ?? string.Empty) : b.Num.ToString(CultureInfo.InvariantCulture);
+                    return string.Equals(sa, sb, ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+                }
+                return Math.Abs(a.Num - b.Num) < 1e-9;
+            }
+        }
+
+        private readonly struct CompiledArg
+        {
+            public readonly string? RawString;
+            public readonly Func<Entity?, DecorateVal>? ValEval;
+
+            public CompiledArg(string rawString)
+            {
+                RawString = rawString;
+                ValEval = null;
+            }
+
+            public CompiledArg(Func<Entity?, DecorateVal> valEval)
+            {
+                RawString = null;
+                ValEval = valEval;
+            }
+        }
+
+        private static bool CanInvokeWithZeroArgs(ZScriptMethodInfo method)
+        {
+            if (method.ReturnTypes.Count == 0 || method.ReturnTypes[0].Kind == ZScriptTypeKind.Void)
+                return false;
+            for (int i = 0; i < method.Parameters.Count; i++)
+            {
+                var p = method.Parameters[i];
+                if (p.IsOut || !p.DefaultValue.HasValue)
+                    return false;
+            }
+            return true;
+        }
+
+        private static DecorateVal ConvertZScriptReturnToDecorateVal(in ZScriptValue retVal) => retVal.Kind switch
+        {
+            ZScriptRegKind.Int => new DecorateVal(retVal.AsInt()),
+            ZScriptRegKind.Float => new DecorateVal(retVal.AsDouble()),
+            ZScriptRegKind.Ref => new DecorateVal(retVal.RefVal != null ? 1.0 : 0.0),
+            ZScriptRegKind.String => new DecorateVal(retVal.StringVal ?? string.Empty),
+            _ => new DecorateVal(0.0)
+        };
+
+        private static DecorateVal EvalZScriptOrActionCall(Entity? entity, string name, string upper, IList<object> rawArgs)
+        {
+            if (entity == null)
+                return new DecorateVal(0.0);
+
+            switch (upper)
+            {
+                case "A_JUMPIFTARGETINLOS":
+                    return new DecorateVal(EntityActionFunctions.EvalJumpIfTargetInLOS(entity, new FrameArgs(rawArgs)) ? 1.0 : 0.0);
+                case "A_CHECKFLOOR":
+                    return new DecorateVal(EntityActionFunctions.EvalCheckFloor(entity) ? 1.0 : 0.0);
+                case "A_CHECKCEILING":
+                    return new DecorateVal(EntityActionFunctions.EvalCheckCeiling(entity) ? 1.0 : 0.0);
+                case "A_CHECKRANGE":
+                    return new DecorateVal(EntityActionFunctions.EvalCheckRange(entity, new FrameArgs(rawArgs)) ? 1.0 : 0.0);
+                case "A_JUMPIFTRACERCLOSER":
+                    return new DecorateVal(EntityActionFunctions.EvalJumpIfTracerCloser(entity, new FrameArgs(rawArgs)) ? 1.0 : 0.0);
+                case "A_JUMPIFMASTERCLOSER":
+                    return new DecorateVal(EntityActionFunctions.EvalJumpIfMasterCloser(entity, new FrameArgs(rawArgs)) ? 1.0 : 0.0);
+            }
+
+            if (entity.World.ZScriptRuntime is not { } zsRuntime)
+                return new DecorateVal(0.0);
+
+            var actionDef = FrameState.CurrentActionDefinition ?? entity.Definition;
+            var zsMethod = actionDef.ScriptClass?.FindMethod(name) ?? entity.Definition.ScriptClass?.FindMethod(name);
+            if (zsMethod == null)
+                return new DecorateVal(0.0);
+
+            ZScriptObject? invoker = null;
+            if (entity.PlayerObj is { } plr && (plr.AnimationWeapon ?? plr.Weapon) is { } activeWep &&
+                ReferenceEquals(activeWep.Definition, actionDef))
+            {
+                invoker = zsRuntime.WrapWeapon(activeWep);
+            }
+
+            int? frameIdx = FrameState.CurrentActionFrame?.MasterFrameIndex;
+            var retVal = zsRuntime.EvaluateDecorateScriptMethod(
+                entity, zsMethod, rawArgs.Count == 0 ? Default : new FrameArgs(rawArgs), invoker, frameIdx, out _);
+            return ConvertZScriptReturnToDecorateVal(retVal);
+        }
+
+        private static bool TryEvalZScriptIdentFallback(Entity? entity, string ident, out DecorateVal val)
+        {
+            if (entity?.World.ZScriptRuntime is not { } rt)
+            {
+                val = new DecorateVal(0.0);
+                return false;
+            }
+
+            var actionDef = FrameState.CurrentActionDefinition ?? entity.Definition;
+            if (actionDef.ScriptClass != null && actionDef.ScriptClass.TryFindConstant(ident, out var clsConst))
+            {
+                val = ConvertZScriptReturnToDecorateVal(clsConst);
+                return true;
+            }
+
+            if (rt.Vm.Program.GlobalConstants.TryGetValue(ident, out var gVal))
+            {
+                val = ConvertZScriptReturnToDecorateVal(gVal);
+                return true;
+            }
+
+            // Support paren-less zero-required-arg ZScript action functions in DECORATE expressions
+            // (e.g. PB_GetMagUnloaded, PB_GetChamberEmpty, PressingFire).
+            var zsMethod = actionDef.ScriptClass?.FindMethod(ident) ?? entity.Definition.ScriptClass?.FindMethod(ident);
+            if (zsMethod != null && CanInvokeWithZeroArgs(zsMethod))
+            {
+                ZScriptObject? invoker = null;
+                if (entity.PlayerObj is { } plr && (plr.AnimationWeapon ?? plr.Weapon) is { } activeWep &&
+                    ReferenceEquals(activeWep.Definition, actionDef))
+                {
+                    invoker = rt.WrapWeapon(activeWep);
+                }
+
+                int? frameIdx = FrameState.CurrentActionFrame?.MasterFrameIndex;
+                var retVal = rt.EvaluateDecorateScriptMethod(entity, zsMethod, Default, invoker, frameIdx, out _);
+                val = ConvertZScriptReturnToDecorateVal(retVal);
+                return true;
+            }
+
+            val = new DecorateVal(0.0);
+            return false;
         }
 
         private enum ActorFieldKind : byte
@@ -194,6 +360,7 @@ namespace Helion.World.Entities.Definition.States
             GetSpawnHealth,
             Pitch,
             Angle,
+            Roll,
             X,
             Y,
             Z,
@@ -220,29 +387,83 @@ namespace Helion.World.Entities.Definition.States
         private readonly struct CompiledExpr
         {
             public readonly bool IsConst;
+            public readonly bool IsStringConst;
             public readonly double ConstVal;
+            public readonly string? ConstStr;
             public readonly Func<Entity?, double>? Eval;
+            public readonly Func<Entity?, DecorateVal>? ValEval;
+
+            public bool HasValueSemantics => IsStringConst || ValEval != null;
 
             public CompiledExpr(double constVal)
             {
                 IsConst = true;
+                IsStringConst = false;
                 ConstVal = constVal;
+                ConstStr = null;
                 Eval = null;
+                ValEval = null;
+            }
+
+            public CompiledExpr(string constStr)
+            {
+                IsConst = false;
+                IsStringConst = true;
+                ConstStr = constStr ?? string.Empty;
+                ConstVal = ConstStr.Length > 0 ? 1.0 : 0.0;
+                Eval = null;
+                ValEval = null;
             }
 
             public CompiledExpr(Func<Entity?, double> eval)
             {
                 IsConst = false;
+                IsStringConst = false;
                 ConstVal = 0.0;
+                ConstStr = null;
                 Eval = eval;
+                ValEval = null;
+            }
+
+            public CompiledExpr(Func<Entity?, DecorateVal> valEval)
+            {
+                IsConst = false;
+                IsStringConst = false;
+                ConstVal = 0.0;
+                ConstStr = null;
+                Eval = null;
+                ValEval = valEval;
             }
 
             public Func<Entity?, double> ToFunc()
             {
-                if (!IsConst)
-                    return Eval!;
-                double v = ConstVal;
-                return _ => v;
+                if (IsConst || IsStringConst)
+                {
+                    double v = ConstVal;
+                    return _ => v;
+                }
+                if (Eval != null)
+                    return Eval;
+                var vf = ValEval!;
+                return e => vf(e).ToDouble();
+            }
+
+            public Func<Entity?, DecorateVal> ToValFunc()
+            {
+                if (ValEval != null)
+                    return ValEval;
+                if (IsStringConst)
+                {
+                    var sv = new DecorateVal(ConstStr ?? string.Empty);
+                    return _ => sv;
+                }
+                if (IsConst)
+                {
+                    var nv = new DecorateVal(ConstVal);
+                    return _ => nv;
+                }
+                var ef = Eval!;
+                return e => new DecorateVal(ef(e));
             }
         }
 
@@ -268,6 +489,7 @@ namespace Helion.World.Entities.Definition.States
                 ActorFieldKind.GetSpawnHealth => entity.ScriptSpawnHealthOverride > 0 ? entity.ScriptSpawnHealthOverride : entity.Definition.Properties.Health,
                 ActorFieldKind.Pitch => -entity.PitchRadians * (180.0 / Math.PI),
                 ActorFieldKind.Angle => entity.AngleRadians * (180.0 / Math.PI),
+                ActorFieldKind.Roll => entity.RollRadians * (180.0 / Math.PI),
                 ActorFieldKind.X => entity.Position.X,
                 ActorFieldKind.Y => entity.Position.Y,
                 ActorFieldKind.Z => entity.Position.Z,
@@ -295,7 +517,7 @@ namespace Helion.World.Entities.Definition.States
 
         private static bool TryGetStandardActorField(string upper, out ActorFieldKind kind, out bool isStandardOverrideGuard)
         {
-            isStandardOverrideGuard = upper is "HEALTH" or "PITCH" or "ANGLE" or "X" or "Y" or "Z" or "MASS" or "RADIUS" or "HEIGHT"
+            isStandardOverrideGuard = upper is "HEALTH" or "PITCH" or "ANGLE" or "ROLL" or "X" or "Y" or "Z" or "MASS" or "RADIUS" or "HEIGHT"
                 or "ALPHA" or "TID" or "SPECIAL" or "SPEED" or "DAMAGE" or "REACTIONTIME" or "MELEERANGE" or "SCALEX" or "SCALEY";
             kind = upper switch
             {
@@ -303,6 +525,7 @@ namespace Helion.World.Entities.Definition.States
                 "GETSPAWNHEALTH" => ActorFieldKind.GetSpawnHealth,
                 "PITCH" => ActorFieldKind.Pitch,
                 "ANGLE" => ActorFieldKind.Angle,
+                "ROLL" => ActorFieldKind.Roll,
                 "X" => ActorFieldKind.X,
                 "Y" => ActorFieldKind.Y,
                 "Z" => ActorFieldKind.Z,
@@ -501,9 +724,15 @@ namespace Helion.World.Entities.Definition.States
                     if (val.IsConst)
                         return val.ConstVal != 0.0 ? t : f;
                     var condFn = val.ToFunc();
-                    var tFn = t.ToFunc();
-                    var fFn = f.ToFunc();
-                    return new CompiledExpr(e => condFn(e) != 0.0 ? tFn(e) : fFn(e));
+                    if (t.HasValueSemantics || f.HasValueSemantics)
+                    {
+                        var tFn = t.ToValFunc();
+                        var fFn = f.ToValFunc();
+                        return new CompiledExpr(e => condFn(e) != 0.0 ? tFn(e) : fFn(e));
+                    }
+                    var tnFn = t.ToFunc();
+                    var fnFn = f.ToFunc();
+                    return new CompiledExpr(e => condFn(e) != 0.0 ? tnFn(e) : fnFn(e));
                 }
                 return val;
             }
@@ -512,7 +741,9 @@ namespace Helion.World.Entities.Definition.States
             {
                 if (expr.IsConst)
                     return new CompiledExpr(expr.ConstVal != 0.0 ? 1.0 : 0.0);
-                var fn = expr.Eval!;
+                if (expr.IsStringConst)
+                    return new CompiledExpr(!string.IsNullOrEmpty(expr.ConstStr) ? 1.0 : 0.0);
+                var fn = expr.ToFunc();
                 return new CompiledExpr(e => fn(e) != 0.0 ? 1.0 : 0.0);
             }
 
@@ -600,6 +831,14 @@ namespace Helion.World.Entities.Definition.States
                         var rhs = ParseRelational();
                         if (val.IsConst && rhs.IsConst)
                             val = new CompiledExpr(Math.Abs(val.ConstVal - rhs.ConstVal) < 1e-9 ? 1.0 : 0.0);
+                        else if (val.IsStringConst && rhs.IsStringConst)
+                            val = new CompiledExpr(string.Equals(val.ConstStr, rhs.ConstStr, StringComparison.Ordinal) ? 1.0 : 0.0);
+                        else if (val.HasValueSemantics || rhs.HasValueSemantics)
+                        {
+                            var l = val.ToValFunc();
+                            var r = rhs.ToValFunc();
+                            val = new CompiledExpr(e => DecorateVal.EqualsOp(l(e), r(e), ignoreCase: false) ? 1.0 : 0.0);
+                        }
                         else
                         {
                             var l = val.ToFunc();
@@ -607,11 +846,31 @@ namespace Helion.World.Entities.Definition.States
                             val = new CompiledExpr(e => Math.Abs(l(e) - r(e)) < 1e-9 ? 1.0 : 0.0);
                         }
                     }
+                    else if (Match("~=="))
+                    {
+                        var rhs = ParseRelational();
+                        if (val.IsStringConst && rhs.IsStringConst)
+                            val = new CompiledExpr(string.Equals(val.ConstStr, rhs.ConstStr, StringComparison.OrdinalIgnoreCase) ? 1.0 : 0.0);
+                        else
+                        {
+                            var l = val.ToValFunc();
+                            var r = rhs.ToValFunc();
+                            val = new CompiledExpr(e => DecorateVal.EqualsOp(l(e), r(e), ignoreCase: true) ? 1.0 : 0.0);
+                        }
+                    }
                     else if (Match("!="))
                     {
                         var rhs = ParseRelational();
                         if (val.IsConst && rhs.IsConst)
                             val = new CompiledExpr(Math.Abs(val.ConstVal - rhs.ConstVal) >= 1e-9 ? 1.0 : 0.0);
+                        else if (val.IsStringConst && rhs.IsStringConst)
+                            val = new CompiledExpr(!string.Equals(val.ConstStr, rhs.ConstStr, StringComparison.Ordinal) ? 1.0 : 0.0);
+                        else if (val.HasValueSemantics || rhs.HasValueSemantics)
+                        {
+                            var l = val.ToValFunc();
+                            var r = rhs.ToValFunc();
+                            val = new CompiledExpr(e => !DecorateVal.EqualsOp(l(e), r(e), ignoreCase: false) ? 1.0 : 0.0);
+                        }
                         else
                         {
                             var l = val.ToFunc();
@@ -755,7 +1014,7 @@ namespace Helion.World.Entities.Definition.States
                 {
                     var u = ParseUnary();
                     if (u.IsConst) return new CompiledExpr(-u.ConstVal);
-                    var fn = u.Eval!;
+                    var fn = u.ToFunc();
                     return new CompiledExpr(e => -fn(e));
                 }
                 if (MatchSingle('+'))
@@ -764,14 +1023,15 @@ namespace Helion.World.Entities.Definition.States
                 {
                     var u = ParseUnary();
                     if (u.IsConst) return new CompiledExpr(u.ConstVal == 0.0 ? 1.0 : 0.0);
-                    var fn = u.Eval!;
+                    if (u.IsStringConst) return new CompiledExpr(string.IsNullOrEmpty(u.ConstStr) ? 1.0 : 0.0);
+                    var fn = u.ToFunc();
                     return new CompiledExpr(e => fn(e) == 0.0 ? 1.0 : 0.0);
                 }
                 if (MatchSingle('~'))
                 {
                     var u = ParseUnary();
                     if (u.IsConst) return new CompiledExpr(~(int)u.ConstVal);
-                    var fn = u.Eval!;
+                    var fn = u.ToFunc();
                     return new CompiledExpr(e => ~(int)fn(e));
                 }
                 return ParsePrimary();
@@ -792,8 +1052,8 @@ namespace Helion.World.Entities.Definition.States
 
                 if (m_s[m_pos] == '"')
                 {
-                    _ = ReadQuotedString();
-                    return new CompiledExpr(0.0);
+                    string str = ReadQuotedString();
+                    return new CompiledExpr(str);
                 }
 
                 if (char.IsDigit(m_s[m_pos]) || (m_s[m_pos] == '.' && m_pos + 1 < m_s.Length && char.IsDigit(m_s[m_pos + 1])))
@@ -874,7 +1134,7 @@ namespace Helion.World.Entities.Definition.States
                     }
 
                     if (PeekChar('('))
-                        return CompileCall(upper);
+                        return CompileCall(ident, upper);
 
                     return CompileIdentifier(ident, upper);
                 }
@@ -883,7 +1143,7 @@ namespace Helion.World.Entities.Definition.States
                 return new CompiledExpr(0.0);
             }
 
-            private CompiledExpr CompileCall(string upper)
+            private CompiledExpr CompileCall(string name, string upper)
             {
                 MatchSingle('(');
 
@@ -989,6 +1249,37 @@ namespace Helion.World.Entities.Definition.States
                         if (checkEnt == null) return 0.0;
                         bool matchSuper = superFn(e) != 0.0;
                         return (matchSuper ? checkEnt.Definition.IsType(className) : checkEnt.Definition.Name.Equals(className, StringComparison.OrdinalIgnoreCase)) ? 1.0 : 0.0;
+                    });
+                }
+
+                if (upper is not ("RANDOM" or "RANDOM2" or "FRANDOM" or "FRANDOM2" or "RANDOMPICK"
+                    or "COS" or "SIN" or "TAN" or "ASIN" or "ACOS" or "ATAN" or "ATAN2"
+                    or "ABS" or "SQRT" or "CEIL" or "FLOOR" or "ROUND" or "EXP" or "LOG"
+                    or "MIN" or "MAX" or "CLAMP" or "GETSPAWNHEALTH" or "GETCROUCHFACTOR"
+                    or "ISPOINTEREQUAL" or "GETDISTANCE" or "GETANGLE" or "GETZAT"))
+                {
+                    var compiledArgs = ReadCompiledZScriptCallArgs();
+                    string callName = name;
+                    string callUpper = upper;
+                    if (compiledArgs.Length == 0)
+                        return new CompiledExpr(e => EvalZScriptOrActionCall(e, callName, callUpper, Array.Empty<object>()));
+                    return new CompiledExpr(e =>
+                    {
+                        var evalArgs = new object[compiledArgs.Length];
+                        for (int i = 0; i < compiledArgs.Length; i++)
+                        {
+                            var ca = compiledArgs[i];
+                            if (ca.RawString != null)
+                            {
+                                evalArgs[i] = ca.RawString;
+                            }
+                            else
+                            {
+                                var v = ca.ValEval!(e);
+                                evalArgs[i] = v.IsString ? (object)(v.Str ?? string.Empty) : v.Num;
+                            }
+                        }
+                        return EvalZScriptOrActionCall(e, callName, callUpper, evalArgs);
                     });
                 }
 
@@ -1195,6 +1486,61 @@ namespace Helion.World.Entities.Definition.States
                 }
             }
 
+            private CompiledArg[] ReadCompiledZScriptCallArgs()
+            {
+                SkipWs();
+                if (MatchSingle(')'))
+                    return Array.Empty<CompiledArg>();
+
+                var result = new List<CompiledArg>(4);
+                while (m_pos < m_s.Length)
+                {
+                    SkipWs();
+                    if (m_pos >= m_s.Length)
+                        break;
+                    if (m_s[m_pos] == '"')
+                    {
+                        result.Add(new CompiledArg(ReadQuotedString()));
+                    }
+                    else
+                    {
+                        int argStart = m_pos;
+                        int depth = 0;
+                        bool inStr = false;
+                        while (m_pos < m_s.Length)
+                        {
+                            char c = m_s[m_pos];
+                            if (c == '"') inStr = !inStr;
+                            else if (!inStr)
+                            {
+                                if (c == '(' || c == '[') depth++;
+                                else if ((c == ')' || c == ']') && depth > 0) depth--;
+                                else if (depth == 0 && (c == ',' || c == ')'))
+                                    break;
+                            }
+                            m_pos++;
+                        }
+                        string rawArg = m_s.Slice(argStart, m_pos - argStart).ToString().Trim();
+                        if (rawArg.Length > 0)
+                        {
+                            var sub = new DecorateExprCompiler(rawArg);
+                            result.Add(new CompiledArg(sub.ParseOr().ToValFunc()));
+                        }
+                    }
+
+                    SkipWs();
+                    if (MatchSingle(')'))
+                        break;
+                    if (!MatchSingle(','))
+                    {
+                        while (m_pos < m_s.Length && m_s[m_pos] != ')') m_pos++;
+                        MatchSingle(')');
+                        break;
+                    }
+                }
+                return result.Count == 0 ? Array.Empty<CompiledArg>() : result.ToArray();
+            }
+
             private static CompiledExpr WrapUnary(CompiledExpr arg, Func<double, double> op)
             {
                 var fn = arg.ToFunc();
@@ -1204,269 +1550,327 @@ namespace Helion.World.Entities.Definition.States
             private static CompiledExpr CompileIdentifier(string ident, string upper)
             {
                 bool hasField = TryGetStandardActorField(upper, out var fieldKind, out bool isStandardGuard);
-                double builtinConst = hasField ? 0.0 : LookupBuiltinConstant(upper);
+                double builtinConst = 0.0;
+                bool hasBuiltin = !hasField && TryLookupBuiltinConstant(upper, out builtinConst);
                 if (!hasField && (upper == "TRUE" || upper == "FALSE"))
                     return new CompiledExpr(builtinConst);
 
+                if (hasField || hasBuiltin)
+                {
+                    return new CompiledExpr(e =>
+                    {
+                        if (e != null)
+                        {
+                            if (e.ScriptUserVars != null && e.ScriptUserVars.TryGetValue(ident, out double uv))
+                                return uv;
+                            if (e.Definition.DecorateConstants != null && e.Definition.DecorateConstants.TryGetValue(ident, out double dc))
+                                return dc;
+                            if (!isStandardGuard)
+                            {
+                                var globals = e.World.ArchiveCollection.Definitions.Decorate.GlobalConstants;
+                                if (globals.Count > 0 && globals.TryGetValue(ident, out double dgc))
+                                    return dgc;
+                            }
+                        }
+                        return hasField ? EvalActorField(e, fieldKind) : builtinConst;
+                    });
+                }
+
+                // Unknown identifier: may be a user var, DECORATE constant, ZScript constant,
+                // or a paren-less zero-required-arg ZScript action method (e.g. PB_GetMagUnloaded, PressingFire).
                 return new CompiledExpr(e =>
                 {
                     if (e != null)
                     {
                         if (e.ScriptUserVars != null && e.ScriptUserVars.TryGetValue(ident, out double uv))
-                            return uv;
+                            return new DecorateVal(uv);
                         if (e.Definition.DecorateConstants != null && e.Definition.DecorateConstants.TryGetValue(ident, out double dc))
-                            return dc;
-                        if (!isStandardGuard)
-                        {
-                            var globals = e.World.ArchiveCollection.Definitions.Decorate.GlobalConstants;
-                            if (globals.Count > 0 && globals.TryGetValue(ident, out double dgc))
-                                return dgc;
-                        }
+                            return new DecorateVal(dc);
+                        var globals = e.World.ArchiveCollection.Definitions.Decorate.GlobalConstants;
+                        if (globals.Count > 0 && globals.TryGetValue(ident, out double dgc))
+                            return new DecorateVal(dgc);
+                        if (TryEvalZScriptIdentFallback(e, ident, out var zsVal))
+                            return zsVal;
                     }
-                    return hasField ? EvalActorField(e, fieldKind) : builtinConst;
+                    return new DecorateVal(0.0);
                 });
             }
         }
 
-        private static double LookupBuiltinConstant(string upper) => upper switch
+        private static bool TryLookupBuiltinConstant(string upper, out double value)
         {
-            "TRUE" => 1.0,
-            "FALSE" => 0.0,
-            "AAPTR_DEFAULT" => 0,
-            "AAPTR_NULL" => 1,
-            "AAPTR_TARGET" => 2,
-            "AAPTR_MASTER" => 4,
-            "AAPTR_TRACER" => 8,
-            "AAPTR_PLAYER_GETTARGET" => 16,
-            "AAPTR_PLAYER_GETCONVERSATION" => 32,
-            "AAPTR_PLAYER1" => 64,
-            "AAPTR_PLAYER2" => 128,
-            "AAPTR_PLAYER3" => 256,
-            "AAPTR_PLAYER4" => 512,
-            "AAPTR_PLAYER5" => 1024,
-            "AAPTR_PLAYER6" => 2048,
-            "AAPTR_PLAYER7" => 4096,
-            "AAPTR_PLAYER8" => 8192,
-            "AAPTR_FRIENDPLAYER" => 16384,
-            "AAPTR_GETLINETARGET" => 32768,
-            "RTF_AFFECTSOURCE" => 1,
-            "RTF_NOIMPACTDAMAGE" => 2,
-            "RTF_NOTMISSILE" => 4,
-            "RTF_THRUSTZ" => 8,
-            "CVF_RELATIVE" => 1,
-            "CVF_REPLACE" => 2,
-            "SMF_LOOK" => 1,
-            "SMF_PRECISE" => 2,
-            "SMF_CURSPEED" => 4,
-            "RGF_GIVESELF" => 1,
-            "RGF_PLAYERS" => 2,
-            "RGF_MONSTERS" => 4,
-            "RGF_OBJECTS" => 8,
-            "RGF_VOODOO" => 16,
-            "RGF_CORPSES" => 32,
-            "RGF_NOTARGET" => 64,
-            "RGF_NOTRACER" => 128,
-            "RGF_NOMASTER" => 256,
-            "RGF_CUBE" => 512,
-            "RGF_NOSIGHT" => 1024,
-            "RGF_MISSILES" => 2048,
-            "RGF_INCLUSIVE" => 4096,
-            "RGF_ITEMS" => 8192,
-            "CPXF_ANCESTOR" => 8,
-            "CPXF_DEADONLY" => 16,
-            "CPXF_EXACT" => 32,
-            "CPXF_LESSOREQUAL" => 64,
-            "CPXF_NOZ" => 256,
-            "CPXF_CHECKSIGHT" => 512,
-            "CPXF_SETTARGET" => 1024,
-            "CPXF_SETMASTER" => 2048,
-            "CPXF_SETTRACER" => 4096,
-            "STYLE_NONE" => 0,
-            "STYLE_NORMAL" => 1,
-            "STYLE_FUZZY" => 2,
-            "STYLE_SOULTRANS" => 3,
-            "STYLE_OPTFUZZY" => 4,
-            "STYLE_STENCIL" => 5,
-            "STYLE_TRANSLUCENT" => 64,
-            "STYLE_ADD" => 65,
-            "STYLE_SHADED" => 66,
-            "STYLE_TRANSLUCENTSTENCIL" => 67,
-            "STYLE_SHADOW" => 68,
-            "STYLE_SUBTRACT" => 69,
-            "STYLE_ADDSTENCIL" => 70,
-            "STYLE_ADDSHADED" => 71,
-            "SPF_FORCECLAMP" => 1,
-            "SPF_INTERPOLATE" => 2,
-            "QF_RELATIVE" => 1,
-            "QF_SCALEDOWN" => 2,
-            "QF_SCALEUP" => 4,
-            "QF_MAX" => 8,
-            "QF_FULLINTENSITY" => 16,
-            "QF_WAVE" => 32,
-            "WARPF_ABSOLUTEOFFSET" => 1,
-            "WARPF_ABSOLUTEANGLE" => 2,
-            "WARPF_USECALLERANGLE" => 4,
-            "WARPF_NOCHECKPOSITION" => 8,
-            "WARPF_INTERPOLATE" => 16,
-            "WARPF_WARPINTERPOLATION" => 32,
-            "WARPF_COPYINTERPOLATION" => 64,
-            "WARPF_STOP" => 128,
-            "WARPF_TOFLOOR" => 256,
-            "WARPF_TESTONLY" => 512,
-            "WARPF_ABSOLUTEPOSITION" => 1024,
-            "WARPF_BOB" => 2048,
-            "WARPF_MOVEPTR" => 4096,
-            "WARPF_USEPTR" => 8192,
-            "WARPF_COPYVELOCITY" => 16384,
-            "WARPF_COPYPITCH" => 32768,
-            "FBF_USEAMMO" => 1,
-            "FBF_NORANDOM" => 2,
-            "FBF_EXPLICITANGLE" => 4,
-            "FBF_NOPITCH" => 8,
-            "FBF_NOFLASH" => 16,
-            "FBF_NORANDOMPUFFZ" => 32,
-            "CBAF_AIMFACING" => 1,
-            "CBAF_NORANDOM" => 2,
-            "CBAF_EXPLICITANGLE" => 4,
-            "CBAF_NOPITCH" => 8,
-            "CBAF_NORANDOMPUFFZ" => 16,
-            "CMF_AIMOFFSET" => 1,
-            "CMF_AIMDIRECTION" => 2,
-            "CMF_TRACKOWNER" => 4,
-            "CMF_CHECKTARGETDEAD" => 8,
-            "CMF_ABSOLUTEPITCH" => 16,
-            "CMF_OFFSETPITCH" => 32,
-            "CMF_SAVEPITCH" => 64,
-            "CMF_ABSOLUTEANGLE" => 128,
-            "CMF_BADPITCH" => 256,
-            "FPF_AIMATANGLE" => 1,
-            "FPF_TRANSFERTRANSLATION" => 2,
-            "FPF_NOAUTOAIM" => 4,
-            "CPF_USEAMMO" => 1,
-            "CPF_DAGGER" => 2,
-            "CPF_PULLIN" => 4,
-            "CPF_NORANDOMPUFFZ" => 8,
-            "CPF_NOTURN" => 16,
-            "RGF_SILENT" => 1,
-            "RGF_NOPIERCING" => 2,
-            "RGF_EXPLICITANGLE" => 4,
-            "RGF_FULLBRIGHT" => 8,
-            "RGF_CENTERZ" => 16,
-            "RGF_NORANDOMPUFFZ" => 32,
-            "SXF_TRANSFERTRANSLATION" => 1,
-            "SXF_ABSOLUTEPOSITION" => 2,
-            "SXF_ABSOLUTEANGLE" => 4,
-            "SXF_ABSOLUTEVELOCITY" or "SXF_ABSOLUTEMOMENTUM" => 8,
-            "SXF_SETMASTER" => 16,
-            "SXF_NOCHECKPOSITION" => 32,
-            "SXF_TELEFRAG" => 64,
-            "SXF_CLIENTSIDE" => 128,
-            "SXF_TRANSFERAMBUSHFLAG" => 256,
-            "SXF_TRANSFERPITCH" => 512,
-            "SXF_TRANSFERPOINTERS" => 1024,
-            "SXF_USEBLOODCOLOR" => 2048,
-            "SXF_CLEARCALLERTID" => 4096,
-            "SXF_MULTIPLYSPEED" => 8192,
-            "SXF_TRANSFERSCALE" => 16384,
-            "SXF_TRANSFERSPECIAL" => 32768,
-            "SXF_CLEARCALLERSPECIAL" => 65536,
-            "SXF_TRANSFERSTENCILCOL" => 131072,
-            "SXF_TRANSFERALPHA" => 262144,
-            "SXF_SETTARGET" => 524288,
-            "SXF_SETTRACER" => 1048576,
-            "SXF_NOPOINTERS" => 2097152,
-            "SXF_TRANSFERROLL" => 4194304,
-            "SXF_ISTARGET" => 8388608,
-            "SXF_ISMASTER" => 16777216,
-            "SXF_ISTRACER" => 33554432,
-            "SXF_ORIGINATOR" => 67108864,
-            "TIF_NOTAKEINFINITE" => 1,
-            "JLOSF_PROJECTILE" => 1,
-            "JLOSF_NOSIGHT" => 2,
-            "JLOSF_CLOSENOFOV" => 4,
-            "JLOSF_CLOSENOSIGHT" => 8,
-            "JLOSF_CLOSENOJUMP" => 16,
-            "JLOSF_DEADNOJUMP" => 32,
-            "JLOSF_CHECKMASTER" => 64,
-            "JLOSF_TARGETLOS" => 128,
-            "JLOSF_FLIPFOV" => 256,
-            "JLOSF_ALLYNOJUMP" => 512,
-            "JLOSF_COMBATANTONLY" => 1024,
-            "JLOSF_NOAUTOAIM" => 2048,
-            "CHF_FASTCHASE" => 1,
-            "CHF_NOPLAYACTIVE" => 2,
-            "CHF_NIGHTMAREFAST" => 4,
-            "CHF_RESURRECT" => 8,
-            "CHF_DONTMOVE" => 16,
-            "CHF_NORANDOMTURN" => 32,
-            "CHF_NODIRECTIONTURN" => 64,
-            "CHF_NOPOSTATTACKTURN" => 128,
-            "LOF_NOSIGHTCHECK" => 1,
-            "LOF_NOSOUNDCHECK" => 2,
-            "LOF_DONTCHASEGOAL" => 4,
-            "LOF_NOSEESOUND" => 8,
-            "LOF_FULLVOLSEESOUND" => 16,
-            "LOF_NOJUMP" => 32,
-            "PTROP_UNSAFETARGET" => 1,
-            "PTROP_UNSAFEMASTER" => 2,
-            "PTROP_NOSAFEGUARDS" => 3,
-            "CHAN_AUTO" => 0,
-            "CHAN_WEAPON" => 1,
-            "CHAN_VOICE" => 2,
-            "CHAN_ITEM" => 3,
-            "CHAN_BODY" => 4,
-            "CHAN_5" => 5,
-            "CHAN_6" => 6,
-            "CHAN_7" => 7,
-            "CHAN_LISTENERZ" => 8,
-            "CHAN_MAYBE_LOCAL" => 16,
-            "CHAN_UI" => 32,
-            "CHAN_NOPAUSE" => 64,
-            "CHAN_LOOP" => 4096,
-            "CHAN_OVERLAP" => 8192,
-            "CHAN_NOSTOP" => 16384,
-            "CHANF_LOOP" => 256,
-            "CHANF_OVERLAP" => 512,
-            "CHANF_LOCAL" => 1024,
-            "CHANF_UI" => 2048,
-            "CHANF_NOSTOP" => 16384,
-            "CHANF_LOOPING" => 256 | 16384,
-            "ATTN_NONE" => 0,
-            "ATTN_NORM" => 1,
-            "ATTN_IDLE" => 1.001,
-            "ATTN_STATIC" => 3,
-            "WRF_NOBOB" => 1,
-            "WRF_NOSWITCH" => 2,
-            "WRF_NOPRIMARY" => 4,
-            "WRF_NOSECONDARY" => 8,
-            "WRF_NOFIRE" => 12,
-            "WRF_ALLOWRELOAD" => 16,
-            "WRF_ALLOWZOOM" => 32,
-            "WRF_DISABLESWITCH" => 64,
-            "WRF_ALLOWUSER1" => 128,
-            "WRF_ALLOWUSER2" => 256,
-            "WRF_ALLOWUSER3" => 512,
-            "WRF_ALLOWUSER4" => 1024,
-            "WOF_KEEPX" => 1,
-            "WOF_KEEPY" => 2,
-            "WOF_ADD" => 4,
-            "WOF_INTERPOLATE" => 8,
-            "SWF_SELECTPRIORITY" => 1,
-            "ZOOM_INSTANT" => 1,
-            "ZOOM_NOSCALETURNING" => 2,
-            "FTF_REMOVE" => 1,
-            "FTF_CLAMP" => 2,
-            "XF_HURTSOURCE" => 1,
-            "XF_NOTMISSILE" => 4,
-            "XF_EXPLICITDAMAGETYPE" => 8,
-            "XF_NOSPLASH" => 16,
-            "XF_THRUSTZ" => 32,
-            "XF_THRUSTLESS" => 64,
-            "XF_NOALLIES" => 128,
-            "XF_CIRCULAR" => 256,
-            "XF_CIRCULARTHRUST" => 512,
-            _ => 0.0
-        };
+            switch (upper)
+            {
+                case "TRUE": value = 1.0; return true;
+                case "FALSE": value = 0.0; return true;
+                case "AAPTR_DEFAULT": value = 0; return true;
+                case "AAPTR_NULL": value = 1; return true;
+                case "AAPTR_TARGET": value = 2; return true;
+                case "AAPTR_MASTER": value = 4; return true;
+                case "AAPTR_TRACER": value = 8; return true;
+                case "AAPTR_PLAYER_GETTARGET": value = 16; return true;
+                case "AAPTR_PLAYER_GETCONVERSATION": value = 32; return true;
+                case "AAPTR_PLAYER1": value = 64; return true;
+                case "AAPTR_PLAYER2": value = 128; return true;
+                case "AAPTR_PLAYER3": value = 256; return true;
+                case "AAPTR_PLAYER4": value = 512; return true;
+                case "AAPTR_PLAYER5": value = 1024; return true;
+                case "AAPTR_PLAYER6": value = 2048; return true;
+                case "AAPTR_PLAYER7": value = 4096; return true;
+                case "AAPTR_PLAYER8": value = 8192; return true;
+                case "AAPTR_FRIENDPLAYER": value = 16384; return true;
+                case "AAPTR_GETLINETARGET": value = 32768; return true;
+                case "RTF_AFFECTSOURCE": value = 1; return true;
+                case "RTF_NOIMPACTDAMAGE": value = 2; return true;
+                case "RTF_NOTMISSILE": value = 4; return true;
+                case "RTF_THRUSTZ": value = 8; return true;
+                case "CVF_RELATIVE": value = 1; return true;
+                case "CVF_REPLACE": value = 2; return true;
+                case "SMF_LOOK": value = 1; return true;
+                case "SMF_PRECISE": value = 2; return true;
+                case "SMF_CURSPEED": value = 4; return true;
+                case "RGF_GIVESELF": value = 1; return true;
+                case "RGF_PLAYERS": value = 2; return true;
+                case "RGF_MONSTERS": value = 4; return true;
+                case "RGF_OBJECTS": value = 8; return true;
+                case "RGF_VOODOO": value = 16; return true;
+                case "RGF_CORPSES": value = 32; return true;
+                case "RGF_NOTARGET": value = 64; return true;
+                case "RGF_NOTRACER": value = 128; return true;
+                case "RGF_NOMASTER": value = 256; return true;
+                case "RGF_CUBE": value = 512; return true;
+                case "RGF_NOSIGHT": value = 1024; return true;
+                case "RGF_MISSILES": value = 2048; return true;
+                case "RGF_INCLUSIVE": value = 4096; return true;
+                case "RGF_ITEMS": value = 8192; return true;
+                case "CPXF_ANCESTOR": value = 8; return true;
+                case "CPXF_DEADONLY": value = 16; return true;
+                case "CPXF_EXACT": value = 32; return true;
+                case "CPXF_LESSOREQUAL": value = 64; return true;
+                case "CPXF_NOZ": value = 256; return true;
+                case "CPXF_CHECKSIGHT": value = 512; return true;
+                case "CPXF_SETTARGET": value = 1024; return true;
+                case "CPXF_SETMASTER": value = 2048; return true;
+                case "CPXF_SETTRACER": value = 4096; return true;
+                case "STYLE_NONE": value = 0; return true;
+                case "STYLE_NORMAL": value = 1; return true;
+                case "STYLE_FUZZY": value = 2; return true;
+                case "STYLE_SOULTRANS": value = 3; return true;
+                case "STYLE_OPTFUZZY": value = 4; return true;
+                case "STYLE_STENCIL": value = 5; return true;
+                case "STYLE_TRANSLUCENT": value = 64; return true;
+                case "STYLE_ADD": value = 65; return true;
+                case "STYLE_SHADED": value = 66; return true;
+                case "STYLE_TRANSLUCENTSTENCIL": value = 67; return true;
+                case "STYLE_SHADOW": value = 68; return true;
+                case "STYLE_SUBTRACT": value = 69; return true;
+                case "STYLE_ADDSTENCIL": value = 70; return true;
+                case "STYLE_ADDSHADED": value = 71; return true;
+                case "SPF_FORCECLAMP": value = 1; return true;
+                case "SPF_INTERPOLATE": value = 2; return true;
+                case "QF_RELATIVE": value = 1; return true;
+                case "QF_SCALEDOWN": value = 2; return true;
+                case "QF_SCALEUP": value = 4; return true;
+                case "QF_MAX": value = 8; return true;
+                case "QF_FULLINTENSITY": value = 16; return true;
+                case "QF_WAVE": value = 32; return true;
+                case "WARPF_ABSOLUTEOFFSET": value = 1; return true;
+                case "WARPF_ABSOLUTEANGLE": value = 2; return true;
+                case "WARPF_USECALLERANGLE": value = 4; return true;
+                case "WARPF_NOCHECKPOSITION": value = 8; return true;
+                case "WARPF_INTERPOLATE": value = 16; return true;
+                case "WARPF_WARPINTERPOLATION": value = 32; return true;
+                case "WARPF_COPYINTERPOLATION": value = 64; return true;
+                case "WARPF_STOP": value = 128; return true;
+                case "WARPF_TOFLOOR": value = 256; return true;
+                case "WARPF_TESTONLY": value = 512; return true;
+                case "WARPF_ABSOLUTEPOSITION": value = 1024; return true;
+                case "WARPF_BOB": value = 2048; return true;
+                case "WARPF_MOVEPTR": value = 4096; return true;
+                case "WARPF_USEPTR": value = 8192; return true;
+                case "WARPF_COPYVELOCITY": value = 16384; return true;
+                case "WARPF_COPYPITCH": value = 32768; return true;
+                case "FBF_USEAMMO": value = 1; return true;
+                case "FBF_NORANDOM": value = 2; return true;
+                case "FBF_EXPLICITANGLE": value = 4; return true;
+                case "FBF_NOPITCH": value = 8; return true;
+                case "FBF_NOFLASH": value = 16; return true;
+                case "FBF_NORANDOMPUFFZ": value = 32; return true;
+                case "CBAF_AIMFACING": value = 1; return true;
+                case "CBAF_NORANDOM": value = 2; return true;
+                case "CBAF_EXPLICITANGLE": value = 4; return true;
+                case "CBAF_NOPITCH": value = 8; return true;
+                case "CBAF_NORANDOMPUFFZ": value = 16; return true;
+                case "CMF_AIMOFFSET": value = 1; return true;
+                case "CMF_AIMDIRECTION": value = 2; return true;
+                case "CMF_TRACKOWNER": value = 4; return true;
+                case "CMF_CHECKTARGETDEAD": value = 8; return true;
+                case "CMF_ABSOLUTEPITCH": value = 16; return true;
+                case "CMF_OFFSETPITCH": value = 32; return true;
+                case "CMF_SAVEPITCH": value = 64; return true;
+                case "CMF_ABSOLUTEANGLE": value = 128; return true;
+                case "CMF_BADPITCH": value = 256; return true;
+                case "FPF_AIMATANGLE": value = 1; return true;
+                case "FPF_TRANSFERTRANSLATION": value = 2; return true;
+                case "FPF_NOAUTOAIM": value = 4; return true;
+                case "CPF_USEAMMO": value = 1; return true;
+                case "CPF_DAGGER": value = 2; return true;
+                case "CPF_PULLIN": value = 4; return true;
+                case "CPF_NORANDOMPUFFZ": value = 8; return true;
+                case "CPF_NOTURN": value = 16; return true;
+                case "RGF_SILENT": value = 1; return true;
+                case "RGF_NOPIERCING": value = 2; return true;
+                case "RGF_EXPLICITANGLE": value = 4; return true;
+                case "RGF_FULLBRIGHT": value = 8; return true;
+                case "RGF_CENTERZ": value = 16; return true;
+                case "RGF_NORANDOMPUFFZ": value = 32; return true;
+                case "SXF_TRANSFERTRANSLATION": value = 1; return true;
+                case "SXF_ABSOLUTEPOSITION": value = 2; return true;
+                case "SXF_ABSOLUTEANGLE": value = 4; return true;
+                case "SXF_ABSOLUTEVELOCITY":
+                case "SXF_ABSOLUTEMOMENTUM": value = 8; return true;
+                case "SXF_SETMASTER": value = 16; return true;
+                case "SXF_NOCHECKPOSITION": value = 32; return true;
+                case "SXF_TELEFRAG": value = 64; return true;
+                case "SXF_CLIENTSIDE": value = 128; return true;
+                case "SXF_TRANSFERAMBUSHFLAG": value = 256; return true;
+                case "SXF_TRANSFERPITCH": value = 512; return true;
+                case "SXF_TRANSFERPOINTERS": value = 1024; return true;
+                case "SXF_USEBLOODCOLOR": value = 2048; return true;
+                case "SXF_CLEARCALLERTID": value = 4096; return true;
+                case "SXF_MULTIPLYSPEED": value = 8192; return true;
+                case "SXF_TRANSFERSCALE": value = 16384; return true;
+                case "SXF_TRANSFERSPECIAL": value = 32768; return true;
+                case "SXF_CLEARCALLERSPECIAL": value = 65536; return true;
+                case "SXF_TRANSFERSTENCILCOL": value = 131072; return true;
+                case "SXF_TRANSFERALPHA": value = 262144; return true;
+                case "SXF_SETTARGET": value = 524288; return true;
+                case "SXF_SETTRACER": value = 1048576; return true;
+                case "SXF_NOPOINTERS": value = 2097152; return true;
+                case "SXF_TRANSFERROLL": value = 4194304; return true;
+                case "SXF_ISTARGET": value = 8388608; return true;
+                case "SXF_ISMASTER": value = 16777216; return true;
+                case "SXF_ISTRACER": value = 33554432; return true;
+                case "SXF_ORIGINATOR": value = 67108864; return true;
+                case "TIF_NOTAKEINFINITE": value = 1; return true;
+                case "JLOSF_PROJECTILE": value = 1; return true;
+                case "JLOSF_NOSIGHT": value = 2; return true;
+                case "JLOSF_CLOSENOFOV": value = 4; return true;
+                case "JLOSF_CLOSENOSIGHT": value = 8; return true;
+                case "JLOSF_CLOSENOJUMP": value = 16; return true;
+                case "JLOSF_DEADNOJUMP": value = 32; return true;
+                case "JLOSF_CHECKMASTER": value = 64; return true;
+                case "JLOSF_TARGETLOS": value = 128; return true;
+                case "JLOSF_FLIPFOV": value = 256; return true;
+                case "JLOSF_ALLYNOJUMP": value = 512; return true;
+                case "JLOSF_COMBATANTONLY": value = 1024; return true;
+                case "JLOSF_NOAUTOAIM": value = 2048; return true;
+                case "CHF_FASTCHASE": value = 1; return true;
+                case "CHF_NOPLAYACTIVE": value = 2; return true;
+                case "CHF_NIGHTMAREFAST": value = 4; return true;
+                case "CHF_RESURRECT": value = 8; return true;
+                case "CHF_DONTMOVE": value = 16; return true;
+                case "CHF_NORANDOMTURN": value = 32; return true;
+                case "CHF_NODIRECTIONTURN": value = 64; return true;
+                case "CHF_NOPOSTATTACKTURN": value = 128; return true;
+                case "LOF_NOSIGHTCHECK": value = 1; return true;
+                case "LOF_NOSOUNDCHECK": value = 2; return true;
+                case "LOF_DONTCHASEGOAL": value = 4; return true;
+                case "LOF_NOSEESOUND": value = 8; return true;
+                case "LOF_FULLVOLSEESOUND": value = 16; return true;
+                case "LOF_NOJUMP": value = 32; return true;
+                case "PTROP_UNSAFETARGET": value = 1; return true;
+                case "PTROP_UNSAFEMASTER": value = 2; return true;
+                case "PTROP_NOSAFEGUARDS": value = 3; return true;
+                case "CHAN_AUTO": value = 0; return true;
+                case "CHAN_WEAPON": value = 1; return true;
+                case "CHAN_VOICE": value = 2; return true;
+                case "CHAN_ITEM": value = 3; return true;
+                case "CHAN_BODY": value = 4; return true;
+                case "CHAN_5": value = 5; return true;
+                case "CHAN_6": value = 6; return true;
+                case "CHAN_7": value = 7; return true;
+                case "CHAN_LISTENERZ": value = 8; return true;
+                case "CHAN_MAYBE_LOCAL": value = 16; return true;
+                case "CHAN_UI": value = 32; return true;
+                case "CHAN_NOPAUSE": value = 64; return true;
+                case "CHAN_LOOP": value = 4096; return true;
+                case "CHAN_OVERLAP": value = 8192; return true;
+                case "CHAN_NOSTOP": value = 16384; return true;
+                case "CHANF_DEFAULT": value = 0; return true;
+                case "CHANF_LISTENERZ": value = 8; return true;
+                case "CHANF_MAYBE_LOCAL": value = 16; return true;
+                case "CHANF_IS3D": value = 32; return true;
+                case "CHANF_NOPAUSE": value = 64; return true;
+                case "CHANF_TRANSIENT": value = 128; return true;
+                case "CHANF_LOOP": value = 256; return true;
+                case "CHANF_OVERLAP": value = 512; return true;
+                case "CHANF_LOCAL": value = 1024; return true;
+                case "CHANF_UI": value = 2048; return true;
+                case "CHANF_NOSTOP": value = 16384; return true;
+                case "CHANF_LOOPING": value = 256 | 16384; return true;
+                case "ATTN_NONE": value = 0; return true;
+                case "ATTN_NORM": value = 1; return true;
+                case "ATTN_IDLE": value = 1.001; return true;
+                case "ATTN_STATIC": value = 3; return true;
+                case "WRF_NOBOB": value = 1; return true;
+                case "WRF_NOSWITCH": value = 2; return true;
+                case "WRF_NOPRIMARY": value = 4; return true;
+                case "WRF_NOSECONDARY": value = 8; return true;
+                case "WRF_NOFIRE": value = 12; return true;
+                case "WRF_ALLOWRELOAD": value = 16; return true;
+                case "WRF_ALLOWZOOM": value = 32; return true;
+                case "WRF_DISABLESWITCH": value = 64; return true;
+                case "WRF_ALLOWUSER1": value = 128; return true;
+                case "WRF_ALLOWUSER2": value = 256; return true;
+                case "WRF_ALLOWUSER3": value = 512; return true;
+                case "WRF_ALLOWUSER4": value = 1024; return true;
+                case "WOF_KEEPX": value = 1; return true;
+                case "WOF_KEEPY": value = 2; return true;
+                case "WOF_ADD": value = 4; return true;
+                case "WOF_INTERPOLATE": value = 8; return true;
+                case "SWF_SELECTPRIORITY": value = 1; return true;
+                case "ZOOM_INSTANT": value = 1; return true;
+                case "ZOOM_NOSCALETURNING": value = 2; return true;
+                case "FTF_REMOVE": value = 1; return true;
+                case "FTF_CLAMP": value = 2; return true;
+                case "BT_ATTACK": value = 1; return true;
+                case "BT_USE": value = 2; return true;
+                case "BT_JUMP": value = 4; return true;
+                case "BT_CROUCH": value = 8; return true;
+                case "BT_TURN180": value = 16; return true;
+                case "BT_ALTATTACK": value = 32; return true;
+                case "BT_RELOAD": value = 64; return true;
+                case "BT_ZOOM": value = 128; return true;
+                case "BT_SPEED": value = 256; return true;
+                case "BT_STRAFE": value = 512; return true;
+                case "BT_MOVERIGHT": value = 1024; return true;
+                case "BT_MOVELEFT": value = 2048; return true;
+                case "BT_BACK": value = 4096; return true;
+                case "BT_FORWARD": value = 8192; return true;
+                case "BT_RIGHT": value = 16384; return true;
+                case "BT_LEFT": value = 32768; return true;
+                case "BT_LOOKDOWN": value = 65536; return true;
+                case "BT_LOOKUP": value = 131072; return true;
+                case "BT_MOVEUP": value = 262144; return true;
+                case "BT_MOVEDOWN": value = 524288; return true;
+                case "BT_SHOWSCORES": value = 1048576; return true;
+                case "BT_USER1": value = 2097152; return true;
+                case "BT_USER2": value = 4194304; return true;
+                case "BT_USER3": value = 8388608; return true;
+                case "BT_USER4": value = 16777216; return true;
+                case "XF_HURTSOURCE": value = 1; return true;
+                case "XF_NOTMISSILE": value = 4; return true;
+                case "XF_EXPLICITDAMAGETYPE": value = 8; return true;
+                case "XF_NOSPLASH": value = 16; return true;
+                case "XF_THRUSTZ": value = 32; return true;
+                case "XF_THRUSTLESS": value = 64; return true;
+                case "XF_NOALLIES": value = 128; return true;
+                case "XF_CIRCULAR": value = 256; return true;
+                case "XF_CIRCULARTHRUST": value = 512; return true;
+                default: value = 0.0; return false;
+            }
+        }
 
         private ref struct DecorateExprEvaluator
         {
@@ -1521,159 +1925,161 @@ namespace Helion.World.Entities.Definition.States
                 return false;
             }
 
-            public double ParseOr()
+            public DecorateVal ParseOr()
             {
-                double val = ParseAnd();
+                DecorateVal val = ParseAnd();
                 while (Match("||"))
                 {
-                    double rhs = ParseAnd();
-                    val = (val != 0.0 || rhs != 0.0) ? 1.0 : 0.0;
+                    DecorateVal rhs = ParseAnd();
+                    val = new DecorateVal((val.IsTruthy() || rhs.IsTruthy()) ? 1.0 : 0.0);
                 }
                 if (MatchSingle('?'))
                 {
-                    double t = ParseOr();
+                    DecorateVal t = ParseOr();
                     MatchSingle(':');
-                    double f = ParseOr();
-                    return val != 0.0 ? t : f;
+                    DecorateVal f = ParseOr();
+                    return val.IsTruthy() ? t : f;
                 }
                 return val;
             }
 
-            private double ParseAnd()
+            private DecorateVal ParseAnd()
             {
-                double val = ParseBitOr();
+                DecorateVal val = ParseBitOr();
                 while (Match("&&"))
                 {
-                    double rhs = ParseBitOr();
-                    val = (val != 0.0 && rhs != 0.0) ? 1.0 : 0.0;
+                    DecorateVal rhs = ParseBitOr();
+                    val = new DecorateVal((val.IsTruthy() && rhs.IsTruthy()) ? 1.0 : 0.0);
                 }
                 return val;
             }
 
-            private double ParseBitOr()
+            private DecorateVal ParseBitOr()
             {
-                double val = ParseBitXor();
+                DecorateVal val = ParseBitXor();
                 while (MatchSingle('|', '|'))
-                    val = (int)val | (int)ParseBitXor();
+                    val = new DecorateVal((int)val.ToDouble() | (int)ParseBitXor().ToDouble());
                 return val;
             }
 
-            private double ParseBitXor()
+            private DecorateVal ParseBitXor()
             {
-                double val = ParseBitAnd();
+                DecorateVal val = ParseBitAnd();
                 while (MatchSingle('^'))
-                    val = (int)val ^ (int)ParseBitAnd();
+                    val = new DecorateVal((int)val.ToDouble() ^ (int)ParseBitAnd().ToDouble());
                 return val;
             }
 
-            private double ParseBitAnd()
+            private DecorateVal ParseBitAnd()
             {
-                double val = ParseEquality();
+                DecorateVal val = ParseEquality();
                 while (MatchSingle('&', '&'))
-                    val = (int)val & (int)ParseEquality();
+                    val = new DecorateVal((int)val.ToDouble() & (int)ParseEquality().ToDouble());
                 return val;
             }
 
-            private double ParseEquality()
+            private DecorateVal ParseEquality()
             {
-                double val = ParseRelational();
+                DecorateVal val = ParseRelational();
                 while (true)
                 {
                     if (Match("=="))
-                        val = Math.Abs(val - ParseRelational()) < 1e-9 ? 1.0 : 0.0;
+                        val = new DecorateVal(DecorateVal.EqualsOp(val, ParseRelational(), ignoreCase: false) ? 1.0 : 0.0);
+                    else if (Match("~=="))
+                        val = new DecorateVal(DecorateVal.EqualsOp(val, ParseRelational(), ignoreCase: true) ? 1.0 : 0.0);
                     else if (Match("!="))
-                        val = Math.Abs(val - ParseRelational()) >= 1e-9 ? 1.0 : 0.0;
+                        val = new DecorateVal(!DecorateVal.EqualsOp(val, ParseRelational(), ignoreCase: false) ? 1.0 : 0.0);
                     else
                         break;
                 }
                 return val;
             }
 
-            private double ParseRelational()
+            private DecorateVal ParseRelational()
             {
-                double val = ParseShift();
+                DecorateVal val = ParseShift();
                 while (true)
                 {
-                    if (Match("<=")) val = val <= ParseShift() ? 1.0 : 0.0;
-                    else if (Match(">=")) val = val >= ParseShift() ? 1.0 : 0.0;
-                    else if (MatchSingle('<', '<')) val = val < ParseShift() ? 1.0 : 0.0;
-                    else if (MatchSingle('>', '>')) val = val > ParseShift() ? 1.0 : 0.0;
+                    if (Match("<=")) val = new DecorateVal(val.ToDouble() <= ParseShift().ToDouble() ? 1.0 : 0.0);
+                    else if (Match(">=")) val = new DecorateVal(val.ToDouble() >= ParseShift().ToDouble() ? 1.0 : 0.0);
+                    else if (MatchSingle('<', '<')) val = new DecorateVal(val.ToDouble() < ParseShift().ToDouble() ? 1.0 : 0.0);
+                    else if (MatchSingle('>', '>')) val = new DecorateVal(val.ToDouble() > ParseShift().ToDouble() ? 1.0 : 0.0);
                     else break;
                 }
                 return val;
             }
 
-            private double ParseShift()
+            private DecorateVal ParseShift()
             {
-                double val = ParseAdd();
+                DecorateVal val = ParseAdd();
                 while (true)
                 {
-                    if (Match("<<")) val = (int)val << (int)ParseAdd();
-                    else if (Match(">>")) val = (int)val >> (int)ParseAdd();
+                    if (Match("<<")) val = new DecorateVal((int)val.ToDouble() << (int)ParseAdd().ToDouble());
+                    else if (Match(">>")) val = new DecorateVal((int)val.ToDouble() >> (int)ParseAdd().ToDouble());
                     else break;
                 }
                 return val;
             }
 
-            private double ParseAdd()
+            private DecorateVal ParseAdd()
             {
-                double val = ParseMul();
+                DecorateVal val = ParseMul();
                 while (true)
                 {
-                    if (MatchSingle('+')) val += ParseMul();
-                    else if (MatchSingle('-')) val -= ParseMul();
+                    if (MatchSingle('+')) val = new DecorateVal(val.ToDouble() + ParseMul().ToDouble());
+                    else if (MatchSingle('-')) val = new DecorateVal(val.ToDouble() - ParseMul().ToDouble());
                     else break;
                 }
                 return val;
             }
 
-            private double ParseMul()
+            private DecorateVal ParseMul()
             {
-                double val = ParseUnary();
+                DecorateVal val = ParseUnary();
                 while (true)
                 {
-                    if (MatchSingle('*')) val *= ParseUnary();
+                    if (MatchSingle('*')) val = new DecorateVal(val.ToDouble() * ParseUnary().ToDouble());
                     else if (MatchSingle('/'))
                     {
-                        double d = ParseUnary();
-                        val = Math.Abs(d) > 1e-12 ? val / d : 0.0;
+                        double d = ParseUnary().ToDouble();
+                        val = new DecorateVal(Math.Abs(d) > 1e-12 ? val.ToDouble() / d : 0.0);
                     }
                     else if (MatchSingle('%'))
                     {
-                        double d = ParseUnary();
-                        val = Math.Abs(d) > 1e-12 ? val % d : 0.0;
+                        double d = ParseUnary().ToDouble();
+                        val = new DecorateVal(Math.Abs(d) > 1e-12 ? val.ToDouble() % d : 0.0);
                     }
                     else break;
                 }
                 return val;
             }
 
-            private double ParseUnary()
+            private DecorateVal ParseUnary()
             {
-                if (MatchSingle('-')) return -ParseUnary();
+                if (MatchSingle('-')) return new DecorateVal(-ParseUnary().ToDouble());
                 if (MatchSingle('+')) return ParseUnary();
-                if (MatchSingle('!', '=')) return ParseUnary() == 0.0 ? 1.0 : 0.0;
-                if (MatchSingle('~')) return ~(int)ParseUnary();
+                if (MatchSingle('!', '=')) return new DecorateVal(ParseUnary().IsTruthy() ? 0.0 : 1.0);
+                if (MatchSingle('~')) return new DecorateVal(~(int)ParseUnary().ToDouble());
                 return ParsePrimary();
             }
 
-            private double ParsePrimary()
+            private DecorateVal ParsePrimary()
             {
                 SkipWs();
                 if (m_pos >= m_s.Length)
-                    return 0.0;
+                    return new DecorateVal(0.0);
 
                 if (MatchSingle('('))
                 {
-                    double val = ParseOr();
+                    DecorateVal val = ParseOr();
                     MatchSingle(')');
                     return val;
                 }
 
                 if (m_s[m_pos] == '"')
                 {
-                    _ = ReadQuotedString();
-                    return 0.0;
+                    string str = ReadQuotedString();
+                    return new DecorateVal(str);
                 }
 
                 if (char.IsDigit(m_s[m_pos]) || (m_s[m_pos] == '.' && m_pos + 1 < m_s.Length && char.IsDigit(m_s[m_pos + 1])))
@@ -1685,14 +2091,14 @@ namespace Helion.World.Entities.Definition.States
                         while (m_pos < m_s.Length && Uri.IsHexDigit(m_s[m_pos]))
                             m_pos++;
                         if (int.TryParse(m_s.Slice(start + 2, m_pos - start - 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int hx))
-                            return hx;
-                        return 0.0;
+                            return new DecorateVal(hx);
+                        return new DecorateVal(0.0);
                     }
                     while (m_pos < m_s.Length && (char.IsDigit(m_s[m_pos]) || m_s[m_pos] == '.'))
                         m_pos++;
                     if (double.TryParse(m_s.Slice(start, m_pos - start), NumberStyles.Float, CultureInfo.InvariantCulture, out double dv))
-                        return dv;
-                    return 0.0;
+                        return new DecorateVal(dv);
+                    return new DecorateVal(0.0);
                 }
 
                 if (char.IsLetter(m_s[m_pos]) || m_s[m_pos] == '_')
@@ -1718,13 +2124,13 @@ namespace Helion.World.Entities.Definition.States
                         {
                             // Array indexing: Args[0..4] or user_arr[i]
                             m_pos++; // consume '['
-                            int idx = (int)ParseOr();
+                            int idx = (int)ParseOr().ToDouble();
                             MatchSingle(']');
                             if (upperIdent == "ARGS")
                             {
                                 if (m_entity == null)
-                                    return 0.0;
-                                return idx switch
+                                    return new DecorateVal(0.0);
+                                return new DecorateVal(idx switch
                                 {
                                     0 => m_entity.Args.Arg0,
                                     1 => m_entity.Args.Arg1,
@@ -1732,9 +2138,9 @@ namespace Helion.World.Entities.Definition.States
                                     3 => m_entity.Args.Arg3,
                                     4 => m_entity.Args.Arg4,
                                     _ => 0.0
-                                };
+                                });
                             }
-                            return m_entity?.GetUserArray(ident, idx) ?? 0.0;
+                            return new DecorateVal(m_entity?.GetUserArray(ident, idx) ?? 0.0);
                         }
                     }
 
@@ -1745,7 +2151,7 @@ namespace Helion.World.Entities.Definition.States
                 }
 
                 m_pos++;
-                return 0.0;
+                return new DecorateVal(0.0);
             }
 
             private string ReadQuotedString()
@@ -1774,7 +2180,7 @@ namespace Helion.World.Entities.Definition.States
                 return m_s.Slice(start, m_pos - start).ToString();
             }
 
-            private double EvalCall(string name)
+            private DecorateVal EvalCall(string name)
             {
                 MatchSingle('(');
                 string upper = name.ToUpperInvariant();
@@ -1782,16 +2188,26 @@ namespace Helion.World.Entities.Definition.States
                 if (upper is "COUNTINV" or "CHECKINVENTORY")
                 {
                     string item = ReadStringOrIdent();
+                    int ptr = 0;
+                    if (upper == "COUNTINV" && MatchSingle(','))
+                        ptr = (int)ParseOr().ToDouble();
+                    else if (upper == "CHECKINVENTORY" && MatchSingle(','))
+                    {
+                        _ = ParseOr(); // count threshold ignored here; return actual count or bool?
+                        if (MatchSingle(','))
+                            ptr = (int)ParseOr().ToDouble();
+                    }
                     while (m_pos < m_s.Length && !MatchSingle(')'))
                         m_pos++;
-                    if (m_entity == null || string.IsNullOrEmpty(item))
-                        return 0.0;
-                    int count = m_entity.PlayerObj != null
-                        ? m_entity.PlayerObj.Inventory.CheckInventory(item)
-                        : m_entity.GetActorInventoryCount(item);
+                    var checkEnt = ResolveExprPointer(m_entity, ptr);
+                    if (checkEnt == null || string.IsNullOrEmpty(item))
+                        return new DecorateVal(0.0);
+                    int count = checkEnt.PlayerObj != null
+                        ? checkEnt.PlayerObj.Inventory.CheckInventory(item)
+                        : checkEnt.GetActorInventoryCount(item);
                     if (count == 0)
-                        count = ZScriptWorldRuntime.CountScriptInventory(m_entity, item);
-                    return count;
+                        count = ZScriptWorldRuntime.CountScriptInventory(checkEnt, item);
+                    return new DecorateVal(count);
                 }
 
                 if (upper == "GETCVAR")
@@ -1799,7 +2215,7 @@ namespace Helion.World.Entities.Definition.States
                     string cvar = ReadStringOrIdent();
                     while (m_pos < m_s.Length && !MatchSingle(')'))
                         m_pos++;
-                    return EvalCVar(m_entity, cvar);
+                    return new DecorateVal(EvalCVar(m_entity, cvar));
                 }
 
                 if (upper is "CALLACS" or "ACS_NAMEDEXECUTEWITHRESULT")
@@ -1811,7 +2227,7 @@ namespace Helion.World.Entities.Definition.States
                         if (MatchSingle(')'))
                             break;
                         if (MatchSingle(','))
-                            acsArgs.Add(unchecked((uint)(int)ParseOr()));
+                            acsArgs.Add(unchecked((uint)(int)ParseOr().ToDouble()));
                         else
                         {
                             while (m_pos < m_s.Length && m_s[m_pos] != ')') m_pos++;
@@ -1820,21 +2236,21 @@ namespace Helion.World.Entities.Definition.States
                         }
                     }
                     if (m_entity == null || string.IsNullOrEmpty(scriptName))
-                        return 0.0;
+                        return new DecorateVal(0.0);
                     var threadInfo = Helion.ACS.WorldExecutor.CreateThreadInfoData(m_entity, null, true);
-                    return m_entity.World.AcsExecutor.ScriptStartResult(scriptName, acsArgs.ToArray(), threadInfo);
+                    return new DecorateVal(m_entity.World.AcsExecutor.ScriptStartResult(scriptName, acsArgs.ToArray(), threadInfo));
                 }
 
                 if (upper == "ACS_EXECUTEWITHRESULT")
                 {
-                    int scriptNum = (int)ParseOr();
+                    int scriptNum = (int)ParseOr().ToDouble();
                     var acsArgs = new List<uint>(4);
                     while (m_pos < m_s.Length)
                     {
                         if (MatchSingle(')'))
                             break;
                         if (MatchSingle(','))
-                            acsArgs.Add(unchecked((uint)(int)ParseOr()));
+                            acsArgs.Add(unchecked((uint)(int)ParseOr().ToDouble()));
                         else
                         {
                             while (m_pos < m_s.Length && m_s[m_pos] != ')') m_pos++;
@@ -1843,9 +2259,9 @@ namespace Helion.World.Entities.Definition.States
                         }
                     }
                     if (m_entity == null)
-                        return 0.0;
+                        return new DecorateVal(0.0);
                     var threadInfo = Helion.ACS.WorldExecutor.CreateThreadInfoData(m_entity, null, true);
-                    return m_entity.World.AcsExecutor.ScriptStartResult((uint)scriptNum, acsArgs.ToArray(), threadInfo);
+                    return new DecorateVal(m_entity.World.AcsExecutor.ScriptStartResult((uint)scriptNum, acsArgs.ToArray(), threadInfo));
                 }
 
                 if (upper == "CHECKCLASS")
@@ -1854,15 +2270,25 @@ namespace Helion.World.Entities.Definition.States
                     int ptr = 0;
                     bool matchSuper = false;
                     if (MatchSingle(','))
-                        ptr = (int)ParseOr();
+                        ptr = (int)ParseOr().ToDouble();
                     if (MatchSingle(','))
-                        matchSuper = ParseOr() != 0.0;
+                        matchSuper = ParseOr().IsTruthy();
                     while (m_pos < m_s.Length && !MatchSingle(')'))
                         m_pos++;
                     var checkEnt = ResolveExprPointer(m_entity, ptr);
                     if (checkEnt == null || string.IsNullOrEmpty(className))
-                        return 0.0;
-                    return (matchSuper ? checkEnt.Definition.IsType(className) : checkEnt.Definition.Name.Equals(className, StringComparison.OrdinalIgnoreCase)) ? 1.0 : 0.0;
+                        return new DecorateVal(0.0);
+                    return new DecorateVal((matchSuper ? checkEnt.Definition.IsType(className) : checkEnt.Definition.Name.Equals(className, StringComparison.OrdinalIgnoreCase)) ? 1.0 : 0.0);
+                }
+
+                if (upper is not ("RANDOM" or "RANDOM2" or "FRANDOM" or "FRANDOM2" or "RANDOMPICK"
+                    or "COS" or "SIN" or "TAN" or "ASIN" or "ACOS" or "ATAN" or "ATAN2"
+                    or "ABS" or "SQRT" or "CEIL" or "FLOOR" or "ROUND" or "EXP" or "LOG"
+                    or "MIN" or "MAX" or "CLAMP" or "GETSPAWNHEALTH" or "GETCROUCHFACTOR"
+                    or "ISPOINTEREQUAL" or "GETDISTANCE" or "GETANGLE" or "GETZAT"))
+                {
+                    var rawArgs = ReadRawZScriptCallArgs();
+                    return EvalZScriptOrActionCall(m_entity, name, upper, rawArgs);
                 }
 
                 var callArgs = new List<double>(4);
@@ -1871,7 +2297,7 @@ namespace Helion.World.Entities.Definition.States
                 {
                     while (m_pos < m_s.Length)
                     {
-                        callArgs.Add(ParseOr());
+                        callArgs.Add(ParseOr().ToDouble());
                         if (MatchSingle(')'))
                             break;
                         if (!MatchSingle(','))
@@ -1885,7 +2311,7 @@ namespace Helion.World.Entities.Definition.States
 
                 var rng = m_entity?.World.Random ?? WorldStatic.Random;
                 bool deterministicConst = m_entity == null || rng == null;
-                return upper switch
+                return new DecorateVal(upper switch
                 {
                     "RANDOM" when callArgs.Count >= 2 => deterministicConst
                         ? ((int)callArgs[0] + (int)callArgs[1]) / 2
@@ -1939,7 +2365,65 @@ namespace Helion.World.Entities.Definition.States
                     "GETANGLE" when callArgs.Count >= 2 => EvalGetAngle(m_entity, (int)callArgs[0], (int)callArgs[1]),
                     "GETZAT" => EvalGetZAt(m_entity, callArgs),
                     _ => 0.0
-                };
+                });
+            }
+
+            private List<object> ReadRawZScriptCallArgs()
+            {
+                var result = new List<object>(4);
+                SkipWs();
+                if (MatchSingle(')'))
+                    return result;
+
+                while (m_pos < m_s.Length)
+                {
+                    SkipWs();
+                    if (m_pos >= m_s.Length)
+                        break;
+                    if (m_s[m_pos] == '"')
+                    {
+                        result.Add(ReadQuotedString());
+                    }
+                    else
+                    {
+                        // Parse nested expression up to top-level ',' or ')'
+                        int argStart = m_pos;
+                        int depth = 0;
+                        bool inStr = false;
+                        while (m_pos < m_s.Length)
+                        {
+                            char c = m_s[m_pos];
+                            if (c == '"') inStr = !inStr;
+                            else if (!inStr)
+                            {
+                                if (c == '(' || c == '[') depth++;
+                                else if ((c == ')' || c == ']') && depth > 0) depth--;
+                                else if (depth == 0 && (c == ',' || c == ')'))
+                                    break;
+                            }
+                            m_pos++;
+                        }
+                        string rawArg = m_s.Slice(argStart, m_pos - argStart).ToString().Trim();
+                        if (rawArg.Length > 0)
+                        {
+                            var sub = new DecorateExprEvaluator(rawArg, m_entity, m_localConsts, m_globalConsts);
+                            var sv = sub.ParseOr();
+                            result.Add(sv.IsString ? (object)(sv.Str ?? string.Empty) : sv.Num);
+                        }
+                    }
+
+                    SkipWs();
+                    if (MatchSingle(')'))
+                        break;
+                    if (!MatchSingle(','))
+                    {
+                        while (m_pos < m_s.Length && m_s[m_pos] != ')') m_pos++;
+                        MatchSingle(')');
+                        break;
+                    }
+                }
+
+                return result;
             }
 
             private static Entity? ResolveExprPointer(Entity? entity, int ptr)
@@ -2030,318 +2514,38 @@ namespace Helion.World.Entities.Definition.States
                 return 0.0;
             }
 
-            private double EvalIdentifier(string ident)
+            private DecorateVal EvalIdentifier(string ident)
             {
                 if (m_localConsts != null && m_localConsts.TryGetValue(ident, out double lc))
-                    return lc;
+                    return new DecorateVal(lc);
                 if (m_entity != null)
                 {
                     if (m_entity.ScriptUserVars != null && m_entity.ScriptUserVars.TryGetValue(ident, out double uv))
-                        return uv;
+                        return new DecorateVal(uv);
                     if (m_entity.Definition.DecorateConstants != null && m_entity.Definition.DecorateConstants.TryGetValue(ident, out double dc))
-                        return dc;
+                        return new DecorateVal(dc);
                 }
                 if (m_globalConsts != null && m_globalConsts.TryGetValue(ident, out double gc))
-                    return gc;
-                if (m_entity != null &&
+                    return new DecorateVal(gc);
+
+                string upper = ident.ToUpperInvariant();
+                bool hasField = TryGetStandardActorField(upper, out var fieldKind, out bool isStandardGuard);
+                if (m_entity != null && !isStandardGuard &&
                     m_entity.World.ArchiveCollection.Definitions.Decorate.GlobalConstants.TryGetValue(ident, out double dgc))
                 {
-                    // Note: Constants.txt defines RGF_SILENT=1 & RGF_GIVESELF=1; prefer exact built-in switch for
-                    // standard actor fields first only when ident isn't an actor variable.
-                    string u = ident.ToUpperInvariant();
-                    if (u is not ("HEALTH" or "PITCH" or "ANGLE" or "X" or "Y" or "Z" or "MASS" or "RADIUS" or "HEIGHT" or "ALPHA" or "TID" or "SPECIAL" or "SPEED" or "DAMAGE" or "REACTIONTIME" or "MELEERANGE" or "SCALEX" or "SCALEY"))
-                        return dgc;
+                    return new DecorateVal(dgc);
                 }
 
-                return ident.ToUpperInvariant() switch
-                {
-                    "TRUE" => 1.0,
-                    "FALSE" => 0.0,
-                    "HEALTH" => m_entity?.Health ?? 0,
-                    "GETSPAWNHEALTH" => m_entity != null
-                        ? (m_entity.ScriptSpawnHealthOverride > 0 ? m_entity.ScriptSpawnHealthOverride : m_entity.Definition.Properties.Health)
-                        : 100,
-                    "PITCH" => -(m_entity?.PitchRadians ?? 0.0) * 180.0 / Math.PI,
-                    "ANGLE" => (m_entity?.AngleRadians ?? 0.0) * 180.0 / Math.PI,
-                    "X" => m_entity?.Position.X ?? 0.0,
-                    "Y" => m_entity?.Position.Y ?? 0.0,
-                    "Z" => m_entity?.Position.Z ?? 0.0,
-                    "FLOORZ" => m_entity?.HighestFloorZ ?? 0.0,
-                    "CEILINGZ" => m_entity?.LowestCeilingZ ?? 0.0,
-                    "WATERLEVEL" => m_entity != null ? (int)m_entity.WaterSubmersionLevel : 0,
-                    "MASS" => m_entity?.Properties.Mass ?? 100,
-                    "RADIUS" => m_entity?.Radius ?? 0.0,
-                    "HEIGHT" => m_entity?.Height ?? 0.0,
-                    "ALPHA" => m_entity?.Alpha ?? 1.0,
-                    "SCALEX" => m_entity?.Scale.X ?? 1.0,
-                    "SCALEY" => m_entity?.Scale.Y ?? 1.0,
-                    "TID" => m_entity?.ThingId ?? 0,
-                    "SPECIAL" => m_entity != null ? (int)m_entity.Special : 0,
-                    "REACTIONTIME" => m_entity?.ReactionTime ?? 0,
-                    "SPEED" => m_entity?.ScriptSpeedOverride ?? m_entity?.Properties.MonsterMovementSpeed ?? 0.0,
-                    "DAMAGE" => m_entity?.Properties.Damage.Value ?? 0,
-                    "MELEERANGE" => m_entity?.Properties.MeleeRange ?? 44,
-                    "VELX" or "MOMX" => m_entity?.Velocity.X ?? 0.0,
-                    "VELY" or "MOMY" => m_entity?.Velocity.Y ?? 0.0,
-                    "VELZ" or "MOMZ" => m_entity?.Velocity.Z ?? 0.0,
-                    // AAPTR pointer selectors
-                    "AAPTR_DEFAULT" => 0,
-                    "AAPTR_NULL" => 1,
-                    "AAPTR_TARGET" => 2,
-                    "AAPTR_MASTER" => 4,
-                    "AAPTR_TRACER" => 8,
-                    "AAPTR_PLAYER_GETTARGET" => 16,
-                    "AAPTR_PLAYER_GETCONVERSATION" => 32,
-                    "AAPTR_PLAYER1" => 64,
-                    "AAPTR_PLAYER2" => 128,
-                    "AAPTR_PLAYER3" => 256,
-                    "AAPTR_PLAYER4" => 512,
-                    "AAPTR_PLAYER5" => 1024,
-                    "AAPTR_PLAYER6" => 2048,
-                    "AAPTR_PLAYER7" => 4096,
-                    "AAPTR_PLAYER8" => 8192,
-                    "AAPTR_FRIENDPLAYER" => 16384,
-                    "AAPTR_GETLINETARGET" => 32768,
-                    // A_RadiusThrust flags
-                    "RTF_AFFECTSOURCE" => 1,
-                    "RTF_NOIMPACTDAMAGE" => 2,
-                    "RTF_NOTMISSILE" => 4,
-                    "RTF_THRUSTZ" => 8,
-                    // A_ChangeVelocity flags
-                    "CVF_RELATIVE" => 1,
-                    "CVF_REPLACE" => 2,
-                    // A_SeekerMissile flags
-                    "SMF_LOOK" => 1,
-                    "SMF_PRECISE" => 2,
-                    "SMF_CURSPEED" => 4,
-                    // A_RadiusGive flags (exact ZDoom / Constants.txt values)
-                    "RGF_GIVESELF" => 1,
-                    "RGF_PLAYERS" => 2,
-                    "RGF_MONSTERS" => 4,
-                    "RGF_OBJECTS" => 8,
-                    "RGF_VOODOO" => 16,
-                    "RGF_CORPSES" => 32,
-                    "RGF_NOTARGET" => 64,
-                    "RGF_NOTRACER" => 128,
-                    "RGF_NOMASTER" => 256,
-                    "RGF_CUBE" => 512,
-                    "RGF_NOSIGHT" => 1024,
-                    "RGF_MISSILES" => 2048,
-                    "RGF_INCLUSIVE" => 4096,
-                    "RGF_ITEMS" => 8192,
-                    // A_CheckProximity flags
-                    "CPXF_ANCESTOR" => 8,
-                    "CPXF_DEADONLY" => 16,
-                    "CPXF_EXACT" => 32,
-                    "CPXF_LESSOREQUAL" => 64,
-                    "CPXF_NOZ" => 256,
-                    "CPXF_CHECKSIGHT" => 512,
-                    "CPXF_SETTARGET" => 1024,
-                    "CPXF_SETMASTER" => 2048,
-                    "CPXF_SETTRACER" => 4096,
-                    // RenderStyle constants
-                    "STYLE_NONE" => 0,
-                    "STYLE_NORMAL" => 1,
-                    "STYLE_FUZZY" => 2,
-                    "STYLE_SOULTRANS" => 3,
-                    "STYLE_OPTFUZZY" => 4,
-                    "STYLE_STENCIL" => 5,
-                    "STYLE_TRANSLUCENT" => 64,
-                    "STYLE_ADD" => 65,
-                    "STYLE_SHADED" => 66,
-                    "STYLE_TRANSLUCENTSTENCIL" => 67,
-                    "STYLE_SHADOW" => 68,
-                    "STYLE_SUBTRACT" => 69,
-                    "STYLE_ADDSTENCIL" => 70,
-                    "STYLE_ADDSHADED" => 71,
-                    // A_SetPitch/Angle/Roll & A_QuakeEx flags
-                    "SPF_FORCECLAMP" => 1,
-                    "SPF_INTERPOLATE" => 2,
-                    "QF_RELATIVE" => 1,
-                    "QF_SCALEDOWN" => 2,
-                    "QF_SCALEUP" => 4,
-                    "QF_MAX" => 8,
-                    "QF_FULLINTENSITY" => 16,
-                    "QF_WAVE" => 32,
-                    // A_Warp flags
-                    "WARPF_ABSOLUTEOFFSET" => 1,
-                    "WARPF_ABSOLUTEANGLE" => 2,
-                    "WARPF_USECALLERANGLE" => 4,
-                    "WARPF_NOCHECKPOSITION" => 8,
-                    "WARPF_INTERPOLATE" => 16,
-                    "WARPF_WARPINTERPOLATION" => 32,
-                    "WARPF_COPYINTERPOLATION" => 64,
-                    "WARPF_STOP" => 128,
-                    "WARPF_TOFLOOR" => 256,
-                    "WARPF_TESTONLY" => 512,
-                    "WARPF_ABSOLUTEPOSITION" => 1024,
-                    "WARPF_BOB" => 2048,
-                    "WARPF_MOVEPTR" => 4096,
-                    "WARPF_USEPTR" => 8192,
-                    "WARPF_COPYVELOCITY" => 16384,
-                    "WARPF_COPYPITCH" => 32768,
-                    // A_FireBullets flags
-                    "FBF_USEAMMO" => 1,
-                    "FBF_NORANDOM" => 2,
-                    "FBF_EXPLICITANGLE" => 4,
-                    "FBF_NOPITCH" => 8,
-                    "FBF_NOFLASH" => 16,
-                    "FBF_NORANDOMPUFFZ" => 32,
-                    // A_CustomBulletAttack flags
-                    "CBAF_AIMFACING" => 1,
-                    "CBAF_NORANDOM" => 2,
-                    "CBAF_EXPLICITANGLE" => 4,
-                    "CBAF_NOPITCH" => 8,
-                    "CBAF_NORANDOMPUFFZ" => 16,
-                    // A_CustomMissile flags (exact ZDoom / Constants.txt values)
-                    "CMF_AIMOFFSET" => 1,
-                    "CMF_AIMDIRECTION" => 2,
-                    "CMF_TRACKOWNER" => 4,
-                    "CMF_CHECKTARGETDEAD" => 8,
-                    "CMF_ABSOLUTEPITCH" => 16,
-                    "CMF_OFFSETPITCH" => 32,
-                    "CMF_SAVEPITCH" => 64,
-                    "CMF_ABSOLUTEANGLE" => 128,
-                    "CMF_BADPITCH" => 256,
-                    // A_FireProjectile flags
-                    "FPF_AIMATANGLE" => 1,
-                    "FPF_TRANSFERTRANSLATION" => 2,
-                    "FPF_NOAUTOAIM" => 4,
-                    // A_CustomPunch flags
-                    "CPF_USEAMMO" => 1,
-                    "CPF_DAGGER" => 2,
-                    "CPF_PULLIN" => 4,
-                    "CPF_NORANDOMPUFFZ" => 8,
-                    "CPF_NOTURN" => 16,
-                    // A_RailAttack flags
-                    "RGF_SILENT" => 1,
-                    "RGF_NOPIERCING" => 2,
-                    "RGF_EXPLICITANGLE" => 4,
-                    "RGF_FULLBRIGHT" => 8,
-                    "RGF_CENTERZ" => 16,
-                    "RGF_NORANDOMPUFFZ" => 32,
-                    // A_SpawnItemEx flags (exact ZDoom / Constants.txt values)
-                    "SXF_TRANSFERTRANSLATION" => 1,
-                    "SXF_ABSOLUTEPOSITION" => 2,
-                    "SXF_ABSOLUTEANGLE" => 4,
-                    "SXF_ABSOLUTEVELOCITY" or "SXF_ABSOLUTEMOMENTUM" => 8,
-                    "SXF_SETMASTER" => 16,
-                    "SXF_NOCHECKPOSITION" => 32,
-                    "SXF_TELEFRAG" => 64,
-                    "SXF_CLIENTSIDE" => 128,
-                    "SXF_TRANSFERAMBUSHFLAG" => 256,
-                    "SXF_TRANSFERPITCH" => 512,
-                    "SXF_TRANSFERPOINTERS" => 1024,
-                    "SXF_USEBLOODCOLOR" => 2048,
-                    "SXF_CLEARCALLERTID" => 4096,
-                    "SXF_MULTIPLYSPEED" => 8192,
-                    "SXF_TRANSFERSCALE" => 16384,
-                    "SXF_TRANSFERSPECIAL" => 32768,
-                    "SXF_CLEARCALLERSPECIAL" => 65536,
-                    "SXF_TRANSFERSTENCILCOL" => 131072,
-                    "SXF_TRANSFERALPHA" => 262144,
-                    "SXF_SETTARGET" => 524288,
-                    "SXF_SETTRACER" => 1048576,
-                    "SXF_NOPOINTERS" => 2097152,
-                    "SXF_TRANSFERROLL" => 4194304,
-                    "SXF_ISTARGET" => 8388608,
-                    "SXF_ISMASTER" => 16777216,
-                    "SXF_ISTRACER" => 33554432,
-                    "SXF_ORIGINATOR" => 67108864,
-                    "TIF_NOTAKEINFINITE" => 1,
-                    // A_JumpIfTargetInLOS flags
-                    "JLOSF_PROJECTILE" => 1,
-                    "JLOSF_NOSIGHT" => 2,
-                    "JLOSF_CLOSENOFOV" => 4,
-                    "JLOSF_CLOSENOSIGHT" => 8,
-                    "JLOSF_CLOSENOJUMP" => 16,
-                    "JLOSF_DEADNOJUMP" => 32,
-                    "JLOSF_CHECKMASTER" => 64,
-                    "JLOSF_TARGETLOS" => 128,
-                    "JLOSF_FLIPFOV" => 256,
-                    "JLOSF_ALLYNOJUMP" => 512,
-                    "JLOSF_COMBATANTONLY" => 1024,
-                    "JLOSF_NOAUTOAIM" => 2048,
-                    // A_Chase flags
-                    "CHF_FASTCHASE" => 1,
-                    "CHF_NOPLAYACTIVE" => 2,
-                    "CHF_NIGHTMAREFAST" => 4,
-                    "CHF_RESURRECT" => 8,
-                    "CHF_DONTMOVE" => 16,
-                    "CHF_NORANDOMTURN" => 32,
-                    "CHF_NODIRECTIONTURN" => 64,
-                    "CHF_NOPOSTATTACKTURN" => 128,
-                    // A_LookEx flags
-                    "LOF_NOSIGHTCHECK" => 1,
-                    "LOF_NOSOUNDCHECK" => 2,
-                    "LOF_DONTCHASEGOAL" => 4,
-                    "LOF_NOSEESOUND" => 8,
-                    "LOF_FULLVOLSEESOUND" => 16,
-                    "LOF_NOJUMP" => 32,
-                    // Pointer flags
-                    "PTROP_UNSAFETARGET" => 1,
-                    "PTROP_UNSAFEMASTER" => 2,
-                    "PTROP_NOSAFEGUARDS" => 3,
-                    // Sound channels & attenuation
-                    "CHAN_AUTO" => 0,
-                    "CHAN_WEAPON" => 1,
-                    "CHAN_VOICE" => 2,
-                    "CHAN_ITEM" => 3,
-                    "CHAN_BODY" => 4,
-                    "CHAN_5" => 5,
-                    "CHAN_6" => 6,
-                    "CHAN_7" => 7,
-                    "CHAN_LISTENERZ" => 8,
-                    "CHAN_MAYBE_LOCAL" => 16,
-                    "CHAN_UI" => 32,
-                    "CHAN_NOPAUSE" => 64,
-                    "CHAN_LOOP" => 4096,
-                    "CHAN_OVERLAP" => 8192,
-                    "CHAN_NOSTOP" => 16384,
-                    "CHANF_LOOP" => 256,
-                    "CHANF_OVERLAP" => 512,
-                    "CHANF_LOCAL" => 1024,
-                    "CHANF_UI" => 2048,
-                    "CHANF_NOSTOP" => 16384,
-                    "CHANF_LOOPING" => 256 | 16384,
-                    "ATTN_NONE" => 0,
-                    "ATTN_NORM" => 1,
-                    "ATTN_IDLE" => 1.001,
-                    "ATTN_STATIC" => 3,
-                    // Weapon flags
-                    "WRF_NOBOB" => 1,
-                    "WRF_NOSWITCH" => 2,
-                    "WRF_NOPRIMARY" => 4,
-                    "WRF_NOSECONDARY" => 8,
-                    "WRF_NOFIRE" => 12,
-                    "WRF_ALLOWRELOAD" => 16,
-                    "WRF_ALLOWZOOM" => 32,
-                    "WRF_DISABLESWITCH" => 64,
-                    "WRF_ALLOWUSER1" => 128,
-                    "WRF_ALLOWUSER2" => 256,
-                    "WRF_ALLOWUSER3" => 512,
-                    "WRF_ALLOWUSER4" => 1024,
-                    "WOF_KEEPX" => 1,
-                    "WOF_KEEPY" => 2,
-                    "WOF_ADD" => 4,
-                    "WOF_INTERPOLATE" => 8,
-                    "SWF_SELECTPRIORITY" => 1,
-                    "ZOOM_INSTANT" => 1,
-                    "ZOOM_NOSCALETURNING" => 2,
-                    "FTF_REMOVE" => 1,
-                    "FTF_CLAMP" => 2,
-                    // A_Explode flags
-                    "XF_HURTSOURCE" => 1,
-                    "XF_NOTMISSILE" => 4,
-                    "XF_EXPLICITDAMAGETYPE" => 8,
-                    "XF_NOSPLASH" => 16,
-                    "XF_THRUSTZ" => 32,
-                    "XF_THRUSTLESS" => 64,
-                    "XF_NOALLIES" => 128,
-                    "XF_CIRCULAR" => 256,
-                    "XF_CIRCULARTHRUST" => 512,
-                    _ => 0.0
-                };
+                if (hasField)
+                    return new DecorateVal(EvalActorField(m_entity, fieldKind));
+
+                if (TryLookupBuiltinConstant(upper, out double builtinVal))
+                    return new DecorateVal(builtinVal);
+
+                if (TryEvalZScriptIdentFallback(m_entity, ident, out var zsVal))
+                    return zsVal;
+
+                return new DecorateVal(0.0);
             }
         }
     }
