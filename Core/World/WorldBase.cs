@@ -2872,22 +2872,26 @@ public abstract partial class WorldBase : IWorld
 
         if (returnValue != null && damage != Constants.HitscanTestDamage && (damage > 0 || customPuff != null))
         {
-            // Only move closer on a line hit
+            // Entity hits already spawned their blood/puff inside the traversal loop (or 3D validation block);
+            // only wall/floor/ceiling/3D-plane hits need a puff spawned here.
             bool isLine = returnValue.Value.GetIndex(out var index) == IntersectType.Line;
-            if (isLine && hitSector == null && hitValues3D.MinHitSectorPlane3D == null)
+            if (isLine)
             {
-                int hitLineId = Blockmap.BlockLines[index].LineId;
-                if ((uint)hitLineId < (uint)Lines.Count)
-                    Decals.SpawnFromHitscanWall(this, Lines[hitLineId], start, intersect, shooter, customPuff);
-                MoveIntersectCloser(start, ref intersect, angle, returnValue.Value.SegTime * distance);
+                if (hitSector == null && hitValues3D.MinHitSectorPlane3D == null)
+                {
+                    int hitLineId = Blockmap.BlockLines[index].LineId;
+                    if ((uint)hitLineId < (uint)Lines.Count)
+                        Decals.SpawnFromHitscanWall(this, Lines[hitLineId], start, intersect, shooter, customPuff);
+                    MoveIntersectCloser(start, ref intersect, angle, returnValue.Value.SegTime * distance);
+                }
+                else if (hitPlane3D == null && hitSector?.Sector3D != null && hitValues3D.MinReturnValue3D.HasValue)
+                    MoveIntersectCloser(start, ref intersect, angle, hitValues3D.MinReturnValue3D.Value.SegTime * distance);
+
+                if (hitValues3D.MinHitSectorPlane3D != null && hitValues3D.MinHitSectorPlane3D.Facing == SectorPlaneFace.Floor)
+                    intersect.Z -= Constants.CeilingPlaneOffset;
+
+                CreateBloodOrPulletPuff(null, intersect, angle, distance, damage, customPuff: customPuff, noRandomPuffZ: noRandomPuffZ, shooter: shooter);
             }
-            else if (isLine && hitPlane3D == null && hitSector?.Sector3D != null && hitValues3D.MinReturnValue3D.HasValue)
-                MoveIntersectCloser(start, ref intersect, angle, hitValues3D.MinReturnValue3D.Value.SegTime * distance);
-
-            if (hitValues3D.MinHitSectorPlane3D != null && hitValues3D.MinHitSectorPlane3D.Facing == SectorPlaneFace.Floor)
-                intersect.Z -= Constants.CeilingPlaneOffset;
-
-            CreateBloodOrPulletPuff(isLine ? null : DataCache.Entities[index], intersect, angle, distance, damage, customPuff: customPuff, noRandomPuffZ: noRandomPuffZ, shooter: shooter);
         }
 
         return returnValue;
