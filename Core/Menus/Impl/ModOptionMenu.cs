@@ -175,7 +175,7 @@ public sealed class ModOptionMenu : Menu
                         label,
                         action: () => { BeginTextEdit(cvarName); return null; },
                         valueProvider: () => FormatTextFieldValue(cvarName),
-                        deleteAction: () => { SetCVarString(cvarName, string.Empty); return null; },
+                        deleteAction: () => { ResetTextFieldToDefault(cvarName); return null; },
                         tooltip: tooltip));
                     break;
                 }
@@ -306,7 +306,9 @@ public sealed class ModOptionMenu : Menu
                     row.RightAction();
                 }
             }
-            else if (row.IsControl && row.DeleteAction != null && input.ConsumeKeyPressed(Key.Backspace))
+            else if (row.DeleteAction != null &&
+                     ((row.IsControl && input.ConsumeKeyPressed(Key.Backspace)) ||
+                      input.ConsumeKeyPressed(Key.Delete)))
             {
                 row.DeleteAction();
             }
@@ -778,7 +780,14 @@ public sealed class ModOptionMenu : Menu
         {
             string target = m_editingTextCVar!;
             m_editingTextCVar = null;
-            SetCVarString(target, m_editingTextBuffer);
+            string committed = m_editingTextBuffer;
+            if (committed.Length == 0 &&
+                ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(target, out var cvarEntry) &&
+                cvarEntry.DefaultValue.Equals("Disabled", StringComparison.OrdinalIgnoreCase))
+            {
+                committed = cvarEntry.DefaultValue;
+            }
+            SetCVarString(target, committed);
             SoundManager.PlayStaticSound(Constants.MenuSounds.Choose);
             return;
         }
@@ -799,6 +808,15 @@ public sealed class ModOptionMenu : Menu
                     m_editingTextBuffer += ch;
             }
         }
+    }
+
+    private void ResetTextFieldToDefault(string cvarName)
+    {
+        string defaultValue = string.Empty;
+        if (ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(cvarName, out var entry))
+            defaultValue = entry.DefaultValue;
+        SetCVarString(cvarName, defaultValue);
+        SoundManager.PlayStaticSound(Constants.MenuSounds.Change);
     }
 
     private string FormatTextFieldValue(string cvarName)
@@ -882,17 +900,8 @@ public sealed class ModOptionMenu : Menu
         WriteConfigFile();
     }
 
-    private List<(string Value, string Label)> GetOptionChoices(string valuesName)
-    {
-        if (!string.IsNullOrEmpty(valuesName) &&
-            ArchiveCollection.Definitions.MenuDef.OptionValues.TryGetValue(valuesName, out var list) &&
-            list.Count > 0)
-        {
-            return list;
-        }
-
-        return [("0", "Off"), ("1", "On")];
-    }
+    private List<(string Value, string Label)> GetOptionChoices(string valuesName) =>
+        ArchiveCollection.Definitions.MenuDef.ResolveOptionValues(valuesName);
 
     private string FormatOptionValue(string cvarName, string valuesName)
     {

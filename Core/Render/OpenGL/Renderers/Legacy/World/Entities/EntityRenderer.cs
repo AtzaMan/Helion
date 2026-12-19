@@ -149,27 +149,67 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
 
     private int GetOffsetZ(Entity entity, GLLegacyTexture texture, bool isFlatSprite, bool isRollSprite)
     {
-        int offsetAmount = texture.Offset.Y - texture.Height;
-        if (isFlatSprite || isRollSprite || m_vanillaRender)
-            return offsetAmount;
-
-        if (offsetAmount >= 0 || entity.Definition.Flags.Missile() || entity.Definition.Flags.NoGravity())
-            return offsetAmount;
-
-        if (entity.Sector.Flood || entity.Sector.Floor.NoRender)
-            return offsetAmount;
-
+        bool skipClip = isFlatSprite || isRollSprite || m_vanillaRender ||
+            entity.Definition.Flags.Missile() || entity.Definition.Flags.NoGravity() ||
+            entity.Sector.Flood || entity.Sector.Floor.NoRender;
         bool isInventoryPickup = entity.Definition.IsInventory && entity.ScriptSpriteIndex < 0;
         double texScaleY = texture.TextureScale.Y > 0 ? texture.TextureScale.Y : 1.0;
-        if (!m_spriteClip || texture.Height * texScaleY < m_spriteClipMin || isInventoryPickup)
-            return MathHelper.Max(offsetAmount, -texture.BlankRowsFromBottom);
+        return ComputeSpriteOffsetZ(
+            texture.Height,
+            texture.Offset.Y,
+            texture.BlankRowsFromBottom,
+            texScaleY,
+            entity.Scale.Y,
+            entity.Position.Z - entity.HighestFloorSector.Floor.Z,
+            skipClip,
+            isInventoryPickup,
+            m_spriteClip,
+            m_spriteClipMin,
+            m_spriteClipFactorMax);
+    }
 
-        if (entity.Position.Z - entity.HighestFloorSector.Floor.Z < texture.Offset.Y * entity.Scale.Y * texScaleY)
+    public static int ComputeSpriteOffsetZ(
+        int textureHeight,
+        int textureOffsetY,
+        int blankRowsFromBottom,
+        double texScaleY,
+        double entityScaleY,
+        double zAboveFloor,
+        bool skipClip,
+        bool isInventoryPickup,
+        bool spriteClip,
+        int spriteClipMin,
+        float spriteClipFactorMax)
+    {
+        int offsetAmount = textureOffsetY - textureHeight;
+        if (skipClip || offsetAmount >= 0)
+            return offsetAmount;
+
+        // Respect intentional deep below-origin sprite offsets (matching GZDoom's Smart sprite-clip threshold:
+        // >10 texture-scaled units AND >25% of visible sprite height extending below origin, e.g. NashGoreSquishyGibs
+        // SQSHA0 which is 80px tall with Offset.Y = 49 so its top aligns exactly to CeilingZ when scaled by h/49).
+        // Clamping such sprites up to the floor shifts their tops far above ceilings and into open sky.
+        if (!isInventoryPickup)
+        {
+            int visibleHeight = textureHeight - blankRowsFromBottom;
+            int visibleSink = -offsetAmount - blankRowsFromBottom;
+            if (visibleHeight > 0 && visibleSink > 0 &&
+                visibleSink * texScaleY > 10.0 &&
+                visibleSink * 4 > visibleHeight)
+            {
+                return offsetAmount;
+            }
+        }
+
+        if (!spriteClip || textureHeight * texScaleY < spriteClipMin || isInventoryPickup)
+            return MathHelper.Max(offsetAmount, -blankRowsFromBottom);
+
+        if (zAboveFloor < textureOffsetY * entityScaleY * texScaleY)
         {
             // Truncate to integer pixel amount. This helps the jumpiness for the stock large torches.
-            int maxHeight = (int)((texture.Height - texture.BlankRowsFromBottom) * m_spriteClipFactorMax);
+            int maxHeight = (int)((textureHeight - blankRowsFromBottom) * spriteClipFactorMax);
             if (-offsetAmount > maxHeight)
-                offsetAmount = -maxHeight - texture.BlankRowsFromBottom;
+                offsetAmount = -maxHeight - blankRowsFromBottom;
             return offsetAmount;
         }
 

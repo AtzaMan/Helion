@@ -19,6 +19,8 @@ public class EntityModel
     public double? ScaleX;
     public double? ScaleY;
     public int? RenderFlags;
+    public string? ScriptSprite;
+    public int? ScriptFrame;
     public EntityBoxModel Box;
     public double SpawnPointX;
     public double SpawnPointY;

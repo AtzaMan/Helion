@@ -308,7 +308,7 @@ public class ArchiveCollection : IResources, IPathResolver
                 return binFont;
         }
 
-        // Fallback to ZDoom Unicode directory fonts (e.g. fonts/<name>/font.inf + 0020.png..007E.png)
+        // Fallback to ZDoom Unicode directory fonts (e.g. fonts/<name>/font.inf + 0020.png..FFFF.png)
         return TryLoadDirectoryFont(name);
     }
 
@@ -338,7 +338,7 @@ public class ArchiveCollection : IResources, IPathResolver
                     continue;
                 string stem = entry.Path.Name;
                 if (int.TryParse(stem, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out int code) &&
-                    code >= 0x20 && code <= 0x7E)
+                    ((code >= 0x20 && code <= 0x7E) || (code >= 0xA0 && code <= 0xFFFF)))
                 {
                     glyphEntries[(char)code] = entry;
                 }

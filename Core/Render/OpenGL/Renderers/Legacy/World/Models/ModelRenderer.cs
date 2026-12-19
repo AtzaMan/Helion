@@ -187,6 +187,9 @@ public sealed class ModelRenderer : StyleRendererBase, IDisposable
         if (resolved == null)
             return false;
 
+        if (IsFlatCeilingDecalOnSky(entity, resolved))
+            return true;
+
         bool ignoreScale = (resolved.Flags & ModelDefFlags.IgnoreScale) != 0;
         double actorScaleX = (!ignoreScale && entity.Scale.X != 0) ? Math.Abs(entity.Scale.X) : 1.0;
         double actorScaleY = (!ignoreScale && entity.Scale.Y != 0) ? Math.Abs(entity.Scale.Y) : 1.0;
@@ -352,7 +355,7 @@ public sealed class ModelRenderer : StyleRendererBase, IDisposable
         {
             var item = m_visibleEntities[i];
             var entity = item.Entity;
-            if (entity.IsDisposed)
+            if (entity.IsDisposed || IsFlatCeilingDecalOnSky(entity, item.Frame))
                 continue;
 
             double cx = entity.PrevPosition.X + (entity.Position.X - entity.PrevPosition.X) * tickFrac + entity.WorldOffset.X;
@@ -540,6 +543,27 @@ public sealed class ModelRenderer : StyleRendererBase, IDisposable
                 m_hasDirectBlend = true;
                 break;
         }
+    }
+
+    public static bool IsFlatCeilingDecalOnSky(Entity entity, ResolvedModelFrame frame)
+    {
+        bool isCeilingAnchored = entity.Flags.SpawnCeiling() || entity.CeilingHugger ||
+            (entity.Flags.NoGravity() && !entity.Flags.Solid() && !entity.Flags.Shootable() &&
+             !entity.Flags.Special() && !entity.IsPlayer && entity.Position.Z > entity.Sector.Floor.Z + 8.0);
+        if (!isCeilingAnchored)
+            return false;
+
+        bool ignoreScale = (frame.Flags & ModelDefFlags.IgnoreScale) != 0;
+        double actorScaleY = (!ignoreScale && entity.Scale.Y != 0) ? Math.Abs(entity.Scale.Y) : 1.0;
+        float bz = (frame.BoundsMax.Z - frame.BoundsMin.Z) * (float)(Math.Abs(frame.Scale.Z) * actorScaleY);
+        if (bz > 4.0f)
+            return false;
+
+        double ceilZ = entity.Sector.Ceiling.Z;
+        if (entity.Position.Z < ceilZ - 4.0)
+            return false;
+
+        return entity.World.ArchiveCollection.TextureManager.IsSkyTexture(entity.Sector.Ceiling.TextureHandle);
     }
 
     public static float ComputeCeilingDecalZShift(

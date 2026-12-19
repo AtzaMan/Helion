@@ -167,6 +167,8 @@ public partial class TextureManager : ITickable
 
         for (var entity = world.EntityManager.Head; entity != null; entity = entity.Next)
         {
+            if (entity.ScriptSpriteIndex >= 0)
+                GetSpriteDefinition(entity.ScriptSpriteIndex);
             if (m_processedEntityDefinitions.Contains(entity.Definition.Id))
                 continue;
 
@@ -208,6 +210,8 @@ public partial class TextureManager : ITickable
         int spriteIndex = m_archiveCollection.EntityFrameTable.GetSpriteIndex(entityFrame.Sprite);
         GetSpriteDefinition(spriteIndex);
     }
+
+    public bool HasSprite(int spriteIndex) => m_spriteIndexNames.ContainsKey(spriteIndex);
 
     public SpriteDefinition? GetSpriteDefinition(int spriteIndex)
     {

@@ -83,11 +83,42 @@ public sealed class MenuDefListMenu
 /// </summary>
 public sealed class MenuDefDefinition
 {
+    private static readonly Dictionary<string, List<(string Value, string Label)>> BuiltInOptionValues =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["OnOff"] = [("0", "Off"), ("1", "On")],
+            ["OffOn"] = [("0", "On"), ("1", "Off")],
+            ["YesNo"] = [("0", "No"), ("1", "Yes")],
+            ["NoYes"] = [("0", "Yes"), ("1", "No")],
+            ["EnabledDisabled"] = [("0", "Disabled"), ("1", "Enabled")],
+            ["DisabledEnabled"] = [("0", "Enabled"), ("1", "Disabled")],
+            ["TrueFalse"] = [("0", "False"), ("1", "True")],
+            ["FalseTrue"] = [("0", "True"), ("1", "False")],
+            ["OnOffAuto"] = [("0", "Off"), ("1", "On"), ("2", "Auto")],
+            ["AutoOnOff"] = [("0", "Auto"), ("1", "On"), ("2", "Off")]
+        };
+
+    private static readonly List<(string Value, string Label)> DefaultOnOffValues = [("0", "Off"), ("1", "On")];
+
     public Dictionary<string, MenuDefOptionMenu> OptionMenus { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, List<(string Value, string Label)>> OptionValues { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, List<MenuDefListMenuItem>> ListMenus { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, MenuDefListMenu> ListMenuDefs { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> ListMenuTitles { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public List<(string Value, string Label)> ResolveOptionValues(string valuesName)
+    {
+        if (!string.IsNullOrEmpty(valuesName))
+        {
+            if (OptionValues.TryGetValue(valuesName, out var list) && list.Count > 0)
+                return list;
+
+            if (BuiltInOptionValues.TryGetValue(valuesName, out var builtIn))
+                return builtIn;
+        }
+
+        return DefaultOnOffValues;
+    }
 
     public static Color ResolveColor(string? colorName, Color fallback)
     {

@@ -827,7 +827,7 @@ public partial class WorldLayer
                 {
                     if (layerId == 1 || layerId == 1000)
                         continue;
-                    if (!ov.Frame.IsNullFrame && ov.Frame.BranchType != ActorStateBranch.Stop)
+                    if (!ov.Frame.IsNullFrame)
                         m_weaponLayerBuffer.Add((layerId, ov));
                 }
             }
@@ -988,7 +988,6 @@ public partial class WorldLayer
     private HudBox GetInterpolatePlayerWeaponBox(IHudRenderContext hud, IRenderableTextureHandle handle, Vec2I offset,
         int layerId, in Weapon.OverlayMetadata meta)
     {
-        Vec2D scale = GetDoomScale(hud, out int centeredOffsetX);
         bool addBob = (meta.Flags & Weapon.PsprFlagAddBob) != 0 && !Player.WeaponNoBob;
         Vec2D prevWeaponOffset;
         Vec2D weaponOffset;
@@ -1004,8 +1003,8 @@ public partial class WorldLayer
             weaponOffset = meta.Offset;
             if ((meta.Flags & Weapon.PsprFlagAddWeapon) != 0)
             {
-                prevWeaponOffset += new Vec2D(Player.PrevWeaponOffset.X, Player.PrevWeaponOffset.Y - Constants.WeaponTop);
-                weaponOffset += new Vec2D(Player.WeaponOffset.X, Player.WeaponOffset.Y - Constants.WeaponTop);
+                prevWeaponOffset += Player.PrevWeaponOffset;
+                weaponOffset += Player.WeaponOffset;
             }
         }
 
@@ -1033,39 +1032,24 @@ public partial class WorldLayer
             scaledH = h * sy;
         }
 
-        var prevBox = TranslateDoomImageDimensions(offset.X + prevWeaponOffset.X + scaleShiftX,
-            offset.Y + prevWeaponOffset.Y + scaleShiftY,
-            scaledW,
-            scaledH,
-            scale);
-
-        var box = TranslateDoomImageDimensions(offset.X + weaponOffset.X + scaleShiftX,
-            offset.Y + weaponOffset.Y + scaleShiftY,
-            scaledW,
-            scaledH,
-            scale);
-
-        var prevBoxMin = prevBox.Min.Double;
-        var prevBoxMax = prevBox.Max.Double;
-        var boxMin = box.Min.Double;
-        var boxMax = box.Max.Double;
-        var interpolatedMin = prevBoxMin.Interpolate(boxMin, m_lastTickInfo.Fraction).Int;
-        var interpolatedMax = prevBoxMax.Interpolate(boxMax, m_lastTickInfo.Fraction).Int;
-
-        var centeredOffset = new Vec2I(centeredOffsetX, 0);
-        return new HudBox(interpolatedMin + centeredOffset, interpolatedMax + centeredOffset);
+        double frac = m_lastTickInfo.Fraction;
+        double interpX = offset.X + prevWeaponOffset.X + (weaponOffset.X - prevWeaponOffset.X) * frac + scaleShiftX;
+        double interpY = offset.Y + prevWeaponOffset.Y + (weaponOffset.Y - prevWeaponOffset.Y) * frac + scaleShiftY;
+        return ComputeWeaponHudBox(hud.Dimension, interpX, interpY, scaledW, scaledH);
     }
 
-    private static HudBox TranslateDoomImageDimensions(double x, double y, double width, double height, Vec2D scale)
+    public static HudBox ComputeWeaponHudBox(Dimension viewport, double x, double y, double width, double height)
     {
-        var start = (new Vec2D(x, y) * scale).Int;
-        var end = (new Vec2D(x + width, y + height) * scale).Int;
-        return new HudBox((start.X, start.Y), (end.X, end.Y));
+        Vec2D scale = GetDoomScale(viewport, out double centeredOffsetX);
+        int minX = (int)Math.Round(x * scale.X + centeredOffsetX, MidpointRounding.AwayFromZero);
+        int minY = (int)Math.Round(y * scale.Y, MidpointRounding.AwayFromZero);
+        int maxX = (int)Math.Round((x + width) * scale.X + centeredOffsetX, MidpointRounding.AwayFromZero);
+        int maxY = (int)Math.Round((y + height) * scale.Y, MidpointRounding.AwayFromZero);
+        return new HudBox((minX, minY), (maxX, maxY));
     }
 
-    private static Vec2D GetDoomScale(IHudRenderContext ctx, out int centeredOffsetX)
+    private static Vec2D GetDoomScale(Dimension dimension, out double centeredOffsetX)
     {
-        var dimension = ctx.Dimension;
         var virtualDimensions = new Dimension(320, 200);
         if (dimension == virtualDimensions)
         {
@@ -1073,11 +1057,18 @@ public partial class WorldLayer
             return new Vec2D(1, 1);
         }
 
-        double viewWidth = ctx.Dimension.Height * Constants.DoomVirtualAspectRatio;
+        double viewWidth = dimension.Height * Constants.DoomVirtualAspectRatio;
         double scaleWidth = viewWidth / virtualDimensions.Width;
-        double scaleHeight = ctx.Dimension.Height / (double)virtualDimensions.Height;
+        double scaleHeight = dimension.Height / (double)virtualDimensions.Height;
         var scale = new Vec2D(scaleWidth, scaleHeight);
-        centeredOffsetX = (ctx.Dimension.Width - (int)(virtualDimensions.Width * scale.X)) / 2;
+        centeredOffsetX = (dimension.Width - virtualDimensions.Width * scale.X) * 0.5;
+        return scale;
+    }
+
+    private static Vec2D GetDoomScale(IHudRenderContext ctx, out int centeredOffsetX)
+    {
+        var scale = GetDoomScale(ctx.Dimension, out double offsetX);
+        centeredOffsetX = (int)offsetX;
         return scale;
     }
 
@@ -1123,10 +1114,16 @@ public partial class WorldLayer
         Vec2I center = m_viewport.Vector / 2;
         center -= HudView.GetViewPortOffset(GetActiveStatusBarLayout(), m_viewport);
 
-        // General-purpose ZDoom custom weapon crosshairs (A_SetCrosshair / Weapon.Crosshair -> XHAIRB<n> / XHAIRS<n>)
+        // General-purpose ZDoom custom weapon crosshairs (A_SetCrosshair / Weapon.Crosshair -> XHAIRB<n> / XHAIRS<n>).
+        // GZDoom 4.12+ uses negative values (e.g. A_SetCrosshair(-1)) to hide the crosshair during scopes, reloads, or melee.
+        if (Player.ScriptCrosshair < 0)
+            return;
+
         int customCrosshairId = Player.ScriptCrosshair > 0
             ? Player.ScriptCrosshair
             : (Player.Weapon?.Definition.Properties.Weapons.Crosshair ?? 0);
+        if (customCrosshairId < 0)
+            return;
         if (customCrosshairId > 0 && TryDrawCustomCrosshair(hud, customCrosshairId, center, shouldShrink, color))
             return;
 
