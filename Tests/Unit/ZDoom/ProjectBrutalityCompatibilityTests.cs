@@ -23,6 +23,7 @@ using Helion.Util.Profiling;
 using Helion.Util.RandomGenerators;
 using Helion.World;
 using Helion.World.Entities.Players;
+using Helion.World.Entities.Inventories.Powerups;
 using Helion.World.Impl.SinglePlayer;
 using Helion.ZScript.Bindings;
 using Helion.ZScript.Compiler;
@@ -57,7 +58,8 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         string mapName,
         out ArchiveCollection? archives,
         out GlobalData? globalData,
-        out SinglePlayerWorld? world)
+        out SinglePlayerWorld? world,
+        bool freshArchive = false)
     {
         archives = null;
         globalData = null;
@@ -69,21 +71,25 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
             return false;
 
         var config = WorldAllocator.CreateConfig();
-        archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        if (freshArchive)
         {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
+            archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            archives.Load([pbPath], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        }
+        else
+        {
+            archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pbPath);
+        }
 
-        archives.Load([pbPath], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? archives.Definitions.MapInfoDefinition.MapInfo.Skills[0];
-        var map = archives.FindMap(mapName) ?? throw new Exception($"Failed to load {mapName}");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, mapName, out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, mapName);
 
         globalData = new GlobalData();
         world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -220,7 +226,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         SinglePlayerWorld? world = null;
         try
         {
-            if (!TryLoadProjectBrutalityMap("MAP01", out archives, out _, out world))
+            if (!TryLoadProjectBrutalityMap("MAP01", out archives, out _, out world, freshArchive: true))
             {
                 output.WriteLine("Skipping: Wads/Project_Brutality-0.4.1.zip or Wads/doom2.wad not present.");
                 return;
@@ -1035,7 +1041,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
                     world.DamageEntity(victim, world.Player, 1000, Helion.World.DamageType.Normal);
             }
 
-            for (int t = 0; t < 175; t++)
+            for (int t = 0; t < 240; t++)
                 world.Tick();
 
             foreach (var g in spawnedGibs)
@@ -1073,7 +1079,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
             if (oldConfig != null)
             {
                 oldConfig.LoggingRules.Remove(rule);
@@ -1234,7 +1240,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1391,7 +1397,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1526,7 +1532,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1603,30 +1609,22 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
             var worldModel = world1.ToWorldModel();
             world1.Dispose();
             world1 = null;
-            archives1!.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives1);
             archives1 = null;
 
-            // Fresh archive + world loaded from saved WorldModel (simulating launching Helion and loading save for the first time)
+            // Load from saved WorldModel into a fresh world using the cached immutable archive
             string? pbPath = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Project_Brutality-0.4.1.zip"));
             string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
             var config = WorldAllocator.CreateConfig();
             config.Keys.SetInitialDefaultKeyBindings();
-            archives2 = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwadArchive = new Wad(new EntryPath(doom2Path!), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archives2.Load([pbPath!], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+            archives2 = SharedModTestCache.GetOrLoadArchive(doom2Path!, pbPath!);
             var mapDef = archives2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
             var skillDef = archives2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
                 ?? archives2.Definitions.MapInfoDefinition.MapInfo.Skills[0];
-            var map = archives2.FindMap("MAP05")!;
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP05", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives2, "MAP05");
 
-            world2 = WorldLayer.CreateWorldGeometry(new GlobalData(), config, new MockAudioSystem(), archives2,
+            using var globalData2 = new GlobalData();
+            world2 = WorldLayer.CreateWorldGeometry(globalData2, config, new MockAudioSystem(), archives2,
                 new Profiler(), mapDef, skillDef, outputMap, null, worldModel, new DoomRandom(12345), unitTest: true)!;
             world2.Start(worldModel);
             world2.Finalize(false);
@@ -1689,8 +1687,8 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         {
             world1?.Dispose();
             world2?.Dispose();
-            archives1?.Dispose();
-            archives2?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives1);
+            SharedModTestCache.DisposeIfNotCached(archives2);
         }
     }
 
@@ -1859,28 +1857,20 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
             // 5. Test Save + Load mid-level (LevelTime > 1) and verify Specials Wheel STILL works!
             var worldModel = world1.ToWorldModel();
             world1.Dispose(); world1 = null;
-            archives1!.Dispose(); archives1 = null;
+            SharedModTestCache.DisposeIfNotCached(archives1); archives1 = null;
 
             string? pbPath = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Project_Brutality-0.4.1.zip"));
             string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
             var config = WorldAllocator.CreateConfig();
             config.Keys.SetInitialDefaultKeyBindings();
-            archives2 = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwadArchive = new Wad(new EntryPath(doom2Path!), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archives2.Load([pbPath!], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+            archives2 = SharedModTestCache.GetOrLoadArchive(doom2Path!, pbPath!);
             var mapDef = archives2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
             var skillDef = archives2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
                 ?? archives2.Definitions.MapInfoDefinition.MapInfo.Skills[0];
-            var map = archives2.FindMap("MAP05")!;
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP05", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives2, "MAP05");
 
-            world2 = WorldLayer.CreateWorldGeometry(new GlobalData(), config, new MockAudioSystem(), archives2,
+            using var globalData2 = new GlobalData();
+            world2 = WorldLayer.CreateWorldGeometry(globalData2, config, new MockAudioSystem(), archives2,
                 new Profiler(), mapDef, skillDef, outputMap, null, worldModel, new DoomRandom(12345), unitTest: true)!;
             world2.Start(worldModel);
             world2.Finalize(false);
@@ -1912,8 +1902,8 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         {
             world1?.Dispose();
             world2?.Dispose();
-            archives1?.Dispose();
-            archives2?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives1);
+            SharedModTestCache.DisposeIfNotCached(archives2);
         }
     }
 
@@ -1934,13 +1924,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         config.Keys.Add(Helion.Window.Input.Key.X, "HookSwitch");
         config.Keys.Add(Helion.Window.Input.Key.H, "DogWhistle");
 
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pbPath], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pbPath);
 
         bool IsActive(string segment)
         {
@@ -2083,7 +2067,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2277,7 +2261,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2402,7 +2386,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
             if (oldConfig != null)
             {
                 oldConfig.LoggingRules.Remove(rule);
@@ -2593,7 +2577,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         {
             world2?.Dispose();
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2751,7 +2735,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2860,7 +2844,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2954,7 +2938,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -3004,7 +2988,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -3091,7 +3075,7 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -3241,7 +3225,2396 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         finally
         {
             world?.Dispose();
-            archives?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: MAP07 Dead Simple triggers tag 666 and 667 across ZScript/DECORATE CheckReplacee boss variants and save/load")]
+    public void ProjectBrutality_Map07DeadSimpleBossDeathsLowerTag666AndRaiseTag667()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP07", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            world!.Player.Flags.SetInvulnerable();
+            world.Player.Inventory.Remove("sae_extcam", 99);
+
+            // Tick a few frames so PB_SpawnerBase / PBRandomSpawner finish spawning MAP07 Mancubi & Arachnotrons.
+            for (int t = 0; t < 15; t++)
+                world.Tick();
+
+            var composer = world.EntityManager.DefinitionComposer;
+
+            // 1. Verify CheckReplacee resolves both ZScript and DECORATE PB boss classes to their canonical Doom boss classes.
+            var expectedReplacees = new (string Variant, string Canonical)[]
+            {
+                ("PB_Mancubus1", "Fatso"),
+                ("PB_Daedabus", "Fatso"),
+                ("PB_Volcabus", "Fatso"),
+                ("PB_Arachnotron1", "Arachnotron"),
+                ("PB_Arachnophyte", "Arachnotron"),
+                ("PB_EliteArachnotron", "Arachnotron"),
+                ("PB_InfernalArachnotron", "Arachnotron"),
+                ("PB_Baron1", "BaronOfHell"),
+                ("PB_CyberBaron", "BaronOfHell"),
+                ("PB_Infernus", "BaronOfHell"),
+                ("PB_Belphegor", "BaronOfHell"),
+                ("PB_Cyberdemon1", "Cyberdemon"),
+                ("PB_Annihilator", "Cyberdemon"),
+                ("PB_Mastermind", "SpiderMastermind"),
+                ("PB_Demolisher", "SpiderMastermind"),
+                ("PB_Juggernaut", "SpiderMastermind"),
+            };
+
+            foreach (var (variant, canonical) in expectedReplacees)
+            {
+                var def = composer.GetByExactName(variant);
+                def.Should().NotBeNull($"PB boss actor {variant} must exist");
+                world.ResolveBossReplaceeDefinition(def!).Name.Should().BeEquivalentTo(canonical,
+                    $"CheckReplacee must map {variant} -> {canonical}");
+            }
+
+            // 2. Verify MAP07 boss death specials are deduplicated to Fatso (666) and Arachnotron (667).
+            int fatsoId = composer.GetByExactName("Fatso")!.Id;
+            int arachId = composer.GetByExactName("Arachnotron")!.Id;
+            world.BossDeathSpecials.Count(s => s.EntityDefinitionId == fatsoId).Should().Be(1);
+            world.BossDeathSpecials.Count(s => s.EntityDefinitionId == arachId).Should().Be(1);
+
+            var tag666Sectors = world.FindBySectorTag(666);
+            var tag667Sectors = world.FindBySectorTag(667);
+            tag666Sectors.Should().NotBeEmpty();
+            tag667Sectors.Should().NotBeEmpty();
+            double initial666Z = tag666Sectors[0].Floor.Z;
+            double initial667Z = tag667Sectors[0].Floor.Z;
+
+            // Collect spawned MAP07 Mancubi (Fatso replacees).
+            var mancubi = new List<Helion.World.Entities.Entity>();
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDead() && world.ResolveBossReplaceeDefinition(e.Definition).Id == fatsoId)
+                    mancubi.Add(e);
+            }
+            output.WriteLine($"MAP07 initial living Mancubi: {mancubi.Count} [{string.Join(", ", mancubi.Select(m => m.Definition.Name))}]");
+            mancubi.Count.Should().BeGreaterThan(0, "MAP07 must spawn Mancubus variants");
+
+            // Also spawn a DECORATE PB_Daedabus to verify mixed ZScript+DECORATE sibling variants count together.
+            var daedabusDef = composer.GetByExactName("PB_Daedabus")!;
+            var extraDaedabus = world.EntityManager.Create(daedabusDef, mancubi[0].Position, 0, 0, 0, default)!;
+            extraDaedabus.Should().NotBeNull();
+            world.Tick();
+
+            // Kill all originally spawned Mancubi while extraDaedabus is still alive -> tag 666 must NOT lower yet!
+            foreach (var manc in mancubi)
+                manc.Kill(world.Player);
+            for (int t = 0; t < 20; t++)
+                world.Tick();
+
+            tag666Sectors[0].ActiveFloorMove.Should().BeNull("tag 666 must not lower while a sibling Mancubus variant (PB_Daedabus) is still alive");
+            tag666Sectors[0].Floor.Z.Should().Be(initial666Z);
+
+            // Kill the final Mancubus variant -> tag 666 MUST lower!
+            extraDaedabus.Kill(world.Player);
+            for (int t = 0; t < 20; t++)
+                world.Tick();
+
+            output.WriteLine($"After last Mancubus killed: tag666 activeMove={tag666Sectors[0].ActiveFloorMove != null}, floorZ={tag666Sectors[0].Floor.Z} (was {initial666Z})");
+            (tag666Sectors[0].ActiveFloorMove != null || tag666Sectors[0].Floor.Z < initial666Z).Should().BeTrue(
+                "killing the last Mancubus variant on MAP07 must trigger the tag 666 floor lowering special");
+
+            // Run floor move to completion.
+            for (int t = 0; t < 200 && tag666Sectors[0].ActiveFloorMove != null; t++)
+                world.Tick();
+            tag666Sectors[0].Floor.Z.Should().BeLessThan(initial666Z, "tag 666 outer wall sectors must lower");
+
+            // 3. Save & reload mid-MAP07, then verify killing all Arachnotron variants (mixed ZScript+DECORATE) raises tag 667!
+            var rawModel = world.ToWorldModel();
+            byte[] serialized = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                rawModel, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel);
+            var loadedModel = System.Text.Json.JsonSerializer.Deserialize(
+                serialized, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+
+            var mapDef = archives!.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP07");
+            var map = archives.FindMap("MAP07")!;
+            var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP07", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+            var sk = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+
+            using var gd = new GlobalData();
+            using var loadedWorld = WorldLayer.CreateWorldGeometry(
+                gd, WorldAllocator.CreateConfig(), new MockAudioSystem(), archives, new Profiler(),
+                mapDef, sk, om, null, loadedModel, new DoomRandom(), unitTest: true)!;
+            loadedWorld.Start(loadedModel);
+            loadedWorld.Finalize(false);
+            loadedWorld.Player.Flags.SetInvulnerable();
+
+            var loadedTag667 = loadedWorld.FindBySectorTag(667)[0];
+            loadedTag667.Floor.Z.Should().Be(initial667Z);
+
+            var arachnotrons = new List<Helion.World.Entities.Entity>();
+            for (var e = loadedWorld.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDead() && loadedWorld.ResolveBossReplaceeDefinition(e.Definition).Id == arachId)
+                    arachnotrons.Add(e);
+            }
+            output.WriteLine($"MAP07 reloaded living Arachnotrons: {arachnotrons.Count} [{string.Join(", ", arachnotrons.Select(a => a.Definition.Name))}]");
+            arachnotrons.Count.Should().BeGreaterThan(0, "MAP07 must have living Arachnotron variants after reload");
+
+            // Spawn an extra DECORATE PB_Arachnophyte alongside the ZScript PB_Arachnotron1s.
+            var phyteDef = loadedWorld.EntityManager.DefinitionComposer.GetByExactName("PB_Arachnophyte")!;
+            var extraPhyte = loadedWorld.EntityManager.Create(phyteDef, arachnotrons[0].Position, 0, 0, 0, default)!;
+            extraPhyte.Should().NotBeNull();
+            loadedWorld.Tick();
+
+            foreach (var arach in arachnotrons)
+                arach.Kill(loadedWorld.Player);
+            for (int t = 0; t < 20; t++)
+                loadedWorld.Tick();
+
+            loadedTag667.ActiveFloorMove.Should().BeNull("tag 667 must not raise while PB_Arachnophyte is still alive");
+            loadedTag667.Floor.Z.Should().Be(initial667Z);
+
+            extraPhyte.Kill(loadedWorld.Player);
+            for (int t = 0; t < 30; t++)
+                loadedWorld.Tick();
+
+            output.WriteLine($"After last Arachnotron killed: tag667 activeMove={loadedTag667.ActiveFloorMove != null}, floorZ={loadedTag667.Floor.Z} (was {initial667Z})");
+            (loadedTag667.ActiveFloorMove != null || loadedTag667.Floor.Z > initial667Z).Should().BeTrue(
+                "killing the last Arachnotron variant on MAP07 must trigger the tag 667 step raising special");
+
+            for (int t = 0; t < 200 && loadedTag667.ActiveFloorMove != null; t++)
+                loadedWorld.Tick();
+            loadedTag667.Floor.Z.Should().BeGreaterThan(initial667Z, "tag 667 exit step must raise");
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: Invulnerability Sphere and RadSuit auto-activate, render HUD visuals, protect from damaging floors, and survive save/load")]
+    public void ProjectBrutality_InvulSphereAndRadSuitActivateRenderVisualsAndProtectPlayer()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP05", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var player = world!.Player;
+            var composer = world.EntityManager.DefinitionComposer;
+            var rt = world.ZScriptRuntime!;
+            player.Health = 100;
+
+            // Advance past visor boot-in so m0to1Float reaches 1.0 and PB_Hud_ZS draws all HUD elements.
+            for (int t = 0; t < 60; t++)
+            {
+                player.Inventory.Remove("sae_extcam", 99);
+                world.Tick();
+            }
+
+            // Helper: render PB_Hud_ZS and return drawn texture names + texts.
+            (List<string> Textures, List<(int Color, string Text)> Texts) RenderHud(SinglePlayerWorld w)
+            {
+                var wRt = w.ZScriptRuntime!;
+                var drawer = new DetailedRecordingScreenDrawer();
+                var p = w.Player;
+                wRt.RenderOverlay(drawer, new ZScriptVec3(p.Position.X, p.Position.Y, p.Position.Z + p.ViewZ), 0, 0, 0, 1.0, p, hudState: 1);
+                var texNames = new List<string>(drawer.TextureCalls.Count);
+                foreach (var call in drawer.TextureCalls)
+                {
+                    if (wRt.TryGetTextureInfo(call.TexIdx, out string name, out _, out _, out _, out _))
+                        texNames.Add(name);
+                }
+                var texts = drawer.TextCalls.Select(c => (c.Color, c.Text)).ToList();
+                return (texNames, texts);
+            }
+
+            // 1. Pick up PB_Invul (replaces InvulnerabilitySphere)
+            var invulDef = composer.GetByName("PB_Invul");
+            invulDef.Should().NotBeNull();
+            var invulEntity = world.EntityManager.Create(invulDef!, player.Position, 0, 0, 0, default)!;
+            world.PerformItemPickup(player, invulEntity);
+
+            player.Inventory.IsPowerupActive(PowerupType.Invulnerable).Should().BeTrue(
+                "PB_Invul (+INVENTORY.AUTOACTIVATE) must invoke Use(true) -> PB_InvulGiver -> PB_PowerInvul");
+            player.IsInvulnerable.Should().BeTrue();
+            player.Flags.NoBlood().Should().BeTrue("PB_PowerInvul.InitEffect sets owner.bNOBLOOD = true");
+            world.AcsExecutor.Hud.HasActiveFade.Should().BeTrue("PB_Invul.Use applies DarkGreen pickup blend");
+            ZScriptWorldRuntime.CountScriptInventory(player, "PB_Invul").Should().Be(0,
+                "consumed +AUTOACTIVATE pickup must not stay in ScriptInventory");
+
+            // Verify invulnerability blocks damage
+            int hpBeforeHit = player.Health;
+            world.DamageEntity(player, null, 50, DamageType.Normal);
+            player.Health.Should().Be(hpBeforeHit);
+
+            // Tick a few times so PB_PowerInvul.DoEffect runs and Grin mugshot expires into animated godmode
+            for (int t = 0; t < 75; t++)
+                world.Tick();
+
+            // Verify HUD draws PWRINVUL icon, countdown timer, and animated godmode mugshot (SGDSG*)
+            var (invulTex, invulTexts) = RenderHud(world);
+            output.WriteLine($"Invul HUD textures (powerup/mugshot): {string.Join(", ", invulTex.Where(n => n.StartsWith("PWR", StringComparison.OrdinalIgnoreCase) || n.StartsWith("SG", StringComparison.OrdinalIgnoreCase) || n.StartsWith("SF", StringComparison.OrdinalIgnoreCase) || n.StartsWith("STF", StringComparison.OrdinalIgnoreCase)))}");
+            output.WriteLine($"Invul HUD texts: {string.Join(" | ", invulTexts.Select(t => $"{t.Text}(col={t.Color})"))}");
+
+            invulTex.Should().Contain(n => n.Equals("PWRINVUL", StringComparison.OrdinalIgnoreCase),
+                "PB_DrawPowerups must iterate plr.inv and draw PWRINVUL while PB_PowerInvul is active");
+            invulTex.Should().Contain(n => n.StartsWith("SGDSG", StringComparison.OrdinalIgnoreCase),
+                "PBHud_DrawSpecialMugshot must render PB animated godmode mugshot (SGDSG*) while invulnerable");
+            invulTexts.Should().Contain(t => t.Text.StartsWith("00:2", StringComparison.Ordinal),
+                "PB_DrawPowerups must draw the remaining Invulnerability countdown timer");
+
+            // Verify optional Invulnerability post-process shader toggles cleanly via pb_powerup_shaders
+            rt.SetOrCreateCVar("pb_powerup_shaders", Helion.Resources.Definitions.ZDoom.CVarInfoType.Bool, "true");
+            world.Tick();
+            rt.PostProcessShaders.IsEnabled("Invulnerability").Should().BeTrue(
+                "PB_PowerInvul.DoEffect enables the Invulnerability shader when pb_powerup_shaders is true");
+            archives!.Entries.FindByPath("Shaders/Invulnerability.fp").Should().NotBeNull();
+            rt.SetOrCreateCVar("pb_powerup_shaders", Helion.Resources.Definitions.ZDoom.CVarInfoType.Bool, "false");
+            world.Tick();
+            rt.PostProcessShaders.IsEnabled("Invulnerability").Should().BeFalse();
+
+            // Verify picking up a second PB_Invul refreshes the timer cleanly
+            int ticsBeforeRefresh = player.Inventory.GetPowerup(PowerupType.Invulnerable)!.Ticks;
+            var invulEntity2 = world.EntityManager.Create(invulDef!, player.Position, 0, 0, 0, default)!;
+            world.PerformItemPickup(player, invulEntity2);
+            player.Inventory.GetPowerup(PowerupType.Invulnerable)!.Ticks.Should().BeGreaterThan(ticsBeforeRefresh);
+
+            // Clear invulnerability before testing RadSuit protection
+            player.Inventory.ClearPowerups();
+            player.IsInvulnerable.Should().BeFalse();
+
+            // 2. Pick up PB_RadSuit (replaces RadSuit)
+            var radDef = composer.GetByName("PB_RadSuit");
+            radDef.Should().NotBeNull();
+            var radEntity = world.EntityManager.Create(radDef!, player.Position, 0, 0, 0, default)!;
+            world.PerformItemPickup(player, radEntity);
+
+            player.Inventory.IsPowerupActive(PowerupType.IronFeet).Should().BeTrue(
+                "PB_RadSuit (+INVENTORY.AUTOACTIVATE) must invoke Use(true) -> PB_SuitGiver -> PB_PowerIronFeet");
+            ZScriptWorldRuntime.CountScriptInventory(player, "PB_PowerIronFeet").Should().Be(1,
+                "PB_Hud.zs checks GetAmount(\"PB_PowerIronFeet\") == 1 for the RADSUIT visor overlay");
+            ZScriptWorldRuntime.CountScriptInventory(player, "PB_RadSuit").Should().Be(0,
+                "consumed PB_RadSuit pickup must not stay in ScriptInventory");
+
+            world.Tick();
+            var (radTex, radTexts) = RenderHud(world);
+            output.WriteLine($"RadSuit HUD textures (powerup/visor): {string.Join(", ", radTex.Where(n => n.StartsWith("PWR", StringComparison.OrdinalIgnoreCase) || n.Equals("RADSUIT", StringComparison.OrdinalIgnoreCase)))}");
+            radTex.Should().Contain(n => n.Equals("PWRRADSU", StringComparison.OrdinalIgnoreCase),
+                "PB_DrawPowerups must draw PWRRADSU icon while PB_PowerIronFeet is active");
+            radTex.Count(n => n.Equals("RADSUIT", StringComparison.OrdinalIgnoreCase)).Should().Be(2,
+                "PB_Hud_ZS must draw the RADSUIT green visor overlay on left and right sides while PB_PowerIronFeet is active");
+            radTexts.Should().Contain(t => t.Text.StartsWith("00:5", StringComparison.Ordinal) || t.Text.StartsWith("01:00", StringComparison.Ordinal),
+                "PB_DrawPowerups must draw the remaining RadSuit countdown timer");
+
+            // Verify damaging floor protection (both standard and 100%-leaky 20% floor blocked by PB_PowerIronFeet.AbsorbDamage('Slime'))
+            player.Health = 100;
+            player.Armor = 0;
+            player.Position.Z = player.Sector.Floor.Z;
+            player.Sector.SetDamageSpecial(new Helion.World.Special.Specials.SectorDamageSpecial(
+                world, player.Sector, damage: 20, radSuitLeakChance: 255, damageInterval: 1));
+
+            for (int t = 0; t < 10; t++)
+                world.Tick();
+            player.Health.Should().Be(100,
+                "PB_PowerIronFeet must protect the player from both standard and leaky damaging floors");
+
+            // Verify PB_PowerIronFeet.ModifyDamage / AbsorbDamage also protect against Fire, Poison, Disintegrate, and Drowning
+            world.DamageEntity(player, null, 25, DamageType.Normal, customDamageType: "Fire");
+            world.DamageEntity(player, null, 25, DamageType.Normal, customDamageType: "Poison");
+            world.DamageEntity(player, null, 25, DamageType.Normal, customDamageType: "Disintegrate");
+            world.DamageEntity(player, null, 25, DamageType.Drowning, customDamageType: "Drowning");
+            player.Health.Should().Be(100,
+                "PB_PowerIronFeet.ModifyDamage/AbsorbDamage must negate Fire, Poison, Disintegrate, and Drowning damage");
+
+            // 3. Save & reload with BOTH PB_PowerInvul and PB_PowerIronFeet active -> frame-0 HUD & protection must persist!
+            var invulEntity3 = world.EntityManager.Create(invulDef!, player.Position, 0, 0, 0, default)!;
+            world.PerformItemPickup(player, invulEntity3);
+            world.Tick();
+
+            var rawModel = world.ToWorldModel();
+            byte[] serialized = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                rawModel, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel);
+            var loadedModel = System.Text.Json.JsonSerializer.Deserialize(
+                serialized, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+
+            var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
+            var map = archives.FindMap("MAP05")!;
+            var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP05", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+            var sk = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+
+            using var gd = new GlobalData();
+            using var loadedWorld = WorldLayer.CreateWorldGeometry(
+                gd, WorldAllocator.CreateConfig(), new MockAudioSystem(), archives, new Profiler(),
+                mapDef, sk, om, null, loadedModel, new DoomRandom(), unitTest: true)!;
+            loadedWorld.Start(loadedModel);
+            loadedWorld.Finalize(false);
+
+            // Render BEFORE ticking to verify frame-0 save/load restoration of ScriptInstance + plr.inv
+            var (loadedTex, _) = RenderHud(loadedWorld);
+            loadedTex.Should().Contain(n => n.Equals("PWRINVUL", StringComparison.OrdinalIgnoreCase),
+                "PWRINVUL must render immediately on frame 0 after loading a saved game");
+            loadedTex.Should().Contain(n => n.Equals("PWRRADSU", StringComparison.OrdinalIgnoreCase),
+                "PWRRADSU must render immediately on frame 0 after loading a saved game");
+            loadedTex.Should().Contain(n => n.Equals("RADSUIT", StringComparison.OrdinalIgnoreCase),
+                "RADSUIT visor overlay must render immediately on frame 0 after loading a saved game");
+
+            // Remove invul on loaded world, verify radsuit still protects from damaging floor after reload
+            loadedWorld.Player.Inventory.Remove("PB_PowerInvul", 1);
+            loadedWorld.Player.IsInvulnerable.Should().BeFalse();
+            loadedWorld.Player.Health = 100;
+            loadedWorld.Player.Position.Z = loadedWorld.Player.Sector.Floor.Z;
+            loadedWorld.Player.Sector.SetDamageSpecial(new Helion.World.Special.Specials.SectorDamageSpecial(
+                loadedWorld, loadedWorld.Player.Sector, damage: 20, radSuitLeakChance: 255, damageInterval: 1));
+            for (int t = 0; t < 5; t++)
+                loadedWorld.Tick();
+            loadedWorld.Player.Health.Should().Be(100, "RadSuit floor protection must persist across save/load");
+
+            // Removing RadSuit must immediately resume damaging floor ticks
+            loadedWorld.Player.Inventory.Remove("PB_PowerIronFeet", 1);
+            loadedWorld.Player.Inventory.IsPowerupActive(PowerupType.IronFeet).Should().BeFalse();
+            loadedWorld.Tick();
+            loadedWorld.Player.Health.Should().BeLessThan(100, "removing RadSuit must stop protecting from damaging floor");
+
+            // 4. Verify other PB_Inventory +AUTOACTIVATE pickups (PB_Soulsphere, PB_Megasphere) also activate on pickup
+            loadedWorld.Player.Sector.SetDamageSpecial(null);
+            loadedWorld.Player.Health = 50;
+            loadedWorld.Player.Armor = 0;
+            var soulDef = loadedWorld.EntityManager.DefinitionComposer.GetByName("PB_Soulsphere")!;
+            var soulEntity = loadedWorld.EntityManager.Create(soulDef, loadedWorld.Player.Position, 0, 0, 0, default)!;
+            loadedWorld.PerformItemPickup(loadedWorld.Player, soulEntity);
+            loadedWorld.Player.Health.Should().Be(150, "PB_Soulsphere.Use(true) must heal +100 up to 200");
+
+            var megaDef = loadedWorld.EntityManager.DefinitionComposer.GetByName("PB_Megasphere")!;
+            var megaEntity = loadedWorld.EntityManager.Create(megaDef, loadedWorld.Player.Position, 0, 0, 0, default)!;
+            loadedWorld.PerformItemPickup(loadedWorld.Player, megaEntity);
+            loadedWorld.Player.Health.Should().Be(200, "PB_Megasphere.Use(true) must heal to 200");
+            loadedWorld.Player.Armor.Should().BeGreaterThanOrEqualTo(200, "PB_Megasphere.Use(true) must grant PB_BlueArmor");
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: Ceiling blood never spawns on sky ceilings, skyflatnum matches F_SKY1, and LineTrace reports TRACE_HasHitSky")]
+    public void ProjectBrutality_NoCeilingBloodOnSkyCeilings()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP07", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var rt = world!.ZScriptRuntime!;
+            var composer = world.EntityManager.DefinitionComposer;
+            var tm = world.ArchiveCollection.TextureManager;
+
+            // Find both a sky-ceiling sector and a solid-ceiling sector with valid interior points on MAP07.
+            static bool TryFindSectorPoint(SinglePlayerWorld w, Helion.World.Geometry.Sectors.Sector s, out Vec2D pt)
+            {
+                var box = s.GetBoundingBox();
+                var center = (box.Min + box.Max) * 0.5;
+                if (w.ToSubsector(center.X, center.Y).Sector == s)
+                {
+                    pt = center;
+                    return true;
+                }
+                foreach (var line in s.Lines)
+                {
+                    var seg = line.Segment;
+                    var mid = (seg.Start + seg.End) * 0.5;
+                    var dir = seg.Delta.Unit();
+                    var perp = new Vec2D(-dir.Y, dir.X) * 4.0;
+                    var p1 = mid + perp;
+                    if (w.ToSubsector(p1.X, p1.Y).Sector == s) { pt = p1; return true; }
+                    var p2 = mid - perp;
+                    if (w.ToSubsector(p2.X, p2.Y).Sector == s) { pt = p2; return true; }
+                }
+                pt = default;
+                return false;
+            }
+
+            Helion.World.Geometry.Sectors.Sector? skySector = null;
+            Vec2D skyCenter = default;
+            Helion.World.Geometry.Sectors.Sector? solidSector = null;
+            Vec2D solidCenter = default;
+            for (int i = 0; i < world.Sectors.Count; i++)
+            {
+                var s = world.Sectors[i];
+                if (s.Ceiling.Z - s.Floor.Z < 64) continue;
+                if (skySector == null && tm.IsSkyTexture(s.Ceiling.TextureHandle) && TryFindSectorPoint(world, s, out skyCenter))
+                    skySector = s;
+                else if (solidSector == null && !tm.IsSkyTexture(s.Ceiling.TextureHandle) && TryFindSectorPoint(world, s, out solidCenter))
+                    solidSector = s;
+                if (skySector != null && solidSector != null)
+                    break;
+            }
+            skySector.Should().NotBeNull("MAP07 must have an outdoor sky sector");
+            solidSector.Should().NotBeNull("MAP07 must have an indoor solid-ceiling sector");
+
+            // 1. skyflatnum must resolve to the actual F_SKY1 flat handle and compare equal via ZScript TextureId equality.
+            int skyHandle = rt.ResolveSkyFlatTextureHandle();
+            skyHandle.Should().Be(skySector!.Ceiling.TextureHandle,
+                "ResolveSkyFlatTextureHandle must resolve F_SKY1 in ResourceNamespace.Flats");
+            skyHandle.Should().BeGreaterThan(0);
+
+            var skyTexObj1 = rt.CreateTextureId(skyHandle);
+            var skyTexObj2 = rt.CreateTextureId(skyHandle);
+            ReferenceEquals(skyTexObj1, skyTexObj2).Should().BeTrue("CreateTextureId caches TextureId wrappers");
+
+            // Verify NashGoreStatics.CheckSky returns true under a sky ceiling and false under a solid ceiling.
+            var checkSkyMethod = rt.Program.FindClass("NashGoreStatics")?.FindMethod("CheckSky");
+            checkSkyMethod.Should().NotBeNull();
+
+            var probeDef = composer.GetByName("DoomImp") ?? composer.GetByName("PB_BloodSpot")!;
+            var skyProbe = world.EntityManager.Create(probeDef, new Vec3D(skyCenter.X, skyCenter.Y, skySector.Ceiling.Z - 1.0), 0, 0, 0, default)!;
+            skyProbe.Position.Z = skySector.Ceiling.Z - 1.0;
+            bool isSkyResult = rt.Vm.InvokeMethod(checkSkyMethod!, null, [ZScriptValue.FromRef(rt.GetOrWrapEntity(skyProbe))]).AsBool();
+            isSkyResult.Should().BeTrue("NashGoreStatics.CheckSky must return true when ceilingpic == skyflatnum");
+
+            var solidProbe = world.EntityManager.Create(probeDef, new Vec3D(solidCenter.X, solidCenter.Y, solidSector.Ceiling.Z - 1.0), 0, 0, 0, default)!;
+            solidProbe.Position.Z = solidSector.Ceiling.Z - 1.0;
+            bool isSolidSkyResult = rt.Vm.InvokeMethod(checkSkyMethod!, null, [ZScriptValue.FromRef(rt.GetOrWrapEntity(solidProbe))]).AsBool();
+            isSolidSkyResult.Should().BeFalse("NashGoreStatics.CheckSky must return false under a solid ceiling");
+
+            // Verify FLineTraceData, TraceResults, and LineTracer expose TRACE_Hit* enum constants
+            // (NashGoreBlood.zc checks `t.HitType == t.TRACE_HitCeiling` on an FLineTraceData instance).
+            var traceDataCls = rt.Program.FindClass("FLineTraceData")!;
+            var traceResultsCls = rt.Program.FindClass("TraceResults")!;
+            var lineTracerCls = rt.Program.FindClass("LineTracer")!;
+            foreach (var cls in new[] { traceDataCls, traceResultsCls, lineTracerCls })
+            {
+                cls.TryFindConstant("TRACE_HitNone", out var hitNone).Should().BeTrue();
+                hitNone.AsInt().Should().Be(0);
+                cls.TryFindConstant("TRACE_HitFloor", out var hitFloor).Should().BeTrue();
+                hitFloor.AsInt().Should().Be(1);
+                cls.TryFindConstant("TRACE_HitCeiling", out var hitCeil).Should().BeTrue();
+                hitCeil.AsInt().Should().Be(2);
+                cls.TryFindConstant("TRACE_HitWall", out var hitWall).Should().BeTrue();
+                hitWall.AsInt().Should().Be(3);
+                cls.TryFindConstant("TRACE_HasHitSky", out var hitSky).Should().BeTrue();
+                hitSky.AsInt().Should().Be(6);
+            }
+
+            // 2. Actor.LineTrace upward toward a sky ceiling must return TRACE_HasHitSky (6), NOT TRACE_HitCeiling (2).
+            var lineTraceMethod = rt.Program.FindClass("Actor")!.FindMethod("LineTrace")!;
+            var hitTypeField = traceDataCls.FindField("HitType")!;
+            var hitTexField = traceDataCls.FindField("HitTexture")!;
+
+            skyProbe.Position.Z = skySector.Ceiling.Z - 16.0;
+            var skyTraceData = traceDataCls.CreateInstance(0);
+            rt.Vm.InvokeMethod(lineTraceMethod, rt.GetOrWrapEntity(skyProbe),
+            [
+                ZScriptValue.FromFloat(0.0),   // angle
+                ZScriptValue.FromFloat(32.0),  // distance
+                ZScriptValue.FromFloat(-90.0), // straight up (ZDoom pitch < 0 is up)
+                ZScriptValue.FromInt(2),       // TRF_THRUACTORS
+                ZScriptValue.FromFloat(0.0),
+                ZScriptValue.FromFloat(0.0),
+                ZScriptValue.FromFloat(0.0),
+                ZScriptValue.FromRef(skyTraceData)
+            ]);
+            skyTraceData.GetScriptField(hitTypeField).AsInt().Should().Be(6,
+                "LineTrace hitting a sky ceiling must report TRACE_HasHitSky (6), not TRACE_HitCeiling (2)");
+            var hitTexObj = skyTraceData.GetScriptField(hitTexField).RefVal as ZScriptObject;
+            hitTexObj.Should().NotBeNull();
+            ((int)hitTexObj!.NativeHost!).Should().Be(skyHandle);
+
+            solidProbe.Position.Z = solidSector.Ceiling.Z - 16.0;
+            var solidTraceData = traceDataCls.CreateInstance(0);
+            rt.Vm.InvokeMethod(lineTraceMethod, rt.GetOrWrapEntity(solidProbe),
+            [
+                ZScriptValue.FromFloat(0.0),
+                ZScriptValue.FromFloat(32.0),
+                ZScriptValue.FromFloat(-90.0),
+                ZScriptValue.FromInt(2),
+                ZScriptValue.FromFloat(0.0),
+                ZScriptValue.FromFloat(0.0),
+                ZScriptValue.FromFloat(0.0),
+                ZScriptValue.FromRef(solidTraceData)
+            ]);
+            solidTraceData.GetScriptField(hitTypeField).AsInt().Should().Be(2,
+                "LineTrace hitting a solid ceiling must still report TRACE_HitCeiling (2)");
+
+            // 3. Invoking NashGoreBloodBase.SpawnCeilingBlood() outdoors (both mid-air where 32-unit traces hit nothing
+            //    and right beneath a sky ceiling where upward traces hit F_SKY1) must spawn ZERO PB_BloodSpotCeiling entities.
+            var ceilBloodDef = composer.GetByName("PB_BloodSpotCeiling")!;
+            var bloodSpawnerDef = composer.GetByName("PB_MuchBlood")!;
+            var spawnCeilingBloodMethod = rt.Program.FindClass("NashGoreBloodBase")!.FindMethod("SpawnCeilingBlood")!;
+
+            int CountCeilBlood()
+            {
+                int c = 0;
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsDisposed && e.Definition.Id == ceilBloodDef.Id)
+                        c++;
+                return c;
+            }
+
+            int beforeSky = CountCeilBlood();
+            // 3a. Mid-air under an outdoor sky ceiling (traces hit nothing -> TRACE_HitNone == 0 != t.TRACE_HitCeiling == 2).
+            var skyMidAirSource = world.EntityManager.Create(bloodSpawnerDef, new Vec3D(skyCenter.X, skyCenter.Y, skySector.Floor.Z + 16.0), 0, 0, 0, default)!;
+            skyMidAirSource.Position.Z = skySector.Floor.Z + 16.0;
+            for (int i = 0; i < 40; i++)
+                rt.Vm.InvokeMethod(spawnCeilingBloodMethod, rt.GetOrWrapEntity(skyMidAirSource), ReadOnlySpan<ZScriptValue>.Empty);
+            CountCeilBlood().Should().Be(beforeSky,
+                "SpawnCeilingBlood() in open air when LineTrace hits nothing must never spawn PB_BloodSpotCeiling");
+
+            // 3b. Right beneath a sky ceiling (traces hit F_SKY1 -> TRACE_HasHitSky == 6 != t.TRACE_HitCeiling == 2).
+            var skyBloodSource = world.EntityManager.Create(bloodSpawnerDef, new Vec3D(skyCenter.X, skyCenter.Y, skySector.Ceiling.Z - 12.0), 0, 0, 0, default)!;
+            skyBloodSource.Position.Z = skySector.Ceiling.Z - 12.0;
+            for (int i = 0; i < 40; i++)
+                rt.Vm.InvokeMethod(spawnCeilingBloodMethod, rt.GetOrWrapEntity(skyBloodSource), ReadOnlySpan<ZScriptValue>.Empty);
+            CountCeilBlood().Should().Be(beforeSky,
+                "SpawnCeilingBlood() beneath a sky ceiling must never spawn PB_BloodSpotCeiling");
+
+            // 4. Invoking SpawnCeilingBlood() beneath a solid ceiling MUST spawn PB_BloodSpotCeiling entities.
+            int beforeSolid = CountCeilBlood();
+            var solidBloodSource = world.EntityManager.Create(bloodSpawnerDef, new Vec3D(solidCenter.X, solidCenter.Y, solidSector.Ceiling.Z - 12.0), 0, 0, 0, default)!;
+            solidBloodSource.Position.Z = solidSector.Ceiling.Z - 12.0;
+            for (int i = 0; i < 40; i++)
+                rt.Vm.InvokeMethod(spawnCeilingBloodMethod, rt.GetOrWrapEntity(solidBloodSource), ReadOnlySpan<ZScriptValue>.Empty);
+            CountCeilBlood().Should().BeGreaterThan(beforeSolid,
+                "SpawnCeilingBlood() beneath a solid ceiling must still spawn PB_BloodSpotCeiling");
+
+            // 5. Verify ModelRenderer.IsFlatCeilingDecalOnSky allows solid-ceiling decals and culls any pre-existing saved sky-ceiling decals.
+            var solidBlood = world.EntityManager.Create(ceilBloodDef, new Vec3D(solidCenter.X, solidCenter.Y, solidSector.Ceiling.Z), 0, 0, 0, default)!;
+            world.Tick();
+            solidBlood.IsDisposed.Should().BeFalse("PB_BloodSpotCeiling spawned under a solid ceiling must remain alive");
+
+            var bdplIdx = archives!.EntityFrameTable.GetSpriteIndex("BDPL");
+            var ceilModel = archives.Models.TryGetModelFrame(ceilBloodDef.Id, bdplIdx, 0)!;
+            ceilModel.Should().NotBeNull();
+            Helion.Render.OpenGL.Renderers.Legacy.World.Models.ModelRenderer.IsFlatCeilingDecalOnSky(solidBlood, ceilModel)
+                .Should().BeFalse();
+
+            // Simulate a pre-existing saved PB_BloodSpotCeiling stuck on a sky sector -> renderer must skip it.
+            solidBlood.Sector = skySector;
+            solidBlood.LowestCeilingZ = skySector.Ceiling.Z;
+            solidBlood.Position.Z = skySector.Ceiling.Z;
+            Helion.Render.OpenGL.Renderers.Legacy.World.Models.ModelRenderer.IsFlatCeilingDecalOnSky(solidBlood, ceilModel)
+                .Should().BeTrue("flat ceiling decals already saved on sky ceilings must not render");
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: Deep below-origin sprites (NashGoreSquishyGibs SQSHA0) keep their anchor offset instead of stretching above ceilings into the sky")]
+    public void ProjectBrutality_SquishyGibsSpriteOffsetDoesNotStretchAboveCeiling()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP07", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var composer = world!.EntityManager.DefinitionComposer;
+
+            // Load the real SQSHA0 sprite from Project Brutality and verify its dimensions/offset.
+            var sqshImg = archives!.ImageRetriever.Get("SQSHA0", ResourceNamespace.Sprites);
+            sqshImg.Should().NotBeNull("SQSHA0 must exist in Project Brutality");
+            sqshImg!.Height.Should().Be(80);
+            sqshImg.Offset.Y.Should().Be(49);
+
+            // Spawn NashGoreSquishyGibs in a sector with CeilingZ - FloorZ <= 147 (e.g. 120 units high).
+            var squishyDef = composer.GetByName("NashGoreSquishyGibs");
+            squishyDef.Should().NotBeNull();
+            Helion.World.Geometry.Sectors.Sector? testSec = null;
+            Vec2D testPt = default;
+            for (int i = 0; i < world.Sectors.Count; i++)
+            {
+                var s = world.Sectors[i];
+                double h = s.Ceiling.Z - s.Floor.Z;
+                if (h >= 64 && h <= 140)
+                {
+                    var box = s.GetBoundingBox();
+                    var c = (box.Min + box.Max) * 0.5;
+                    if (world.ToSubsector(c.X, c.Y).Sector == s)
+                    {
+                        testSec = s;
+                        testPt = c;
+                        break;
+                    }
+                }
+            }
+            testSec.Should().NotBeNull("MAP07 must have a sector between 64 and 140 units tall");
+
+            var gib = world.EntityManager.Create(squishyDef!, new Vec3D(testPt.X, testPt.Y, testSec!.Floor.Z), 0, 0, 0, default)!;
+            world.Tick();
+            gib.IsDisposed.Should().BeFalse("NashGoreSquishyGibs must remain alive when CeilingZ - FloorZ <= 147");
+
+            double expectedHeight = testSec.Ceiling.Z - testSec.Floor.Z;
+            gib.Scale.Y.Should().BeApproximately(expectedHeight / 49.0, 1e-4);
+
+            // ComputeSpriteOffsetZ must preserve SQSHA0's -31px offset rather than clamping it to -1px.
+            int offsetZ = Helion.Render.OpenGL.Renderers.Legacy.World.Entities.EntityRenderer.ComputeSpriteOffsetZ(
+                sqshImg.Height,
+                sqshImg.Offset.Y,
+                sqshImg.BlankRowsFromBottom,
+                texScaleY: 1.0,
+                entityScaleY: gib.Scale.Y,
+                zAboveFloor: gib.Position.Z - gib.HighestFloorSector.Floor.Z,
+                skipClip: false,
+                isInventoryPickup: false,
+                spriteClip: true,
+                spriteClipMin: 16,
+                spriteClipFactorMax: 0.02f);
+
+            offsetZ.Should().Be(sqshImg.Offset.Y - sqshImg.Height,
+                "SQSHA0 intentionally sinks 31px below origin so its top aligns flush to CeilingZ");
+
+            double renderedTopZ = gib.Position.Z + (offsetZ + sqshImg.Height) * gib.Scale.Y;
+            renderedTopZ.Should().BeApproximately(testSec.Ceiling.Z, 0.01,
+                "NashGoreSquishyGibs top must match CeilingZ rather than overshooting above ceilings into the sky");
+
+            // Standard Doom sprites with small foot-sinks (<= 10px) must STILL receive normal sprite-clip lifting.
+            int impOffsetZ = Helion.Render.OpenGL.Renderers.Legacy.World.Entities.EntityRenderer.ComputeSpriteOffsetZ(
+                textureHeight: 56, textureOffsetY: 50, blankRowsFromBottom: 0, texScaleY: 1.0, entityScaleY: 1.0,
+                zAboveFloor: 0, skipClip: false, isInventoryPickup: false, spriteClip: true, spriteClipMin: 16, spriteClipFactorMax: 0.02f);
+            impOffsetZ.Should().Be(-1, "normal Doom monster small foot-sink (6px) must still be lifted by sprite-clip");
+
+            int spidCorpseOffsetZ = Helion.Render.OpenGL.Renderers.Legacy.World.Entities.EntityRenderer.ComputeSpriteOffsetZ(
+                textureHeight: 38, textureOffsetY: 31, blankRowsFromBottom: 0, texScaleY: 1.0, entityScaleY: 1.0,
+                zAboveFloor: 0, skipClip: false, isInventoryPickup: false, spriteClip: true, spriteClipMin: 16, spriteClipFactorMax: 0.02f);
+            spidCorpseOffsetZ.Should().Be(0, "normal Doom corpse small foot-sink (7px) must still be lifted by sprite-clip");
+
+            // High-res sprite scaled down via texScaleY (20px * 0.25 = 5 world units <= 10) must still be lifted.
+            int hdOffsetZ = Helion.Render.OpenGL.Renderers.Legacy.World.Entities.EntityRenderer.ComputeSpriteOffsetZ(
+                textureHeight: 200, textureOffsetY: 180, blankRowsFromBottom: 0, texScaleY: 0.25, entityScaleY: 1.0,
+                zAboveFloor: 0, skipClip: false, isInventoryPickup: false, spriteClip: true, spriteClipMin: 16, spriteClipFactorMax: 0.02f);
+            hdOffsetZ.Should().Be(-4, "HD sprite with small world-space sink (5 units) must still be lifted");
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: ZScript ammo subclasses resolve via GetParentAmmo, pick up cleanly into base ammo, and migrate legacy savegame duplicates")]
+    public void ProjectBrutality_AmmoSubclassesResolveViaGetParentAmmoAndPickUpCleanly()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP07", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var composer = world!.EntityManager.DefinitionComposer;
+            var player = world.Player;
+
+            // 1. Verify GetParentAmmo-driven BaseInventoryName resolution for all PB ammo families and weapon magazines.
+            var expectedMappings = new (string Subclass, string ExpectedBase)[]
+            {
+                ("PB_Shell", "PB_Shell"),
+                ("PB_ShellBox", "PB_Shell"),
+                ("PB_SingleShell", "PB_Shell"),
+                ("PB_SingleShellSlug", "PB_Shell"),
+                ("PB_SingleShellDragonsBreath", "PB_Shell"),
+                ("PB_LowCalMag", "PB_LowCalMag"),
+                ("PB_LowCalBox", "PB_LowCalMag"),
+                ("PB_LowCalRound", "PB_LowCalMag"),
+                ("PB_MagnumRound", "PB_LowCalMag"),
+                ("PB_HighCalMag", "PB_HighCalMag"),
+                ("PB_HighCalBox", "PB_HighCalMag"),
+                ("PB_HighCalRound", "PB_HighCalMag"),
+                ("PB_HigherCalRound", "PB_HighCalMag"),
+                ("PB_MissileRound", "PB_HighCalMag"),
+                ("PB_RocketAmmo", "PB_RocketAmmo"),
+                ("PB_RocketBox", "PB_RocketAmmo"),
+                ("PB_SGLAmmo", "PB_RocketAmmo"),
+                ("PB_SGLAmmoAcid", "PB_RocketAmmo"),
+                ("PB_SGLAmmoCryo", "PB_RocketAmmo"),
+                ("PB_SGLAmmoFire", "PB_RocketAmmo"),
+                ("PB_SGLAmmoSticky", "PB_RocketAmmo"),
+                ("PB_Cell", "PB_Cell"),
+                ("PB_CellPack", "PB_Cell"),
+                ("PB_DTech", "PB_DTech"),
+                ("PB_DTechLarge", "PB_DTech"),
+                ("PB_PermaDTech", "PB_DTech"),
+                ("PB_PermaDTechLarge", "PB_DTech"),
+                // PB_WeaponAmmo subclasses must stay distinct weapon magazines, NOT collapse into PB_WeaponAmmo.
+                ("ShotgunAmmo", "ShotgunAmmo"),
+                ("DeagleAmmo", "DeagleAmmo"),
+                ("RevolverAmmo", "RevolverAmmo"),
+                ("PlasmaAmmo", "PlasmaAmmo"),
+            };
+
+            foreach (var (sub, expectedBase) in expectedMappings)
+            {
+                var def = composer.GetByExactName(sub);
+                def.Should().NotBeNull($"Project Brutality must define {sub}");
+                Helion.World.Entities.Inventories.Inventory.GetBaseInventoryName(def!).Should().BeEquivalentTo(expectedBase,
+                    $"{sub} must resolve its parent ammo to {expectedBase} via GetParentAmmo()");
+            }
+
+            // 2. Picking up PB_Backpack must not create separate PB_ShellBox / PB_SingleShell / PB_SGLAmmo inventory items.
+            var backpackDef = composer.GetByExactName("PB_Backpack")!;
+            var backpackEnt = world.EntityManager.Create(backpackDef, player.Position, 0, 0, 0, default)!;
+            world.PerformItemPickup(player, backpackEnt);
+
+            var invModel = new Helion.Models.InventoryModel { Items = [], Weapons = [], Powerups = [] };
+            player.Inventory.ToInventoryModel(invModel);
+            invModel.Items.Select(x => x.Name).Should().NotContain(
+                n => n.Equals("PB_ShellBox", StringComparison.OrdinalIgnoreCase) ||
+                     n.Equals("PB_SingleShell", StringComparison.OrdinalIgnoreCase) ||
+                     n.Equals("PB_SGLAmmo", StringComparison.OrdinalIgnoreCase),
+                "PB_Backpack must store ammo under canonical base ammo classes, not subclass boxes");
+
+            // 3. With PB_Shell at 43/100 (matching the bug report), picking up two PB_ShellBox items must add +12 each (43 -> 55 -> 67).
+            var shellDef = composer.GetByExactName("PB_Shell")!;
+            var shellBoxDef = composer.GetByExactName("PB_ShellBox")!;
+            player.Inventory.SetAmount(shellDef, 43);
+            player.Inventory.Amount(shellDef).Should().Be(43);
+
+            string? lastPickupMsg = null;
+            world.PlayerMessage += (_, e) => lastPickupMsg = e.Args.Message;
+
+            var box1 = world.EntityManager.Create(shellBoxDef, player.Position, 0, 0, 0, default)!;
+            world.PerformItemPickup(player, box1);
+            box1.IsDisposed.Should().BeTrue("first PB_ShellBox must be picked up when PB_Shell is 43/100");
+            player.Inventory.Amount(shellDef).Should().Be(55);
+            lastPickupMsg.Should().Be("+12 Shotgun Shells");
+
+            var box2 = world.EntityManager.Create(shellBoxDef, player.Position, 0, 0, 0, default)!;
+            world.PerformItemPickup(player, box2);
+            box2.IsDisposed.Should().BeTrue("second PB_ShellBox must be picked up when PB_Shell is 55/100");
+            player.Inventory.Amount(shellDef).Should().Be(67);
+
+            // At full 100/100 shells, PB_ShellBox must NOT be picked up.
+            player.Inventory.SetAmount(shellDef, 100);
+            var boxFull = world.EntityManager.Create(shellBoxDef, player.Position, 0, 0, 0, default)!;
+            world.PerformItemPickup(player, boxFull);
+            boxFull.IsDisposed.Should().BeFalse("PB_ShellBox must remain on the ground when PB_Shell is already full (100/100)");
+            player.Inventory.Amount(shellDef).Should().Be(100);
+
+            // Also verify PB_RocketBox -> PB_RocketAmmo, PB_LowCalBox -> PB_LowCalMag, PB_HighCalBox -> PB_HighCalMag, PB_CellPack -> PB_Cell.
+            var boxChecks = new (string BoxName, string BaseName, int ExpectedGain)[]
+            {
+                ("PB_RocketBox", "PB_RocketAmmo", 6),
+                ("PB_LowCalBox", "PB_LowCalMag", 60),
+                ("PB_HighCalBox", "PB_HighCalMag", 60),
+                ("PB_CellPack", "PB_Cell", 100),
+            };
+            foreach (var (boxName, baseName, gain) in boxChecks)
+            {
+                var baseDef = composer.GetByExactName(baseName)!;
+                var boxDef = composer.GetByExactName(boxName)!;
+                player.Inventory.SetAmount(baseDef, 10);
+                var boxEnt = world.EntityManager.Create(boxDef, player.Position, 0, 0, 0, default)!;
+                world.PerformItemPickup(player, boxEnt);
+                boxEnt.IsDisposed.Should().BeTrue($"{boxName} must be picked up into {baseName}");
+                player.Inventory.Amount(baseDef).Should().Be(10 + gain);
+            }
+
+            // 4. Verify legacy savegame migration (stale PB_ShellBox=100 alongside PB_Shell=43, and PB_SGLAmmo=100 before PB_RocketAmmo=68).
+            var legacyModel = new Helion.Models.PlayerModel
+            {
+                Inventory = new Helion.Models.InventoryModel
+                {
+                    Items =
+                    [
+                        new Helion.Models.InventoryItemModel { Name = "PB_Backpack", Amount = 1 },
+                        new Helion.Models.InventoryItemModel { Name = "PB_SGLAmmo", Amount = 100 },
+                        new Helion.Models.InventoryItemModel { Name = "PB_Shell", Amount = 43 },
+                        new Helion.Models.InventoryItemModel { Name = "PB_ShellBox", Amount = 100 },
+                        new Helion.Models.InventoryItemModel { Name = "PB_SingleShell", Amount = 100 },
+                        new Helion.Models.InventoryItemModel { Name = "PB_RocketAmmo", Amount = 68 },
+                    ],
+                    Weapons = [],
+                    Powerups = []
+                }
+            };
+
+            var migrated = new Helion.World.Entities.Inventories.Inventory(legacyModel, player, composer);
+            migrated.Amount("PB_Shell").Should().Be(43, "canonical PB_Shell=43 must not be overwritten by stale PB_ShellBox=100");
+            migrated.Amount("PB_ShellBox").Should().Be(43, "querying PB_ShellBox must read canonical PB_Shell amount");
+            migrated.Amount("PB_RocketAmmo").Should().Be(68, "canonical PB_RocketAmmo=68 must win even when stale PB_SGLAmmo=100 appeared earlier");
+            migrated.Add(shellBoxDef, 12).Should().BeTrue("picking up PB_ShellBox after loading a legacy save must succeed");
+            migrated.Amount("PB_Shell").Should().Be(55);
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: Health and armor pickups report exact gain messages, obey caps, and never attach shadow inventory")]
+    public void ProjectBrutality_HealthAndArmorPickupMessagesAndCaps()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var composer = world!.EntityManager.DefinitionComposer;
+            var player = world.Player;
+            string? lastMsg = null;
+            world.PlayerMessage += (_, e) => lastMsg = e.Args.Message;
+
+            (bool PickedUp, string? Message, int NewHp, int NewArmor) TryPick(string className, int hp, int armor, string? armorDefName = null)
+            {
+                player.Health = hp;
+                player.Armor = armor;
+                player.ArmorDefinition = armorDefName != null ? composer.GetByExactName(armorDefName) : null;
+                lastMsg = null;
+                var def = composer.GetByExactName(className);
+                def.Should().NotBeNull($"{className} must exist");
+                var ent = world.EntityManager.Create(def!, player.Position, 0, 0, 0, default)!;
+                if (ent.Definition.HasScriptTouch)
+                    world.ZScriptRuntime?.InvokeTouch(ent, player);
+                world.PerformItemPickup(player, ent);
+                bool pickedUp = ent.IsDisposed;
+                if (!pickedUp)
+                    world.EntityManager.Destroy(ent);
+                output.WriteLine($"  {className} @ HP={hp}, AP={armor} ({armorDefName ?? "none"}) => pickedUp={pickedUp}, msg='{lastMsg}', HP->{player.Health}, AP->{player.Armor}");
+                return (pickedUp, lastMsg, player.Health, player.Armor);
+            }
+
+            // 1. Overhealed state (matching quicksave24: HP=289, AP=437 PB_BlueArmor):
+            // PB_Stimpack & PB_Medikit must NOT be picked up (no negative "+-189 HP" messages!) and must never attach shadow inventory.
+            var stimOver = TryPick("PB_Stimpack", 289, 437, "PB_BlueArmor");
+            stimOver.PickedUp.Should().BeFalse("PB_Stimpack must not be picked up when already overhealed at 289 HP");
+            stimOver.Message.Should().BeNull();
+            stimOver.NewHp.Should().Be(289);
+
+            var mediOver = TryPick("PB_Medikit", 289, 437, "PB_BlueArmor");
+            mediOver.PickedUp.Should().BeFalse("PB_Medikit must not be picked up when already overhealed at 289 HP");
+            mediOver.Message.Should().BeNull();
+            mediOver.NewHp.Should().Be(289);
+
+            // 2. Hurt & low-HP states: Medikit LowMessage formatting + repeated pickups must all consume cleanly.
+            var mediLow = TryPick("PB_Medikit", 15, 0);
+            mediLow.PickedUp.Should().BeTrue();
+            mediLow.NewHp.Should().Be(40);
+            mediLow.Message.Should().Be("Medikit (+25 much needed HP)");
+
+            var mediMid = TryPick("PB_Medikit", 50, 0);
+            mediMid.PickedUp.Should().BeTrue("2nd PB_Medikit must be consumed cleanly, not blocked by a shadow item");
+            mediMid.NewHp.Should().Be(75);
+            mediMid.Message.Should().Be("Medikit (+25 HP)");
+
+            var mediCap = TryPick("PB_Medikit", 90, 0);
+            mediCap.PickedUp.Should().BeTrue();
+            mediCap.NewHp.Should().Be(100);
+            mediCap.Message.Should().Be("Medikit (+10 HP)");
+
+            var mediFull = TryPick("PB_Medikit", 100, 0);
+            mediFull.PickedUp.Should().BeFalse("PB_Medikit must not be picked up at 100 HP");
+            mediFull.Message.Should().BeNull();
+
+            var stim1 = TryPick("PB_Stimpack", 50, 0);
+            stim1.PickedUp.Should().BeTrue();
+            stim1.NewHp.Should().Be(60);
+            stim1.Message.Should().Be("Stimpack (+10 HP)");
+
+            var stim2 = TryPick("PB_Stimpack", 95, 0);
+            stim2.PickedUp.Should().BeTrue("2nd PB_Stimpack must be consumed cleanly");
+            stim2.NewHp.Should().Be(100);
+            stim2.Message.Should().Be("Stimpack (+5 HP)");
+
+            var stimFull = TryPick("PB_Stimpack", 100, 0);
+            stimFull.PickedUp.Should().BeFalse();
+            stimFull.Message.Should().BeNull();
+
+            // 3. Health bonuses (+ALWAYSPICKUP vs dropped/demon/cruelty -ALWAYSPICKUP).
+            var hb1 = TryPick("PB_HealthBonus", 289, 437, "PB_BlueArmor");
+            hb1.PickedUp.Should().BeTrue();
+            hb1.NewHp.Should().Be(291);
+            hb1.Message.Should().Be("Health Bonus (+2 HP)");
+
+            var hbNearCap = TryPick("PB_HealthBonus", 499, 437, "PB_BlueArmor");
+            hbNearCap.PickedUp.Should().BeTrue();
+            hbNearCap.NewHp.Should().Be(500);
+            hbNearCap.Message.Should().Be("Health Bonus (+1 HP)");
+
+            var hbAtCap = TryPick("PB_HealthBonus", 500, 437, "PB_BlueArmor");
+            hbAtCap.PickedUp.Should().BeTrue("map PB_HealthBonus has +INVENTORY.ALWAYSPICKUP");
+            hbAtCap.NewHp.Should().Be(500);
+            hbAtCap.Message.Should().Be("Health Bonus (+0 HP)");
+
+            foreach (var (clsName, gain) in new[] { ("PB_HealthBonusDropped", 2), ("PB_DemonHPBonus", 2), ("PB_CrueltyHPBonus", 1) })
+            {
+                var p1 = TryPick(clsName, 289, 437, "PB_BlueArmor");
+                p1.PickedUp.Should().BeTrue($"{clsName} 1st pickup below 500 HP must succeed");
+                p1.NewHp.Should().Be(289 + gain);
+                p1.Message.Should().Be($"Health Bonus (+{gain} HP)");
+
+                var p2 = TryPick(clsName, 291, 437, "PB_BlueArmor");
+                p2.PickedUp.Should().BeTrue($"{clsName} 2nd pickup below 500 HP must also be consumed");
+                p2.NewHp.Should().Be(291 + gain);
+                p2.Message.Should().Be($"Health Bonus (+{gain} HP)");
+
+                var pFull = TryPick(clsName, 500, 437, "PB_BlueArmor");
+                pFull.PickedUp.Should().BeFalse($"{clsName} has -INVENTORY.ALWAYSPICKUP and must not be picked up at 500 HP");
+                pFull.Message.Should().BeNull();
+            }
+
+            // 4. Armor bonuses (+ALWAYSPICKUP vs dropped/demon/cruelty -ALWAYSPICKUP) and BasicArmorBonus SavePercent.
+            var ab0 = TryPick("PB_ArmorBonus", 100, 0);
+            ab0.PickedUp.Should().BeTrue();
+            ab0.NewArmor.Should().Be(2);
+            ab0.Message.Should().Be("Armor Bonus (+2 AP)");
+            player.ArmorDefinition.Should().NotBeNull();
+            player.ArmorDefinition!.Properties.Armor.SavePercent.Should().BeGreaterThan(30.0,
+                "BasicArmorBonus must grant ~33.335% save percent, not 0.333333%");
+
+            var abMid = TryPick("PB_ArmorBonus", 289, 437, "PB_BlueArmor");
+            abMid.PickedUp.Should().BeTrue();
+            abMid.NewArmor.Should().Be(439);
+            abMid.Message.Should().Be("Armor Bonus (+2 AP)");
+            player.ArmorDefinition!.Name.Should().Be("PB_BlueArmor");
+
+            var abNearCap = TryPick("PB_ArmorBonus", 289, 499, "PB_BlueArmor");
+            abNearCap.PickedUp.Should().BeTrue();
+            abNearCap.NewArmor.Should().Be(500);
+            abNearCap.Message.Should().Be("Armor Bonus (+1 AP)");
+
+            var abAtCap = TryPick("PB_ArmorBonus", 289, 500, "PB_BlueArmor");
+            abAtCap.PickedUp.Should().BeTrue("map PB_ArmorBonus inherits +INVENTORY.ALWAYSPICKUP");
+            abAtCap.NewArmor.Should().Be(500);
+            abAtCap.Message.Should().Be("Armor Bonus (+0 AP)");
+
+            foreach (var (clsName, gain) in new[] { ("PB_ArmorBonusDropped", 2), ("PB_DemonAPBonus", 2), ("PB_CrueltyAPBonus", 1) })
+            {
+                var p1 = TryPick(clsName, 289, 437, "PB_BlueArmor");
+                p1.PickedUp.Should().BeTrue($"{clsName} 1st pickup below 500 AP must succeed");
+                p1.NewArmor.Should().Be(437 + gain);
+                p1.Message.Should().Be($"Armor Bonus (+{gain} AP)");
+
+                var p2 = TryPick(clsName, 289, 439, "PB_BlueArmor");
+                p2.PickedUp.Should().BeTrue($"{clsName} 2nd pickup below 500 AP must also be consumed cleanly");
+                p2.NewArmor.Should().Be(439 + gain);
+                p2.Message.Should().Be($"Armor Bonus (+{gain} AP)");
+
+                var pFull = TryPick(clsName, 289, 500, "PB_BlueArmor");
+                pFull.PickedUp.Should().BeFalse($"{clsName} has -INVENTORY.ALWAYSPICKUP and must not be picked up at 500 AP");
+                pFull.Message.Should().BeNull();
+            }
+
+            // 5. Armor vests (PB_GreenArmor, PB_BlueArmor): TryPickup runs BEFORE native give with real SavePercent/SaveAmount.
+            var gaFresh = TryPick("PB_GreenArmor", 100, 0);
+            gaFresh.PickedUp.Should().BeTrue("PB_GreenArmor at 0 AP must be picked up and consumed");
+            gaFresh.NewArmor.Should().Be(100);
+            gaFresh.Message.Should().Be("Light Recon Armor (100 AP)");
+            player.ArmorDefinition!.Name.Should().Be("PB_GreenArmor");
+
+            var baUpgrade = TryPick("PB_BlueArmor", 100, 50, "PB_GreenArmor");
+            baUpgrade.PickedUp.Should().BeTrue("PB_BlueArmor must upgrade from 50 AP PB_GreenArmor");
+            baUpgrade.NewArmor.Should().Be(200);
+            baUpgrade.Message.Should().Be("Heavy Assault Armor (200 AP)");
+            player.ArmorDefinition!.Name.Should().Be("PB_BlueArmor");
+
+            var gaDowngrade = TryPick("PB_GreenArmor", 100, 100, "PB_BlueArmor");
+            gaDowngrade.PickedUp.Should().BeFalse("PB_Armor.TryPickup must reject weaker Green Armor when wearing 100 Blue Armor");
+            gaDowngrade.NewArmor.Should().Be(100);
+            player.ArmorDefinition!.Name.Should().Be("PB_BlueArmor");
+
+            var baOver = TryPick("PB_BlueArmor", 289, 437, "PB_BlueArmor");
+            baOver.PickedUp.Should().BeFalse("PB_BlueArmor must not be picked up when already at 437 AP");
+            baOver.NewArmor.Should().Be(437);
+
+            // Wearing 90 Green Armor (>80% capacity): rejected automatically, accepted when holding USE.
+            var gaRedundant = TryPick("PB_GreenArmor", 100, 90, "PB_GreenArmor");
+            gaRedundant.PickedUp.Should().BeFalse("PB_GreenArmor at 90 AP (<20 delta) must be rejected without USE");
+            gaRedundant.NewArmor.Should().Be(90);
+
+            player.TickCommand.Add(Helion.World.Entities.Players.TickCommands.Use);
+            try
+            {
+                var gaManual = TryPick("PB_GreenArmor", 100, 90, "PB_GreenArmor");
+                gaManual.PickedUp.Should().BeTrue("holding USE must allow manually picking up PB_GreenArmor at 90 AP");
+                gaManual.NewArmor.Should().Be(100);
+                gaManual.Message.Should().Be("Light Recon Armor (100 AP)");
+            }
+            finally
+            {
+                player.TickCommand.Clear();
+            }
+
+            // 6. Powerup pickups (PB_Berserk, PB_Soulsphere, PB_Megasphere).
+            var zerkLow = TryPick("PB_Berserk", 15, 0);
+            zerkLow.PickedUp.Should().BeTrue();
+            zerkLow.NewHp.Should().Be(100);
+            zerkLow.Message.Should().Be("Berserk Pack (+85 much needed HP)");
+
+            var zerkOver = TryPick("PB_Berserk", 289, 437, "PB_BlueArmor");
+            zerkOver.PickedUp.Should().BeTrue();
+            zerkOver.NewHp.Should().Be(289);
+            zerkOver.Message.Should().Be("Berserk Pack (+0 HP)");
+
+            var soulLow = TryPick("PB_Soulsphere", 15, 0);
+            soulLow.PickedUp.Should().BeTrue();
+            soulLow.NewHp.Should().Be(115);
+            soulLow.Message.Should().Be("Soulsphere (+100 much needed HP)");
+
+            var soulPartial = TryPick("PB_Soulsphere", 150, 0);
+            soulPartial.PickedUp.Should().BeTrue();
+            soulPartial.NewHp.Should().Be(200);
+            soulPartial.Message.Should().Be("Soulsphere (+50 HP)");
+
+            var mega = TryPick("PB_Megasphere", 50, 0);
+            mega.PickedUp.Should().BeTrue();
+            mega.NewHp.Should().Be(200);
+            mega.NewArmor.Should().Be(200);
+            mega.Message.Should().Be("Megasphere (200 HP/AP)");
+
+            // 7. No shadow Health / BasicArmorPickup / BasicArmorBonus items should ever linger in player.ScriptInventory.
+            var shadowHpAp = (player.ScriptInventory ?? [])
+                .Where(inv => !inv.IsDestroyed &&
+                    (inv.Class.IsDescendantOf("Health") ||
+                     inv.Class.IsDescendantOf("BasicArmorPickup") ||
+                     inv.Class.IsDescendantOf("BasicArmorBonus")))
+                .Select(inv => inv.Class.Name)
+                .ToList();
+            shadowHpAp.Should().BeEmpty("instant-consume Health and Armor pickups must never attach shadow ScriptInventory objects");
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: Dynamic ammo pickup sprites (PB_Ammo) persist across save/load and recover on legacy saves")]
+    public void ProjectBrutality_AmmoPickupScriptSpritesPersistAndRecoverOnSaveLoad()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var composer = world!.EntityManager.DefinitionComposer;
+            var frameTable = world.ArchiveCollection.EntityFrameTable;
+            int invisibleIdx = frameTable.InvisibleSpriteIndex;
+
+            var ammoCases = new (string ClassName, string ExpectedSprite)[]
+            {
+                ("PB_ShellBox", "SB0X"),
+                ("PB_Shell", "SHE1"),
+                ("PB_RocketBox", "BR0K"),
+                ("PB_RocketAmmo", "R0CK"),
+                ("PB_LowCalMag", "MBLK"),
+                ("PB_LowCalBox", "AMOK"),
+                ("PB_HighCalMag", "CL1P"),
+                ("PB_HighCalBox", "AMM0"),
+            };
+
+            var spawnedIds = new Dictionary<int, (string ClassName, string ExpectedSprite)>();
+            for (int i = 0; i < ammoCases.Length; i++)
+            {
+                var (clsName, expectedSprite) = ammoCases[i];
+                var def = composer.GetByExactName(clsName);
+                def.Should().NotBeNull($"{clsName} must exist");
+                var pos = world.Player.Position + new Vec3D(256 + i * 32, 0, 0);
+                var ent = world.EntityManager.Create(def!, pos, 0, 0, 0, default)!;
+                spawnedIds[ent.Id] = (clsName, expectedSprite);
+            }
+
+            // Advance 3 ticks so PB_Ammo runs `TNT1 A 1 PB_SetAmmoSprite` -> `#### A -1` (KeepSprite).
+            for (int t = 0; t < 3; t++)
+                world.Tick();
+
+            foreach (var (id, (clsName, expectedSprite)) in spawnedIds)
+            {
+                var ent = world.EntityManager.FindById(id)!;
+                ent.FrameState.Frame.KeepSprite.Should().BeTrue($"{clsName} should rest on #### A -1");
+                frameTable.GetSpriteName(ent.ScriptSpriteIndex).Should().Be(expectedSprite,
+                    $"{clsName} must set ScriptSpriteIndex to {expectedSprite}");
+                Helion.Render.OpenGL.Renderers.Legacy.World.LegacyWorldRenderer
+                    .IsEntitySpriteInvisible(ent, invisibleIdx).Should().BeFalse();
+            }
+
+            // Serialize WorldModel
+            var rawModel = world.ToWorldModel();
+            byte[] serialized = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                rawModel, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel);
+
+            var mapDef = archives!.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+            var map = archives.FindMap("MAP01")!;
+            var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+            zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var om).Should().BeTrue();
+            om!.Behavior = map.Behavior;
+            var sk = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+
+            // 1. New save/load round-trip: EntityModel.ScriptSprite must persist and restore exact sprites on frame 0.
+            var newModel = System.Text.Json.JsonSerializer.Deserialize(
+                serialized, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+            foreach (var (id, (clsName, expectedSprite)) in spawnedIds)
+            {
+                var em = newModel.Entities.First(e => e.Id == id);
+                em.ScriptSprite.Should().Be(expectedSprite, $"EntityModel for {clsName} must serialize ScriptSprite");
+            }
+
+            using (var gd = new GlobalData())
+            using (var loadedWorld = WorldLayer.CreateWorldGeometry(
+                gd, WorldAllocator.CreateConfig(), new MockAudioSystem(), archives, new Profiler(),
+                mapDef, sk, om, null, newModel, new DoomRandom(), unitTest: true)!)
+            {
+                loadedWorld.Start(newModel);
+                loadedWorld.Finalize(false);
+                var loadedFrameTable = loadedWorld.ArchiveCollection.EntityFrameTable;
+                var loadedTm = loadedWorld.ArchiveCollection.TextureManager;
+                foreach (var (id, (clsName, expectedSprite)) in spawnedIds)
+                {
+                    var ent = loadedWorld.EntityManager.FindById(id)!;
+                    loadedFrameTable.GetSpriteName(ent.ScriptSpriteIndex).Should().Be(expectedSprite,
+                        $"{clsName} must restore ScriptSpriteIndex={expectedSprite} on frame 0 after save/load");
+                    loadedTm.HasSprite(ent.ScriptSpriteIndex).Should().BeTrue();
+                    loadedTm.GetSpriteDefinition(ent.ScriptSpriteIndex).Should().NotBeNull();
+                }
+            }
+
+            // 2. Legacy savegame recovery (matching quicksave24.hsg where ScriptSprite/ScriptFrame were not serialized):
+            // Stripping ScriptSprite/ScriptFrame before loading must still recover every PB_Ammo sprite from ZScriptState.
+            var legacyModel = System.Text.Json.JsonSerializer.Deserialize(
+                serialized, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+            foreach (var em in legacyModel.Entities)
+            {
+                em.ScriptSprite = null;
+                em.ScriptFrame = null;
+            }
+
+            using (var gdLegacy = new GlobalData())
+            using (var legacyWorld = WorldLayer.CreateWorldGeometry(
+                gdLegacy, WorldAllocator.CreateConfig(), new MockAudioSystem(), archives, new Profiler(),
+                mapDef, sk, om, null, legacyModel, new DoomRandom(), unitTest: true)!)
+            {
+                legacyWorld.Start(legacyModel);
+                legacyWorld.Finalize(false);
+                var legacyFrameTable = legacyWorld.ArchiveCollection.EntityFrameTable;
+                var legacyTm = legacyWorld.ArchiveCollection.TextureManager;
+                foreach (var (id, (clsName, expectedSprite)) in spawnedIds)
+                {
+                    var ent = legacyWorld.EntityManager.FindById(id)!;
+                    legacyFrameTable.GetSpriteName(ent.ScriptSpriteIndex).Should().Be(expectedSprite,
+                        $"legacy save without ScriptSprite must recover {expectedSprite} for {clsName} from restored ZScript state");
+                    legacyTm.HasSprite(ent.ScriptSpriteIndex).Should().BeTrue();
+                    legacyTm.GetSpriteDefinition(ent.ScriptSpriteIndex).Should().NotBeNull();
+                }
+            }
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: Dual-wield PB_SSG stays visible across weapon switches, map transitions, and legacy savegames")]
+    public void ProjectBrutality_DualWieldSSGPreservesAkimboAcrossWeaponSwitchMapTransitionAndLegacySaveLoad()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out var globalData, out var world))
+            return;
+
+        try
+        {
+            var composer = world!.EntityManager.DefinitionComposer;
+            var player = world.Player;
+            var rt = world.ZScriptRuntime!;
+
+            // Give two PB_SSGs, shells, RespectSSG (skip respect animation), and PB_RocketLauncher with LockOn mode
+            var ssgDef = composer.GetByExactName("PB_SSG")!;
+            var pistolDef = composer.GetByExactName("PB_Pistol")!;
+            var rlDef = composer.GetByExactName("PB_RocketLauncher")!;
+            var shellDef = composer.GetByExactName("PB_Shell")!;
+            var respectSsgDef = composer.GetByExactName("RespectSSG")!;
+            var respectDmrDef = composer.GetByExactName("RespectDMR")!;
+            var respectPistolDef = composer.GetByExactName("RespectPistol")!;
+            var ssgAmmoDef = composer.GetByExactName("SSGAmmoCounter")!;
+            var leftSsgAmmoDef = composer.GetByExactName("LeftSSGAmmo")!;
+
+            player.Inventory.SetAmount(shellDef, 50);
+            player.Inventory.SetAmount(ssgAmmoDef, 2);
+            player.Inventory.SetAmount(leftSsgAmmoDef, 2);
+            player.GiveItem(respectSsgDef, null);
+            player.GiveItem(respectDmrDef, null);
+            player.GiveItem(respectPistolDef, null);
+            player.GiveWeapon(ssgDef, giveDefaultAmmo: false, autoSwitch: false, amount: 2);
+            player.GiveWeapon(rlDef, giveDefaultAmmo: false, autoSwitch: false, amount: 1);
+
+            for (int t = 0; t < 40; t++)
+                world.Tick();
+
+            var ssg = player.Inventory.Weapons.GetWeapon("PB_SSG")!;
+            var pistol = player.Inventory.Weapons.GetWeapon("PB_Pistol")!;
+            var rl = player.Inventory.Weapons.GetWeapon("PB_RocketLauncher")!;
+            ssg.Amount.Should().Be(2);
+
+            // Set rocketLauncherMode = "LockOn" to also verify non-akimbo weapon mode persistence across map change
+            var rlInst = rt.WrapWeapon(rl)!;
+            var rlModeField = rlInst.Class.FindField("rocketLauncherMode")!;
+            rlInst.SetScriptField(rlModeField, ZScriptValue.FromString("LockOn"));
+
+            // Switch to PB_SSG (wait for initial PB_DMR WeaponRespect to complete if running) and enable dual wield
+            player.ChangeWeapon(ssg);
+            for (int t = 0; t < 200; t++)
+            {
+                world.Tick();
+                if (player.Weapon == ssg && ssg.ReadyState)
+                    break;
+            }
+            player.Weapon.Should().BeSameAs(ssg);
+
+            rt.GiveScriptInventory(player, "GoWeaponSpecialAbility", 1);
+            for (int t = 0; t < 40; t++)
+                world.Tick();
+
+            var ssgInst = rt.WrapWeapon(ssg)!;
+            var akimboField = ssgInst.Class.FindField("akimboMode")!;
+            output.WriteLine($"After special: wep={player.Weapon?.Definition.Name} frame={ssg.FrameState.Frame} idx={ssg.FrameState.FrameIndex} akimbo={ssgInst.GetScriptField(akimboField).AsBool()} dualInv={player.Inventory.CheckInventory("DualWieldingSSG")} goSpec={player.Inventory.CheckInventory("GoWeaponSpecialAbility")} overlays={(ssg.Overlays != null ? string.Join(",", ssg.Overlays.Keys) : "null")}");
+            ssgInst.GetScriptField(akimboField).AsBool().Should().BeTrue("special action must enable akimboMode on PB_SSG");
+            player.Inventory.CheckInventory("DualWieldingSSG").Should().Be(1);
+            ssg.Overlays.Should().NotBeNull();
+            ssg.Overlays!.ContainsKey(10).Should().BeTrue("dual-wield PB_SSG must have left overlay (layer 10)");
+            ssg.Overlays!.ContainsKey(11).Should().BeTrue("dual-wield PB_SSG must have right overlay (layer 11)");
+
+            // 1. Same-map switch away to PB_Pistol and back to PB_SSG: must remain visible with layers 10 & 11
+            player.ChangeWeapon(pistol);
+            for (int t = 0; t < 40; t++)
+                world.Tick();
+            player.Weapon.Should().BeSameAs(pistol);
+
+            player.ChangeWeapon(ssg);
+            for (int t = 0; t < 40; t++)
+                world.Tick();
+            player.Weapon.Should().BeSameAs(ssg);
+            ssgInst.GetScriptField(akimboField).AsBool().Should().BeTrue();
+            ssg.Overlays.Should().NotBeNull();
+            ssg.Overlays!.ContainsKey(10).Should().BeTrue("switching back to dual PB_SSG must restore left overlay");
+            ssg.Overlays!.ContainsKey(11).Should().BeTrue("switching back to dual PB_SSG must restore right overlay");
+
+            // 2. Map transition (MAP01 -> MAP02 with existingPlayer): akimboMode & rocketLauncherMode must carry over!
+            var map2Def = archives!.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
+            var map2 = archives.FindMap("MAP02")!;
+            var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
+            zdbsp.RunZdbsp(map2.ArchivePath, "MAP02", out var om2).Should().BeTrue();
+            om2!.Behavior = map2.Behavior;
+            var sk = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+
+            byte[] serialized;
+            using (var world2 = WorldLayer.CreateWorldGeometry(
+                globalData!, WorldAllocator.CreateConfig(), new MockAudioSystem(), archives, new Profiler(),
+                map2Def, sk, om2, existingPlayer: player, worldModel: null, new DoomRandom(), unitTest: true)!)
+            {
+                world.Dispose();
+                world = null;
+                world2.Start(null);
+                world2.Finalize(false);
+
+                var player2 = world2.Player;
+                var rt2 = world2.ZScriptRuntime!;
+                var ssg2 = player2.Inventory.Weapons.GetWeapon("PB_SSG")!;
+                var pistol2 = player2.Inventory.Weapons.GetWeapon("PB_Pistol")!;
+                var rl2 = player2.Inventory.Weapons.GetWeapon("PB_RocketLauncher")!;
+
+                ssg2.Amount.Should().Be(2);
+                var ssg2Inst = rt2.WrapWeapon(ssg2)!;
+                ssg2Inst.GetScriptField(ssg2Inst.Class.FindField("akimboMode")!).AsBool().Should().BeTrue(
+                    "PB_SSG akimboMode must survive map transitions");
+                var rl2Inst = rt2.WrapWeapon(rl2)!;
+                rl2Inst.GetScriptField(rl2Inst.Class.FindField("rocketLauncherMode")!).AsString().Should().Be("LockOn",
+                    "PB_RocketLauncher rocketLauncherMode must survive map transitions");
+
+                // Tick on MAP02, switch to Pistol and back to SSG -> dual-wield overlays must be present (weapon never hidden!)
+                for (int t = 0; t < 40; t++)
+                    world2.Tick();
+                ssg2.Overlays.Should().NotBeNull();
+                ssg2.Overlays!.ContainsKey(10).Should().BeTrue("dual PB_SSG must render left overlay after map transition");
+                ssg2.Overlays!.ContainsKey(11).Should().BeTrue("dual PB_SSG must render right overlay after map transition");
+
+                player2.ChangeWeapon(pistol2);
+                for (int t = 0; t < 40; t++)
+                    world2.Tick();
+                player2.ChangeWeapon(ssg2);
+                for (int t = 0; t < 40; t++)
+                    world2.Tick();
+                ssg2.Overlays.Should().NotBeNull();
+                ssg2.Overlays!.ContainsKey(10).Should().BeTrue("switching back to dual PB_SSG on MAP02 must not hide weapon");
+                ssg2.Overlays!.ContainsKey(11).Should().BeTrue("switching back to dual PB_SSG on MAP02 must not hide weapon");
+
+                // 3. Legacy desynced savegame (matching quicksave26.hsg: DualWieldingSSG=1, Amount=2, akimboMode=false,
+                //    stuck on ReadyToFireDualWield with overlays 10/11 cleared): loading must reconcile & restore overlays!
+                ssg2Inst.SetScriptField(ssg2Inst.Class.FindField("akimboMode")!, ZScriptValue.FromBool(false));
+                ssg2.ClearOverlays(10, 11);
+                ssg2.FrameState.SetState(player2, ssg2.Definition, "ReadyToFireDualWield");
+
+                var legacyModel = world2.ToWorldModel();
+                serialized = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                    legacyModel, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel);
+            }
+            var reloadedModel = System.Text.Json.JsonSerializer.Deserialize(
+                serialized, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+
+            using var world3 = WorldLayer.CreateWorldGeometry(
+                globalData!, WorldAllocator.CreateConfig(), new MockAudioSystem(), archives, new Profiler(),
+                map2Def, sk, om2, existingPlayer: null, worldModel: reloadedModel, new DoomRandom(), unitTest: true)!;
+            world3.Start(reloadedModel);
+            world3.Finalize(false);
+
+            var ssg3 = world3.Player.Inventory.Weapons.GetWeapon("PB_SSG")!;
+            var ssg3Inst = world3.ZScriptRuntime!.WrapWeapon(ssg3)!;
+            ssg3Inst.GetScriptField(ssg3Inst.Class.FindField("akimboMode")!).AsBool().Should().BeTrue(
+                "loading a legacy desynced savegame must reconcile akimboMode from DualWieldingSSG");
+            ssg3.Overlays.Should().NotBeNull();
+            ssg3.Overlays!.ContainsKey(10).Should().BeTrue("loading a legacy desynced savegame must restore left SSG overlay");
+            ssg3.Overlays!.ContainsKey(11).Should().BeTrue("loading a legacy desynced savegame must restore right SSG overlay");
+        }
+        finally
+        {
+            world?.Dispose();
+            globalData?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: MENUDEF inverted OptionValues, STAT_STATIC PB_GlobalStats carryover, and PBRandomSpawner tiered weapon/monster spawning")]
+    public void ProjectBrutality_TieredProgressionSpawnersMenuOptionsAndGlobalStatsCarryover()
+    {
+        SinglePlayerWorld? world1 = null;
+        SinglePlayerWorld? world2 = null;
+        SinglePlayerWorld? world3 = null;
+        SinglePlayerWorld? world4 = null;
+        GlobalData? globalData = null;
+        ArchiveCollection? archives = null;
+        try
+        {
+            var cfg1 = WorldAllocator.CreateConfig();
+            cfg1.SetSavedCVarValue("SpawnBalance", "671"); // Tiered Progression
+            cfg1.SetSavedCVarValue("levelsToPlay", "4");   // lvtp = 1: T1<=1, T2<=2, T3<=3, T4>3
+            cfg1.SetSavedCVarValue("pb_SSGRandomSpawn", "false");
+            cfg1.SetSavedCVarValue("pb_shotgun_filter", "0");
+            cfg1.SetSavedCVarValue("pb_pistol_filter", "0");
+            cfg1.SetSavedCVarValue("pb_chaingun_filter", "0");
+            cfg1.SetSavedCVarValue("pb_bfg_filter", "0");
+            cfg1.SetSavedCVarValue("pb_imp_filter", "0");
+            cfg1.SetSavedCVarValue("pb_imp_override", "Disabled");
+
+            string? pbPath = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Project_Brutality-0.4.1.zip"));
+            string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+            if (pbPath == null || doom2Path == null)
+                return;
+
+            archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pbPath);
+
+            // 1. Verify MENUDEF built-in OptionValue resolution (OffOn / NoYes are inverted in GZDoom!)
+            var menuDef = archives.Definitions.MenuDef;
+            menuDef.ResolveOptionValues("OffOn").Should().Equal([("0", "On"), ("1", "Off")]);
+            menuDef.ResolveOptionValues("NoYes").Should().Equal([("0", "Yes"), ("1", "No")]);
+            menuDef.ResolveOptionValues("OnOff").Should().Equal([("0", "Off"), ("1", "On")]);
+            menuDef.ResolveOptionValues("YesNo").Should().Equal([("0", "No"), ("1", "Yes")]);
+
+            menuDef.OptionMenus.Should().ContainKey("WeaponSpawns");
+            var asgItem = menuDef.OptionMenus["WeaponSpawns"].Items.First(i =>
+                i.Kind == Helion.Resources.Definitions.ZDoom.MenuDefItemKind.FlagOption &&
+                i.CommandOrCVar.Equals("pb_shotgun_filter", StringComparison.OrdinalIgnoreCase) &&
+                i.FlagBit == 0);
+            asgItem.OptionValuesName.Should().Be("OffOn", "PB weapon filters clear bit=0 as On (Enabled) and set bit=1 as Off (Disabled)");
+
+            menuDef.OptionMenus.Should().ContainKey("MonsterSpawns");
+            var savageImpItem = menuDef.OptionMenus["MonsterSpawns"].Items.First(i =>
+                i.Kind == Helion.Resources.Definitions.ZDoom.MenuDefItemKind.FlagOption &&
+                i.CommandOrCVar.Equals("pb_imp_filter", StringComparison.OrdinalIgnoreCase) &&
+                i.FlagBit == 1);
+            savageImpItem.OptionValuesName.Should().Be("NoYes", "PB monster filters clear bit=0 as Yes (Enabled) and set bit=1 as No (Disabled)");
+
+            // Helper to load a map on the shared GlobalData session
+            var sk = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
+            SinglePlayerWorld LoadMap(string mapName, GlobalData gd, Helion.Util.Configs.IConfig cfg, Player? existingPlayer = null, Helion.Models.WorldModel? wm = null)
+            {
+                var md = archives!.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
+                var om = SharedModTestCache.GetOrBuildMap(archives, mapName);
+                var w = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), archives, new Profiler(),
+                    md, sk, om, existingPlayer, wm, new DoomRandom(42), unitTest: true)!;
+                w.Start(wm);
+                if (!gd.VisitedMaps.Any(m => m.MapName.Equals(md.MapName, StringComparison.OrdinalIgnoreCase)))
+                    gd.VisitedMaps.Add(md);
+                w.Finalize(wm != null);
+                return w;
+            }
+
+            static (int LevelsCompleted, List<string> Progressed) ReadGlobalStats(SinglePlayerWorld w)
+            {
+                var stats = w.ZScriptRuntime!.Thinkers.Thinkers.FirstOrDefault(t =>
+                    !t.IsDestroyed && t.StatNum == ZScriptThinker.StatStatic &&
+                    t.Class.Name.Equals("PB_GlobalStats", StringComparison.OrdinalIgnoreCase));
+                stats.Should().NotBeNull("PB_GlobalStats STAT_STATIC thinker must exist");
+                var cf = stats!.Class.FindField("Counters")!;
+                var pf = stats.Class.FindField("ProgressedMaps")!;
+                var counters = (ZScriptArray)stats.RefFields[cf.SlotIndex]!;
+                var progressed = (ZScriptArray)stats.GetScriptField(pf).RefVal!;
+                var maps = new List<string>();
+                for (int i = 0; i < progressed.Size; i++)
+                    maps.Add(progressed.Items[i].AsString());
+                return (counters.Items[0].AsInt(), maps);
+            }
+
+            static List<Helion.World.Entities.Entity> SpawnThroughSpawner(SinglePlayerWorld w, string spawnerName, int count = 6)
+            {
+                var beforeIds = new HashSet<int>();
+                for (var e = w.EntityManager.Head; e != null; e = e.Next)
+                    beforeIds.Add(e.Id);
+
+                var basePos = w.Player.Position;
+                for (int i = 0; i < count; i++)
+                {
+                    var pos = new Vec3D(basePos.X + (i + 1) * 16.0, basePos.Y, basePos.Z);
+                    w.EntityManager.Create(spawnerName, pos);
+                }
+
+                // Tick enough for PB_SpawnerBase (tick 1) -> PBRandomSpawner (tick 2) -> Fallback chain (tick 3-5)
+                for (int t = 0; t < 8; t++)
+                    w.Tick();
+
+                var spawned = new List<Helion.World.Entities.Entity>();
+                for (var e = w.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (!e.IsDisposed && !beforeIds.Contains(e.Id) &&
+                        !e.Definition.IsRandomSpawner &&
+                        !e.Definition.Name.Contains("Spawner", StringComparison.OrdinalIgnoreCase))
+                    {
+                        spawned.Add(e);
+                    }
+                }
+                return spawned;
+            }
+
+            // 2. MAP01 (New Game -> Count == 1 <= lvtp(1) -> Tier 1)
+            globalData = new GlobalData();
+            world1 = LoadMap("MAP01", globalData, cfg1);
+            for (int t = 0; t < 10; t++) world1.Tick();
+
+            var (c1, p1) = ReadGlobalStats(world1);
+            output.WriteLine($"MAP01: LevelsCompleted={c1}, Progressed=[{string.Join(",", p1)}]");
+            c1.Should().Be(1, "NewGame must initialize Counter_LevelsCompleted to 1");
+
+            var t1Shotguns = SpawnThroughSpawner(world1, "PBShotgunSpawner", 4);
+            output.WriteLine($"MAP01 PBShotgunSpawner -> [{string.Join(", ", t1Shotguns.Select(e => e.Definition.Name))}]");
+            t1Shotguns.Should().NotBeEmpty();
+            t1Shotguns.Should().OnlyContain(e => e.Definition.Name.Equals("PB_Shotgun", StringComparison.OrdinalIgnoreCase),
+                "Tier 1 shotgun spawner must spawn PB_Shotgun");
+
+            // Exit MAP01 -> transition to MAP02 (Count == 2 <= lvtp*2(2) -> Tier 2)
+            world1.ExitLevel(ExitLevelArgs.NextMap());
+            globalData.PersistentZScriptState.Should().NotBeNullOrEmpty("Exiting a level must persist STAT_STATIC thinkers in GlobalData");
+
+            world2 = LoadMap("MAP02", globalData, cfg1, existingPlayer: world1.Player);
+            world1.Dispose();
+            world1 = null;
+            for (int t = 0; t < 10; t++) world2.Tick();
+
+            var (c2, p2) = ReadGlobalStats(world2);
+            output.WriteLine($"MAP02: LevelsCompleted={c2}, Progressed=[{string.Join(",", p2)}]");
+            c2.Should().Be(2, "PB_GlobalStats must carry across MAP01 -> MAP02 transition and increment Counter_LevelsCompleted");
+            p2.Should().Contain(m => m.Equals("MAP01", StringComparison.OrdinalIgnoreCase));
+
+            var t2Weapons = SpawnThroughSpawner(world2, "PBShotgunSpawner", 8);
+            output.WriteLine($"MAP02 PBShotgunSpawner (enabled) -> [{string.Join(", ", t2Weapons.Select(e => e.Definition.Name))}]");
+            t2Weapons.Should().NotBeEmpty();
+            t2Weapons.Should().OnlyContain(e =>
+                e.Definition.Name.Equals("PB_Autoshotgun", StringComparison.OrdinalIgnoreCase) ||
+                e.Definition.Name.Equals("PB_Revolver", StringComparison.OrdinalIgnoreCase),
+                "Tier 2 shotgun spawner with filters=0 (Enabled) must spawn Tier 2 weapons");
+
+            int totalMonstersBefore = world2.LevelStats.TotalMonsters;
+            var t2Imps = SpawnThroughSpawner(world2, "PBImpSpawner", 4);
+            output.WriteLine($"MAP02 PBImpSpawner (enabled) -> [{string.Join(", ", t2Imps.Select(e => $"{e.Definition.Name}(friendly={e.Flags.Friendly()})")) }], TotalMonsters {totalMonstersBefore}->{world2.LevelStats.TotalMonsters}");
+            t2Imps.Should().HaveCount(4);
+            t2Imps.Should().OnlyContain(e => e.Definition.Name.Equals("PB_InfectedImp", StringComparison.OrdinalIgnoreCase) && !e.Flags.Friendly(),
+                "Tier 2 imp spawner with filters=0 (Enabled) must spawn hostile PB_InfectedImp");
+            world2.LevelStats.TotalMonsters.Should().BeGreaterThanOrEqualTo(totalMonstersBefore + 4,
+                "Monsters spawned by PBRandomSpawner must be counted in LevelStats.TotalMonsters");
+
+            // Disable Tier 2 imps & shotguns via filter bits (bit = 1 means Disabled in PB) -> must fall back to Tier 1!
+            world2.ZScriptRuntime!.GetCVar("pb_imp_filter")!.SetInt(1 << 1); // DisablePB_InfectedImp
+            world2.ZScriptRuntime!.GetCVar("pb_shotgun_filter")!.SetInt(1 << 0); // DisablePB_Autoshotgun
+            world2.ZScriptRuntime!.GetCVar("pb_pistol_filter")!.SetInt(1 << 0);  // DisablePB_Revolver
+
+            var t2FallbackImps = SpawnThroughSpawner(world2, "PBImpSpawner", 4);
+            output.WriteLine($"MAP02 PBImpSpawner (T2 disabled) -> [{string.Join(", ", t2FallbackImps.Select(e => e.Definition.Name))}]");
+            t2FallbackImps.Should().HaveCount(4);
+            t2FallbackImps.Should().NotContain(e => e.Definition.Name.Equals("PB_InfectedImp", StringComparison.OrdinalIgnoreCase),
+                "Setting DisablePB_InfectedImp bit must suppress PB_InfectedImp and fall back to Tier 1");
+
+            var t2FallbackShotguns = SpawnThroughSpawner(world2, "PBShotgunSpawner", 4);
+            output.WriteLine($"MAP02 PBShotgunSpawner (T2 disabled) -> [{string.Join(", ", t2FallbackShotguns.Select(e => e.Definition.Name))}]");
+            t2FallbackShotguns.Should().HaveCount(4);
+            t2FallbackShotguns.Should().OnlyContain(e => e.Definition.Name.Equals("PB_Shotgun", StringComparison.OrdinalIgnoreCase),
+                "Disabling both Tier 2 shotgun-slot weapons must fall back to Tier 1 PB_Shotgun");
+
+            // Restore filters to Enabled (0) and verify pb_imp_override works when set to a monster class name
+            world2.ZScriptRuntime!.GetCVar("pb_imp_filter")!.SetInt(0);
+            world2.ZScriptRuntime!.GetCVar("pb_shotgun_filter")!.SetInt(0);
+            world2.ZScriptRuntime!.GetCVar("pb_pistol_filter")!.SetInt(0);
+            world2.ZScriptRuntime!.GetCVar("pb_imp_override")!.SetString("PB_DarkImpVoid");
+            var overriddenImps = SpawnThroughSpawner(world2, "PBImpSpawner", 3);
+            overriddenImps.Should().HaveCount(3);
+            overriddenImps.Should().OnlyContain(e => e.Definition.Name.Equals("PB_DarkImpVoid", StringComparison.OrdinalIgnoreCase),
+                "PBRandomSpawner.SpawnOverride must spawn the configured override class");
+            world2.ZScriptRuntime!.GetCVar("pb_imp_override")!.SetString("Disabled");
+
+            // 3. Exit MAP02 -> MAP03 (Count == 3 <= lvtp*3(3) -> Tier 3)
+            world2.ExitLevel(ExitLevelArgs.NextMap());
+            world3 = LoadMap("MAP03", globalData, cfg1, existingPlayer: world2.Player);
+            world2.Dispose();
+            world2 = null;
+            for (int t = 0; t < 10; t++) world3.Tick();
+
+            var (c3, p3) = ReadGlobalStats(world3);
+            output.WriteLine($"MAP03: LevelsCompleted={c3}, Progressed=[{string.Join(",", p3)}]");
+            c3.Should().Be(3);
+
+            var t3Imps = SpawnThroughSpawner(world3, "PBImpSpawner", 6);
+            output.WriteLine($"MAP03 PBImpSpawner (T3) -> [{string.Join(", ", t3Imps.Select(e => e.Definition.Name))}]");
+            t3Imps.Should().HaveCount(6);
+            t3Imps.Should().OnlyContain(e => e.Definition.Name.StartsWith("PB_DarkImp", StringComparison.OrdinalIgnoreCase),
+                "Tier 3 imp spawner must spawn Dark Imps");
+
+            var t3Weapons = SpawnThroughSpawner(world3, "PBShotgunSpawner", 8);
+            output.WriteLine($"MAP03 PBShotgunSpawner (T3) -> [{string.Join(", ", t3Weapons.Select(e => e.Definition.Name))}]");
+            t3Weapons.Should().NotBeEmpty();
+            t3Weapons.Should().OnlyContain(e =>
+                e.Definition.Name.Equals("PB_SGMagazine", StringComparison.OrdinalIgnoreCase) ||
+                e.Definition.Name.Equals("PB_SMG", StringComparison.OrdinalIgnoreCase),
+                "Tier 3 shotgun spawner must spawn Tier 3 weapons (PB_SGMagazine / PB_SMG)");
+
+            // 4. Exit MAP03 -> MAP04 (Count == 4 > lvtp*3(3) -> Tier 4)
+            world3.ExitLevel(ExitLevelArgs.NextMap());
+            world4 = LoadMap("MAP04", globalData, cfg1, existingPlayer: world3.Player);
+            world3.Dispose();
+            world3 = null;
+            for (int t = 0; t < 10; t++) world4.Tick();
+
+            var (c4, p4) = ReadGlobalStats(world4);
+            output.WriteLine($"MAP04: LevelsCompleted={c4}, Progressed=[{string.Join(",", p4)}]");
+            c4.Should().Be(4);
+
+            var t4Weapons = SpawnThroughSpawner(world4, "PBShotgunSpawner", 8);
+            output.WriteLine($"MAP04 PBShotgunSpawner (T4) -> [{string.Join(", ", t4Weapons.Select(e => e.Definition.Name))}]");
+            t4Weapons.Should().NotBeEmpty();
+            t4Weapons.Should().OnlyContain(e =>
+                e.Definition.Name.Equals("PB_AutoshotgunUpgrade", StringComparison.OrdinalIgnoreCase) ||
+                e.Definition.Name.Equals("PB_Deagle", StringComparison.OrdinalIgnoreCase),
+                "Tier 4 shotgun spawner must spawn Tier 4 weapons (PB_AutoshotgunUpgrade / PB_Deagle)");
+
+            // 5. Legacy savegame recovery: simulate savegame7.hsg (VisitedMaps = MAP01..MAP04, PB_GlobalStats reset to 0/empty)
+            var stats4 = world4.ZScriptRuntime!.Thinkers.Thinkers.First(t =>
+                !t.IsDestroyed && t.StatNum == ZScriptThinker.StatStatic &&
+                t.Class.Name.Equals("PB_GlobalStats", StringComparison.OrdinalIgnoreCase));
+            ((ZScriptArray)stats4.RefFields[stats4.Class.FindField("Counters")!.SlotIndex]!).Items[0] = ZScriptValue.FromInt(0);
+            ((ZScriptArray)stats4.GetScriptField(stats4.Class.FindField("ProgressedMaps")!).RefVal!).Clear();
+
+            var legacyModel = world4.ToWorldModel();
+            byte[] legacyJson = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                legacyModel, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel);
+            var reloadedModel = System.Text.Json.JsonSerializer.Deserialize(
+                legacyJson, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+
+            world4.Dispose();
+            world4 = null;
+
+            using var gdReload = new GlobalData();
+            using var worldReload = LoadMap("MAP04", gdReload, cfg1, wm: reloadedModel);
+            var (cReload, pReload) = ReadGlobalStats(worldReload);
+            output.WriteLine($"Legacy save reload MAP04: LevelsCompleted={cReload}, Progressed=[{string.Join(",", pReload)}]");
+            cReload.Should().Be(4, "loading a legacy savegame with VisitedMaps=MAP01..MAP04 must recover Counter_LevelsCompleted=4");
+            pReload.Should().HaveCount(3, "ProgressedMaps must recover the 3 prior completed maps (MAP01..MAP03)");
+        }
+        finally
+        {
+            world1?.Dispose();
+            world2?.Dispose();
+            world3?.Dispose();
+            world4?.Dispose();
+            globalData?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality PB_Nailgun primary/hold/alt fire, overheat/cooling, hot bouncing nails, ripping damage, and Javelin mode switch all work")]
+    public void ProjectBrutality_NailgunPrimaryAltOverheatJavelinAndProjectilesWork()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out var globalData, out var world))
+            return;
+
+        try
+        {
+            var w = world!;
+            var player = w.Player;
+            var rt = w.ZScriptRuntime!;
+            var composer = w.EntityManager.DefinitionComposer;
+
+            // Equip PB_Nailgun with full ammo and skip intro/respect animations
+            player.GiveItem(composer.GetByName("IntroductionSequence")!, null);
+            player.GiveItem(composer.GetByName("RespectNailgun")!, null);
+            player.GiveItem(composer.GetByName("PB_Nailgun")!, null);
+            var nailAmmoDef = composer.GetByName("PB_NailgunAmmo")!;
+            var highCalDef = composer.GetByName("PB_HighCalMag")!;
+            player.Inventory.SetAmount(nailAmmoDef, 120);
+            player.Inventory.SetAmount(highCalDef, 400);
+
+            var nailgun = player.Inventory.Weapons.GetWeapon("PB_Nailgun");
+            nailgun.Should().NotBeNull();
+            player.ChangeWeapon(nailgun!);
+
+            // Clear monsters in start room and aim down the open MAP01 starting corridor (+Y)
+            for (var n = w.EntityManager.Head; n != null; n = n.Next)
+            {
+                if (!n.IsDisposed && n.Flags.IsMonster() && !n.IsPlayer)
+                    n.Kill(null);
+            }
+            double aimRad = player.AngleRadians;
+            var fwdDir = new Vec3D(Math.Cos(aimRad), Math.Sin(aimRad), 0);
+            player.PitchRadians = 0.0;
+
+            void TickWithCommand(TickCommands cmd, int tics)
+            {
+                for (int i = 0; i < tics; i++)
+                {
+                    player.TickCommand.Clear();
+                    if (cmd != TickCommands.None)
+                        player.TickCommand.Add(cmd);
+                    w.Tick();
+                }
+                player.TickCommand.Clear();
+            }
+
+            int GetOverheat()
+            {
+                var wepObj = rt.WrapWeapon(player.Weapon!)!;
+                var f = wepObj.Class.FindField("overheat")!;
+                return wepObj.GetScriptField(f).AsInt();
+            }
+
+            void SetOverheat(int value)
+            {
+                var wepObj = rt.WrapWeapon(player.Weapon!)!;
+                var f = wepObj.Class.FindField("overheat")!;
+                wepObj.SetScriptField(f, ZScriptValue.FromInt(value));
+            }
+
+            // Verify PB Unicode directory fonts load Latin-1 Supplement glyphs like ° (U+00B0 for "0°C" overheat HUD) and ² (U+00B2 for "O²:")
+            var pbFont = archives!.GetFont("PBFONT");
+            pbFont.Should().NotBeNull();
+            pbFont!.TryGet('\u00B0', out var degGlyph).Should().BeTrue("PBFONT must load 00B0.png ('°') so nailgun heat renders as 0°C instead of 0?C");
+            degGlyph.Area.Width.Should().BeGreaterThan(0);
+            var pbBoldFont = archives.GetFont("PBBOLD");
+            pbBoldFont.Should().NotBeNull();
+            pbBoldFont!.TryGet('\u00B2', out var sup2Glyph).Should().BeTrue("PBBOLD must load 00B2.png ('²') so underwater air renders as O²:");
+            sup2Glyph.Area.Width.Should().BeGreaterThan(0);
+
+            // Raise nailgun to Ready3
+            TickWithCommand(TickCommands.None, 80);
+            player.Weapon!.Definition.Name.Should().BeEquivalentTo("PB_Nailgun");
+            player.Weapon.ReadyState.Should().BeTrue("PB_Nailgun should reach Ready3 cleanly");
+
+            // === 1. Primary Fire: PB_MGNail must rip & damage multiple monsters in line AND increase overheat ===
+            var imp1 = w.EntityManager.Create("PB_Imp", player.Position + fwdDir * 112.0)!;
+            var imp2 = w.EntityManager.Create("PB_Imp", player.Position + fwdDir * 192.0)!;
+            imp1.Health = 200;
+            imp2.Health = 200;
+            int ammoBeforePrimary = player.Inventory.Amount("PB_NailgunAmmo");
+
+            TickWithCommand(TickCommands.Attack, 12);
+            TickWithCommand(TickCommands.None, 15);
+
+            int ammoAfterPrimary = player.Inventory.Amount("PB_NailgunAmmo");
+            int overheatAfterPrimary = GetOverheat();
+            output.WriteLine($"Primary fire: ammo {ammoBeforePrimary}->{ammoAfterPrimary}, overheat={overheatAfterPrimary}, imp1HP={imp1.Health}, imp2HP={imp2.Health}");
+            ammoAfterPrimary.Should().BeLessThan(ammoBeforePrimary, "Primary fire must consume PB_NailgunAmmo");
+            overheatAfterPrimary.Should().BeGreaterThan(0, "Primary fire must accumulate overheat");
+            imp1.Health.Should().BeLessThan(200, "PB_MGNail (PB_ProjectileAlt) must deal real damage via SpecialMissileHit");
+            imp2.Health.Should().BeLessThan(200, "PB_MGNail (+RIPPER) must rip through the first enemy and damage the second");
+
+            imp1.Dispose();
+            imp2.Dispose();
+
+            // === 1b. Ripper stop on boss (+NOBOSSRIP -> SpecialMissileHit returns 0 -> ExplodeMissile sets Tracer & enters XDeath) ===
+            var boss = w.EntityManager.Create("PB_Cyberdemon", player.Position + fwdDir * 140.0)!;
+            int bossStartHp = boss.Health;
+            var bossNail = w.FireProjectile(player, aimRad, 0.0, 2048.0, false, composer.GetByName("PB_MGNail")!, out _)!;
+            for (int t = 0; t < 10 && !bossNail.IsDisposed; t++)
+                w.Tick();
+            output.WriteLine($"Boss hit: bossHP {bossStartHp}->{boss.Health}, nailMissile={bossNail.Flags.Missile()}, nailTracer={bossNail.Tracer()?.Definition.Name}");
+            boss.Health.Should().BeLessThan(bossStartHp, "PB_MGNail must damage boss before stopping");
+            bossNail.Flags.Missile().Should().BeFalse("PB_MGNail must stop ripping and explode on +BOSS when SpecialMissileHit returns 0");
+            bossNail.Tracer().Should().BeSameAs(boss, "ExplodeMissile must set Tracer on +HITTRACER missiles");
+            boss.Dispose();
+            bossNail.Dispose();
+
+            // === 2. Overheat >= 600 -> HeatOverlayIdle glows, PB_MGNailHot spawns, bounces off wall & floor, then cools ===
+            TickWithCommand(TickCommands.None, 25);
+            SetOverheat(700);
+            TickWithCommand(TickCommands.None, 3);
+            player.Weapon.Overlays.Should().NotBeNull();
+            player.Weapon.Overlays!.ContainsKey(999).Should().BeTrue("HeatOverlayIdle overlay (layer 999) should be active");
+            player.Weapon.Overlays.ContainsKey(3).Should().BeTrue("Cooling overlay (layer 3) should be active");
+
+            // Fire while overheated -> must spawn PB_MGNailHot
+            bool sawHotNail = false;
+            for (int t = 0; t < 10; t++)
+            {
+                player.TickCommand.Clear();
+                player.TickCommand.Add(TickCommands.Attack);
+                w.Tick();
+                for (var n = w.EntityManager.Head; n != null; n = n.Next)
+                {
+                    if (!n.IsDisposed && n.Definition.Name.Equals("PB_MGNailHot", StringComparison.OrdinalIgnoreCase))
+                        sawHotNail = true;
+                }
+            }
+            player.TickCommand.Clear();
+            sawHotNail.Should().BeTrue("Firing with overheat >= 600 must fire PB_MGNailHot");
+
+            // Floor bounce test for PB_MGNailHot (+BOUNCEONFLOORS, BounceCount 2, +USEBOUNCESTATE)
+            var floorHotNail = w.FireProjectile(player, aimRad, -0.6, 2048.0, false, composer.GetByName("PB_MGNailHot")!, out _)!;
+            bool bouncedUpFromFloor = false;
+            for (int t = 0; t < 30 && !floorHotNail.IsDisposed; t++)
+            {
+                w.Tick();
+                if (floorHotNail.Flags.Missile() && floorHotNail.Velocity.Z > 0.5)
+                    bouncedUpFromFloor = true;
+            }
+            output.WriteLine($"Floor hot nail: bouncedUp={bouncedUpFromFloor}, vel=({floorHotNail.Velocity.X:F1},{floorHotNail.Velocity.Y:F1},{floorHotNail.Velocity.Z:F1}), missile={floorHotNail.Flags.Missile()}");
+            bouncedUpFromFloor.Should().BeTrue("PB_MGNailHot must bounce upward off the floor via BouncePlane");
+
+            // Wall bounce test for PB_MGNailHot (+BOUNCEONWALLS, BounceCount 2, +USEBOUNCESTATE)
+            var wallHotNail = w.FireProjectile(player, 0.0, 0.0, 2048.0, false, composer.GetByName("PB_MGNailHot")!, out _)!;
+            Vec2D initWallVel = wallHotNail.Velocity.XY;
+            bool bouncedOffWall = false;
+            for (int t = 0; t < 20 && !wallHotNail.IsDisposed; t++)
+            {
+                w.Tick();
+                if (t < 6)
+                    output.WriteLine($"  WallHotNail t={t}: pos=({wallHotNail.Position.X:F1},{wallHotNail.Position.Y:F1},{wallHotNail.Position.Z:F1}) vel=({wallHotNail.Velocity.X:F1},{wallHotNail.Velocity.Y:F1},{wallHotNail.Velocity.Z:F1}) missile={wallHotNail.Flags.Missile()} sprite={wallHotNail.FrameState.Frame.Sprite}");
+                if (wallHotNail.Flags.Missile())
+                {
+                    Vec2D curVel = wallHotNail.Velocity.XY;
+                    if (curVel.Length() > 1.0 && (curVel.X * initWallVel.X + curVel.Y * initWallVel.Y) / (curVel.Length() * initWallVel.Length()) < 0.85)
+                        bouncedOffWall = true;
+                }
+            }
+            output.WriteLine($"Wall hot nail: bouncedOffWall={bouncedOffWall}, initVel=({initWallVel.X:F1},{initWallVel.Y:F1}), curVel=({wallHotNail.Velocity.X:F1},{wallHotNail.Velocity.Y:F1}), missile={wallHotNail.Flags.Missile()}");
+            bouncedOffWall.Should().BeTrue("PB_MGNailHot must reflect velocity off walls via BounceWall");
+
+            // Wait for Cooling overlay to reduce overheat
+            TickWithCommand(TickCommands.None, 30);
+            int overheatBeforeCool = GetOverheat();
+            TickWithCommand(TickCommands.None, 40);
+            int overheatAfterCool = GetOverheat();
+            output.WriteLine($"Cooling: overheat {overheatBeforeCool}->{overheatAfterCool}");
+            overheatAfterCool.Should().BeLessThan(overheatBeforeCool, "Cooling overlay must reduce overheat while idle in Ready3");
+
+            // === 3. Alt-Fire: 21-nail shotgun fan blast, 20 ammo consumed, +300 overheat, damages target ===
+            player.Inventory.SetAmount(nailAmmoDef, 120);
+            SetOverheat(0);
+            var altTarget = w.EntityManager.Create("PB_Baron", player.Position + fwdDir * 128.0)
+                ?? w.EntityManager.Create("BaronOfHell", player.Position + fwdDir * 128.0)!;
+            altTarget.Health = 1000;
+            int spawnedAltNails = 0;
+            var seenAltIds = new HashSet<int>();
+            for (int t = 0; t < 80; t++)
+            {
+                player.TickCommand.Clear();
+                if (t < 3)
+                    player.TickCommand.Add(TickCommands.AltAttack);
+                w.Tick();
+                for (var n = w.EntityManager.Head; n != null; n = n.Next)
+                {
+                    if (!n.IsDisposed && n.Definition.Name.Equals("PB_MGNail", StringComparison.OrdinalIgnoreCase) && seenAltIds.Add(n.Id))
+                        spawnedAltNails++;
+                }
+            }
+            player.TickCommand.Clear();
+            int ammoAfterAlt = player.Inventory.Amount("PB_NailgunAmmo");
+            output.WriteLine($"Alt-fire: spawnedNails={spawnedAltNails}, ammo=120->{ammoAfterAlt}, targetHP=1000->{altTarget.Health}, ready={player.Weapon.ReadyState}");
+            spawnedAltNails.Should().BeGreaterThanOrEqualTo(15, "PB_NailgunAltFire must spawn the 21-nail horizontal fan");
+            ammoAfterAlt.Should().Be(100, "Alt-fire must consume 20 PB_NailgunAmmo");
+            altTarget.Health.Should().BeLessThan(900, "Alt-fire nail blast must deal substantial damage");
+            player.Weapon.ReadyState.Should().BeTrue("Nailgun must return cleanly to Ready3 after AltFire");
+            altTarget.Dispose();
+
+            // === 4. Mode Switch to Javelin Mode: SetAmmoCapacity(6), Javelin Fire & AltFire, ReloadJavelin, Switch Back (120) ===
+            player.Inventory.SetAmount(nailAmmoDef, 120);
+            player.Inventory.SetAmount(highCalDef, 400);
+            player.GiveItem(composer.GetByName("GoWeaponSpecialAbility")!, null);
+            TickWithCommand(TickCommands.None, 160);
+
+            int javelinFlag = player.Inventory.Amount("JavelinMode");
+            int javelinCap = player.GetAmmoCapacity(nailAmmoDef);
+            int javelinAmmo = player.Inventory.Amount("PB_NailgunAmmo");
+            output.WriteLine($"Javelin mode: JavelinMode={javelinFlag}, cap={javelinCap}, ammo={javelinAmmo}, ready={player.Weapon.ReadyState}");
+            javelinFlag.Should().Be(1, "GoWeaponSpecialAbility must switch PB_Nailgun into JavelinMode");
+            javelinCap.Should().Be(6, "SwitchToJavelin must call SetAmmoCapacity(\"PB_NailgunAmmo\", 6)");
+            javelinAmmo.Should().Be(6, "120 nails must convert into 6 javelins");
+            player.Weapon.ReadyState.Should().BeTrue("Nailgun must return to Ready3 after SwitchToJavelin");
+
+            // Fire Javelin Primary (PB_JavelinProjectile -> 360+ damage)
+            player.AngleRadians = aimRad;
+            player.PitchRadians = 0.0;
+            var javTarget = w.EntityManager.Create("PB_Baron", player.Position + fwdDir * 128.0)!;
+            javTarget.Health = 1200;
+            Helion.World.Entities.Entity? spawnedJav = null;
+            for (int t = 0; t < 68; t++)
+            {
+                player.TickCommand.Clear();
+                if (t < 3)
+                    player.TickCommand.Add(TickCommands.Attack);
+                w.Tick();
+                if (spawnedJav == null)
+                {
+                    for (var n = w.EntityManager.Head; n != null; n = n.Next)
+                    {
+                        if (!n.IsDisposed && n.Definition.Name.Equals("PB_JavelinProjectile", StringComparison.OrdinalIgnoreCase))
+                        {
+                            spawnedJav = n;
+                            var jObj = rt.GetOrWrapEntity(n);
+                            var tdField = jObj.Class.FindField("truedamage");
+                            double td = tdField != null ? jObj.GetScriptField(tdField).AsDouble() : -1.0;
+                            output.WriteLine($"  Spawned PB_JavelinProjectile: truedamage={td}, pos=({n.Position.X:F1},{n.Position.Y:F1},{n.Position.Z:F1}), target={javTarget.Definition.Name} hp={javTarget.Health}");
+                            break;
+                        }
+                    }
+                }
+            }
+            player.TickCommand.Clear();
+            int ammoAfterJavFire = player.Inventory.Amount("PB_NailgunAmmo");
+            output.WriteLine($"Javelin primary: ammo 6->{ammoAfterJavFire}, targetHP 1200->{javTarget.Health}, ready={player.Weapon.ReadyState}");
+            ammoAfterJavFire.Should().Be(5, "Javelin primary fire must consume 1 javelin");
+            javTarget.Health.Should().BeLessThanOrEqualTo(960, "PB_JavelinProjectile (BaseDamage 360, >= 0.7x limb mult = 252) must deal heavy damage");
+            player.Weapon.ReadyState.Should().BeTrue("Nailgun must return to Ready3 after FireJavelin");
+
+            // Fire Javelin Alt-Fire (PB_JavelinProjectile_Hot -> 420+ damage)
+            player.AngleRadians = aimRad;
+            player.PitchRadians = 0.0;
+            javTarget.Position = player.Position + fwdDir * 128.0;
+            w.PhysicsManager.LinkToWorld(javTarget);
+            int hpBeforeHotJav = javTarget.Health;
+            TickWithCommand(TickCommands.AltAttack, 3);
+            TickWithCommand(TickCommands.None, 90);
+            int ammoAfterJavAlt = player.Inventory.Amount("PB_NailgunAmmo");
+            output.WriteLine($"Javelin altfire: ammo 5->{ammoAfterJavAlt}, targetHP {hpBeforeHotJav}->{javTarget.Health}, ready={player.Weapon.ReadyState}");
+            ammoAfterJavAlt.Should().Be(4, "Javelin altfire must consume 1 javelin");
+            javTarget.Health.Should().BeLessThanOrEqualTo(hpBeforeHotJav - 280, "PB_JavelinProjectile_Hot (BaseDamage 420, >= 0.7x limb mult = 294) must deal heavy damage");
+            player.Weapon.ReadyState.Should().BeTrue("Nailgun must return to Ready3 after AltFireJavelin");
+            javTarget.Dispose();
+
+            // ReloadJavelin: refill 4 -> 6 javelins (BT_RELOAD = 0x40)
+            player.ScriptUserButtons |= 0x40;
+            player.PendingScriptUserButtons |= 0x40;
+            TickWithCommand(TickCommands.None, 3);
+            player.ScriptUserButtons &= ~0x40;
+            player.PendingScriptUserButtons &= ~0x40;
+            TickWithCommand(TickCommands.None, 160);
+            int ammoAfterJavReload = player.Inventory.Amount("PB_NailgunAmmo");
+            output.WriteLine($"ReloadJavelin: ammo 4->{ammoAfterJavReload}, ready={player.Weapon.ReadyState}");
+            ammoAfterJavReload.Should().Be(6, "ReloadJavelin must refill javelin magazine back to 6");
+            player.Weapon.ReadyState.Should().BeTrue("Nailgun must return to Ready3 after ReloadJavelin");
+
+            // Verify Reload does NOT trigger when full (6/6) thanks to GetAmmoCapacity returning 6
+            player.ScriptUserButtons |= 0x40;
+            player.PendingScriptUserButtons |= 0x40;
+            TickWithCommand(TickCommands.None, 3);
+            player.ScriptUserButtons &= ~0x40;
+            player.PendingScriptUserButtons &= ~0x40;
+            TickWithCommand(TickCommands.None, 5);
+            player.Weapon.ReadyState.Should().BeTrue("Full Javelin magazine (6/6) must stay ready and not reload when BT_RELOAD is pressed");
+
+            // Switch back to Nail Mode: SetAmmoCapacity(120)
+            player.GiveItem(composer.GetByName("GoWeaponSpecialAbility")!, null);
+            TickWithCommand(TickCommands.None, 180);
+            int nailFlag = player.Inventory.Amount("JavelinMode");
+            int nailCap = player.GetAmmoCapacity(nailAmmoDef);
+            int nailAmmoRestored = player.Inventory.Amount("PB_NailgunAmmo");
+            output.WriteLine($"Back to Nail mode: JavelinMode={nailFlag}, cap={nailCap}, ammo={nailAmmoRestored}, ready={player.Weapon.ReadyState}");
+            nailFlag.Should().Be(0, "SwitchToNailgun must clear JavelinMode");
+            nailCap.Should().Be(120, "SwitchToNailgun must restore PB_NailgunAmmo capacity to 120");
+            nailAmmoRestored.Should().Be(120, "6 javelins must convert back to 120 nails");
+            player.Weapon.ReadyState.Should().BeTrue("Nailgun must return to Ready3 after SwitchToNailgun");
+        }
+        finally
+        {
+            world?.Dispose();
+            globalData?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: PB_Railgun scope aligns WeaponOffset.X=0 with screen center, hides HUD crosshair via A_SetCrosshair(-1), and restores crosshair on ZoomOut")]
+    public void ProjectBrutality_RailgunScopeCenterAlignsWithCrosshairAndHidesHudCrosshair()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out var globalData, out var world))
+            return;
+
+        try
+        {
+            var w = world!;
+            var player = w.Player;
+            player.Inventory.Remove("sae_extcam", 99);
+            player.Health = 500;
+            var composer = w.EntityManager.DefinitionComposer;
+
+            player.GiveItem(composer.GetByName("IntroductionSequence")!, null, amount: 1, pickupFlash: false);
+            player.GiveItem(composer.GetByName("PB_Railgun")!, null, amount: 1, pickupFlash: false);
+            player.GiveItem(composer.GetByName("PB_Cell")!, null, amount: 200, pickupFlash: false);
+            player.GiveItem(composer.GetByName("RailgunAmmo")!, null, amount: 60, pickupFlash: false);
+
+            var railgun = player.Inventory.Weapons.GetWeapon("PB_Railgun");
+            railgun.Should().NotBeNull();
+            player.Weapon = railgun;
+            player.AnimationWeapon = railgun;
+            player.PendingWeapon = null;
+            railgun!.FrameState.SetState(player, railgun.Definition, "Ready3", warn: false);
+
+            for (int t = 0; t < 15; t++)
+            {
+                player.Health = 500;
+                w.Tick();
+            }
+
+            railgun.ReadyState.Should().BeTrue();
+            player.WeaponOffset.X.Should().Be(0.0, "ZDoom A_WeaponReady must center WeaponOffset.X at 0 instead of vanilla Doom's 1");
+            player.WeaponOffset.Y.Should().Be(Constants.WeaponTop);
+
+            // Hold AltFire to enter and hold Railgun scope (pb_toggle_aim_hold defaults to true -> ZoomIn -> ReadyToFire_Scoped, R028F0).
+            for (int t = 0; t < 20; t++)
+            {
+                player.Health = 500;
+                player.TickCommand.Clear();
+                player.TickCommand.Add(TickCommands.AltAttack);
+                w.Tick();
+            }
+
+            player.Inventory.Amount("Zoomed").Should().Be(1, "holding AltFire on PB_Railgun must enter and stay in Zoomed scope mode");
+            player.ScriptZoomFactor.Should().BeApproximately(4.0, 0.01);
+            player.ScriptCrosshair.Should().Be(-1, "RAILGUN ZoomIn calls A_SetCrosshair(-1) to hide the HUD crosshair while scoped");
+            player.WeaponNoBob.Should().BeTrue("ReadyToFire_Scoped passes WRF_NOBOB");
+            player.WeaponOffset.X.Should().Be(0.0, "ReadyToFire_Scoped must keep WeaponOffset.X at 0 so the scope reticle does not shift right");
+            player.WeaponOffset.Y.Should().Be(Constants.WeaponTop);
+            railgun.FrameState.Frame.Sprite.Should().BeEquivalentTo("R028");
+            railgun.FrameState.Frame.Frame.Should().Be('F' - 'A');
+
+            // Verify PlayerModel serialization preserves ScriptCrosshair = -1.
+            var savedPlayer = player.ToPlayerModel(Helion.Models.PlayerModel.Create());
+            savedPlayer.ScriptCrosshair.Should().Be(-1);
+
+            // Verify actual HUD weapon quad math for R028F0 (500x250, grAb=(89,57), reticle center pixel=(249,125))
+            // and R038Q0 (500x250, grAb=(90,57), reticle center pixel=(250,125)) across windowed and HD viewports.
+            foreach (var (vw, vh) in new[] { (862, 622), (1280, 720), (1920, 1080) })
+            {
+                var box = WorldLayer.ComputeWeaponHudBox((vw, vh),
+                    -89 + player.WeaponOffset.X,
+                    -57 + player.WeaponOffset.Y,
+                    500, 250);
+                double centerPixelMinX = box.Min.X + (249.0 / 500.0) * (box.Max.X - box.Min.X);
+                double centerPixelMaxX = box.Min.X + (250.0 / 500.0) * (box.Max.X - box.Min.X);
+                double centerPixelMinY = box.Min.Y + (125.0 / 250.0) * (box.Max.Y - box.Min.Y);
+                double centerPixelMaxY = box.Min.Y + (126.0 / 250.0) * (box.Max.Y - box.Min.Y);
+                double aimX = vw / 2.0;
+                double aimY = vh / 2.0;
+
+                // Exact aim center (W/2, H/2) must fall directly on the reticle's central pixel (249, 125).
+                aimX.Should().BeInRange(centerPixelMinX - 0.5, centerPixelMaxX + 0.5,
+                    $"viewport {vw}x{vh}: aim center X ({aimX}) must land on R028F0 central pixel [{centerPixelMinX:F2}, {centerPixelMaxX:F2}]");
+                aimY.Should().BeInRange(centerPixelMinY - 0.5, centerPixelMaxY + 0.5,
+                    $"viewport {vw}x{vh}: aim center Y ({aimY}) must land on R028F0 central pixel [{centerPixelMinY:F2}, {centerPixelMaxY:F2}]");
+
+                // Symmetric grAb=(90,57) frame R038Q0 must place texel 250 dead-center on W/2 within <= 0.5px.
+                var fireBox = WorldLayer.ComputeWeaponHudBox((vw, vh), -90, -57 + Constants.WeaponTop, 500, 250);
+                double fireMidX = fireBox.Min.X + 0.5 * (fireBox.Max.X - fireBox.Min.X);
+                Math.Abs(fireMidX - aimX).Should().BeLessThanOrEqualTo(0.5,
+                    $"viewport {vw}x{vh}: symmetric scope frame R038Q0 center ({fireMidX:F2}) must match W/2 ({aimX:F2})");
+            }
+
+            // Release AltFire -> ZoomOut must restore ScriptCrosshair (>= 0) and ScriptZoomFactor (1.0).
+            player.TickCommand.Clear();
+            for (int t = 0; t < 20; t++)
+            {
+                player.Health = 500;
+                w.Tick();
+            }
+
+            player.Inventory.Amount("Zoomed").Should().Be(0, "releasing AltFire in hold-to-aim mode must exit Railgun scope");
+            player.ScriptZoomFactor.Should().BeApproximately(1.0, 0.01);
+            player.ScriptCrosshair.Should().BeGreaterThanOrEqualTo(0, "ZoomOut calls PB_HandleCrosshair(77) to restore crosshair visibility");
+        }
+        finally
+        {
+            world?.Dispose();
+            globalData?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: PB_Autoshotgun ammo consumption and reload stop at barrel capacity (12) with PB_Backpack")]
+    public void ProjectBrutality_AutoshotgunReloadCapsAtBarrelCapacityWithBackpack()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out var globalData, out var world))
+            return;
+
+        try
+        {
+            var w = world!;
+            var rt = w.ZScriptRuntime!;
+            var player = w.Player;
+            player.Inventory.Remove("sae_extcam", 99);
+            player.Health = 500;
+            var composer = w.EntityManager.DefinitionComposer;
+
+            player.GiveItem(composer.GetByName("IntroductionSequence")!, null, amount: 1, pickupFlash: false);
+            player.GiveItem(composer.GetByName("PB_Backpack")!, null, amount: 1, pickupFlash: false);
+            player.GiveItem(composer.GetByName("PB_Autoshotgun")!, null, amount: 1, pickupFlash: false);
+            var shellDef = composer.GetByName("PB_Shell")!;
+            var asgAmmoDef = composer.GetByName("AutoShotgunAmmo")!;
+            var leftAsgAmmoDef = composer.GetByName("LeftASGAmmo")!;
+
+            // 1. Backpack must raise PB_Shell capacity to 100 (BackpackMaxAmount=100), but MUST NOT double
+            // magazine ammo capacities that omit Ammo.BackpackMaxAmount (AutoShotgunAmmo / LeftASGAmmo stay 12).
+            player.GetAmmoCapacity(shellDef).Should().Be(100);
+            player.GetAmmoCapacity(asgAmmoDef).Should().Be(12);
+            player.GetAmmoCapacity(leftAsgAmmoDef).Should().Be(12);
+
+            player.Inventory.SetAmount(shellDef, 80);
+            player.Inventory.SetAmount(asgAmmoDef, 12);
+
+            var asg = player.Inventory.Weapons.GetWeapon("PB_Autoshotgun")!;
+            player.Weapon = asg;
+            player.AnimationWeapon = asg;
+            player.PendingWeapon = null;
+            asg.FrameState.SetState(player, asg.Definition, "Ready3", warn: false);
+
+            var asgObj = rt.WrapWeapon(asg)!;
+            var chField = asgObj.Class.FindField("chamberEmpty")!;
+            var meField = asgObj.Class.FindField("magEmpty")!;
+            var ammoType1Field = asgObj.Class.FindField("AmmoType1")!;
+            var ammoType2Field = asgObj.Class.FindField("AmmoType2")!;
+            var ammoTypeLeftField = asgObj.Class.FindField("AmmoTypeLeft")!;
+
+            // 2. Pure-DECORATE ammo classes referenced by Weapon.AmmoType1/2 and PB_WeaponBase.AmmoTypeLeft must resolve.
+            var ammo1Cls = ammoType1Field.NativeGetter!(rt.Vm, asgObj).RefVal as ZScriptClass;
+            var ammo2Cls = ammoType2Field.NativeGetter!(rt.Vm, asgObj).RefVal as ZScriptClass;
+            var ammoLeftCls = asgObj.GetScriptField(ammoTypeLeftField).RefVal as ZScriptClass;
+            ammo1Cls.Should().NotBeNull();
+            ammo1Cls!.Name.Should().BeEquivalentTo("PB_Shell");
+            ammo1Cls.IsDescendantOf("Ammo").Should().BeTrue();
+            ammo2Cls.Should().NotBeNull();
+            ammo2Cls!.Name.Should().BeEquivalentTo("AutoShotgunAmmo");
+            ammo2Cls.IsDescendantOf("Ammo").Should().BeTrue();
+            ammoLeftCls.Should().NotBeNull();
+            ammoLeftCls!.Name.Should().BeEquivalentTo("LeftASGAmmo");
+            ammoLeftCls.IsDescendantOf("Ammo").Should().BeTrue();
+
+            asgObj.SetScriptField(chField, ZScriptValue.FromBool(false));
+            asgObj.SetScriptField(meField, ZScriptValue.FromBool(false));
+            for (int t = 0; t < 5; t++) { player.Health = 500; w.Tick(); }
+
+            void WaitReady(int maxTicks = 250)
+            {
+                for (int t = 0; t < maxTicks; t++)
+                {
+                    player.Health = 500;
+                    w.Tick();
+                    if (t > 2 && asg.ReadyState && asg.ReadyToFire)
+                        break;
+                }
+            }
+
+            void PressReloadAndWait()
+            {
+                player.ScriptUserButtons |= 0x40;
+                player.PendingScriptUserButtons |= 0x40;
+                for (int t = 0; t < 5; t++)
+                {
+                    player.Health = 500;
+                    if (t == 2) { player.ScriptUserButtons &= ~0x40; player.PendingScriptUserButtons &= ~0x40; }
+                    w.Tick();
+                }
+                WaitReady(350);
+            }
+
+            // 3. Fire (1 shell) and AltFire (2 shells) must actually deduct AutoShotgunAmmo via PB_TakeAmmo.
+            player.TickCommand.Clear();
+            player.TickCommand.Add(TickCommands.Attack);
+            w.Tick();
+            player.TickCommand.Clear();
+            WaitReady(60);
+            player.Inventory.Amount("AutoShotgunAmmo").Should().Be(11, "primary fire must deduct 1 shell from AutoShotgunAmmo");
+            asgObj.GetScriptField(chField).AsBool().Should().BeFalse();
+            asgObj.GetScriptField(meField).AsBool().Should().BeFalse();
+
+            player.TickCommand.Clear();
+            player.TickCommand.Add(TickCommands.AltAttack);
+            w.Tick();
+            player.TickCommand.Clear();
+            WaitReady(60);
+            player.Inventory.Amount("AutoShotgunAmmo").Should().Be(9, "alt-fire flak burst must deduct 2 shells from AutoShotgunAmmo");
+            asgObj.GetScriptField(chField).AsBool().Should().BeFalse();
+            asgObj.GetScriptField(meField).AsBool().Should().BeFalse();
+
+            // 4. Partial reload (9/12 with 80 reserve PB_Shell) must stop at exactly 12/12 and consume only 3 PB_Shell.
+            PressReloadAndWait();
+            asg.ReadyState.Should().BeTrue();
+            player.Inventory.Amount("AutoShotgunAmmo").Should().Be(12, "partial reload must stop at barrel capacity 12");
+            player.Inventory.Amount("PB_Shell").Should().Be(77, "partial reload of 3 shells must only consume 3 PB_Shell");
+
+            // Pressing Reload when already full (12/12) must not reload or consume any shells.
+            PressReloadAndWait();
+            player.Inventory.Amount("AutoShotgunAmmo").Should().Be(12);
+            player.Inventory.Amount("PB_Shell").Should().Be(77);
+
+            // 5. Empty reload (fire down to 0/12, then reload) must refill cleanly to 12/12 and consume exactly 12 PB_Shell.
+            for (int shot = 0; shot < 12; shot++)
+            {
+                player.TickCommand.Clear();
+                player.TickCommand.Add(TickCommands.Attack);
+                w.Tick();
+                player.TickCommand.Clear();
+                WaitReady(60);
+            }
+            player.Inventory.Amount("AutoShotgunAmmo").Should().Be(0, "12 primary shots must empty AutoShotgunAmmo");
+            asgObj.GetScriptField(chField).AsBool().Should().BeTrue();
+            asgObj.GetScriptField(meField).AsBool().Should().BeTrue();
+
+            PressReloadAndWait();
+            asg.ReadyState.Should().BeTrue();
+            player.Inventory.Amount("AutoShotgunAmmo").Should().Be(12, "empty reload must stop at barrel capacity 12 without looping past 12");
+            player.Inventory.Amount("PB_Shell").Should().Be(65, "empty reload of 12 shells must consume exactly 12 PB_Shell (77 -> 65)");
+            asgObj.GetScriptField(chField).AsBool().Should().BeFalse();
+            asgObj.GetScriptField(meField).AsBool().Should().BeFalse();
+
+            // 6. Picking up PB_AutoshotgunUpgrade explicitly calls SetAmmoCapacity(..., 24) and must raise capacity to 24.
+            var upgradeDef = composer.GetByName("PB_AutoshotgunUpgrade")!;
+            w.ExecuteCustomInventoryPickup(player, upgradeDef).Should().BeTrue();
+            player.Inventory.Amount("AutoshotgunDrumMag").Should().Be(1);
+            player.GetAmmoCapacity(asgAmmoDef).Should().Be(24);
+            player.GetAmmoCapacity(leftAsgAmmoDef).Should().Be(24);
+            player.Inventory.Amount("AutoShotgunAmmo").Should().Be(24);
+        }
+        finally
+        {
+            world?.Dispose();
+            globalData?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: PB_SufferingElemental WARPF_MOVEPTR orbits PB_Phantasms around itself instead of moving in circles through walls")]
+    public void ProjectBrutality_SufferingElementalOrbitsPhantasmsWithWarpMovePtr()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out var globalData, out var world))
+            return;
+
+        try
+        {
+            var w = world!;
+            var rt = w.ZScriptRuntime!;
+            var player = w.Player;
+            player.Inventory.Remove("sae_extcam", 99);
+            player.Health = 500;
+            var composer = w.EntityManager.DefinitionComposer;
+
+            // Spawn PB_SufferingElemental in an open area with no target so it does not A_Chase.
+            var elemPos = player.Position + new Vec3D(256, 0, 32);
+            var elem = w.EntityManager.Create("PB_SufferingElemental", elemPos, skipReplacement: true)!;
+            elem.Should().NotBeNull();
+            elem.SetTarget(null);
+            elem.FrameState.SetState(elem, elem.Definition, "Spawn", warn: false);
+
+            var elemObj = rt.GetOrWrapEntity(elem);
+            var deployMethod = elemObj.Class.FindMethod("PB_DeploySouls")!;
+            rt.Vm.InvokeMethod(deployMethod, elemObj, [ZScriptValue.FromInt(3), ZScriptValue.FromInt(6), ZScriptValue.FromString(string.Empty)]);
+
+            var lostSoulsArr = (ZScriptArray)elemObj.GetScriptField(elemObj.Class.FindField("LostSouls")!).RefVal!;
+            lostSoulsArr.Size.Should().Be(3, "PB_DeploySouls(3) should spawn 3 orbiting PB_Phantasms");
+
+            var souls = new List<Helion.World.Entities.Entity>();
+            var initialSoulPos = new List<Vec3D>();
+            for (int i = 0; i < lostSoulsArr.Size; i++)
+            {
+                var soulObj = (ZScriptObject)lostSoulsArr.Get(i).RefVal!;
+                var soulEnt = (Helion.World.Entities.Entity)soulObj.NativeHost!;
+                soulEnt.Definition.Name.Should().BeEquivalentTo("PB_Phantasm");
+                souls.Add(soulEnt);
+                initialSoulPos.Add(soulEnt.Position);
+            }
+
+            // Tick 35 times while keeping elemental idle (no target):
+            // WARPF_MOVEPTR must move the Phantasms in orbit around the Suffering Elemental,
+            // NOT move the Suffering Elemental in circles around its Phantasms.
+            var elemStartPos = elem.Position;
+            for (int t = 0; t < 35; t++)
+            {
+                player.Health = 500;
+                elem.SetTarget(null);
+                w.Tick();
+            }
+
+            elem.Position.Distance(elemStartPos).Should().BeLessThan(1.0,
+                "PB_SufferingElemental must stay anchored when calling Warp(LostSouls[i], ..., WARPF_MOVEPTR)");
+
+            int movedSouls = 0;
+            for (int i = 0; i < souls.Count; i++)
+            {
+                var soul = souls[i];
+                double movedDist = soul.Position.Distance(initialSoulPos[i]);
+                if (movedDist > 20.0)
+                    movedSouls++;
+
+                double distFromElem = soul.Position.Distance(elem.Position);
+                distFromElem.Should().BeInRange(35.0, 85.0,
+                    "orbiting PB_Phantasm must stay at ~60 unit orbit radius around PB_SufferingElemental");
+                soul.Sector.Should().BeSameAs(w.ToSubsector(soul.Position.X, soul.Position.Y).Sector,
+                    "warped PB_Phantasm must be properly re-linked into its current sector");
+            }
+            movedSouls.Should().Be(3, "all 3 orbiting PB_Phantasms must move around PB_SufferingElemental");
+
+            // While orbiting a living PB_Elemental, PB_LSoul.isOrbiting() is true.
+            var isOrbitingMethod = rt.GetOrWrapEntity(souls[0]).Class.FindMethod("isOrbiting")!;
+            rt.Vm.InvokeMethod(isOrbitingMethod, rt.GetOrWrapEntity(souls[0]), ReadOnlySpan<ZScriptValue>.Empty).AsBool().Should().BeTrue();
+
+            // Once PB_SufferingElemental is killed, orbiting Phantasms must immediately release from orbit,
+            // leave Idle state, and take full normal/Ice damage cleanly.
+            w.DamageEntity(elem, player, 2000, DamageType.AlwaysApply).Should().BeTrue();
+            elem.IsDead().Should().BeTrue();
+            for (int t = 0; t < 10; t++)
+            {
+                player.Health = 500;
+                w.Tick();
+            }
+
+            for (int i = 0; i < souls.Count; i++)
+            {
+                var soul = souls[i];
+                soul.IsDisposed.Should().BeFalse();
+                rt.Vm.InvokeMethod(isOrbitingMethod, rt.GetOrWrapEntity(soul), ReadOnlySpan<ZScriptValue>.Empty).AsBool().Should().BeFalse(
+                    "PB_Phantasm must no longer be orbiting after its master PB_SufferingElemental dies");
+
+                int hpBefore = soul.Health;
+                w.DamageEntity(soul, player, 25, DamageType.Normal, customDamageType: i == 0 ? "Ice" : null).Should().BeTrue();
+                soul.Health.Should().BeLessThan(hpBefore,
+                    "released PB_Phantasm must take damage normally once its master is dead");
+
+                w.DamageEntity(soul, player, 200, DamageType.Normal, customDamageType: i == 0 ? "Ice" : null).Should().BeTrue();
+                soul.IsDead().Should().BeTrue("released PB_Phantasm must die cleanly");
+            }
+
+            // Standalone PB_Phantasm (not orbiting) must also take damage and die cleanly.
+            var loneSoul = w.EntityManager.Create("PB_Phantasm", player.Position + new Vec3D(192, 64, 32), skipReplacement: true)!;
+            int loneHp = loneSoul.Health;
+            w.DamageEntity(loneSoul, player, 20, DamageType.Normal).Should().BeTrue();
+            loneSoul.Health.Should().Be(loneHp - 20);
+            w.DamageEntity(loneSoul, player, 200, DamageType.Normal).Should().BeTrue();
+            loneSoul.IsDead().Should().BeTrue();
+        }
+        finally
+        {
+            world?.Dispose();
+            globalData?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: PB_Minigun displays properly in all RPM modes with accurate overlays")]
+    public void ProjectBrutality_MinigunDisplaysInAllRpmModes()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out var globalData, out var world))
+            return;
+
+        try
+        {
+            var w = world!;
+            var player = w.Player;
+            player.Inventory.Remove("sae_extcam", 99);
+            player.Health = 500;
+            var composer = w.EntityManager.DefinitionComposer;
+            var frameTable = w.ArchiveCollection.EntityFrameTable;
+            int mg08SpriteIdx = frameTable.GetSpriteIndex("MG08");
+            mg08SpriteIdx.Should().BeGreaterThanOrEqualTo(0);
+
+            var mgDef = composer.GetByName("PB_Minigun")!;
+            player.GiveItem(composer.GetByName("IntroductionSequence")!, null, amount: 1, pickupFlash: false);
+            player.GiveItem(composer.GetByName("RespectMiniGun")!, null, amount: 1, pickupFlash: false);
+            player.GiveItem(composer.GetByName("PB_HighCalMag")!, null, amount: 367, pickupFlash: false);
+            player.GiveItem(mgDef, null, amount: 1, pickupFlash: false);
+            var mg = player.Inventory.Weapons.GetWeapon("PB_Minigun")!;
+            player.Weapon = mg;
+            player.AnimationWeapon = mg;
+            player.PendingWeapon = null;
+            mg.FrameState.SetState(player, mg.Definition, "Ready3", warn: false);
+
+            // 1. Un-upgraded PB_Minigun (Gatling mode): Layer 1 must display CHAG, overlays 3 & 4 aligned at (0, 0).
+            for (int t = 0; t < 15; t++) { player.Health = 500; w.Tick(); }
+            mg.FrameState.Frame.Sprite.Should().Be("CHAG");
+            var wMeta = mg.OverlayMeta != null && mg.OverlayMeta.TryGetValue(1, out var m1) ? m1 : Helion.World.Entities.Inventories.Weapon.OverlayMetadata.DefaultWeapon;
+            wMeta.SpriteIndexOverride.Should().Be(-1, "layer 1 must never be overridden by overlay sprite calls");
+            mg.Overlays.Should().ContainKey(4);
+            mg.Overlays![4].Frame.Sprite.Should().Be("MG07");
+            mg.OverlayMeta![4].SpriteIndexOverride.Should().Be(-1);
+            mg.OverlayMeta[4].Offset.Should().Be(Vec2D.Zero);
+            mg.Overlays.Should().ContainKey(3);
+            mg.Overlays[3].Frame.Sprite.Should().Be("MG05");
+            mg.OverlayMeta[3].Offset.Should().Be(Vec2D.Zero);
+
+            // 2. Upgraded PB_Minigun (Gatling & Chaingun modes): Layer 1 must display UCHG while Overlay 4 gets MG08 via OverlayID().
+            player.GiveItem(composer.GetByName("MinigunUpgraded")!, null, amount: 1, pickupFlash: false);
+            for (int t = 0; t < 15; t++) { player.Health = 500; w.Tick(); }
+            mg.FrameState.Frame.Sprite.Should().Be("UCHG");
+            wMeta = mg.OverlayMeta.TryGetValue(1, out m1) ? m1 : Helion.World.Entities.Inventories.Weapon.OverlayMetadata.DefaultWeapon;
+            wMeta.SpriteIndexOverride.Should().Be(-1, "A_SetWeaponSpriteEx('MG08') on overlay 4 must NOT overwrite weapon layer 1");
+            mg.Overlays.Should().ContainKey(4);
+            mg.OverlayMeta[4].SpriteIndexOverride.Should().Be(mg08SpriteIdx, "OverlayID() must return 4 so AmmoBeltIdle switches to MG08");
+            mg.OverlayMeta[4].Offset.Should().Be(Vec2D.Zero);
+
+            player.GiveItem(composer.GetByName("SelectMinigun_Chaingun")!, null, amount: 1, pickupFlash: false);
+            mg.FrameState.SetState(player, mg.Definition, "WeaponSpecial", warn: false);
+            for (int t = 0; t < 20; t++) { player.Health = 500; w.Tick(); }
+            mg.FrameState.Frame.Sprite.Should().Be("UCHG");
+            wMeta = mg.OverlayMeta.TryGetValue(1, out m1) ? m1 : Helion.World.Entities.Inventories.Weapon.OverlayMetadata.DefaultWeapon;
+            wMeta.SpriteIndexOverride.Should().Be(-1);
+            mg.OverlayMeta[4].SpriteIndexOverride.Should().Be(mg08SpriteIdx);
+
+            // 3. 6300 RPM Triple-Barrel (DeathDealer) mode: Layer 1 displays 8HAF, overlay 4 stays at (22, 0),
+            // overlay 3 stays at (-27, 0), overlay 5 (AmmoMeterOverlaySwitch) terminates cleanly on Stop, and overlay 10 displays DEDC.
+            player.GiveItem(composer.GetByName("SelectMinigun_Triple")!, null, amount: 1, pickupFlash: false);
+            mg.FrameState.SetState(player, mg.Definition, "WeaponSpecial", warn: false);
+            for (int t = 0; t < 60; t++) { player.Health = 500; w.Tick(); }
+            mg.FrameState.Frame.Sprite.Should().Be("8HAF");
+            wMeta = mg.OverlayMeta.TryGetValue(1, out m1) ? m1 : Helion.World.Entities.Inventories.Weapon.OverlayMetadata.DefaultWeapon;
+            wMeta.SpriteIndexOverride.Should().Be(-1, "layer 1 must display 8HAF in 6300 RPM mode");
+            mg.Overlays.Should().NotContainKey(5, "AmmoMeterOverlaySwitch must terminate cleanly when hitting Stop");
+            mg.Overlays.Should().ContainKey(4);
+            mg.OverlayMeta[4].SpriteIndexOverride.Should().Be(mg08SpriteIdx);
+            mg.OverlayMeta[4].Offset.Should().Be(new Vec2D(22, 0), "A_Overlay resets offset before A_OverlayOffset(4, 22, 0, WOF_ADD) so it must not drift off-screen");
+            mg.Overlays.Should().ContainKey(3);
+            mg.Overlays[3].Frame.Sprite.Should().Be("MG05");
+            mg.OverlayMeta[3].Offset.Should().Be(new Vec2D(-27, 0));
+            mg.Overlays.Should().ContainKey(10);
+            mg.Overlays[10].Frame.Sprite.Should().Be("DEDC");
+            mg.OverlayMeta[10].Offset.Should().Be(Vec2D.Zero);
+
+            // 4. Switching back from 6300 RPM to Gatling mode restores UCHG, removes switch overlay 5, and resets offsets to (0, 0).
+            player.GiveItem(composer.GetByName("SelectMinigun_Gatling")!, null, amount: 1, pickupFlash: false);
+            mg.FrameState.SetState(player, mg.Definition, "WeaponSpecial", warn: false);
+            for (int t = 0; t < 60; t++) { player.Health = 500; w.Tick(); }
+            mg.FrameState.Frame.Sprite.Should().Be("UCHG");
+            wMeta = mg.OverlayMeta.TryGetValue(1, out m1) ? m1 : Helion.World.Entities.Inventories.Weapon.OverlayMetadata.DefaultWeapon;
+            wMeta.SpriteIndexOverride.Should().Be(-1);
+            mg.Overlays.Should().NotContainKey(5);
+            mg.OverlayMeta[4].Offset.Should().Be(Vec2D.Zero);
+            mg.OverlayMeta[3].Offset.Should().Be(Vec2D.Zero);
+        }
+        finally
+        {
+            world?.Dispose();
+            globalData?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 }

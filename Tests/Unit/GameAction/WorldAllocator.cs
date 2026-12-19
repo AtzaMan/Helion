@@ -139,6 +139,7 @@ public static class WorldAllocator
     public static Config CreateConfig()
     {
         Config config = new();
+        config.Render.Voxels.Set(false);
         return config;
     }
 

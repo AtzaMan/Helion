@@ -43,7 +43,8 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         out ArchiveCollection? archives,
         out GlobalData? globalData,
         out SinglePlayerWorld? world,
-        bool soloNet = false)
+        bool soloNet = false,
+        bool freshArchive = false)
     {
         archives = null;
         globalData = null;
@@ -57,21 +58,26 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         var config = WorldAllocator.CreateConfig();
         if (soloNet)
             config.Game.SoloNet.Set(true);
-        archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
 
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        if (freshArchive)
+        {
+            archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+            var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+            {
+                ArchiveType = ArchiveType.IWAD,
+                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+            };
+            archives.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        }
+        else
+        {
+            archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
+        }
+
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? archives.Definitions.MapInfoDefinition.MapInfo.Skills[0];
-        var map = archives.FindMap(mapName) ?? throw new Exception($"Failed to load {mapName}");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, mapName, out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, mapName);
 
         globalData = new GlobalData();
         world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -98,7 +104,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
 
         try
         {
-            if (!TryLoadBrutalV21Map("MAP01", out var archivesObj, out var globalDataObj, out var worldObj))
+            if (!TryLoadBrutalV21Map("MAP01", out var archivesObj, out var globalDataObj, out var worldObj, freshArchive: true))
                 return;
 
             using var archives = archivesObj!;
@@ -171,7 +177,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         if (!TryLoadBrutalV21Map("MAP01", out var archivesObj, out var globalDataObj, out var worldObj))
             return;
 
-        using var archives = archivesObj!;
+        var archives = archivesObj!;
         using var globalData = globalDataObj!;
         using var world = worldObj!;
         {
@@ -428,7 +434,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -536,7 +542,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -632,7 +638,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         finally
         {
             world.SoundManager.SoundCreated -= OnSoundCreated;
-            archives.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -673,7 +679,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -743,7 +749,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -797,7 +803,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
             }
             finally
             {
-                archives?.DisposeArchives();
+                SharedModTestCache.DisposeIfNotCached(archives);
             }
         }
         finally
@@ -859,7 +865,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -988,7 +994,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1051,7 +1057,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1129,7 +1135,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1177,7 +1183,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1352,7 +1358,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1388,7 +1394,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1583,7 +1589,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1649,7 +1655,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1716,7 +1722,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1788,7 +1794,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1871,7 +1877,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -1907,7 +1913,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2020,7 +2026,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
             }
             finally
             {
-                archives?.DisposeArchives();
+                SharedModTestCache.DisposeIfNotCached(archives);
             }
         }
     }
@@ -2138,7 +2144,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2201,7 +2207,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2266,7 +2272,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2394,7 +2400,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
             {
                 reloaded.Dispose();
                 reloadedGlobal.Dispose();
-                reloadedArchives.DisposeArchives();
+                SharedModTestCache.DisposeIfNotCached(reloadedArchives);
             }
 
             // 6. Cold-reload the legacy pre-fix save (CorpseQueueIds == null) with sv_corpsequeuesize=8:
@@ -2413,12 +2419,12 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
             {
                 legacyReloaded.Dispose();
                 legacyGlobal.Dispose();
-                legacyArchives.DisposeArchives();
+                SharedModTestCache.DisposeIfNotCached(legacyArchives);
             }
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2461,7 +2467,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2544,7 +2550,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2698,7 +2704,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
 
             // Dispose first world before cold-reloading snapshots.
             world.Dispose();
-            archives!.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
             archives = null;
 
             // 5. Cold-reload the savegame with bd_infinitecasings=0: pre-existing settled permanent casings must be swept on load.
@@ -2723,7 +2729,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
             {
                 reloaded.Dispose();
                 reloadedGlobal.Dispose();
-                reloadedArchives.DisposeArchives();
+                SharedModTestCache.DisposeIfNotCached(reloadedArchives);
             }
 
             // 6. Cold-reload with bd_infinitecasings=1 & janitor off (casings survive), then enable zdoombrutaljanitor=1 live -> must also sweep.
@@ -2750,12 +2756,12 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
             {
                 janitorWorld.Dispose();
                 janitorGlobal.Dispose();
-                janitorArchives.DisposeArchives();
+                SharedModTestCache.DisposeIfNotCached(janitorArchives);
             }
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -2852,7 +2858,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -3055,7 +3061,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -3138,7 +3144,7 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
         }
         finally
         {
-            archives?.DisposeArchives();
+            SharedModTestCache.DisposeIfNotCached(archives);
         }
     }
 
@@ -3160,21 +3166,12 @@ public class BrutalDoomV21CompatibilityTests(ITestOutputHelper output)
     {
         string pk3Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "brutalv21.pk3"))!;
         string doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"))!;
-        var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? archives.Definitions.MapInfoDefinition.MapInfo.Skills[0];
-        var map = archives.FindMap(mapName) ?? throw new Exception($"Failed to load {mapName}");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, mapName, out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, mapName);
 
         var globalData = new GlobalData();
         var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,

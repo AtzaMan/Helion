@@ -395,21 +395,12 @@ public class DoomExpWorldIntegrationTests
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? throw new Exception("Failed to load skill definition");
-        var map = archiveCollection.FindMap(mapName) ?? throw new Exception($"Failed to load {mapName}");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, mapName, out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, mapName);
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -527,18 +518,10 @@ public class DoomExpWorldIntegrationTests
         // Cleanly test MAP01 -> MAP02 transition after activating flashlight on MAP01
         if (mapName == "MAP01")
         {
-            using var map2Archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var map2Iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            map2Archives.Load([pk3Path], iwad: null, iwadOverride: map2Iwad, checkGameConfArchives: false).Should().BeTrue();
+            var map2Archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
             var map02Def = map2Archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
             var map02Skill = map2Archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map02 = map2Archives.FindMap("MAP02")!;
-            zdbsp.RunZdbsp(map02.ArchivePath, "MAP02", out var outMap02).Should().BeTrue();
-            outMap02!.Behavior = map02.Behavior;
+            var outMap02 = SharedModTestCache.GetOrBuildMap(map2Archives, "MAP02");
             using var world2 = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), map2Archives,
                 new Profiler(), map02Def, map02Skill, outMap02, world.Player, null, new DoomRandom(), unitTest: true)!;
             world2.Start(null);
@@ -555,17 +538,8 @@ public class DoomExpWorldIntegrationTests
             map2Light.Should().NotBeNull("MAP01->MAP02 transition must spawn ActorHeadLight on MAP02");
         }
 
-        using var restoredArchiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var restoredIwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        restoredArchiveCollection.Load([pk3Path], iwad: null, iwadOverride: restoredIwadArchive, checkGameConfArchives: false).Should().BeTrue();
-        var restoredMap = restoredArchiveCollection.FindMap(mapName) ?? throw new Exception($"Failed to load {mapName} for restore");
-        var restoredZdbsp = new Zdbsp();
-        restoredZdbsp.RunZdbsp(restoredMap.ArchivePath, mapName, out var restoredOutputMap).Should().BeTrue();
-        restoredOutputMap!.Behavior = restoredMap.Behavior;
+        var restoredArchiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
+        var restoredOutputMap = SharedModTestCache.GetOrBuildMap(restoredArchiveCollection, mapName);
         var restoredMapDef = restoredArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
         var restoredSkillDef = restoredArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? throw new Exception("Failed to load skill definition");
@@ -1798,7 +1772,7 @@ public class DoomExpWorldIntegrationTests
         {
             world?.Dispose();
             globalData?.Dispose();
-            archiveCollection?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archiveCollection);
             if (extractedMapWad != null)
             {
                 string? dir = Path.GetDirectoryName(extractedMapWad);
@@ -1821,13 +1795,7 @@ public class DoomExpWorldIntegrationTests
         var config = new FileConfig(configPath, false);
         config.Keys.SetInitialDefaultKeyBindings();
 
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(iwadFile), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(iwadFile, pk3Path);
 
         // Verify MENUDEF parses Doom EXP Control rows as MenuDefItemKind.Control (not Command)
         archiveCollection.Definitions.MenuDef.OptionMenus.TryGetValue("DoomExpSettings", out var settingsDef).Should().BeTrue();
@@ -2132,13 +2100,7 @@ public class DoomExpWorldIntegrationTests
         try
         {
             var config = WorldAllocator.CreateConfig();
-            archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+            archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var composer = archiveCollection.EntityDefinitionComposer;
             // Verify ShotgunGuy_ cleared inherited DropItem via `DropItem "none"`
@@ -2150,10 +2112,7 @@ public class DoomExpWorldIntegrationTests
             var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
             var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
                 ?? throw new Exception("Failed to load skill definition");
-            var map = archiveCollection.FindMap("MAP02") ?? throw new Exception("Failed to load MAP02");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP02");
 
             globalData = new GlobalData();
             world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -2171,22 +2130,14 @@ public class DoomExpWorldIntegrationTests
             savedModel.Players.Count.Should().BeGreaterThan(0);
             world.Dispose();
             world = null;
-            archiveCollection.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archiveCollection);
             archiveCollection = null;
 
-            reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
+            reloadArchives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
             var reloadMapDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
             var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
                 ?? throw new Exception("Failed to load skill definition");
-            var reloadMap = reloadArchives.FindMap("MAP02") ?? throw new Exception("Failed to load MAP02");
-            zdbsp.RunZdbsp(reloadMap.ArchivePath, "MAP02", out var reloadOutputMap).Should().BeTrue();
-            reloadOutputMap!.Behavior = reloadMap.Behavior;
+            var reloadOutputMap = SharedModTestCache.GetOrBuildMap(reloadArchives, "MAP02");
 
             reloadGlobalData = new GlobalData();
             reloadedWorld = WorldLayer.CreateWorldGeometry(reloadGlobalData, config, new MockAudioSystem(), reloadArchives,
@@ -2241,8 +2192,8 @@ public class DoomExpWorldIntegrationTests
             world?.Dispose();
             reloadGlobalData?.Dispose();
             globalData?.Dispose();
-            reloadArchives?.Dispose();
-            archiveCollection?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(reloadArchives);
+            SharedModTestCache.DisposeIfNotCached(archiveCollection);
         }
     }
 
@@ -2270,21 +2221,12 @@ public class DoomExpWorldIntegrationTests
         SinglePlayerWorld? world = null;
         try
         {
-            archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+            archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
             var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
                 ?? throw new Exception("Failed to load skill definition");
-            var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
             globalData = new GlobalData();
             world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -2406,7 +2348,7 @@ public class DoomExpWorldIntegrationTests
         {
             world?.Dispose();
             globalData?.Dispose();
-            archiveCollection?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archiveCollection);
         }
     }
 
@@ -2432,21 +2374,12 @@ public class DoomExpWorldIntegrationTests
         try
         {
             var config = WorldAllocator.CreateConfig();
-            archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+            archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
             var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
                 ?? throw new Exception("Failed to load skill definition");
-            var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
             globalData = new GlobalData();
             world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -2522,7 +2455,7 @@ public class DoomExpWorldIntegrationTests
         {
             world?.Dispose();
             globalData?.Dispose();
-            archiveCollection?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archiveCollection);
         }
     }
 
@@ -2541,13 +2474,7 @@ public class DoomExpWorldIntegrationTests
         {
             var config = WorldAllocator.CreateConfig();
             config.SetSavedCVarValue("xp_ammocap", "1");
-            archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+            archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
             var defaultRocketAmmo = archiveCollection.EntityDefinitionComposer.GetAmmoDefinition("RocketAmmo");
             defaultRocketAmmo.Should().NotBeNull();
             defaultRocketAmmo!.Name.Should().Be("XPRocketAmmo");
@@ -2556,10 +2483,7 @@ public class DoomExpWorldIntegrationTests
             var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
             var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
                 ?? throw new Exception("Failed to load skill definition");
-            var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
             globalData = new GlobalData();
             world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -2585,7 +2509,7 @@ public class DoomExpWorldIntegrationTests
         {
             world?.Dispose();
             globalData?.Dispose();
-            archiveCollection?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archiveCollection);
         }
     }
 
@@ -2603,13 +2527,7 @@ public class DoomExpWorldIntegrationTests
         try
         {
             var config = WorldAllocator.CreateConfig();
-            archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+            archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             // 1. GDCC ACSE footstep.bin rewriter parses leading code chunk cleanly without throwing
             var footstepEntry = Helion.ACS.WorldExecutor.FindAcsLibraryEntry(archiveCollection, "footstep");
@@ -2623,10 +2541,7 @@ public class DoomExpWorldIntegrationTests
             // 3. Create MAP01 world and let ENTER scripts initialize
             var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
             var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = archiveCollection.FindMap("MAP01")!;
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
             globalData = new GlobalData();
             world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -2706,7 +2621,7 @@ public class DoomExpWorldIntegrationTests
         {
             world?.Dispose();
             globalData?.Dispose();
-            archiveCollection?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archiveCollection);
         }
     }
 
@@ -2726,20 +2641,11 @@ public class DoomExpWorldIntegrationTests
             var config = WorldAllocator.CreateConfig();
             config.SetSavedCVarValue("chp_visible", "1");
             config.SetSavedCVarValue("chp_showname", "1");
-            archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+            archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
             var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = archiveCollection.FindMap("MAP01")!;
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
             globalData = new GlobalData();
             world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -2803,7 +2709,7 @@ public class DoomExpWorldIntegrationTests
         {
             world?.Dispose();
             globalData?.Dispose();
-            archiveCollection?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archiveCollection);
         }
     }
 
@@ -2827,8 +2733,9 @@ public class DoomExpWorldIntegrationTests
             LayerManager.Dispose();
             Console.Dispose();
             SoundManager.Dispose();
+            World.Dispose();
             GlobalData.Dispose();
-            ArchiveCollection.Dispose();
+            SharedModTestCache.DisposeIfNotCached(ArchiveCollection);
         }
     }
 
@@ -2840,27 +2747,18 @@ public class DoomExpWorldIntegrationTests
             return null;
 
         var config = WorldAllocator.CreateConfig();
-        var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         if (!archiveCollection.Definitions.MenuDef.OptionMenus.TryGetValue("Flashlight", out var menuDef))
         {
-            archiveCollection.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archiveCollection);
             return null;
         }
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? throw new Exception("Failed to load skill definition");
-        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         var globalData = new GlobalData();
         var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -2893,7 +2791,7 @@ public class DoomExpWorldIntegrationTests
         {
             world.Dispose();
             globalData.Dispose();
-            archiveCollection.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archiveCollection);
             return null;
         }
 
@@ -3072,21 +2970,12 @@ public class DoomExpWorldIntegrationTests
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? throw new Exception("Failed to load skill definition");
-        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -4259,10 +4148,7 @@ actor Wave2Child : Wave2Base {
         ac2.Load([pk3Path], iwad: null, iwadOverride: iwad2, checkGameConfArchives: false).Should().BeTrue();
         var mapDef2 = ac2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef2 = ac2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map2 = ac2.FindMap("MAP01")!;
-        var zdbsp2 = new Zdbsp();
-        zdbsp2.RunZdbsp(map2.ArchivePath, "MAP01", out var outMap2).Should().BeTrue();
-        outMap2!.Behavior = map2.Behavior;
+        var outMap2 = SharedModTestCache.GetOrBuildMap(ac2, "MAP01");
         using var gd2 = new GlobalData();
         gd2.VisitedMaps.Add(mapDef2); // Simulates pre-populated VisitedMaps on a non-hub cluster (Cluster=5)
         using var w2 = WorldLayer.CreateWorldGeometry(gd2, h.Config, new MockAudioSystem(), ac2,
@@ -4286,21 +4172,12 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? throw new Exception("Failed to load skill definition");
-        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -4367,21 +4244,12 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? throw new Exception("Failed to load skill definition");
-        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -4446,17 +4314,8 @@ actor Wave2Child : Wave2Base {
         world.Dispose();
         globalData.Dispose();
 
-        using var restoredArchiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var restoredIwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        restoredArchiveCollection.Load([pk3Path], iwad: null, iwadOverride: restoredIwadArchive, checkGameConfArchives: false).Should().BeTrue();
-        var reloadedMap = restoredArchiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01 for restore");
-        var reloadZdbsp = new Zdbsp();
-        reloadZdbsp.RunZdbsp(reloadedMap.ArchivePath, "MAP01", out var reloadedOutputMap).Should().BeTrue();
-        reloadedOutputMap!.Behavior = reloadedMap.Behavior;
+        var restoredArchiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
+        var reloadedOutputMap = SharedModTestCache.GetOrBuildMap(restoredArchiveCollection, "MAP01");
         var reloadedMapDef = restoredArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var reloadedSkillDef = restoredArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? throw new Exception("Failed to load skill definition");
@@ -4482,21 +4341,12 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? throw new Exception("Failed to load skill definition");
-        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -4561,20 +4411,11 @@ actor Wave2Child : Wave2Base {
 
         var config = WorldAllocator.CreateConfig();
         config.SetSavedCVarValue("chp_visible", "1");
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -4636,20 +4477,11 @@ actor Wave2Child : Wave2Base {
         config.SetSavedCVarValue("chp_showname", "1");
         config.SetSavedCVarValue("chp_position", "1");
         config.SetSavedCVarValue("chp_size", "1");
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -4790,20 +4622,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -4877,20 +4700,11 @@ actor Wave2Child : Wave2Base {
 
         foreach (string mapName in new[] { "MAP01", "MAP02", "MAP03", "MAP04" })
         {
-            using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+            var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
             var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
-            var map = archiveCollection.FindMap(mapName)!;
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, mapName, out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, mapName);
 
             using var globalData = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -5016,13 +4830,7 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         // SNDINFO "$volume doubleloop 0.5" must be parsed onto SoundInfo.Volume.
         archiveCollection.Definitions.SoundInfo.GetSound("doubleloop", out var doubleLoopInfo).Should().BeTrue();
@@ -5030,10 +4838,7 @@ actor Wave2Child : Wave2Base {
 
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -5107,20 +4912,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -5213,20 +5009,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -5371,20 +5158,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -5776,20 +5554,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -6108,20 +5877,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -6214,20 +5974,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -6355,10 +6106,7 @@ actor Wave2Child : Wave2Base {
 
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -6497,20 +6245,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -6679,21 +6418,12 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP08");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)
             ?? throw new Exception("Failed to load UV skill definition");
-        var map = archiveCollection.FindMap("MAP08") ?? throw new Exception("Failed to load MAP08");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP08", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP08");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -6755,19 +6485,10 @@ actor Wave2Child : Wave2Base {
 
         world.Dispose();
         globalData.Dispose();
-        archiveCollection.Dispose();
+        SharedModTestCache.DisposeIfNotCached(archiveCollection);
 
-        using var reloadedArchiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var reloadedIwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        reloadedArchiveCollection.Load([pk3Path], iwad: null, iwadOverride: reloadedIwadArchive, checkGameConfArchives: false).Should().BeTrue();
-        var reloadedMap = reloadedArchiveCollection.FindMap("MAP08") ?? throw new Exception("Failed to load MAP08 for restore");
-        var reloadZdbsp = new Zdbsp();
-        reloadZdbsp.RunZdbsp(reloadedMap.ArchivePath, "MAP08", out var reloadedOutputMap).Should().BeTrue();
-        reloadedOutputMap!.Behavior = reloadedMap.Behavior;
+        var reloadedArchiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
+        var reloadedOutputMap = SharedModTestCache.GetOrBuildMap(reloadedArchiveCollection, "MAP08");
         var reloadedMapDef = reloadedArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP08");
         var reloadedSkillDef = reloadedArchiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)
             ?? throw new Exception("Failed to load UV skill definition for restore");
@@ -6798,22 +6519,13 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var map08Def = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP08");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)
             ?? throw new Exception("Failed to load UV skill definition");
 
-        var map08 = archiveCollection.FindMap("MAP08") ?? throw new Exception("Failed to load MAP08");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map08.ArchivePath, "MAP08", out var compiledMap08).Should().BeTrue();
-        compiledMap08!.Behavior = map08.Behavior;
+        var compiledMap08 = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP08");
 
         using var globalData08 = new GlobalData();
         using var world08 = WorldLayer.CreateWorldGeometry(globalData08, config, new MockAudioSystem(), archiveCollection,
@@ -6858,16 +6570,8 @@ actor Wave2Child : Wave2Base {
         }
 
         // Transition MAP08 -> MAP09 passing existingPlayer (exact flow as Client.LoadMap on exit).
-        using var map09Archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var map09Iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        map09Archives.Load([pk3Path], iwad: null, iwadOverride: map09Iwad, checkGameConfArchives: false).Should().BeTrue();
-        var map09 = map09Archives.FindMap("MAP09") ?? throw new Exception("Failed to load MAP09");
-        zdbsp.RunZdbsp(map09.ArchivePath, "MAP09", out var compiledMap09).Should().BeTrue();
-        compiledMap09!.Behavior = map09.Behavior;
+        var map09Archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
+        var compiledMap09 = SharedModTestCache.GetOrBuildMap(map09Archives, "MAP09");
         var map09Def2 = map09Archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
         var skillDef09 = map09Archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
 
@@ -6894,21 +6598,13 @@ actor Wave2Child : Wave2Base {
         autoSaveModel.Should().NotBeNull();
 
         world09.Dispose();
-        map09Archives.Dispose();
+        SharedModTestCache.DisposeIfNotCached(map09Archives);
         world08.Dispose();
         globalData08.Dispose();
-        archiveCollection.Dispose();
+        SharedModTestCache.DisposeIfNotCached(archiveCollection);
 
-        using var reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
-        var reloadMap09 = reloadArchives.FindMap("MAP09") ?? throw new Exception("Failed to load MAP09 for reload");
-        zdbsp.RunZdbsp(reloadMap09.ArchivePath, "MAP09", out var reloadCompiled09).Should().BeTrue();
-        reloadCompiled09!.Behavior = reloadMap09.Behavior;
+        var reloadArchives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
+        var reloadCompiled09 = SharedModTestCache.GetOrBuildMap(reloadArchives, "MAP09");
         var reloadMap09Def = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
         var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
 
@@ -6938,21 +6634,12 @@ actor Wave2Child : Wave2Base {
 
         var config = WorldAllocator.CreateConfig();
         config.SetSavedCVarValue("xp_hud", "1");
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)
             ?? throw new Exception("Failed to load skill definition");
-        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -7041,21 +6728,12 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? throw new Exception("Failed to load skill definition");
-        var map = archiveCollection.FindMap("MAP09") ?? throw new Exception("Failed to load MAP09");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP09", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP09");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -7118,18 +6796,10 @@ actor Wave2Child : Wave2Base {
         var worldModel = world.ToWorldModel();
         world.Dispose();
         globalData.Dispose();
-        archiveCollection.Dispose();
+        SharedModTestCache.DisposeIfNotCached(archiveCollection);
 
-        using var reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
-        var reloadMap09 = reloadArchives.FindMap("MAP09") ?? throw new Exception("Failed to load MAP09 for reload");
-        zdbsp.RunZdbsp(reloadMap09.ArchivePath, "MAP09", out var reloadCompiled09).Should().BeTrue();
-        reloadCompiled09!.Behavior = reloadMap09.Behavior;
+        var reloadArchives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
+        var reloadCompiled09 = SharedModTestCache.GetOrBuildMap(reloadArchives, "MAP09");
         var reloadMapDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
         var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
 
@@ -7180,21 +6850,12 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? throw new Exception("Failed to load skill definition");
-        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -7291,18 +6952,9 @@ actor Wave2Child : Wave2Base {
 
         var config = WorldAllocator.CreateConfig();
         using var globalData = new GlobalData();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
-        var map = archives.FindMap("MAP02")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var outMap).Should().BeTrue();
-        outMap!.Behavior = map.Behavior;
+        var outMap = SharedModTestCache.GetOrBuildMap(archives, "MAP02");
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
 
@@ -7353,17 +7005,8 @@ actor Wave2Child : Wave2Base {
             var model = System.Text.Json.JsonSerializer.Deserialize(
                 bytes, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
             loadGlobal = new GlobalData();
-            loadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), loadConfig, new DataCache());
-            var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            loadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
-            var rMap = loadArchives.FindMap("MAP02")!;
-            var rZdbsp = new Zdbsp();
-            rZdbsp.RunZdbsp(rMap.ArchivePath, "MAP02", out var rOutMap).Should().BeTrue();
-            rOutMap!.Behavior = rMap.Behavior;
+            loadArchives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
+            var rOutMap = SharedModTestCache.GetOrBuildMap(loadArchives, "MAP02");
             var rMapDef = loadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
             var rSkillDef = loadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
             var w = WorldLayer.CreateWorldGeometry(loadGlobal, loadConfig, new MockAudioSystem(), loadArchives,
@@ -7376,8 +7019,7 @@ actor Wave2Child : Wave2Base {
 
         // 1) Reload Freeze Mode save on a completely fresh config (no xp_flamemode in INI) -> savegame ServerCVars must keep Freeze Mode synced
         var freshConfig = WorldAllocator.CreateConfig();
-        using var freezeWorld = LoadFresh(freezeSlotBytes, freshConfig, out var freezeArchives, out var freezeGlobal);
-        using (freezeArchives)
+        using var freezeWorld = LoadFresh(freezeSlotBytes, freshConfig, out _, out var freezeGlobal);
         using (freezeGlobal)
         {
             freezeWorld.Player.Inventory.Amount("IceOn").Should().Be(1);
@@ -7411,8 +7053,7 @@ actor Wave2Child : Wave2Base {
         }
 
         // 2) Reload Flame Mode save while config still has xp_flamemode = 2 -> Flame Mode save must restore xp_flamemode = 0 and switch cleanly
-        using var flameWorld = LoadFresh(flameSlotBytes, config, out var flameArchives, out var flameGlobal);
-        using (flameArchives)
+        using var flameWorld = LoadFresh(flameSlotBytes, config, out _, out var flameGlobal);
         using (flameGlobal)
         {
             flameWorld.Player.Inventory.Amount("FlameOn").Should().Be(1);
@@ -7438,18 +7079,9 @@ actor Wave2Child : Wave2Base {
 
         var config = WorldAllocator.CreateConfig();
         using var globalData = new GlobalData();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
-        var map = archives.FindMap("MAP02")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var outMap).Should().BeTrue();
-        outMap!.Behavior = map.Behavior;
+        var outMap = SharedModTestCache.GetOrBuildMap(archives, "MAP02");
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
 
@@ -7571,20 +7203,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archives.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -7641,20 +7264,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archives.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -7756,20 +7370,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archives.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -7822,20 +7427,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archives.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -7960,20 +7556,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var map = archives.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -8055,20 +7642,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
-        var map = archives.FindMap("MAP01")!;
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -8146,21 +7724,12 @@ actor Wave2Child : Wave2Base {
         static (bool Exited, int Ticks, int Kills, int Health, Vec3D EndPos, string Info) RunBotOnMap01(string iwadPath, string? pwadPath, int maxTicks)
         {
             var config = WorldAllocator.CreateConfig();
-            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
             string[] files = pwadPath != null ? [pwadPath] : [];
-            archives.Load(files, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var archives = SharedModTestCache.GetOrLoadArchive(iwadPath, files);
 
-            var map = archives.FindMap("MAP01")!;
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
             using var globalData = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -8223,19 +7792,10 @@ actor Wave2Child : Wave2Base {
         try
         {
             var config = WorldAllocator.CreateConfig();
-            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-            var map = archives.FindMap("MAP02")!;
+            var archives = SharedModTestCache.GetOrLoadArchive(doom2Path);
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP02");
 
             using var globalData = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -8397,19 +7957,10 @@ actor Wave2Child : Wave2Base {
         if (pk3Path != null)
         {
             var expConfig = WorldAllocator.CreateConfig();
-            using var expArchives = new ArchiveCollection(new FilesystemArchiveLocator(), expConfig, new DataCache());
-            var expIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            expArchives.Load([pk3Path], iwad: null, iwadOverride: expIwad, checkGameConfArchives: false).Should().BeTrue();
-            var expMap = expArchives.FindMap("MAP02")!;
+            var expArchives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
             var expMapDef = expArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
             var expSkillDef = expArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var expZdbsp = new Zdbsp();
-            expZdbsp.RunZdbsp(expMap.ArchivePath, "MAP02", out var expOutputMap).Should().BeTrue();
-            expOutputMap!.Behavior = expMap.Behavior;
+            var expOutputMap = SharedModTestCache.GetOrBuildMap(expArchives, "MAP02");
 
             using var expGlobalData = new GlobalData();
             using var expWorld = WorldLayer.CreateWorldGeometry(expGlobalData, expConfig, new MockAudioSystem(), expArchives,
@@ -8468,20 +8019,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = archives.FindMap("MAP03")!;
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP03");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP03", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP03");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -8556,20 +8098,11 @@ actor Wave2Child : Wave2Base {
         // 1. Vanilla Doom 2 MAP04 ("The Focus"): activate switch L244 (FloorLowerToHighest tag 3) to lower BlueCard pedestal s84 (112 -> 16) and collect BlueCard!
         {
             var config = WorldAllocator.CreateConfig();
-            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var archives = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = archives.FindMap("MAP04")!;
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP04");
 
             using var globalData = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -8638,20 +8171,11 @@ actor Wave2Child : Wave2Base {
         if (pk3Path != null)
         {
             var config = WorldAllocator.CreateConfig();
-            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = archives.FindMap("MAP04")!;
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP04");
 
             using var globalData = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -8727,20 +8251,11 @@ actor Wave2Child : Wave2Base {
         //    must walk straight through door L358/L359 (no backwards door loop!), open Blue-Key door L350, press exit L495!
         {
             var config = WorldAllocator.CreateConfig();
-            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var archives = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = archives.FindMap("MAP02")!;
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP02");
 
             using var globalData = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -8788,20 +8303,11 @@ actor Wave2Child : Wave2Base {
             try
             {
                 var config = WorldAllocator.CreateConfig();
-                using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
-                archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var archives = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
                 var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = archives.FindMap("MAP02")!;
                 var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var outputMap).Should().BeTrue();
-                outputMap!.Behavior = map.Behavior;
+                var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP02");
 
                 using var globalData = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -8855,19 +8361,10 @@ actor Wave2Child : Wave2Base {
         if (pk3Path != null)
         {
             var cfg2 = WorldAllocator.CreateConfig();
-            using var arch2 = new ArchiveCollection(new FilesystemArchiveLocator(), cfg2, new DataCache());
-            var iw2 = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch2.Load([pk3Path], iwad: null, iwadOverride: iw2, checkGameConfArchives: false).Should().BeTrue();
+            var arch2 = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
             var sk2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var m2 = arch2.FindMap("MAP02")!;
             var md2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
-            var zd2 = new Zdbsp();
-            zd2.RunZdbsp(m2.ArchivePath, "MAP02", out var om2).Should().BeTrue();
-            om2!.Behavior = m2.Behavior;
+            var om2 = SharedModTestCache.GetOrBuildMap(arch2, "MAP02");
 
             using var gd2 = new GlobalData();
             using var w2 = WorldLayer.CreateWorldGeometry(gd2, cfg2, new MockAudioSystem(), arch2,
@@ -8920,20 +8417,11 @@ actor Wave2Child : Wave2Base {
         //    must stay on the Z=40 ledge during combat & navigation (never fall into -144 pit) and exit via L458 -> L554!
         {
             var config = WorldAllocator.CreateConfig();
-            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+            var archives = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = archives.FindMap("MAP03")!;
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP03");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP03", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP03");
 
             using var globalData = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -8983,20 +8471,11 @@ actor Wave2Child : Wave2Base {
         if (pk3Path != null)
         {
             var cfg2 = WorldAllocator.CreateConfig();
-            using var arch2 = new ArchiveCollection(new FilesystemArchiveLocator(), cfg2, new DataCache());
-            var iw2 = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch2.Load([pk3Path], iwad: null, iwadOverride: iw2, checkGameConfArchives: false).Should().BeTrue();
+            var arch2 = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var m2 = arch2.FindMap("MAP03")!;
             var md2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP03");
-            var zd2 = new Zdbsp();
-            zd2.RunZdbsp(m2.ArchivePath, "MAP03", out var om2).Should().BeTrue();
-            om2!.Behavior = m2.Behavior;
+            var om2 = SharedModTestCache.GetOrBuildMap(arch2, "MAP03");
 
             using var gd2 = new GlobalData();
             using var w2 = WorldLayer.CreateWorldGeometry(gd2, cfg2, new MockAudioSystem(), arch2,
@@ -9060,20 +8539,11 @@ actor Wave2Child : Wave2Base {
         //    and charge into close quarters to score real melee kills & collect ammo!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP04")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP04");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -9136,20 +8606,11 @@ actor Wave2Child : Wave2Base {
         //    must autonomously discover BuyMenu and purchase Infinite Ammo (2,500 XP) to recover combat firepower!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP04")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP04");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -9193,20 +8654,11 @@ actor Wave2Child : Wave2Base {
         //     must NEVER attempt P2W Medikit / Armor / Ammo / Weapons (0 store rejections, 0 P2W popups)!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP04")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP04");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -9243,20 +8695,11 @@ actor Wave2Child : Wave2Base {
         //    and actively use mod weapon alt-fires / abilities in combat!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP04")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP04");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -9308,20 +8751,11 @@ actor Wave2Child : Wave2Base {
         //    activate L553 (raise bridge s98), grab YellowCard, open L546, and exit MAP04!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP04")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP04");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -9384,20 +8818,11 @@ actor Wave2Child : Wave2Base {
         if (pk3Path != null)
         {
             var cfg2 = WorldAllocator.CreateConfig();
-            using var arch2 = new ArchiveCollection(new FilesystemArchiveLocator(), cfg2, new DataCache());
-            var iw2 = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch2.Load([pk3Path], iwad: null, iwadOverride: iw2, checkGameConfArchives: false).Should().BeTrue();
+            var arch2 = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var m2 = arch2.FindMap("MAP04")!;
             var md2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
-            var zd2 = new Zdbsp();
-            zd2.RunZdbsp(m2.ArchivePath, "MAP04", out var om2).Should().BeTrue();
-            om2!.Behavior = m2.Behavior;
+            var om2 = SharedModTestCache.GetOrBuildMap(arch2, "MAP04");
 
             using var gd2 = new GlobalData();
             using var w2 = WorldLayer.CreateWorldGeometry(gd2, cfg2, new MockAudioSystem(), arch2,
@@ -9463,20 +8888,11 @@ actor Wave2Child : Wave2Base {
         //    and step cleanly out onto s99 without getting stuck in no_path or bouncing back into s119!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP05")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP05", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP05");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -9528,20 +8944,11 @@ actor Wave2Child : Wave2Base {
         //    open Yellow Door L866, and exit MAP05!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP05")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP05", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP05");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -9604,20 +9011,11 @@ actor Wave2Child : Wave2Base {
         if (pk3Path != null)
         {
             var cfg2 = WorldAllocator.CreateConfig();
-            using var arch2 = new ArchiveCollection(new FilesystemArchiveLocator(), cfg2, new DataCache());
-            var iw2 = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch2.Load([pk3Path], iwad: null, iwadOverride: iw2, checkGameConfArchives: false).Should().BeTrue();
+            var arch2 = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map2 = arch2.FindMap("MAP05")!;
             var mapDef2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
-            var zdbsp2 = new Zdbsp();
-            zdbsp2.RunZdbsp(map2.ArchivePath, "MAP05", out var om2).Should().BeTrue();
-            om2!.Behavior = map2.Behavior;
+            var om2 = SharedModTestCache.GetOrBuildMap(arch2, "MAP05");
 
             using var gd2 = new GlobalData();
             using var w2 = WorldLayer.CreateWorldGeometry(gd2, cfg2, new MockAudioSystem(), arch2,
@@ -9681,20 +9079,11 @@ actor Wave2Child : Wave2Base {
         //    ride s98 down to Z=40, and walk cleanly out into s17 without stalling in no_path or riding back up!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP06")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP06");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -9744,20 +9133,11 @@ actor Wave2Child : Wave2Base {
         //    must NOT loop on s98 (L369/L458) and must descend the open-shaft Crusher elevator s122 (L183, Z=40 -> -512)!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP06")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP06");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -9813,20 +9193,11 @@ actor Wave2Child : Wave2Base {
         if (pk3Path != null)
         {
             var cfg2 = WorldAllocator.CreateConfig();
-            using var arch2 = new ArchiveCollection(new FilesystemArchiveLocator(), cfg2, new DataCache());
-            var iw2 = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch2.Load([pk3Path], iwad: null, iwadOverride: iw2, checkGameConfArchives: false).Should().BeTrue();
+            var arch2 = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map2 = arch2.FindMap("MAP06")!;
             var mapDef2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
-            var zdbsp2 = new Zdbsp();
-            zdbsp2.RunZdbsp(map2.ArchivePath, "MAP06", out var om2).Should().BeTrue();
-            om2!.Behavior = map2.Behavior;
+            var om2 = SharedModTestCache.GetOrBuildMap(arch2, "MAP06");
 
             using var gd2 = new GlobalData();
             using var w2 = WorldLayer.CreateWorldGeometry(gd2, cfg2, new MockAudioSystem(), arch2,
@@ -9889,20 +9260,11 @@ actor Wave2Child : Wave2Base {
         //    launch across the chasm onto s120 (Z=-192), and collect BlueCard!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP06")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP06");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -9967,20 +9329,11 @@ actor Wave2Child : Wave2Base {
         //    launch south across pillar s123 onto s120, press L244 (tag 9), rush to lowering lift s135, and grab BlueCard!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
-            var map = arch.FindMap("MAP06")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP06");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -10040,20 +9393,11 @@ actor Wave2Child : Wave2Base {
         if (pk3Path != null)
         {
             var cfg2 = WorldAllocator.CreateConfig();
-            using var arch2 = new ArchiveCollection(new FilesystemArchiveLocator(), cfg2, new DataCache());
-            var iw2 = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch2.Load([pk3Path], iwad: null, iwadOverride: iw2, checkGameConfArchives: false).Should().BeTrue();
+            var arch2 = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
-            var map2 = arch2.FindMap("MAP06")!;
             var mapDef2 = arch2.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
-            var zdbsp2 = new Zdbsp();
-            zdbsp2.RunZdbsp(map2.ArchivePath, "MAP06", out var om2).Should().BeTrue();
-            om2!.Behavior = map2.Behavior;
+            var om2 = SharedModTestCache.GetOrBuildMap(arch2, "MAP06");
 
             using var gd2 = new GlobalData();
             using var w2 = WorldLayer.CreateWorldGeometry(gd2, cfg2, new MockAudioSystem(), arch2,
@@ -10119,20 +9463,11 @@ actor Wave2Child : Wave2Base {
         //    collects all 3 keys, activates bridge-lifting switch L553 (tag 20 -> s98), opens L546, and exits!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
-            var map = arch.FindMap("MAP04")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP04");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -10185,20 +9520,11 @@ actor Wave2Child : Wave2Base {
         //    must NOT fire false 8s stuck alarms or Euclidean-distance stall skips during the U-shaped s120 -> L532 -> L553 route!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
-            var map = arch.FindMap("MAP04")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP04");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -10295,20 +9621,11 @@ actor Wave2Child : Wave2Base {
         //    activate bridge-lifting switch L738 (raising s74), open Yellow Door L631, and exit MAP06!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP06")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP06");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -10383,20 +9700,11 @@ actor Wave2Child : Wave2Base {
         if (pk3Path != null)
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
-            var map = arch.FindMap("MAP06")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP06");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -10458,20 +9766,11 @@ actor Wave2Child : Wave2Base {
         //    explore-epoch wraps must NOT reset m_lastMeaningfulProgressTick, so StuckSeconds climbs >= 3.0s cleanly!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP06")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP06");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -10531,20 +9830,11 @@ actor Wave2Child : Wave2Base {
         //    must open L111 and pass straight through without circling in front of the opened doorway!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP08")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP08");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP08", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP08");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -10607,20 +9897,11 @@ actor Wave2Child : Wave2Base {
         //    must plan directly to Exit, open L60, cross the stepping stones without circling or dropping into -80 lava, and exit!
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP08")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP08");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP08", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP08");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -10686,20 +9967,11 @@ actor Wave2Child : Wave2Base {
         if (pk3Path != null)
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
-            var map = arch.FindMap("MAP08")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP08");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP08", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP08");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -10770,20 +10042,11 @@ actor Wave2Child : Wave2Base {
         static (bool ReachedS6, bool EverNoPath, double PeakStuck, string Trace) RunMap09PlatformEscape(string doom2, string? pk3, bool startOnLift, bool lowerSecretWall)
         {
             var config = WorldAllocator.CreateConfig();
-            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(doom2), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
             string[] files = pk3 != null ? [pk3] : [];
-            archives.Load(files, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-            var map = archives.FindMap("MAP09")!;
+            var archives = SharedModTestCache.GetOrLoadArchive(doom2, files);
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP09", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP09");
 
             using var globalData = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -10875,19 +10138,10 @@ actor Wave2Child : Wave2Base {
         //    must ride rising bridge s108 cleanly up to Z=80 and never drop into inescapable 20% slime pits s104/s107!
         {
             var config = WorldAllocator.CreateConfig();
-            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archives.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-            var map = archives.FindMap("MAP09")!;
+            var archives = SharedModTestCache.GetOrLoadArchive(doom2Path);
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP09", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP09");
 
             using var globalData = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -10953,20 +10207,11 @@ actor Wave2Child : Wave2Base {
         static (SinglePlayerWorld World, ArchiveCollection Archives, GlobalData GlobalData) LoadMap09(string wadPath, string? modPk3, bool clearMonsters)
         {
             var config = WorldAllocator.CreateConfig();
-            var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(wadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
             string[] extra = modPk3 != null ? [modPk3] : [];
-            archives.Load(extra, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-            var map = archives.FindMap("MAP09")!;
+            var archives = SharedModTestCache.GetOrLoadArchive(wadPath, extra);
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP09", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP09");
 
             var globalData = new GlobalData();
             var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -10993,7 +10238,7 @@ actor Wave2Child : Wave2Base {
         //    neither native Priority 4.5 nor bot_state.json may ever treat L329 or L97 as reachable from their back walls!
         {
             var (world, archives, globalData) = LoadMap09(doom2Path, null, clearMonsters: true);
-            using (archives) using (globalData) using (world)
+            using (globalData) using (world)
             {
                 var p = world.Player;
                 // Trigger L380 to build raised stairs s87 (-48) -> s88 (-32) -> s89 (-16) in front of CLOSED s101
@@ -11098,7 +10343,7 @@ actor Wave2Child : Wave2Base {
         //    Blue Door L446 -> L455 opens wall section s101 -> raised stairs s87..s89 -> enter s98!
         {
             var (world, archives, globalData) = LoadMap09(doom2Path, null, clearMonsters: true);
-            using (archives) using (globalData) using (world)
+            using (globalData) using (world)
             {
                 var p = world.Player;
                 world.ActivateSpecialLine(p, world.Lines[126], Helion.World.Physics.ActivationContext.UseLine, 736, 1344).Should().BeTrue();
@@ -11171,7 +10416,7 @@ actor Wave2Child : Wave2Base {
         if (pk3Path != null)
         {
             var (world, archives, globalData) = LoadMap09(doom2Path, pk3Path, clearMonsters: true);
-            using (archives) using (globalData) using (world)
+            using (globalData) using (world)
             {
                 var p = world.Player;
                 world.ActivateSpecialLine(p, world.Lines[380], Helion.World.Physics.ActivationContext.CrossLine, -160, 1632).Should().BeTrue();
@@ -11236,20 +10481,11 @@ actor Wave2Child : Wave2Base {
         static (SinglePlayerWorld World, ArchiveCollection Archives, GlobalData GlobalData) LoadMap09Clean(string wadPath, string? modPk3)
         {
             var config = WorldAllocator.CreateConfig();
-            var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(wadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
             string[] extra = modPk3 != null ? [modPk3] : [];
-            archives.Load(extra, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-            var map = archives.FindMap("MAP09")!;
+            var archives = SharedModTestCache.GetOrLoadArchive(wadPath, extra);
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP09");
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP09", out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP09");
 
             var globalData = new GlobalData();
             var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
@@ -11300,7 +10536,7 @@ actor Wave2Child : Wave2Base {
         foreach (var (label, modPk3, jumpZ) in variants)
         {
             var (world, archives, globalData) = LoadMap09Clean(doom2Path, modPk3);
-            using (archives) using (globalData) using (world)
+            using (globalData) using (world)
             {
                 var p = world.Player;
                 var blueCardDef = world.EntityManager.DefinitionComposer.GetByName("ModdedBlueCard")
@@ -11356,7 +10592,7 @@ actor Wave2Child : Wave2Base {
         //    (not already-open L446 4u away!), open s101, suppress pacing-stuck during timed rush, and enter s98!
         {
             var (world, archives, globalData) = LoadMap09Clean(doom2Path, null);
-            using (archives) using (globalData) using (world)
+            using (globalData) using (world)
             {
                 var p = world.Player;
                 p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
@@ -11419,7 +10655,7 @@ actor Wave2Child : Wave2Base {
         //    and immediately rush through s129 into s127!
         {
             var (world, archives, globalData) = LoadMap09Clean(doom2Path, null);
-            using (archives) using (globalData) using (world)
+            using (globalData) using (world)
             {
                 var p = world.Player;
                 p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
@@ -11520,21 +10756,12 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? throw new Exception("Failed to load skill definition");
-        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -11636,13 +10863,7 @@ actor Wave2Child : Wave2Base {
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var keyConf = archiveCollection.Definitions.KeyConf;
         var expandedXp = keyConf.ExpandCommands("25AmmoCapacity");
@@ -11653,10 +10874,7 @@ actor Wave2Child : Wave2Base {
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
             ?? throw new Exception("Failed to load skill definition");
-        var map = archiveCollection.FindMap("MAP01") ?? throw new Exception("Failed to load MAP01");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -11832,19 +11050,10 @@ actor Wave2Child : Wave2Base {
         static (ArchiveCollection Arch, GlobalData Gd, SinglePlayerWorld World) LoadQuietDoom2Map(string iwadPath, string mapName)
         {
             var cfg = WorldAllocator.CreateConfig();
-            var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(iwadPath);
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap(mapName)!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, mapName, out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, mapName);
             var gd = new GlobalData();
             var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
                 new Profiler(), mapDef, sk, om, null, null, new DoomRandom(), unitTest: true)!;
@@ -11867,7 +11076,7 @@ actor Wave2Child : Wave2Base {
         // into low-ceiling s150 (c=88), and collect RedCard @(336, 1312)!
         {
             var (arch, gd, world) = LoadQuietDoom2Map(doom2Path, "MAP06");
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
@@ -11914,7 +11123,7 @@ actor Wave2Child : Wave2Base {
         // Must ride s9 DOWN and step OFF onto s26/s8 at Z=56 instead of getting trapped at (1256, 1344, 56<->184)!
         {
             var (arch, gd, world) = LoadQuietDoom2Map(doom2Path, "MAP06");
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 p.Inventory.Add(world.EntityManager.DefinitionComposer.GetByName("BlueCard")!, 1);
@@ -11966,7 +11175,7 @@ actor Wave2Child : Wave2Base {
         // Must cross L956/L957, board s98, and ride straight up to s99 without bouncing in/out 5 times!
         {
             var (arch, gd, world) = LoadQuietDoom2Map(doom2Path, "MAP05");
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 GameActions.SetEntityPosition(world, p, (1096, 32, 96));
@@ -12007,19 +11216,10 @@ actor Wave2Child : Wave2Base {
         if (pk3Path != null)
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP06")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP06");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP06", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP06");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -12079,19 +11279,10 @@ actor Wave2Child : Wave2Base {
             return;
 
         var cfg = WorldAllocator.CreateConfig();
-        using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = arch.FindMap("MAP01")!;
         var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var om).Should().BeTrue();
-        om!.Behavior = map.Behavior;
+        var om = SharedModTestCache.GetOrBuildMap(arch, "MAP01");
 
         using var gd = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -12203,21 +11394,12 @@ actor Wave2Child : Wave2Base {
         static void RunScenario(string iwadPath, string? extraPk3, string label, double arachnotronX)
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
             string[] files = extraPk3 != null ? [extraPk3] : [];
-            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(iwadPath, files);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP11")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP11");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP11", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP11");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -12310,21 +11492,12 @@ actor Wave2Child : Wave2Base {
         static void RunScenario(string iwadPath, string? extraPk3, string label)
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
             string[] files = extraPk3 != null ? [extraPk3] : [];
-            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(iwadPath, files);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP02")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP02", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP02");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -12424,21 +11597,12 @@ actor Wave2Child : Wave2Base {
         static void RunScenario(string iwadPath, string? extraPk3, string label)
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
             string[] files = extraPk3 != null ? [extraPk3] : [];
-            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(iwadPath, files);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP10")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP10");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP10", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP10");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -12568,21 +11732,12 @@ actor Wave2Child : Wave2Base {
         static void RunScenario(string iwadPath, string? extraPk3, (double X, double Y, double Z) startPos, string label)
         {
             var cfg = WorldAllocator.CreateConfig();
-            using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
             string[] files = extraPk3 != null ? [extraPk3] : [];
-            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(iwadPath, files);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP12")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP12");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP12", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP12");
 
             using var gd = new GlobalData();
             using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -12653,20 +11808,11 @@ actor Wave2Child : Wave2Base {
         static SinglePlayerWorld CreateDoomExpMap(string iwadPath, string modPk3, string mapName, out ArchiveCollection arch, out GlobalData gd)
         {
             var cfg = WorldAllocator.CreateConfig();
-            arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            arch.Load([modPk3], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            arch = SharedModTestCache.GetOrLoadArchive(iwadPath, modPk3);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap(mapName)!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, mapName, out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, mapName);
 
             gd = new GlobalData();
             var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -12684,8 +11830,7 @@ actor Wave2Child : Wave2Base {
         //   2. Once Cells drop below 10 (e.g. 5 Cells), bot MUST NEVER loop CryoBow <-> PerkFist; it must immediately
         //      switch to another loaded ranged weapon (e.g. BloxPlasmaRifle / SSG / Chaingun) and score kills!
         {
-            using var world = CreateDoomExpMap(doom2Path, pk3Path, "MAP13", out var arch, out var gd);
-            using var _arch = arch;
+            using var world = CreateDoomExpMap(doom2Path, pk3Path, "MAP13", out _, out var gd);
             using var _gd = gd;
 
             var p = world.Player;
@@ -12764,8 +11909,7 @@ actor Wave2Child : Wave2Base {
         // Scenario B: Direct non-top SubSlot switching (Z86Chaingun -> BloxPlasmaRifle when dry CryoBow sits above
         //             BloxPlasmaRifle in Slot 6!) + interchangeable multi-weapon combat across MAP13!
         {
-            using var world = CreateDoomExpMap(doom2Path, pk3Path, "MAP13", out var arch, out var gd);
-            using var _arch = arch;
+            using var world = CreateDoomExpMap(doom2Path, pk3Path, "MAP13", out _, out var gd);
             using var _gd = gd;
 
             var p = world.Player;
@@ -12840,8 +11984,7 @@ actor Wave2Child : Wave2Base {
         //             Weapon.IsAltFire MUST clear back to false upon reaching idle A_WeaponReady, so the bot never
         //             freezes primary Attack or weapon switching after any weapon's AltFire!
         {
-            using var world = CreateDoomExpMap(doom2Path, pk3Path, "MAP13", out var arch, out var gd);
-            using var _arch = arch;
+            using var world = CreateDoomExpMap(doom2Path, pk3Path, "MAP13", out _, out var gd);
             using var _gd = gd;
 
             var p = world.Player;
@@ -12931,20 +12074,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var cfg = WorldAllocator.CreateConfig();
-        using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = arch.FindMap("MAP04")!;
         var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP04");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP04", out var om).Should().BeTrue();
-        om!.Behavior = map.Behavior;
+        var om = SharedModTestCache.GetOrBuildMap(arch, "MAP04");
 
         using var gd = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -13082,20 +12216,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var cfg = WorldAllocator.CreateConfig();
-        using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = arch.FindMap("MAP13")!;
         var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP13");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP13", out var om).Should().BeTrue();
-        om!.Behavior = map.Behavior;
+        var om = SharedModTestCache.GetOrBuildMap(arch, "MAP13");
 
         using var gd = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -13213,19 +12338,10 @@ actor Wave2Child : Wave2Base {
         // 3. Also verify Vanilla Doom 2 MAP13 (no mod jump boost / air thrust) collects Red & Yellow keys and exits cleanly!
         {
             var vCfg = WorldAllocator.CreateConfig();
-            using var vArch = new ArchiveCollection(new FilesystemArchiveLocator(), vCfg, new DataCache());
-            var vIw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            vArch.Load([], iwad: null, iwadOverride: vIw, checkGameConfArchives: false).Should().BeTrue();
+            var vArch = SharedModTestCache.GetOrLoadArchive(doom2Path);
             var vSk = vArch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var vMap = vArch.FindMap("MAP13")!;
             var vMapDef = vArch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP13");
-            var vZdbsp = new Zdbsp();
-            vZdbsp.RunZdbsp(vMap.ArchivePath, "MAP13", out var vOm).Should().BeTrue();
-            vOm!.Behavior = vMap.Behavior;
+            var vOm = SharedModTestCache.GetOrBuildMap(vArch, "MAP13");
 
             using var vGd = new GlobalData();
             using var vWorld = WorldLayer.CreateWorldGeometry(vGd, vCfg, new MockAudioSystem(), vArch,
@@ -13273,19 +12389,10 @@ actor Wave2Child : Wave2Base {
         // with RedCard: must grab YellowCard, activate raised tall switch L634 (s101), climb stairs s238..s244 -> s230,
         // collect BlueCard, and reach MAP15 exit!
         var cfg = WorldAllocator.CreateConfig();
-        using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = arch.FindMap("MAP15")!;
         var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP15");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP15", out var om).Should().BeTrue();
-        om!.Behavior = map.Behavior;
+        var om = SharedModTestCache.GetOrBuildMap(arch, "MAP15");
 
         using var gd = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -13399,19 +12506,10 @@ actor Wave2Child : Wave2Base {
         // Part 4: Vanilla Doom 2 MAP15 verification (back-side raised L634 + Blue Key tower L1095/L1077/L1149 + 48u alcove BlueCard)
         {
             var vCfg = WorldAllocator.CreateConfig();
-            using var vArch = new ArchiveCollection(new FilesystemArchiveLocator(), vCfg, new DataCache());
-            var vIw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            vArch.Load([], iwad: null, iwadOverride: vIw, checkGameConfArchives: false).Should().BeTrue();
+            var vArch = SharedModTestCache.GetOrLoadArchive(doom2Path);
             var vSk = vArch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var vMap = vArch.FindMap("MAP15")!;
             var vMapDef = vArch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP15");
-            var vZdbsp = new Zdbsp();
-            vZdbsp.RunZdbsp(vMap.ArchivePath, "MAP15", out var vOm).Should().BeTrue();
-            vOm!.Behavior = vMap.Behavior;
+            var vOm = SharedModTestCache.GetOrBuildMap(vArch, "MAP15");
 
             using var vGd = new GlobalData();
             using var vWorld = WorldLayer.CreateWorldGeometry(vGd, vCfg, new MockAudioSystem(), vArch,
@@ -13498,21 +12596,12 @@ actor Wave2Child : Wave2Base {
         static (SinglePlayerWorld World, ArchiveCollection Archives, GlobalData GlobalData) LoadMap15MidRun(string iwadPath, string? extraPk3)
         {
             var cfg = WorldAllocator.CreateConfig();
-            var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
             string[] files = extraPk3 != null ? [extraPk3] : [];
-            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(iwadPath, files);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP15")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP15");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP15", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP15");
 
             var gd = new GlobalData();
             var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -13551,7 +12640,7 @@ actor Wave2Child : Wave2Base {
         // Case A (Doom EXP): Starting in s139 at (-192, -2850, 0) (exact stall spot at 584.7s in live log) with Red+Yellow keys
         {
             var (world, arch, gd) = LoadMap15MidRun(doom2Path, pk3Path);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(-192, -2850, 0));
@@ -13588,7 +12677,7 @@ actor Wave2Child : Wave2Base {
         // Case B (Doom EXP): Starting in North City at (600, -500, 0) with Red+Yellow keys & L669/L265 already triggered
         {
             var (world, arch, gd) = LoadMap15MidRun(doom2Path, pk3Path);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 world.ActivateSpecialLine(p, world.Lines[265], Helion.World.Physics.ActivationContext.UseLine, 612, 288);
@@ -13630,7 +12719,7 @@ actor Wave2Child : Wave2Base {
         // Case C (Vanilla Doom 2): Starting in s139 at (-192, -2850, 0) with Red+Yellow keys
         {
             var (world, arch, gd) = LoadMap15MidRun(doom2Path, extraPk3: null);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(-192, -2850, 0));
@@ -13674,21 +12763,12 @@ actor Wave2Child : Wave2Base {
         static (SinglePlayerWorld World, ArchiveCollection Archives, GlobalData GlobalData) LoadMap16(string iwadPath, string? extraPk3)
         {
             var cfg = WorldAllocator.CreateConfig();
-            var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
             string[] files = extraPk3 != null ? [extraPk3] : [];
-            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(iwadPath, files);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP16")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP16");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP16", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP16");
 
             var gd = new GlobalData();
             var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -13721,7 +12801,7 @@ actor Wave2Child : Wave2Base {
         // Case B (Doom EXP): Starting directly outside NE Exit Compound at (1000, 1800, 0)
         {
             var (world, arch, gd) = LoadMap16(doom2Path, pk3Path);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 world.SetEntityPosition(p, new Helion.Geometry.Vectors.Vec3D(1000, 1800, 0));
@@ -13751,7 +12831,7 @@ actor Wave2Child : Wave2Base {
         // L591 one-way inward building door already opened from entering the building, just like live run 764.7s)
         {
             var (world, arch, gd) = LoadMap16(doom2Path, pk3Path);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 world.ActivateSpecialLine(p, world.Lines[591], Helion.World.Physics.ActivationContext.UseLine, 1820, 128);
@@ -13783,7 +12863,7 @@ actor Wave2Child : Wave2Base {
         // Case C (Vanilla Doom 2): Starting in s16 at (1440, -39, 0) with L591 open -> escape s17 -> NE exit compound -> Exit
         {
             var (world, arch, gd) = LoadMap16(doom2Path, extraPk3: null);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 world.ActivateSpecialLine(p, world.Lines[591], Helion.World.Physics.ActivationContext.UseLine, 1820, 128);
@@ -13820,20 +12900,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var cfg = WorldAllocator.CreateConfig();
-        using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        arch.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = arch.FindMap("MAP18")!;
         var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP18");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP18", out var om).Should().BeTrue();
-        om!.Behavior = map.Behavior;
+        var om = SharedModTestCache.GetOrBuildMap(arch, "MAP18");
 
         using var gd = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -13930,21 +13001,12 @@ actor Wave2Child : Wave2Base {
         static (SinglePlayerWorld world, ArchiveCollection arch, GlobalData gd) LoadMap18(string iwadPath, string? extraPk3)
         {
             var cfg = WorldAllocator.CreateConfig();
-            var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-            var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
             string[] files = extraPk3 != null ? [extraPk3] : [];
-            arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var arch = SharedModTestCache.GetOrLoadArchive(iwadPath, files);
 
             var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var map = arch.FindMap("MAP18")!;
             var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP18");
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP18", out var om).Should().BeTrue();
-            om!.Behavior = map.Behavior;
+            var om = SharedModTestCache.GetOrBuildMap(arch, "MAP18");
 
             var gd = new GlobalData();
             var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -13959,7 +13021,7 @@ actor Wave2Child : Wave2Base {
         // Case 1 (Vanilla Doom 2): Starting in s61 facing L39 (sp=46 GR DoorOpenStay) with Pistol
         {
             var (world, arch, gd) = LoadMap18(doom2Path, extraPk3: null);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
@@ -14007,7 +13069,7 @@ actor Wave2Child : Wave2Base {
         if (System.IO.File.Exists(pk3Path))
         {
             var (world, arch, gd) = LoadMap18(doom2Path, pk3Path);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
@@ -14056,21 +13118,12 @@ actor Wave2Child : Wave2Base {
     private static (SinglePlayerWorld world, ArchiveCollection arch, GlobalData gd) LoadMap19ForBotTest(string iwadPath, string? extraPk3)
     {
         var cfg = WorldAllocator.CreateConfig();
-        var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-        var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
         string[] files = extraPk3 != null ? [extraPk3] : [];
-        arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var arch = SharedModTestCache.GetOrLoadArchive(iwadPath, files);
 
         var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = arch.FindMap("MAP19")!;
         var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP19");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP19", out var om).Should().BeTrue();
-        om!.Behavior = map.Behavior;
+        var om = SharedModTestCache.GetOrBuildMap(arch, "MAP19");
 
         var gd = new GlobalData();
         var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -14131,7 +13184,7 @@ actor Wave2Child : Wave2Base {
         static void AssertSolvesFromS249(string iwadPath, string? extraPk3, bool killMonsters, int maxTicks)
         {
             var (world, arch, gd) = LoadMap19ForBotTest(iwadPath, extraPk3);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 SetupMap19BotPlayer(world, extraPk3 != null, 1698, -952, killMonsters);
                 var p = world.Player;
@@ -14177,7 +13230,7 @@ actor Wave2Child : Wave2Base {
             return;
 
         var (world, arch, gd) = LoadMap19ForBotTest(doom2Path, null);
-        using (arch) using (gd) using (world)
+        using (gd) using (world)
         {
             SetupMap19BotPlayer(world, isDoomExp: false, 992, 160, killMonsters: true);
             var p = world.Player;
@@ -14214,7 +13267,7 @@ actor Wave2Child : Wave2Base {
         static void AssertFullCompletion(string iwadPath, string? extraPk3)
         {
             var (world, arch, gd) = LoadMap19ForBotTest(iwadPath, extraPk3);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 SetupMap19BotPlayer(world, extraPk3 != null, -778, -877, killMonsters: true);
                 var p = world.Player;
@@ -14255,20 +13308,11 @@ actor Wave2Child : Wave2Base {
     private static (SinglePlayerWorld world, ArchiveCollection arch, GlobalData gd) LoadMap20ForBotTest(string iwadPath, string? extraPk3)
     {
         var cfg = WorldAllocator.CreateConfig();
-        var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-        var iw = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
         string[] files = extraPk3 != null ? [extraPk3] : [];
-        arch.Load(files, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var arch = SharedModTestCache.GetOrLoadArchive(iwadPath, files);
         var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = arch.FindMap("MAP20")!;
         var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP20");
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP20", out var om).Should().BeTrue();
-        om!.Behavior = map.Behavior;
+        var om = SharedModTestCache.GetOrBuildMap(arch, "MAP20");
 
         var gd = new GlobalData();
         var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -14291,7 +13335,7 @@ actor Wave2Child : Wave2Base {
         static void AssertStaysOffLava(string iwadPath, string? extraPk3, bool killMonsters, int ticks)
         {
             var (world, arch, gd) = LoadMap20ForBotTest(iwadPath, extraPk3);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
@@ -14351,7 +13395,7 @@ actor Wave2Child : Wave2Base {
             string iwadPath, string? extraPk3, double x, double y, bool killMonsters, int ticks)
         {
             var (world, arch, gd) = LoadMap20ForBotTest(iwadPath, extraPk3);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
@@ -14439,7 +13483,7 @@ actor Wave2Child : Wave2Base {
         try
         {
             var (world, arch, gd) = LoadMap20ForBotTest(doom2Path, null);
-            using (arch) using (gd) using (world)
+            using (gd) using (world)
             {
                 var p = world.Player;
                 p.Cheats.SetCheatActive(Helion.World.Cheats.CheatType.God);
@@ -14661,7 +13705,7 @@ actor Wave2Child : Wave2Base {
             foreach (var (modeLabel, extraPk3) in new (string, string?)[] { ("DoomEXP", pk3Path), ("Vanilla", null) })
             {
                 var (world, arch, gd) = LoadMap20Clean(doom2Path, extraPk3);
-                using (arch) using (gd) using (world)
+                using (gd) using (world)
                 {
                     var p = world.Player;
                     var bot = new Helion.World.Impl.SinglePlayer.PlaytestBot { AutoRespawn = true, AssistDirectory = assistDir };
@@ -14872,21 +13916,12 @@ actor Wave2Child : Wave2Base {
             {
                 string modeLabel = useDoomExp ? "DoomEXP" : "Vanilla";
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
                 string[] extraFiles = useDoomExp ? [pk3Path] : [];
-                arch.Load(extraFiles, iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, extraFiles);
 
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Hard)!;
-                var map = arch.FindMap("MAP21")!;
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP21");
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP21", out var om).Should().BeTrue();
-                om!.Behavior = map.Behavior;
+                var om = SharedModTestCache.GetOrBuildMap(arch, "MAP21");
 
                 using var gd = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -15020,21 +14055,12 @@ actor Wave2Child : Wave2Base {
             {
                 string modeLabel = useDoomExp ? "Doom EXP" : "Vanilla Doom 2";
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
                 string[] loadFiles = useDoomExp ? [pk3Path] : [];
-                arch.Load(loadFiles, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, loadFiles);
 
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP22");
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = arch.FindMap("MAP22")!;
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP22", out var om).Should().BeTrue();
-                om!.Behavior = map.Behavior;
+                var om = SharedModTestCache.GetOrBuildMap(arch, "MAP22");
 
                 using var gd = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -15106,20 +14132,11 @@ actor Wave2Child : Wave2Base {
             // fighting monsters, collect RedSkull, unlock Red Door L249/L250, and exit!
             {
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
-                arch.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP22");
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = arch.FindMap("MAP22")!;
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP22", out var om).Should().BeTrue();
-                om!.Behavior = map.Behavior;
+                var om = SharedModTestCache.GetOrBuildMap(arch, "MAP22");
 
                 using var gd = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -15202,20 +14219,11 @@ actor Wave2Child : Wave2Base {
             return;
 
         var cfg = WorldAllocator.CreateConfig();
-        using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        arch.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = arch.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var om).Should().BeTrue();
-        om!.Behavior = map.Behavior;
+        var om = SharedModTestCache.GetOrBuildMap(arch, "MAP01");
 
         using var gd = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -15277,21 +14285,12 @@ actor Wave2Child : Wave2Base {
             {
                 string modeLabel = useDoomExp ? "Doom EXP" : "Vanilla Doom 2";
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
                 string[] loadFiles = useDoomExp ? [pk3Path] : [];
-                arch.Load(loadFiles, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, loadFiles);
 
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP24");
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = arch.FindMap("MAP24")!;
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP24", out var om).Should().BeTrue();
-                om!.Behavior = map.Behavior;
+                var om = SharedModTestCache.GetOrBuildMap(arch, "MAP24");
 
                 using var gd = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -15360,19 +14359,10 @@ actor Wave2Child : Wave2Base {
             // Scenario 2: Verify descending stepped-ceiling chasm recovery from S117 (1024,-3264,f=256,c=320) -> S118 (f=192,c=288) -> ... -> S95 (f=-64).
             {
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
-                arch.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP24");
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = arch.FindMap("MAP24")!;
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP24", out var recOm).Should().BeTrue();
-                recOm!.Behavior = map.Behavior;
+                var recOm = SharedModTestCache.GetOrBuildMap(arch, "MAP24");
 
                 using var recGd = new GlobalData();
                 using var recWorld = WorldLayer.CreateWorldGeometry(recGd, cfg, new MockAudioSystem(), arch,
@@ -15458,21 +14448,12 @@ actor Wave2Child : Wave2Base {
             {
                 string modeLabel = useDoomExp ? "Doom EXP" : "Vanilla Doom 2";
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
                 string[] loadFiles = useDoomExp ? [pk3Path] : [];
-                arch.Load(loadFiles, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, loadFiles);
 
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP25");
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = arch.FindMap("MAP25")!;
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP25", out var om).Should().BeTrue();
-                om!.Behavior = map.Behavior;
+                var om = SharedModTestCache.GetOrBuildMap(arch, "MAP25");
 
                 using var gd = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -15537,21 +14518,12 @@ actor Wave2Child : Wave2Base {
             {
                 string modeLabel = useDoomExp ? "Doom EXP" : "Vanilla Doom 2";
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
                 string[] loadFiles = useDoomExp ? [pk3Path] : [];
-                arch.Load(loadFiles, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, loadFiles);
 
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP25");
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = arch.FindMap("MAP25")!;
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP25", out var om).Should().BeTrue();
-                om!.Behavior = map.Behavior;
+                var om = SharedModTestCache.GetOrBuildMap(arch, "MAP25");
 
                 using var gd = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -15634,21 +14606,12 @@ actor Wave2Child : Wave2Base {
             {
                 string modeLabel = useDoomExp ? "Doom EXP" : "Vanilla Doom 2";
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
                 string[] loadFiles = useDoomExp ? [pk3Path] : [];
-                arch.Load(loadFiles, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, loadFiles);
 
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP27");
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = arch.FindMap("MAP27")!;
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP27", out var om).Should().BeTrue();
-                om!.Behavior = map.Behavior;
+                var om = SharedModTestCache.GetOrBuildMap(arch, "MAP27");
 
                 using var gd = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -15723,19 +14686,10 @@ actor Wave2Child : Wave2Base {
             //             Must ride S110 up and traverse S109..S106 back onto dry main ground cleanly without falling back into S105!
             {
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
-                arch.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP27");
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = arch.FindMap("MAP27")!;
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP27", out var om).Should().BeTrue();
-                om!.Behavior = map.Behavior;
+                var om = SharedModTestCache.GetOrBuildMap(arch, "MAP27");
 
                 using var gd = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -15796,19 +14750,10 @@ actor Wave2Child : Wave2Base {
             //             must activate L235 (sp=114 tag=19) and sprint through S155 back into S151 with zero no_path ticks!
             {
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
-                arch.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP27");
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = arch.FindMap("MAP27")!;
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP27", out var om).Should().BeTrue();
-                om!.Behavior = map.Behavior;
+                var om = SharedModTestCache.GetOrBuildMap(arch, "MAP27");
 
                 using var gd = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -15891,21 +14836,12 @@ actor Wave2Child : Wave2Base {
             {
                 string modeLabel = useDoomExp ? "Doom EXP" : "Vanilla Doom 2";
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
                 string[] loadFiles = useDoomExp ? [pk3Path] : [];
-                arch.Load(loadFiles, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, loadFiles);
 
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP29");
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = arch.FindMap("MAP29")!;
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP29", out var om).Should().BeTrue();
-                om!.Behavior = map.Behavior;
+                var om = SharedModTestCache.GetOrBuildMap(arch, "MAP29");
 
                 using var gd = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -15969,20 +14905,11 @@ actor Wave2Child : Wave2Base {
             // Scenario 2: Pure Vanilla NoJump — s43 -> 172u gap over lowered bars s44/s42/s41 -> s38 -> L1032 -> s93 -> Exit
             {
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
-                arch.Load([], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path);
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP29");
                 mapDef.SetOption(Helion.Resources.Definitions.MapInfo.MapOptions.NoJump, true);
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = arch.FindMap("MAP29")!;
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP29", out var om).Should().BeTrue();
-                om!.Behavior = map.Behavior;
+                var om = SharedModTestCache.GetOrBuildMap(arch, "MAP29");
 
                 using var gd = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -16036,19 +14963,10 @@ actor Wave2Child : Wave2Base {
             // Scenario 3: Trapped on lowered dry barrier s41 (fl=400) inside s33 lava -> must escape cleanly up lift s172 to s171 with 0 no_path!
             {
                 var cfg = WorldAllocator.CreateConfig();
-                using var arch = new ArchiveCollection(new FilesystemArchiveLocator(), cfg, new DataCache());
-                var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-                {
-                    ArchiveType = ArchiveType.IWAD,
-                    IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-                };
-                arch.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+                var arch = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
                 var mapDef = arch.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP29");
                 var sk = arch.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-                var map = arch.FindMap("MAP29")!;
-                var zdbsp = new Zdbsp();
-                zdbsp.RunZdbsp(map.ArchivePath, "MAP29", out var om).Should().BeTrue();
-                om!.Behavior = map.Behavior;
+                var om = SharedModTestCache.GetOrBuildMap(arch, "MAP29");
 
                 using var gd = new GlobalData();
                 using var world = WorldLayer.CreateWorldGeometry(gd, cfg, new MockAudioSystem(), arch,
@@ -16119,19 +15037,10 @@ actor Wave2Child : Wave2Base {
             var config = WorldAllocator.CreateConfig();
             config.Game.SoloNet.Set(soloNet);
             var audio = new MockAudioSystem();
-            using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(iwadPath), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archives.Load([modPath], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-            var map = archives.FindMap("MAP01")!;
+            var archives = SharedModTestCache.GetOrLoadArchive(iwadPath, modPath);
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
             using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
                 new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(), unitTest: true)!;
@@ -16241,19 +15150,10 @@ actor Wave2Child : Wave2Base {
         var config = WorldAllocator.CreateConfig();
         config.Game.SoloNet.Set(true);
         var audio = new MockAudioSystem();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-        var map = archives.FindMap("MAP01")!;
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
@@ -16419,20 +15319,12 @@ actor Wave2Child : Wave2Base {
         var worldModel = world.ToWorldModel();
         worldModel.Players.Count.Should().BeGreaterThan(0);
         world.Dispose();
-        archives.Dispose();
+        SharedModTestCache.DisposeIfNotCached(archives);
 
-        using var reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
-        var reloadMap = reloadArchives.FindMap("MAP01")!;
+        var reloadArchives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var reloadMapDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        zdbsp.RunZdbsp(reloadMap.ArchivePath, "MAP01", out var reloadOutputMap).Should().BeTrue();
-        reloadOutputMap!.Behavior = reloadMap.Behavior;
+        var reloadOutputMap = SharedModTestCache.GetOrBuildMap(reloadArchives, "MAP01");
 
         using var reloadedGlobal = new GlobalData();
         using var reloaded = WorldLayer.CreateWorldGeometry(reloadedGlobal, config, audio, reloadArchives,
@@ -16461,19 +15353,10 @@ actor Wave2Child : Wave2Base {
         var config = WorldAllocator.CreateConfig();
         config.Game.SoloNet.Set(true);
         var audio = new MockAudioSystem();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-        var map = archives.FindMap("MAP01")!;
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
@@ -16564,19 +15447,10 @@ actor Wave2Child : Wave2Base {
         var config = WorldAllocator.CreateConfig();
         config.Game.SoloNet.Set(true);
         var audio = new MockAudioSystem();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-        var map = archives.FindMap("MAP01")!;
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
@@ -16873,19 +15747,10 @@ actor Wave2Child : Wave2Base {
         var config = WorldAllocator.CreateConfig();
         config.Game.SoloNet.Set(true);
         var audio = new MockAudioSystem();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-        var map = archives.FindMap("MAP01")!;
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
@@ -16983,18 +15848,10 @@ actor Wave2Child : Wave2Base {
 
         // Verify upgraded Max Health persists across Save/Load (PlayerModel.ScriptSpawnHealthOverride)
         var savedModel = world.ToWorldModel();
-        using var reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
-        var reloadMap = reloadArchives.FindMap("MAP01")!;
+        var reloadArchives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var reloadMapDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        zdbsp.RunZdbsp(reloadMap.ArchivePath, "MAP01", out var reloadOutputMap).Should().BeTrue();
-        reloadOutputMap!.Behavior = reloadMap.Behavior;
+        var reloadOutputMap = SharedModTestCache.GetOrBuildMap(reloadArchives, "MAP01");
 
         using var reloadedGlobal = new GlobalData();
         using var reloaded = WorldLayer.CreateWorldGeometry(reloadedGlobal, config, audio, reloadArchives,
@@ -17181,20 +16038,11 @@ actor Wave2Child : Wave2Base {
         var config = WorldAllocator.CreateConfig();
         config.Game.SoloNet.Set(true);
         var audio = new MockAudioSystem();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
-        var map = archives.FindMap("MAP01")!;
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives, new Profiler(),
@@ -17417,20 +16265,11 @@ actor Wave2Child : Wave2Base {
         var config = WorldAllocator.CreateConfig();
         config.Game.SoloNet.Set(true);
         var audio = new MockAudioSystem();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
-        var map = archives.FindMap("MAP01")!;
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives, new Profiler(),
@@ -17520,18 +16359,10 @@ actor Wave2Child : Wave2Base {
 
         // === Save/Load -> Respawn #2 (verifies giver-defined 0xFFFFFF powerups still survive respawn after Save/Load) ===
         var savedModel = world.ToWorldModel();
-        using var reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
-        var reloadMap = reloadArchives.FindMap("MAP01")!;
+        var reloadArchives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var reloadMapDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        zdbsp.RunZdbsp(reloadMap.ArchivePath, "MAP01", out var reloadOutputMap).Should().BeTrue();
-        reloadOutputMap!.Behavior = reloadMap.Behavior;
+        var reloadOutputMap = SharedModTestCache.GetOrBuildMap(reloadArchives, "MAP01");
 
         using var reloadedGlobal = new GlobalData();
         using var reloaded = WorldLayer.CreateWorldGeometry(reloadedGlobal, config, audio, reloadArchives,
@@ -17790,20 +16621,11 @@ actor Wave2Child : Wave2Base {
 
         var config = WorldAllocator.CreateConfig();
         var audio = new MockAudioSystem();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
-        var map = archives.FindMap("MAP01")!;
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives, new Profiler(),
@@ -17913,20 +16735,11 @@ actor Wave2Child : Wave2Base {
         var config = WorldAllocator.CreateConfig();
         config.Game.SoloNet.Set(true);
         var audio = new MockAudioSystem();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
-        var map = archives.FindMap("MAP01")!;
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives, new Profiler(),
@@ -18207,18 +17020,10 @@ actor Wave2Child : Wave2Base {
 
         // === Case 6: Save/Load -> Solo-Net Respawn -> Hook ===
         var savedModel = world.ToWorldModel();
-        using var reloadArchives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var reloadIwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        reloadArchives.Load([pk3Path], iwad: null, iwadOverride: reloadIwad, checkGameConfArchives: false).Should().BeTrue();
-        var reloadMap = reloadArchives.FindMap("MAP01")!;
+        var reloadArchives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var reloadMapDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var reloadSkillDef = reloadArchives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        zdbsp.RunZdbsp(reloadMap.ArchivePath, "MAP01", out var reloadOutputMap).Should().BeTrue();
-        reloadOutputMap!.Behavior = reloadMap.Behavior;
+        var reloadOutputMap = SharedModTestCache.GetOrBuildMap(reloadArchives, "MAP01");
 
         using var reloadedGlobal = new GlobalData();
         using var reloaded = WorldLayer.CreateWorldGeometry(reloadedGlobal, config, audio, reloadArchives,
@@ -18362,19 +17167,10 @@ actor Wave2Child : Wave2Base {
             if (enableExtraLife)
                 config.SetSavedCVarValue("xp_lifeOn", "1");
             var audio = new MockAudioSystem();
-            archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archives.Load([pk3Path], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-            var map = archives.FindMap(mapName)!;
+            archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault(mapName);
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var zdbsp = new Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, mapName, out var outputMap).Should().BeTrue();
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, mapName);
             globalData = existingGlobal ?? new GlobalData();
             var w = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives, new Profiler(),
                 mapDef, skillDef, outputMap, existingPlayer, worldModel, new DoomRandom(worldModel?.RandomIndex ?? 1), unitTest: true)!;
@@ -18442,9 +17238,9 @@ actor Wave2Child : Wave2Base {
         }
 
         // 1. ExtraLife resurrection (xp_lifeOn = 1) followed by real death + Solo-Net respawn
-        using (var wEl = CreateWorld("MAP01", out var aEl, out var gEl, enableExtraLife: true))
+        using (var wEl = CreateWorld("MAP01", out _, out var gEl, enableExtraLife: true))
         {
-            using (aEl) using (gEl)
+            using (gEl)
             {
                 SetupHookAndShotguns(wEl);
                 wEl.GiveInventory(wEl.Player, "ExtraLife", 1);
@@ -18459,17 +17255,17 @@ actor Wave2Child : Wave2Base {
         }
 
         // 2. Real JSON SaveGame round-trip -> Solo-Net respawn -> hook fires
-        using (var wJson = CreateWorld("MAP01", out var aJson, out var gJson))
+        using (var wJson = CreateWorld("MAP01", out _, out var gJson))
         {
-            using (aJson) using (gJson)
+            using (gJson)
             {
                 SetupHookAndShotguns(wJson);
                 byte[] jsonBytes = Helion.World.Save.SaveGame.SerializeWorldModel(wJson.ToWorldModel());
                 var roundTripped = System.Text.Json.JsonSerializer.Deserialize(jsonBytes,
                     Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
                 roundTripped.Should().NotBeNull();
-                using var wReload = CreateWorld("MAP01", out var aReload, out var gReload, worldModel: roundTripped);
-                using (aReload) using (gReload)
+                using var wReload = CreateWorld("MAP01", out _, out var gReload, worldModel: roundTripped);
+                using (gReload)
                 {
                     FireHook(wReload).Should().BeGreaterThan(0, "hook must fire after JSON save/load");
                     KillAndRespawn(wReload);
@@ -18479,13 +17275,12 @@ actor Wave2Child : Wave2Base {
         }
 
         // 3. MAP01 -> MAP02 transition preserving GlobalData + Player -> Solo-Net respawn -> hook fires
-        using (var wMap1 = CreateWorld("MAP01", out var aMap1, out var gMap1))
+        using (var wMap1 = CreateWorld("MAP01", out _, out var gMap1))
         {
-            using (aMap1) using (gMap1)
+            using (gMap1)
             {
                 SetupHookAndShotguns(wMap1);
-                using var wMap2 = CreateWorld("MAP02", out var aMap2, out _, existingGlobal: gMap1, existingPlayer: wMap1.Player);
-                using (aMap2)
+                using var wMap2 = CreateWorld("MAP02", out _, out _, existingGlobal: gMap1, existingPlayer: wMap1.Player);
                 {
                     for (int k = 0; k < 60; k++) wMap2.Tick();
                     FireHook(wMap2).Should().BeGreaterThan(0, "hook must fire after MAP01 -> MAP02 transition");
@@ -18496,9 +17291,9 @@ actor Wave2Child : Wave2Base {
         }
 
         // 4. PlaytestBot discovers HookSwitch and automatically resolves UpgradeHook_Xp's 3-token lockout
-        using (var wBot = CreateWorld("MAP01", out var aBot, out var gBot))
+        using (var wBot = CreateWorld("MAP01", out _, out var gBot))
         {
-            using (aBot) using (gBot)
+            using (gBot)
             {
                 for (int t = 0; t < 360; t++) wBot.Tick();
                 // Disable level exits so bot stays on MAP01 while buying upgrades
@@ -18589,19 +17384,10 @@ actor Wave2Child : Wave2Base {
         {
             var c = WorldAllocator.CreateConfig();
             c.SetSavedCVarValue("xp_p2w", "1");
-            var a = new ArchiveCollection(new FilesystemArchiveLocator(), c, new DataCache());
-            var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            a.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+            var a = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
             var skill = a.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var m = a.FindMap("MAP01")!;
             var mDef = a.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-            var zb = new Zdbsp();
-            zb.RunZdbsp(m.ArchivePath, "MAP01", out var outMap).Should().BeTrue();
-            outMap!.Behavior = m.Behavior;
+            var outMap = SharedModTestCache.GetOrBuildMap(a, "MAP01");
             var g = new GlobalData();
             var w = WorldLayer.CreateWorldGeometry(g, c, new MockAudioSystem(), a,
                 new Profiler(), mDef, skill, outMap, null, null, new DoomRandom(), unitTest: true)!;
@@ -18614,8 +17400,7 @@ actor Wave2Child : Wave2Base {
         // (simulating slaughtermap kill XP arriving during the 3-tick ACS settle delay).
         PlaytestBot bot;
         {
-            var (arch1, gd1, world) = CreateP2WWorld();
-            using (arch1)
+            var (_, gd1, world) = CreateP2WWorld();
             using (gd1)
             using (world)
             {
@@ -18677,7 +17462,6 @@ actor Wave2Child : Wave2Base {
         // Crucible, and several permanent upgrades (simulating loading a savegame or toggling playtestbot on mid-run).
         {
             var (arch2, gd2, world2) = CreateP2WWorld();
-            using (arch2)
             using (gd2)
             using (world2)
             {
@@ -18752,8 +17536,7 @@ actor Wave2Child : Wave2Base {
 
         // Scenario 3: Session transfer across maps does not lock out WeaponAcquire commands if weapons are later stripped (e.g. Pistol Start).
         {
-            var (arch3, gd3, world3) = CreateP2WWorld();
-            using (arch3)
+            var (_, gd3, world3) = CreateP2WWorld();
             using (gd3)
             using (world3)
             {
@@ -18795,19 +17578,10 @@ actor Wave2Child : Wave2Base {
 
         var c = WorldAllocator.CreateConfig();
         c.SetSavedCVarValue("xp_p2w", "1");
-        using var a = new ArchiveCollection(new FilesystemArchiveLocator(), c, new DataCache());
-        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        a.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var a = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var skill = a.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var m = a.FindMap("MAP01")!;
         var mDef = a.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
-        var zb = new Zdbsp();
-        zb.RunZdbsp(m.ArchivePath, "MAP01", out var outMap).Should().BeTrue();
-        outMap!.Behavior = m.Behavior;
+        var outMap = SharedModTestCache.GetOrBuildMap(a, "MAP01");
         using var g = new GlobalData();
         using var w = WorldLayer.CreateWorldGeometry(g, c, new MockAudioSystem(), a,
             new Profiler(), mDef, skill, outMap, null, null, new DoomRandom(), unitTest: true)!;
@@ -18913,19 +17687,10 @@ actor Wave2Child : Wave2Base {
             return;
 
         var c = WorldAllocator.CreateConfig();
-        using var a = new ArchiveCollection(new FilesystemArchiveLocator(), c, new DataCache());
-        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        a.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var a = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var skill = a.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var m = a.FindMap("MAP02")!;
         var mDef = a.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
-        var zb = new Zdbsp();
-        zb.RunZdbsp(m.ArchivePath, "MAP02", out var outMap).Should().BeTrue();
-        outMap!.Behavior = m.Behavior;
+        var outMap = SharedModTestCache.GetOrBuildMap(a, "MAP02");
         using var g = new GlobalData();
         using var w = WorldLayer.CreateWorldGeometry(g, c, new MockAudioSystem(), a,
             new Profiler(), mDef, skill, outMap, null, null, new DoomRandom(), unitTest: true)!;
@@ -19010,19 +17775,10 @@ actor Wave2Child : Wave2Base {
             return;
 
         var c = WorldAllocator.CreateConfig();
-        using var a = new ArchiveCollection(new FilesystemArchiveLocator(), c, new DataCache());
-        var iw = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        a.Load([pk3Path], iwad: null, iwadOverride: iw, checkGameConfArchives: false).Should().BeTrue();
+        var a = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
         var skill = a.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var m = a.FindMap("MAP02")!;
         var mDef = a.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP02");
-        var zb = new Zdbsp();
-        zb.RunZdbsp(m.ArchivePath, "MAP02", out var outMap).Should().BeTrue();
-        outMap!.Behavior = m.Behavior;
+        var outMap = SharedModTestCache.GetOrBuildMap(a, "MAP02");
         using var g = new GlobalData();
         using var w = WorldLayer.CreateWorldGeometry(g, c, new MockAudioSystem(), a,
             new Profiler(), mDef, skill, outMap, null, null, new DoomRandom(), unitTest: true)!;
@@ -19123,13 +17879,7 @@ actor Wave2Child : Wave2Base {
         MenuLayer.IsErrorStatusMessage("You don't have this weapon!").Should().BeTrue();
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([pk3Path], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false).Should().BeTrue();
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, pk3Path);
 
         // 2. Verify CommandSupportsKeepOpen distinguishes purchase aliases from standalone CloseMenu / Back
         var keyConf = archiveCollection.Definitions.KeyConf;
@@ -19141,10 +17891,7 @@ actor Wave2Child : Wave2Base {
         // 3. Spin up a real paused world + MenuLayer + BuyMenu submenus
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skill = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap).Should().BeTrue();
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
@@ -19156,20 +17903,20 @@ actor Wave2Child : Wave2Base {
 
         var inputManager = new InputManager();
         var window = new MockWindow(inputManager);
-        var console = new HelionConsole(new DataCache(), config);
-        var soundManager = new Helion.Audio.Sounds.SoundManager(new MockAudioSystem(), archiveCollection);
+        using var console = new HelionConsole(new DataCache(), config);
+        using var soundManager = new Helion.Audio.Sounds.SoundManager(new MockAudioSystem(), archiveCollection);
         var pathsManager = new PathsManager();
         var saveGameManager = new SaveGameManager(config, pathsManager, archiveCollection, null);
         var profiler = new Profiler();
         var screenshotGenerator = new MockScreenshotGenerator();
         var clipboard = new MockClipboard();
-        var layerManager = new GameLayerManager(config, window, console, new(), archiveCollection,
+        using var layerManager = new GameLayerManager(config, window, console, new(), archiveCollection,
             pathsManager, soundManager, saveGameManager, profiler, screenshotGenerator, clipboard);
         var optionsLayer = new OptionsLayer(layerManager, config, pathsManager, soundManager, window, archiveCollection);
         var worldLayer = new WorldLayer(layerManager, config, console, new FpsTracker(), world, mapDef, profiler);
         layerManager.Add(worldLayer);
 
-        var menuLayer = new MenuLayer(layerManager, window, config, console, archiveCollection,
+        using var menuLayer = new MenuLayer(layerManager, window, config, console, archiveCollection,
             soundManager, saveGameManager, optionsLayer, screenshotGenerator);
         menuLayer.Animation.AnimateIn();
         layerManager.Add(menuLayer);
@@ -19420,19 +18167,10 @@ actor Wave2Child : Wave2Base {
         {
             var config = WorldAllocator.CreateConfig();
             var audio = new MockAudioSystem();
-            var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-            var iwad = new Wad(new EntryPath(doom2), new IndexGenerator())
-            {
-                ArchiveType = ArchiveType.IWAD,
-                IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-            };
-            archives.Load(files, iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-            var map = archives.FindMap("MAP01")!;
+            var archives = SharedModTestCache.GetOrLoadArchive(doom2, files);
             var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
             var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-            var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
-            zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
-            outputMap!.Behavior = map.Behavior;
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
             var globalData = new GlobalData();
             var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
@@ -19448,7 +18186,6 @@ actor Wave2Child : Wave2Base {
         {
             var (world, archives, globalData, logs) = LoadStack(doom2Path, [voxelDoomPath, doomExpPath, addonPath]);
             using var _w = world;
-            using var _a = archives;
             using var _g = globalData;
 
             var prog = archives.Definitions.ZScriptProgram!;
@@ -19581,7 +18318,6 @@ actor Wave2Child : Wave2Base {
         {
             var (world, archives, globalData, logs) = LoadStack(doom2Path, [doomExpPath, addonPath]);
             using var _w = world;
-            using var _a = archives;
             using var _g = globalData;
 
             var prog = archives.Definitions.ZScriptProgram!;
@@ -19618,19 +18354,10 @@ actor Wave2Child : Wave2Base {
 
         var config = WorldAllocator.CreateConfig();
         var audio = new MockAudioSystem();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([voxelDoomPath, doomExpPath, addonPath, cosmoPath], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-        var map = archives.FindMap("MAP05")!;
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, voxelDoomPath, doomExpPath, addonPath, cosmoPath);
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP05", out var outputMap);
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP05");
 
         var profiler = new Profiler();
         using var globalData = new GlobalData();
@@ -19742,19 +18469,10 @@ actor Wave2Child : Wave2Base {
         config.SlowTick.ChaseMultiplier.Set(4);
         config.SlowTick.LookMultiplier.Set(2);
         var audio = new MockAudioSystem();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([voxelDoomPath, doomExpPath, addonPath], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-        var map = archives.FindMap("MAP01")!;
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, voxelDoomPath, doomExpPath, addonPath);
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
@@ -19908,19 +18626,10 @@ actor Wave2Child : Wave2Base {
         var config = WorldAllocator.CreateConfig();
         config.Game.AutoAim.Set(false);
         var audio = new MockAudioSystem();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([doomExpPath], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-        var map = archives.FindMap("MAP01")!;
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, doomExpPath);
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var outputMap);
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, audio, archives,
@@ -19981,19 +18690,10 @@ actor Wave2Child : Wave2Base {
 
         var config = WorldAllocator.CreateConfig();
         var audio = new MockAudioSystem();
-        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archives.Load([voxelDoomPath, doomExpPath, addonPath, cosmoPath], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
-        var map = archives.FindMap("MAP05")!;
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, voxelDoomPath, doomExpPath, addonPath, cosmoPath);
         var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP05");
         var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)!;
-        var zdbsp = new Helion.Maps.Bsp.Zdbsp.Zdbsp();
-        zdbsp.RunZdbsp(map.ArchivePath, "MAP05", out var outputMap);
-        outputMap!.Behavior = map.Behavior;
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP05");
 
         Helion.Models.WorldModel? saveModel = null;
         string actualSavePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),

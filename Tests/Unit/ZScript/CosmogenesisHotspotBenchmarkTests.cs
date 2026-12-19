@@ -30,7 +30,7 @@ namespace Helion.Tests.Unit.ZScript;
 [Collection("GameActions")]
 public class CosmogenesisHotspotBenchmarkTests
 {
-    [Fact(DisplayName = "Profile Cosmogenesis MAP05 densest active-combat hotspots (playsim + voxel CPU/GPU budget)")]
+    [Fact(Skip = "Manual performance benchmark - run explicitly when profiling Cosmogenesis MAP05 hotspots", DisplayName = "Profile Cosmogenesis MAP05 densest active-combat hotspots (playsim + voxel CPU/GPU budget)")]
     public void ProfileCosmogenesisMap05CombatHotspots()
     {
         string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));

@@ -258,16 +258,7 @@ public class VoxelDoomCompatibilityTests(ITestOutputHelper output)
 
             var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
             var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(SkillLevel.Medium)!;
-            var map = archiveCollection.FindMap("MAP01")!;
-            if (!string.IsNullOrEmpty(map.ArchivePath))
-            {
-                var zdbsp = new Zdbsp();
-                if (zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var builtMap) && builtMap != null)
-                {
-                    builtMap.Behavior = map.Behavior;
-                    map = builtMap;
-                }
-            }
+            var map = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
             var profiler = new Profiler();
             using var globalData = new GlobalData();
@@ -592,13 +583,7 @@ public class VoxelDoomCompatibilityTests(ITestOutputHelper output)
         if (cosmoPath != null) files.Add(cosmoPath);
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load(files, iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false);
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, files.ToArray());
 
         // 1. Cosmogenesis / Doom 2 damaging floors & walls must NOT be overwritten by VoxelDoom heightmaps
         foreach (string flatName in new[] { "LAVA1", "SLIME01", "BLOOD1", "NUKAGE1", "FWATER1" })
@@ -625,16 +610,7 @@ public class VoxelDoomCompatibilityTests(ITestOutputHelper output)
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(SkillLevel.Medium)!;
-        var map = archiveCollection.FindMap("MAP01")!;
-        if (!string.IsNullOrEmpty(map.ArchivePath))
-        {
-            var zdbsp = new Zdbsp();
-            if (zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var builtMap) && builtMap != null)
-            {
-                builtMap.Behavior = map.Behavior;
-                map = builtMap;
-            }
-        }
+        var map = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         var profiler = new Profiler();
         using var globalData = new GlobalData();
@@ -913,23 +889,11 @@ public class VoxelDoomCompatibilityTests(ITestOutputHelper output)
             return;
 
         var config = WorldAllocator.CreateConfig();
-        using var archiveCollection = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
-        var iwadArchive = new Wad(new EntryPath(doom2Path), new IndexGenerator())
-        {
-            ArchiveType = ArchiveType.IWAD,
-            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
-        };
-        archiveCollection.Load([cosmoPath, doomExpPath], iwad: null, iwadOverride: iwadArchive, checkGameConfArchives: false);
+        var archiveCollection = SharedModTestCache.GetOrLoadArchive(doom2Path, cosmoPath, doomExpPath);
 
         var mapDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
         var skillDef = archiveCollection.Definitions.MapInfoDefinition.MapInfo.GetSkill(SkillLevel.Medium)!;
-        var map = archiveCollection.FindMap("MAP01")!;
-        var zdbsp = new Zdbsp();
-        if (zdbsp.RunZdbsp(map.ArchivePath, "MAP01", out var builtMap) && builtMap != null)
-        {
-            builtMap.Behavior = map.Behavior;
-            map = builtMap;
-        }
+        var map = SharedModTestCache.GetOrBuildMap(archiveCollection, "MAP01");
 
         using var globalData = new GlobalData();
         using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archiveCollection,
