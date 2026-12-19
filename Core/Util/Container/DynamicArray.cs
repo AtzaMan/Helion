@@ -102,6 +102,13 @@ public class DynamicArray<T> : IList<T>
         Length = 0;
     }
 
+    public void ClearReferences()
+    {
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+            Array.Clear(Data, 0, Data.Length);
+        Length = 0;
+    }
+
     public void Add(T element)
     {
         if (Length == Capacity)
@@ -219,17 +226,22 @@ public class DynamicArray<T> : IList<T>
     public T RemoveLast()
     {
         Precondition(Length > 0, "Count must be greater than zero");
-        T data = Data[Length - 1];
-        Length--;
+        int last = --Length;
+        T data = Data[last];
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+            Data[last] = default!;
         return data;
     }
 
     public void RemoveRange(int index, int count)
     {
         Precondition(count > 0, "Count must be great than zero");
-        if (index != Length -1 || count > 1)
+        if (index != Length - 1 || count > 1)
             Array.Copy(Data, index + count, Data, index, Length - index - count);
+        int oldLength = Length;
         Length -= count;
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+            Array.Clear(Data, Length, oldLength - Length);
     }
 
     public void Sort()
@@ -330,6 +342,8 @@ public class DynamicArray<T> : IList<T>
         Length--;
         if (index < Length)
             Array.Copy(Data, index + 1, Data, index, Length - index);
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+            Data[Length] = default!;
     }
 
     public void CopyTo(T[] array, int arrayIndex)

@@ -199,6 +199,8 @@ public class LinkableNode<T>
     {
         Next?.Previous = Previous!;
         Previous!.Next = Next;
+        Next = null;
+        Previous = null!;
         Value = default!;
         Pool.Add(this);
     }

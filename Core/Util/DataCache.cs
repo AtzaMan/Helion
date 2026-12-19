@@ -93,6 +93,30 @@ public class DataCache
         }
     }
 
+    public void ResetForReuse()
+    {
+        m_entities.Clear();
+        m_audioSources.ClearReferences();
+        m_entityLists.ClearReferences();
+        m_waitingSoundNodes.ClearReferences();
+        m_specialNodes.ClearReferences();
+        m_lightChanges.ClearReferences();
+        m_sectorMoveSpecials.ClearReferences();
+        m_switchSpecials.ClearReferences();
+        m_stairSpecials.ClearReferences();
+
+        Entities = new Entity[DefaultLength];
+        for (int i = 1; i < Entities.Length; i++)
+        {
+            var entity = new Entity();
+            Entities[i] = entity;
+            entity.Index = i;
+            entity.Id = i;
+        }
+        EntityId = 0;
+        EntityLength = 1;
+    }
+
     public Entity GetEntity(int thingId, EntityDefinition definition, in Vec3D position, double angleRadians,
         Sector sector, IWorld world, in SpecialArgs args)
     {

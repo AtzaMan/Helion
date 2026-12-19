@@ -539,6 +539,12 @@ public partial class WorldExecutor : Executor
         m_world = world;
     }
 
+    public void DetachWorld(IWorld world)
+    {
+        if (ReferenceEquals(m_world, world))
+            m_world = null!;
+    }
+
     public IEnumerable<string> GetStringTable()
     {
         var length = GetTableStringLength();

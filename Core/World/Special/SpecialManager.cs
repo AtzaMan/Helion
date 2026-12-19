@@ -120,6 +120,10 @@ public sealed class SpecialManager : ITickable, IDisposable
 
         m_specials.Clear();
         m_destroyedMoveSpecials.Clear();
+        m_sectorList.Clear();
+        m_sectorPlanes.Clear();
+        m_playerQuakes.Clear();
+        m_staticInitLines.Clear();
     }
 
     private void FreeSpecial(ISpecial special)
@@ -733,6 +737,7 @@ public sealed class SpecialManager : ITickable, IDisposable
 
     public void InitSectors3D()
     {
+        Sectors3D.Clear();
         var sectors3D = new List<Sector3D>();
         var counts = new Dictionary<int, int>();
         foreach (var line in m_world.Lines)

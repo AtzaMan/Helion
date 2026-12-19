@@ -1,5 +1,4 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using Helion.Geometry;
 using Helion.Geometry.Vectors;
@@ -29,28 +28,67 @@ public static class VoxelMeshBuilder
 
     private const ushort OccupiedBit = 0x8000;
 
-    public static VoxelMeshData Build(KvxVoxelData kvx, int mipLevel = 0)
+    internal sealed class BuildScratch
+    {
+        public ushort[] PrimaryGrid = [];
+        public ushort[] SecondaryGrid = [];
+        public ushort[] Mask = [];
+        public readonly List<VoxelMeshVertex> Vertices = new(512);
+        public readonly List<uint> Indices = new(1024);
+        public readonly Dictionary<VoxelMeshVertex, uint> Dedup = new(512);
+
+        public ushort[] RentPrimary(int length)
+        {
+            if (PrimaryGrid.Length < length)
+                PrimaryGrid = new ushort[length];
+            Array.Clear(PrimaryGrid, 0, length);
+            return PrimaryGrid;
+        }
+
+        public ushort[] RentSecondary(int length)
+        {
+            if (SecondaryGrid.Length < length)
+                SecondaryGrid = new ushort[length];
+            Array.Clear(SecondaryGrid, 0, length);
+            return SecondaryGrid;
+        }
+
+        public ushort[] RentMask(int length)
+        {
+            if (Mask.Length < length)
+                Mask = new ushort[length];
+            return Mask;
+        }
+    }
+
+    public static VoxelMeshData Build(KvxVoxelData kvx, int mipLevel = 0) =>
+        Build(kvx, mipLevel, scratch: null);
+
+    internal static VoxelMeshData Build(KvxVoxelData kvx, int mipLevel, BuildScratch? scratch)
     {
         var mip = (uint)mipLevel < (uint)kvx.Mips.Length && kvx.Mips[mipLevel] != null
             ? kvx.Mips[mipLevel]!
             : kvx.PrimaryMip;
 
         float voxelScale = mipLevel > 0 ? (1 << mipLevel) : 1.0f;
-        return BuildFromMip(mip, voxelScale, (float)mip.PivotX, (float)mip.PivotY, (float)mip.PivotZ);
+        return BuildFromMip(mip, voxelScale, (float)mip.PivotX, (float)mip.PivotY, (float)mip.PivotZ, scratch ?? new BuildScratch(), useSecondary: false);
     }
 
     /// <summary>
     /// Builds the full-detail LOD0 mesh and (for complex models) a half-resolution LOD1 mesh
-    /// sharing the same pooled 3D occupancy grid to minimize load-time work and GC pressure.
+    /// sharing the same per-worker scratch buffers to minimize load-time work and avoid retaining LOH buffers in ArrayPool.
     /// </summary>
     public static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh) =>
-        BuildWithLod(kvx, out lodMesh, out _);
+        BuildWithLod(kvx, out lodMesh, out _, scratch: null);
 
     /// <summary>
     /// Builds LOD0 (full detail), LOD1 (2x2x2), and LOD2 (4x4x4 from KVX mip 2 or downsampled mip 1)
     /// meshes for dense slaughter-map rendering scalability.
     /// </summary>
-    public static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh, out VoxelMeshData? lod2Mesh)
+    public static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh, out VoxelMeshData? lod2Mesh) =>
+        BuildWithLod(kvx, out lodMesh, out lod2Mesh, scratch: null);
+
+    internal static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh, out VoxelMeshData? lod2Mesh, BuildScratch? scratch)
     {
         lodMesh = null;
         lod2Mesh = null;
@@ -59,108 +97,86 @@ public static class VoxelMeshBuilder
         if (sx <= 0 || sy <= 0 || sz <= 0)
             return new VoxelMeshData([], [], Vec3F.Zero, Vec3F.Zero);
 
+        scratch ??= new BuildScratch();
         int gridLen = sx * sy * sz;
-        ushort[] grid = ArrayPool<ushort>.Shared.Rent(gridLen);
-        Array.Clear(grid, 0, gridLen);
+        ushort[] grid = scratch.RentPrimary(gridLen);
 
-        try
+        if (!FillOccupancyGrid(mip0, grid, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ))
+            return new VoxelMeshData([], [], Vec3F.Zero, Vec3F.Zero);
+
+        var lod0 = BuildFromGrid(
+            grid, sx, sy, sz,
+            minX, maxX, minY, maxY, minZ, maxZ,
+            voxelScale: 1.0f,
+            (float)mip0.PivotX, (float)mip0.PivotY, (float)mip0.PivotZ,
+            scratch);
+
+        int maxDim = Math.Max(sx, Math.Max(sy, sz));
+        if (lod0.Indices.Length >= MinLodSourceIndices && maxDim >= MinLodDimension)
         {
-            if (!FillOccupancyGrid(mip0, grid, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ))
-                return new VoxelMeshData([], [], Vec3F.Zero, Vec3F.Zero);
-
-            var lod0 = BuildFromGrid(
-                grid, sx, sy, sz,
-                minX, maxX, minY, maxY, minZ, maxZ,
-                voxelScale: 1.0f,
-                (float)mip0.PivotX, (float)mip0.PivotY, (float)mip0.PivotZ);
-
-            int maxDim = Math.Max(sx, Math.Max(sy, sz));
-            if (lod0.Indices.Length >= MinLodSourceIndices && maxDim >= MinLodDimension)
+            VoxelMeshData candidate;
+            if (kvx.Mips.Length > 1 && kvx.Mips[1] != null)
             {
-                VoxelMeshData candidate;
-                if (kvx.Mips.Length > 1 && kvx.Mips[1] != null)
-                {
-                    var mip1 = kvx.Mips[1]!;
-                    candidate = BuildFromMip(mip1, voxelScale: 2.0f, (float)mip1.PivotX, (float)mip1.PivotY, (float)mip1.PivotZ);
-                }
-                else
-                {
-                    candidate = BuildDownsampledLod1(grid, sx, sy, sz, minX, maxX, minY, maxY, minZ, maxZ, mip0);
-                }
-
-                if (candidate.Indices.Length > 0 && candidate.Indices.Length < lod0.Indices.Length)
-                {
-                    lodMesh = candidate;
-
-                    if (lodMesh.Indices.Length >= MinLod2SourceIndices && maxDim >= MinLodDimension * 2)
-                    {
-                        VoxelMeshData? candidate2 = null;
-                        if (kvx.Mips.Length > 2 && kvx.Mips[2] != null)
-                        {
-                            var mip2 = kvx.Mips[2]!;
-                            candidate2 = BuildFromMip(mip2, voxelScale: 4.0f, (float)mip2.PivotX, (float)mip2.PivotY, (float)mip2.PivotZ);
-                        }
-                        else if (kvx.Mips.Length > 1 && kvx.Mips[1] != null)
-                        {
-                            candidate2 = BuildDownsampledLodFromMip(kvx.Mips[1]!, voxelScale: 4.0f);
-                        }
-
-                        if (candidate2 != null && candidate2.Indices.Length > 0 && candidate2.Indices.Length < lodMesh.Indices.Length)
-                            lod2Mesh = candidate2;
-                    }
-                }
+                var mip1 = kvx.Mips[1]!;
+                candidate = BuildFromMip(mip1, voxelScale: 2.0f, (float)mip1.PivotX, (float)mip1.PivotY, (float)mip1.PivotZ, scratch, useSecondary: true);
+            }
+            else
+            {
+                candidate = BuildDownsampledLod1(grid, sx, sy, sz, minX, maxX, minY, maxY, minZ, maxZ, mip0, scratch);
             }
 
-            return lod0;
+            if (candidate.Indices.Length > 0 && candidate.Indices.Length < lod0.Indices.Length)
+            {
+                lodMesh = candidate;
+
+                if (lodMesh.Indices.Length >= MinLod2SourceIndices && maxDim >= MinLodDimension * 2)
+                {
+                    VoxelMeshData? candidate2 = null;
+                    if (kvx.Mips.Length > 2 && kvx.Mips[2] != null)
+                    {
+                        var mip2 = kvx.Mips[2]!;
+                        candidate2 = BuildFromMip(mip2, voxelScale: 4.0f, (float)mip2.PivotX, (float)mip2.PivotY, (float)mip2.PivotZ, scratch, useSecondary: true);
+                    }
+                    else if (kvx.Mips.Length > 1 && kvx.Mips[1] != null)
+                    {
+                        candidate2 = BuildDownsampledLodFromMip(kvx.Mips[1]!, voxelScale: 4.0f, scratch);
+                    }
+
+                    if (candidate2 != null && candidate2.Indices.Length > 0 && candidate2.Indices.Length < lodMesh.Indices.Length)
+                        lod2Mesh = candidate2;
+                }
+            }
         }
-        finally
-        {
-            ArrayPool<ushort>.Shared.Return(grid);
-        }
+
+        return lod0;
     }
 
-    private static VoxelMeshData? BuildDownsampledLodFromMip(KvxMipLevel mip, float voxelScale)
+    private static VoxelMeshData? BuildDownsampledLodFromMip(KvxMipLevel mip, float voxelScale, BuildScratch scratch)
     {
         int sx = mip.SizeX, sy = mip.SizeY, sz = mip.SizeZ;
         if (sx <= 1 || sy <= 1 || sz <= 1)
             return null;
 
         int gridLen = sx * sy * sz;
-        ushort[] grid = ArrayPool<ushort>.Shared.Rent(gridLen);
-        Array.Clear(grid, 0, gridLen);
-        try
-        {
-            if (!FillOccupancyGrid(mip, grid, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ))
-                return null;
-            return BuildDownsampledLod(grid, sx, sy, sz, minX, maxX, minY, maxY, minZ, maxZ, mip, voxelScale);
-        }
-        finally
-        {
-            ArrayPool<ushort>.Shared.Return(grid);
-        }
+        ushort[] grid = scratch.RentPrimary(gridLen);
+        if (!FillOccupancyGrid(mip, grid, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ))
+            return null;
+        return BuildDownsampledLod(grid, sx, sy, sz, minX, maxX, minY, maxY, minZ, maxZ, mip, voxelScale, scratch);
     }
 
-    private static VoxelMeshData BuildFromMip(KvxMipLevel mip, float voxelScale, float pivotX, float pivotY, float pivotZ)
+    private static VoxelMeshData BuildFromMip(KvxMipLevel mip, float voxelScale, float pivotX, float pivotY, float pivotZ, BuildScratch scratch, bool useSecondary)
     {
         int sx = mip.SizeX, sy = mip.SizeY, sz = mip.SizeZ;
         if (sx <= 0 || sy <= 0 || sz <= 0)
             return new VoxelMeshData([], [], Vec3F.Zero, Vec3F.Zero);
 
         int gridLen = sx * sy * sz;
-        ushort[] grid = ArrayPool<ushort>.Shared.Rent(gridLen);
-        Array.Clear(grid, 0, gridLen);
+        ushort[] grid = useSecondary ? scratch.RentSecondary(gridLen) : scratch.RentPrimary(gridLen);
 
-        try
-        {
-            if (!FillOccupancyGrid(mip, grid, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ))
-                return new VoxelMeshData([], [], Vec3F.Zero, Vec3F.Zero);
+        if (!FillOccupancyGrid(mip, grid, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ))
+            return new VoxelMeshData([], [], Vec3F.Zero, Vec3F.Zero);
 
-            return BuildFromGrid(grid, sx, sy, sz, minX, maxX, minY, maxY, minZ, maxZ, voxelScale, pivotX, pivotY, pivotZ);
-        }
-        finally
-        {
-            ArrayPool<ushort>.Shared.Return(grid);
-        }
+        return BuildFromGrid(grid, sx, sy, sz, minX, maxX, minY, maxY, minZ, maxZ, voxelScale, pivotX, pivotY, pivotZ, scratch);
     }
 
     private static bool FillOccupancyGrid(
@@ -234,8 +250,9 @@ public static class VoxelMeshBuilder
         int srcMinX, int srcMaxX,
         int srcMinY, int srcMaxY,
         int srcMinZ, int srcMaxZ,
-        KvxMipLevel mip0) =>
-        BuildDownsampledLod(srcGrid, sx, sy, sz, srcMinX, srcMaxX, srcMinY, srcMaxY, srcMinZ, srcMaxZ, mip0, voxelScale: 2.0f);
+        KvxMipLevel mip0,
+        BuildScratch scratch) =>
+        BuildDownsampledLod(srcGrid, sx, sy, sz, srcMinX, srcMaxX, srcMinY, srcMaxY, srcMinZ, srcMaxZ, mip0, voxelScale: 2.0f, scratch);
 
     private static VoxelMeshData BuildDownsampledLod(
         ushort[] srcGrid,
@@ -244,18 +261,16 @@ public static class VoxelMeshBuilder
         int srcMinY, int srcMaxY,
         int srcMinZ, int srcMaxZ,
         KvxMipLevel srcMip,
-        float voxelScale)
+        float voxelScale,
+        BuildScratch scratch)
     {
         int hx = (sx + 1) >> 1;
         int hy = (sy + 1) >> 1;
         int hz = (sz + 1) >> 1;
         int lodLen = hx * hy * hz;
-        ushort[] lodGrid = ArrayPool<ushort>.Shared.Rent(lodLen);
-        Array.Clear(lodGrid, 0, lodLen);
+        ushort[] lodGrid = scratch.RentSecondary(lodLen);
 
-        try
-        {
-            int lMinX = srcMinX >> 1, lMaxX = srcMaxX >> 1;
+        int lMinX = srcMinX >> 1, lMaxX = srcMaxX >> 1;
             int lMinY = srcMinY >> 1, lMaxY = srcMaxY >> 1;
             int lMinZ = srcMinZ >> 1, lMaxZ = srcMaxZ >> 1;
 
@@ -357,12 +372,8 @@ public static class VoxelMeshBuilder
                 lodGrid, hx, hy, hz,
                 lMinX, lMaxX, lMinY, lMaxY, lMinZ, lMaxZ,
                 voxelScale: voxelScale,
-                (float)(srcMip.PivotX * 0.5), (float)(srcMip.PivotY * 0.5), (float)(srcMip.PivotZ * 0.5));
-        }
-        finally
-        {
-            ArrayPool<ushort>.Shared.Return(lodGrid);
-        }
+                (float)(srcMip.PivotX * 0.5), (float)(srcMip.PivotY * 0.5), (float)(srcMip.PivotZ * 0.5),
+                scratch);
     }
 
     private static VoxelMeshData BuildFromGrid(
@@ -372,11 +383,15 @@ public static class VoxelMeshBuilder
         int minOccY, int maxOccY,
         int minOccZ, int maxOccZ,
         float voxelScale,
-        float pivotX, float pivotY, float pivotZ)
+        float pivotX, float pivotY, float pivotZ,
+        BuildScratch scratch)
     {
-        var vertices = new List<VoxelMeshVertex>(512);
-        var indices = new List<uint>(1024);
-        var dedup = new Dictionary<VoxelMeshVertex, uint>(512);
+        var vertices = scratch.Vertices;
+        var indices = scratch.Indices;
+        var dedup = scratch.Dedup;
+        vertices.Clear();
+        indices.Clear();
+        dedup.Clear();
 
         float minX = float.PositiveInfinity, minY = float.PositiveInfinity, minZ = float.PositiveInfinity;
         float maxX = float.NegativeInfinity, maxY = float.NegativeInfinity, maxZ = float.NegativeInfinity;
@@ -436,9 +451,8 @@ public static class VoxelMeshBuilder
         int spanY = maxOccY - minOccY + 1;
         int spanZ = maxOccZ - minOccZ + 1;
         int maxMaskSize = Math.Max(spanX * spanY, Math.Max(spanY * spanZ, spanX * spanZ));
-        ushort[] mask = ArrayPool<ushort>.Shared.Rent(maxMaskSize);
+        ushort[] mask = scratch.RentMask(maxMaskSize);
 
-        try
         {
             int strideX = sy * sz;
 
@@ -670,10 +684,6 @@ public static class VoxelMeshBuilder
                     });
                 }
             }
-        }
-        finally
-        {
-            ArrayPool<ushort>.Shared.Return(mask);
         }
 
         if (vertices.Count == 0)

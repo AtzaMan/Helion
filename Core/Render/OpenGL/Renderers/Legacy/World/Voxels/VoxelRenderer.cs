@@ -214,6 +214,8 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
         m_anyDynamicVoxel = false;
         m_batchesBuiltForCurrentTick = false;
         m_renderVoxels = m_config.Render.Voxels;
+        if (m_renderVoxels && m_archiveCollection.Voxels.HasAnyVoxels && !m_archiveCollection.Voxels.HasPrebuiltMeshes)
+            m_archiveCollection.Voxels.EnsureMeshesPrebuilt();
         m_spriteAlpha = m_config.Render.SpriteTransparency;
         m_viewportWidth = viewportWidth > 0 ? viewportWidth : 1920;
         m_zoomFactor = Math.Clamp(zoomFactor, 1.0, 6.0);
@@ -251,6 +253,7 @@ public sealed class VoxelRenderer : StyleRendererBase, IDisposable
             return;
 
         m_voxelsPreloaded = true;
+        m_archiveCollection.Voxels.EnsureMeshesPrebuilt();
         var voxels = m_archiveCollection.Voxels.Voxels;
         EnsureCapacity(voxels.Count);
         for (int i = 0; i < voxels.Count; i++)

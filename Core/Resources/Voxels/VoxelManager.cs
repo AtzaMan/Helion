@@ -28,6 +28,7 @@ public sealed class VoxelManager
 
     public IReadOnlyList<VoxelDefinition> Voxels => m_voxels;
     public bool HasAnyVoxels { get; private set; }
+    public bool HasPrebuiltMeshes { get; private set; }
 
     public bool IsActiveVoxel(VoxelDefinition def) => m_activeVoxels.Contains(def);
 
@@ -173,11 +174,28 @@ public sealed class VoxelManager
         RebuildSpriteIndexTable(archives.EntityFrameTable);
         if (HasAnyVoxels)
         {
-            var sw = Stopwatch.StartNew();
-            int uniqueMeshes = PrebuildMeshes();
-            sw.Stop();
-            Log.Info($"Loaded {m_voxels.Count} voxel definitions ({uniqueMeshes} unique meshes prebuilt in {sw.Elapsed.TotalMilliseconds:F1} ms) across {m_bySpriteName.Count} sprites.");
+            if (archives.Config.Render.Voxels.Value)
+            {
+                EnsureMeshesPrebuilt();
+            }
+            else
+            {
+                Log.Info($"Loaded {m_voxels.Count} voxel definitions across {m_bySpriteName.Count} sprites (mesh prebuild deferred while render.voxels is disabled).");
+            }
         }
+    }
+
+    public int EnsureMeshesPrebuilt()
+    {
+        if (HasPrebuiltMeshes || !HasAnyVoxels)
+            return 0;
+
+        var sw = Stopwatch.StartNew();
+        int uniqueMeshes = PrebuildMeshes();
+        sw.Stop();
+        HasPrebuiltMeshes = true;
+        Log.Info($"Loaded {m_voxels.Count} voxel definitions ({uniqueMeshes} unique meshes prebuilt in {sw.Elapsed.TotalMilliseconds:F1} ms) across {m_bySpriteName.Count} sprites.");
+        return uniqueMeshes;
     }
 
     /// <summary>
@@ -291,7 +309,10 @@ public sealed class VoxelManager
 
         RebuildSpriteIndexTable(frameTable);
         if (HasAnyVoxels)
+        {
             PrebuildMeshes();
+            HasPrebuiltMeshes = true;
+        }
     }
 
     public void Clear()
@@ -301,6 +322,7 @@ public sealed class VoxelManager
         m_activeVoxels.Clear();
         m_bySpriteIndex = [];
         HasAnyVoxels = false;
+        HasPrebuiltMeshes = false;
     }
 
     private int PrebuildMeshes()
@@ -343,16 +365,22 @@ public sealed class VoxelManager
             return 1;
         }
 
-        Parallel.ForEach(groups, static group =>
-        {
-            var mesh = VoxelMeshBuilder.BuildWithLod(group[0], out var lodMesh, out var lod2Mesh);
-            for (int j = 0; j < group.Count; j++)
+        Parallel.ForEach(
+            groups,
+            new ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 8) },
+            static () => new VoxelMeshBuilder.BuildScratch(),
+            static (group, _, scratch) =>
             {
-                group[j].CachedMesh = mesh;
-                group[j].CachedLodMesh = lodMesh;
-                group[j].CachedLod2Mesh = lod2Mesh;
-            }
-        });
+                var mesh = VoxelMeshBuilder.BuildWithLod(group[0], out var lodMesh, out var lod2Mesh, scratch);
+                for (int j = 0; j < group.Count; j++)
+                {
+                    group[j].CachedMesh = mesh;
+                    group[j].CachedLodMesh = lodMesh;
+                    group[j].CachedLod2Mesh = lod2Mesh;
+                }
+                return scratch;
+            },
+            static _ => { });
 
         return groups.Count;
     }

@@ -11,7 +11,7 @@ namespace Helion.World.Entities.Spawn;
 /// </summary>
 public class SpawnLocations
 {
-    private readonly IWorld m_world;
+    private IWorld m_world;
 
     private readonly Dictionary<int, IList<WeakEntity>> m_playerStarts = [];
     private readonly IList<Entity> m_deathmatchStarts = [];
@@ -20,6 +20,12 @@ public class SpawnLocations
     public SpawnLocations(IWorld world)
     {
         m_world = world;
+    }
+
+    public void UpdateTo(IWorld world)
+    {
+        m_world = world;
+        Clear();
     }
 
     public void Clear()

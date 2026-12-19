@@ -41,9 +41,9 @@ public class WorldSoundManager : SoundManager, ITickable
 
     public void UpdateTo(IWorld world)
     {
+        UnregisterEvents(m_world);
         m_world = world;
         InitSoundConfig(world);
-        UnregisterEvents(m_world);
         RegisterEvents(world);
         ArchiveCollection = world.ArchiveCollection;
         ClearSounds();

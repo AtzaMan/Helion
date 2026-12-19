@@ -45,6 +45,8 @@ public class SoundManager : IDisposable
     public LinkedList<WaitingSound> GetWaitingSounds() => m_waitingLoopSounds;
     public bool PlaySound { get; set; } = true;
 
+    public bool HasAudioSystem(IAudioSystem audioSystem) => ReferenceEquals(m_audioSystem, audioSystem);
+
     public SoundManager(IAudioSystem audioSystem, ArchiveCollection archiveCollection)
     {
         AudioManager = audioSystem.CreateContext();
@@ -515,6 +517,7 @@ public class SoundManager : IDisposable
             m_waitingLoopSounds.Free(freeNode, ArchiveCollection.DataCache);
         }
         m_waitingLoopSounds.ClearSourceIndex();
+        m_sortSounds.ClearReferences();
     }
 
     private void ClearSounds(SoundList audioSources)

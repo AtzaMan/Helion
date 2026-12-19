@@ -10,6 +10,7 @@ public class GlobalData : IDisposable
     public IList<MapInfoDef> VisitedMaps { get; set; } = new List<MapInfoDef>();
     public int TotalTime { get; set; }
     public Dictionary<string, string> SessionServerCVars { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public byte[]? PersistentZScriptState { get; set; }
     private ACS.WorldExecutor? AcsExecutor;
 
     public ACS.WorldExecutor? GetCurrentAcsExecutor() => AcsExecutor;
@@ -55,11 +56,16 @@ public class GlobalData : IDisposable
         return base.GetHashCode();
     }
 
+    ~GlobalData()
+    {
+        Dispose();
+    }
+
     public void Dispose()
     {
-        AcsExecutor?.Dispose();
-        AcsExecutor = null;
+        System.Threading.Interlocked.Exchange(ref AcsExecutor, null)?.Dispose();
         SessionServerCVars.Clear();
+        PersistentZScriptState = null;
         GC.SuppressFinalize(this);
     }
 }

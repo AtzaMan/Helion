@@ -75,6 +75,7 @@ public class HelionConsole : Target
     private readonly IConfig? m_config;
     private readonly StringBuilder m_input = new();
     private readonly DataCache m_dataCache;
+    private LoggingRule? m_loggingRule;
     private int m_capacity;
     private bool m_disposed;
     private bool m_forceExpireMessages;
@@ -323,14 +324,26 @@ public class HelionConsole : Target
                 rule = new LoggingRule("*", LogLevel.Debug, this);
         }
 
+        m_loggingRule = rule;
         LogManager.Configuration?.LoggingRules.Add(rule);
         LogManager.Configuration?.AddTarget(TargetName, this);
         LogManager.ReconfigExistingLoggers();
     }
 
-    private static void RemoveLogger()
+    private void RemoveLogger()
     {
-        LogManager.Configuration?.RemoveTarget(TargetName);
+        var config = LogManager.Configuration;
+        if (config == null)
+            return;
+
+        if (m_loggingRule != null)
+        {
+            config.LoggingRules.Remove(m_loggingRule);
+            m_loggingRule = null;
+        }
+
+        config.RemoveTarget(TargetName);
+        LogManager.ReconfigExistingLoggers();
     }
 
     private void RemoveExcessMessagesIfAny()
@@ -359,10 +372,16 @@ public class HelionConsole : Target
             SubmittedInput.RemoveAt(SubmittedInput.Count - 1);
     }
 
+    protected override void Dispose(bool disposing)
+    {
+        PerformDispose();
+        base.Dispose(disposing);
+    }
+
     public new void Dispose()
     {
-        base.Dispose();
         PerformDispose();
+        base.Dispose();
         GC.SuppressFinalize(this);
     }
 
@@ -371,15 +390,12 @@ public class HelionConsole : Target
         if (m_disposed)
             return;
 
+        HelionLog.Message -= HelionMessageLogger_Message;
+        OnConsoleCommandEvent = null;
+
         if (m_config != null)
         {
             m_config.Console.MaxMessages.OnChanged -= OnMaxMessagesChanged;
-
-            // TODO: Investigate whether this is correct or not, the logger
-            // documentation isn't clear and stack overflow has some unusual
-            // results for how to properly remove the logger.
-            // The logger stops logging to this target after we dispose of
-            // this object, but I'd like to make sure that it's foolproof.
             RemoveLogger();
         }
 
