@@ -318,7 +318,188 @@ public static class ZScriptSerializer
         return ms.ToArray();
     }
 
+    /// <summary>
+    /// Serializes cross-level persistent ZScript state: STAT_STATIC non-entity Thinkers
+    /// (such as PB_GlobalStats), StaticEventHandlers (excluding per-map EventHandlers),
+    /// reachable plain objects, and non-transient static fields.
+    /// </summary>
+    public static byte[] SavePersistentState(ZScriptWorldRuntime runtime)
+    {
+        var knownObjects = new HashSet<ZScriptObject>();
+        int maxObjectId = 0;
+
+        void TrackKnown(ZScriptObject obj)
+        {
+            knownObjects.Add(obj);
+            if (obj.ObjectId > maxObjectId)
+                maxObjectId = obj.ObjectId;
+        }
+
+        var thinkers = new List<ZScriptThinker>();
+        foreach (var t in runtime.Thinkers.Thinkers)
+        {
+            if (!t.IsDestroyed && t.NativeHost == null && t.StatNum == ZScriptThinker.StatStatic)
+            {
+                TrackKnown(t);
+                thinkers.Add(t);
+            }
+        }
+
+        var staticHandlers = new List<ZScriptObject>();
+        foreach (var h in runtime.Events.Handlers)
+        {
+            if (!h.IsDestroyed && h.Class.IsStaticEventHandler && !h.Class.IsEventHandler)
+            {
+                TrackKnown(h);
+                staticHandlers.Add(h);
+            }
+        }
+
+        var staticFields = new List<(ZScriptFieldInfo Field, ZScriptValue Value)>();
+        foreach (var kv in runtime.Vm.StaticFields)
+        {
+            if (!kv.Key.Modifiers.HasFlag(ZScriptModifiers.Native) && !kv.Key.IsTransient)
+                staticFields.Add((kv.Key, kv.Value));
+        }
+
+        var plainObjects = new List<(int Id, ZScriptObject Obj)>();
+        var plainIds = new Dictionary<ZScriptObject, int>();
+        var visited = new HashSet<ZScriptObject>();
+        int nextPlainId = maxObjectId + 1;
+
+        void DiscoverFromObject(ZScriptObject obj)
+        {
+            if (!visited.Add(obj))
+                return;
+            foreach (var f in obj.Class.AllFields)
+            {
+                if (f.IsNative || f.IsTransient || f.IsStatic || f.SlotIndex < 0)
+                    continue;
+                var val = f.FixedArrayLength > 0
+                    ? ZScriptValue.FromRef(obj.RefFields[f.SlotIndex])
+                    : obj.GetScriptField(f);
+                DiscoverFromValue(val);
+            }
+        }
+
+        void DiscoverFromValue(ZScriptValue val)
+        {
+            if (val.Kind != ZScriptRegKind.Ref || val.RefVal == null)
+                return;
+
+            switch (val.RefVal)
+            {
+                case ZScriptArray arr:
+                    for (int i = 0; i < arr.Size; i++)
+                        DiscoverFromValue(arr.Items[i]);
+                    break;
+                case ZScriptMap map:
+                    foreach (var (k, v) in map.Entries)
+                    {
+                        DiscoverFromValue(k);
+                        DiscoverFromValue(v);
+                    }
+                    break;
+                case ZScriptObject zo:
+                    if (zo.IsDestroyed || zo.IsDefaultObject || IsSpecialNativeWrapper(zo))
+                        break;
+                    if (zo.Class.IsActor || zo.Class.IsEventHandler)
+                        break;
+                    if (zo.Class.IsStruct && zo.ObjectId == 0)
+                    {
+                        DiscoverFromObject(zo);
+                        break;
+                    }
+                    if (!knownObjects.Contains(zo) && !plainIds.ContainsKey(zo))
+                    {
+                        int pid = zo.ObjectId > 0 ? zo.ObjectId : nextPlainId++;
+                        if (pid >= nextPlainId) nextPlainId = pid + 1;
+                        plainIds[zo] = pid;
+                        plainObjects.Add((pid, zo));
+                    }
+                    DiscoverFromObject(zo);
+                    break;
+            }
+        }
+
+        foreach (var t in thinkers) DiscoverFromObject(t);
+        foreach (var h in staticHandlers) DiscoverFromObject(h);
+        foreach (var (_, val) in staticFields) DiscoverFromValue(val);
+
+        if (thinkers.Count == 0 && staticHandlers.Count == 0 && plainObjects.Count == 0 && staticFields.Count == 0)
+            return Array.Empty<byte>();
+
+        using var ms = new MemoryStream(2048);
+        using var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
+
+        bw.Write(Magic);
+        bw.Write(FormatVersion);
+
+        // 1. STAT_STATIC non-entity Thinkers
+        bw.Write(thinkers.Count);
+        foreach (var t in thinkers)
+        {
+            bw.Write(t.ObjectId);
+            bw.Write(t.Class.Name);
+            bw.Write(t.StatNum);
+            bw.Write(t.PostBeginPlayCalled);
+            WriteObjectFields(bw, runtime, t, plainIds);
+        }
+
+        // 2. StaticEventHandlers
+        bw.Write(staticHandlers.Count);
+        foreach (var h in staticHandlers)
+        {
+            bw.Write(h.ObjectId);
+            bw.Write(h.Class.Name);
+            WriteObjectFields(bw, runtime, h, plainIds);
+        }
+
+        // 3. Entity custom script fields (none for cross-level persistent state)
+        bw.Write(0);
+        // 4. Entity ScriptInventory items (none)
+        bw.Write(0);
+        // 5. Player Weapon script instances (none)
+        bw.Write(0);
+
+        // 6. Reachable plain ZScriptObjects
+        bw.Write(plainObjects.Count);
+        foreach (var (pid, obj) in plainObjects)
+        {
+            bw.Write(pid);
+            bw.Write(obj.Class.Name);
+            WriteObjectFields(bw, runtime, obj, plainIds);
+        }
+
+        // 7. GlobalFreeze (false) & custom BaseStatusBar (false)
+        bw.Write(false);
+        bw.Write(false);
+
+        // 8. Static script fields
+        bw.Write(staticFields.Count);
+        foreach (var (field, value) in staticFields)
+        {
+            bw.Write(field.Owner.Name);
+            bw.Write(field.Name);
+            var expectedType = field.FixedArrayLength > 0 ? ZScriptType.ForArray(field.Type) : field.Type;
+            WriteValue(bw, runtime, value, expectedType, plainIds);
+        }
+
+        bw.Flush();
+        return ms.ToArray();
+    }
+
+    public static void LoadPersistentState(ZScriptWorldRuntime runtime, ReadOnlyMemory<byte> data)
+    {
+        LoadInternal(runtime, data, persistentOnly: true);
+    }
+
     public static void Load(ZScriptWorldRuntime runtime, ReadOnlyMemory<byte> data)
+    {
+        LoadInternal(runtime, data, persistentOnly: false);
+    }
+
+    private static void LoadInternal(ZScriptWorldRuntime runtime, ReadOnlyMemory<byte> data, bool persistentOnly)
     {
         if (data.IsEmpty)
             return;
@@ -382,7 +563,12 @@ public static class ZScriptSerializer
             handlerReadQueue.Add((h, rawFields));
         }
         if (restoredHandlers.Count > 0)
-            runtime.Events.RestoreHandlers(restoredHandlers);
+        {
+            if (persistentOnly)
+                runtime.Events.RestorePersistentStaticHandlers(restoredHandlers);
+            else
+                runtime.Events.RestoreHandlers(restoredHandlers);
+        }
 
         // 3. Restore Entity script fields
         int entityCount = br.ReadInt32();
@@ -436,9 +622,14 @@ public static class ZScriptSerializer
                 var cls = runtime.Program.FindClass(clsName);
                 if (ent == null || cls == null) continue;
                 // Legacy saves may contain stale shadow entries for built-in native inventory
-                // classes (Clip, Shell, RocketAmmo, Cell, etc.) on Players; Player.Inventory
+                // classes (Clip, Shell, RocketAmmo, Cell, etc.) or instant-consume Health/Armor
+                // pickups (PB_Stimpack, PB_Medikit, PB_BlueArmor, etc.) on Players; Player state
                 // is authoritative for those, so skip re-attaching after consuming rawFields.
-                if (ent is Player && cls.IsNative) continue;
+                if (ent is Player && (cls.IsNative ||
+                    cls.IsDescendantOf("Health") ||
+                    cls.IsDescendantOf("BasicArmorPickup") ||
+                    cls.IsDescendantOf("BasicArmorBonus")))
+                    continue;
 
                 if (version == 2)
                 {
@@ -501,7 +692,9 @@ public static class ZScriptSerializer
             }
 
             // 7. Restore GlobalFreeze & custom BaseStatusBar state
-            runtime.GlobalFreeze = br.ReadBoolean();
+            bool savedFreeze = br.ReadBoolean();
+            if (!persistentOnly)
+                runtime.GlobalFreeze = savedFreeze;
             bool hasCustomSb = br.ReadBoolean();
             if (hasCustomSb)
             {
@@ -897,7 +1090,7 @@ public static class ZScriptSerializer
                     ? ZScriptValue.FromRef(obj)
                     : ZScriptValue.Null;
             case DeferredClassRef cr:
-                return ZScriptValue.FromRef(runtime.Program.FindClass(cr.Name));
+                return ZScriptValue.FromRef(runtime.Program.FindClass(cr.Name) ?? runtime.ResolveDynamicActorClass(cr.Name, expectedType.ClassDef));
             case DeferredNameRef nr:
                 return ZScriptValue.FromInt(runtime.Program.Names.Intern(nr.Name));
             case DeferredTextureRef tr:

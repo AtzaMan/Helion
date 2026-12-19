@@ -1405,6 +1405,25 @@ internal sealed class ZScriptBytecodeEmitter
             return new(ZScriptType.ForClassRef(clsRef), r);
         }
 
+        // Paren-less zero-required-arg method call in expression position (DECORATE/ZScript compatibility,
+        // e.g. `if (PB_GetOverheat >= 600)` or `return A_DoPBWeaponAction;`).
+        var zeroArgMethod = m_class.FindMethod(id.Name) ?? m_program.FindClass("Object")?.FindMethod(id.Name);
+        if (zeroArgMethod != null && zeroArgMethod.ReturnTypes.Count > 0 && zeroArgMethod.ReturnTypes[0].Kind != ZScriptTypeKind.Void)
+        {
+            bool canCallZeroArgs = true;
+            for (int i = 0; i < zeroArgMethod.Parameters.Count; i++)
+            {
+                var p = zeroArgMethod.Parameters[i];
+                if (p.IsOut || !p.DefaultValue.HasValue)
+                {
+                    canCallZeroArgs = false;
+                    break;
+                }
+            }
+            if (canCallZeroArgs)
+                return EmitCall(new CallExpr(id.Location, id, []));
+        }
+
         m_program.Diagnostics.Add(new(ZScriptDiagnosticSeverity.Warning,
             $"Unresolved identifier '{id.Name}' in {m_class.Name}.{m_method.Name}", id.Location));
         byte fallback = AllocReg(ZScriptRegKind.Int);
@@ -3337,6 +3356,13 @@ internal sealed class ZScriptBytecodeEmitter
         {
             byte dst = AllocReg(ZScriptRegKind.Int);
             Emit(new VmInstruction(VmOpcode.StringToName, dst, src.Reg), line);
+            return new(target, dst);
+        }
+
+        if (target.Kind is ZScriptTypeKind.Name or ZScriptTypeKind.StateLabel or ZScriptTypeKind.Sound && src.RegKind == ZScriptRegKind.Ref)
+        {
+            byte dst = AllocReg(ZScriptRegKind.Int);
+            Emit(new VmInstruction(VmOpcode.RefToName, dst, src.Reg), line);
             return new(target, dst);
         }
 

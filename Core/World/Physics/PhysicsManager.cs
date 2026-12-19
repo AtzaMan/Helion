@@ -103,6 +103,7 @@ public sealed partial class PhysicsManager
 
     public void UpdateTo(IWorld world, CompactBspTree bspTree, BlockMap blockmap, IRandom random, bool alwaysStickEntitiesToFloor)
     {
+        ClearReferences();
         m_world = world;
         m_dataCache = world.DataCache;
         m_bspTree = bspTree;
@@ -111,6 +112,27 @@ public sealed partial class PhysicsManager
         m_random = random;
         m_alwaysStickEntitiesToFloor = alwaysStickEntitiesToFloor;
         BlockmapTraverser.UpdateTo(world, blockmap);
+    }
+
+    public void ClearReferences()
+    {
+        TryMoveData.ClearReferences();
+        m_lineOpening.ClearReferences();
+        m_entityOpening.ClearReferences();
+        m_testOpeningFront.ClearReferences();
+        m_testOpeningBack.ClearReferences();
+        m_crushEntities.ClearReferences();
+        m_sectorMoveEntities.ClearReferences();
+        m_sectorMoveEntitiesNoBlockMap.ClearReferences();
+        m_sectorMoveCeilingSkippedEntities.ClearReferences();
+        m_sectorMoveEntitiesData.ClearReferences();
+        m_onEntities.ClearReferences();
+        m_stackCrush.ClearReferences();
+        m_clampIgnoreEntities.ClearReferences();
+        m_testMoveSectors.ClearReferences();
+        m_moveLinkData = default;
+        m_canPassData = default;
+        m_clampIgnoreEntity = null!;
     }
 
     static int SectorEntityMoveOrderCompare(Entity? x, Entity? y)
@@ -1717,7 +1739,7 @@ doneLinkToSectors:
         Math.PI
     ];
 
-    public TryMoveData TryMoveXY(Entity entity, double x, double y, Action<Entity, TryMoveData>? onMoveTo = null)
+    public TryMoveData TryMoveXY(Entity entity, double x, double y, Action<Entity, TryMoveData>? onMoveTo = null, bool handleHit = true)
     {
         TryMoveData.Clear();
         if (entity.Flags.NoClip())
@@ -1811,7 +1833,7 @@ doneLinkToSectors:
 
             success = false;
 
-            if (ShouldClearSlide(TryMoveData))
+            if (handleHit && ShouldClearSlide(TryMoveData))
             {
                 entity.Velocity.X = 0;
                 entity.Velocity.Y = 0;
@@ -1822,7 +1844,11 @@ doneLinkToSectors:
 
         // Only required for ripper entities
         if (TryMoveData.SubMoveSuccess && entity.Flags.Ripper())
+        {
             m_world.HandleFinalizeEntityIntersections(entity, TryMoveData);
+            if (TryMoveData.RipperStoppedBySpecialMissileHit)
+                success = false;
+        }
 
         if (!success)
         {
@@ -1830,7 +1856,8 @@ doneLinkToSectors:
                 entity.BlockingEntity = slideBlockEntity;
             if (slideBlockLineId != -1 && entity.BlockingBlockLineIndex == -1)
                 entity.BlockingBlockLineIndex = slideBlockLineId;
-            m_world.HandleEntityHit(entity, saveVelocity, TryMoveData);
+            if (handleHit)
+                m_world.HandleEntityHit(entity, saveVelocity, TryMoveData);
         }
 
         m_stepMoving = false;

@@ -159,6 +159,7 @@ public sealed class ZScriptEventManager
         public readonly ZScriptMethodInfo? WorldThingDamaged;
         public readonly ZScriptMethodInfo? WorldThingRevived;
         public readonly ZScriptMethodInfo? CheckReplacement;
+        public readonly ZScriptMethodInfo? CheckReplacee;
         public readonly ZScriptMethodInfo? InputProcess;
         public readonly ZScriptMethodInfo? UiProcess;
         public readonly ZScriptMethodInfo? InterfaceProcess;
@@ -177,6 +178,7 @@ public sealed class ZScriptEventManager
             WorldThingDamaged = ResolveHandlerMethod(handler, "WorldThingDamaged");
             WorldThingRevived = ResolveHandlerMethod(handler, "WorldThingRevived");
             CheckReplacement = ResolveHandlerMethod(handler, "CheckReplacement");
+            CheckReplacee = ResolveHandlerMethod(handler, "CheckReplacee");
             InputProcess = ResolveHandlerMethod(handler, "InputProcess");
             UiProcess = ResolveHandlerMethod(handler, "UiProcess");
             InterfaceProcess = ResolveHandlerMethod(handler, "InterfaceProcess");
@@ -195,6 +197,7 @@ public sealed class ZScriptEventManager
     private readonly ZScriptClass? m_playerEventClass;
     private readonly ZScriptClass? m_consoleEventClass;
     private readonly ZScriptClass? m_replaceEventClass;
+    private readonly ZScriptClass? m_replacedEventClass;
     private readonly ZScriptClass? m_inputEventClass;
     private readonly ZScriptClass? m_uiEventClass;
     private readonly ZScriptClass? m_networkCommandClass;
@@ -223,6 +226,7 @@ public sealed class ZScriptEventManager
     private bool m_inRenderEvent;
     private bool m_inWorldEvent;
     private bool m_inCheckReplacement;
+    private bool m_inCheckReplacee;
     private bool m_worldUnloadedFired;
     private bool m_hasRenderOverlayHandlers;
     private bool m_hasRenderUnderlayHandlers;
@@ -232,6 +236,7 @@ public sealed class ZScriptEventManager
     private bool m_hasWorldThingDamagedHandlers;
     private bool m_hasWorldThingRevivedHandlers;
     private bool m_hasCheckReplacementHandlers;
+    private bool m_hasCheckReplaceeHandlers;
     private bool m_hasInputProcessHandlers;
     private bool m_hasUiProcessHandlers;
 
@@ -239,6 +244,7 @@ public sealed class ZScriptEventManager
     public bool HasRenderOverlayHandlers => m_hasRenderOverlayHandlers;
     public bool HasRenderUnderlayHandlers => m_hasRenderUnderlayHandlers;
     public bool HasCheckReplacementHandlers => m_hasCheckReplacementHandlers;
+    public bool HasCheckReplaceeHandlers => m_hasCheckReplaceeHandlers;
     public bool HasInputProcessHandlers => m_hasInputProcessHandlers;
     public bool HasUiProcessHandlers => m_hasUiProcessHandlers;
     public IReadOnlyList<ZScriptObject> Handlers => m_handlers;
@@ -252,6 +258,7 @@ public sealed class ZScriptEventManager
         m_playerEventClass = prog.FindClass("PlayerEvent");
         m_consoleEventClass = prog.FindClass("ConsoleEvent");
         m_replaceEventClass = prog.FindClass("ReplaceEvent");
+        m_replacedEventClass = prog.FindClass("ReplacedEvent");
         m_inputEventClass = prog.FindClass("InputEvent");
         m_uiEventClass = prog.FindClass("UiEvent");
         m_networkCommandClass = prog.FindClass("NetworkCommand");
@@ -304,6 +311,7 @@ public sealed class ZScriptEventManager
         m_hasWorldThingDamagedHandlers = false;
         m_hasWorldThingRevivedHandlers = false;
         m_hasCheckReplacementHandlers = false;
+        m_hasCheckReplaceeHandlers = false;
         m_hasInputProcessHandlers = false;
         m_hasUiProcessHandlers = false;
 
@@ -330,6 +338,7 @@ public sealed class ZScriptEventManager
             if (entry.WorldThingDamaged != null) m_hasWorldThingDamagedHandlers = true;
             if (entry.WorldThingRevived != null) m_hasWorldThingRevivedHandlers = true;
             if (entry.CheckReplacement != null) m_hasCheckReplacementHandlers = true;
+            if (entry.CheckReplacee != null) m_hasCheckReplaceeHandlers = true;
             if (entry.InputProcess != null) m_hasInputProcessHandlers = true;
             if (entry.UiProcess != null) m_hasUiProcessHandlers = true;
         }
@@ -395,6 +404,28 @@ public sealed class ZScriptEventManager
         m_handlers.Clear();
         m_handlers.AddRange(kept);
         m_handlers.AddRange(restored);
+        SortHandlers();
+    }
+
+    public void RestorePersistentStaticHandlers(List<ZScriptObject> restoredStaticHandlers)
+    {
+        for (int i = 0; i < restoredStaticHandlers.Count; i++)
+        {
+            var h = restoredStaticHandlers[i];
+            int existingIdx = -1;
+            for (int j = 0; j < m_handlers.Count; j++)
+            {
+                if (m_handlers[j].Class == h.Class)
+                {
+                    existingIdx = j;
+                    break;
+                }
+            }
+            if (existingIdx >= 0)
+                m_handlers[existingIdx] = h;
+            else
+                m_handlers.Add(h);
+        }
         SortHandlers();
     }
 
@@ -918,7 +949,7 @@ public sealed class ZScriptEventManager
     public string? CheckReplacement(string className)
     {
         if (!m_hasCheckReplacementHandlers || m_inCheckReplacement || m_replaceEventClass == null) return null;
-        var replaceeCls = m_runtime.Program.FindClass(className);
+        var replaceeCls = m_runtime.Program.FindClass(className) ?? m_runtime.ResolveDynamicActorClass(className, null);
         if (replaceeCls == null) return null;
 
         m_inCheckReplacement = true;
@@ -941,14 +972,68 @@ public sealed class ZScriptEventManager
             }
 
             var f = ev.Class.FindField("Replacement");
-            if (f != null && ev.GetScriptField(f).RefVal is ZScriptClass repCls)
-                return repCls.Name;
+            if (f != null)
+                return ExtractClassName(ev.GetScriptField(f));
             return null;
         }
         finally
         {
             m_inCheckReplacement = false;
         }
+    }
+
+    public string? CheckReplacee(string replacementClassName, string? initialReplaceeName = null)
+    {
+        if (!m_hasCheckReplaceeHandlers || m_inCheckReplacee || m_replacedEventClass == null) return initialReplaceeName;
+        var replacementCls = m_runtime.Program.FindClass(replacementClassName) ?? m_runtime.ResolveDynamicActorClass(replacementClassName, null);
+        if (replacementCls == null) return initialReplaceeName;
+
+        ZScriptClass? initialReplaceeCls = !string.IsNullOrEmpty(initialReplaceeName)
+            ? (m_runtime.Program.FindClass(initialReplaceeName) ?? m_runtime.ResolveDynamicActorClass(initialReplaceeName, null))
+            : null;
+        initialReplaceeCls ??= replacementCls;
+
+        m_inCheckReplacee = true;
+        try
+        {
+            var ev = m_replacedEventClass.CreateInstance(0);
+            SetField(ev, "Replacement", ZScriptValue.FromRef(replacementCls));
+            SetField(ev, "Replacee", ZScriptValue.FromRef(initialReplaceeCls));
+            SetField(ev, "IsFinal", ZScriptValue.FromBool(false));
+            var evVal = ZScriptValue.FromRef(ev);
+            var args = MemoryMarshal.CreateReadOnlySpan(ref evVal, 1);
+            var finalField = ev.Class.FindField("IsFinal");
+            for (int i = 0; i < m_dispatchEntries.Count; i++)
+            {
+                var entry = m_dispatchEntries[i];
+                if (entry.CheckReplacee == null) continue;
+                InvokeMethodSafe(entry.Handler, entry.CheckReplacee, args);
+                if (finalField != null && ev.GetScriptField(finalField).AsBool())
+                    break;
+            }
+
+            var f = ev.Class.FindField("Replacee");
+            if (f != null)
+                return ExtractClassName(ev.GetScriptField(f)) ?? initialReplaceeName;
+            return initialReplaceeName;
+        }
+        finally
+        {
+            m_inCheckReplacee = false;
+        }
+    }
+
+    private string? ExtractClassName(ZScriptValue val)
+    {
+        if (val.RefVal is ZScriptClass cls)
+            return cls.Name;
+        if (val.Kind == ZScriptRegKind.String && !string.IsNullOrEmpty(val.StringVal))
+            return val.StringVal;
+        if (val.Kind == ZScriptRegKind.Int && val.IntVal >= ZScriptNameTable.NameIdBase &&
+            m_runtime.Program.Names.TryGetName((int)val.IntVal, out string nameStr) &&
+            !string.IsNullOrEmpty(nameStr))
+            return nameStr;
+        return null;
     }
 
     private bool InvokeBoolMethodSafe(ZScriptObject handler, ZScriptMethodInfo method, ReadOnlySpan<ZScriptValue> args)

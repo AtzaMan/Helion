@@ -306,7 +306,7 @@ public static partial class ZScriptNativeRegistry
             (vm, _) =>
             {
                 var rt = GetRuntime(vm);
-                int idx = rt != null ? rt.ResolveTextureHandle(rt.World.GameInfo.SkyFlatName) : 0;
+                int idx = rt != null ? rt.ResolveSkyFlatTextureHandle() : 0;
                 return ZScriptValue.FromRef(rt != null ? rt.CreateTextureId(idx) : texIdCls.CreateInstance(0, idx));
             }, readOnly: true);
 
@@ -593,9 +593,17 @@ public static partial class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 if (rt == null || args.Length == 0) { res[0] = ZScriptValue.Null; return; }
                 string name = args[0].RefVal is ZScriptClass c ? c.Name : ReadStringOrName(vm, args[0]);
+                if (rt.Events.HasCheckReplacementHandlers)
+                {
+                    string? dynamicRep = rt.Events.CheckReplacement(name);
+                    if (!string.IsNullOrEmpty(dynamicRep))
+                        name = dynamicRep;
+                }
                 var def = rt.World.EntityManager.DefinitionComposer.GetByName(name);
-                var cls = def != null ? (def.ScriptClass ?? vm.Program.FindClass(def.Name)) : vm.Program.FindClass(name);
-                res[0] = cls != null ? ZScriptValue.FromRef(cls) : args[0];
+                var cls = def != null
+                    ? (def.ScriptClass ?? vm.Program.FindClass(def.Name) ?? rt.ResolveDynamicActorClass(def.Name, null))
+                    : (vm.Program.FindClass(name) ?? rt.ResolveDynamicActorClass(name, null));
+                res[0] = cls != null ? ZScriptValue.FromRef(cls) : ZScriptValue.Null;
             }, ("cls", ZScriptType.ForClassRef(actorCls), null));
 
         AddMethod(objCls, "GetReplacee", ZScriptType.ForClassRef(actorCls), ZScriptScope.Data, ZScriptModifiers.Static,
@@ -603,9 +611,31 @@ public static partial class ZScriptNativeRegistry
             {
                 rc = 1;
                 if (args.Length == 0) { res[0] = ZScriptValue.Null; return; }
-                if (args[0].RefVal is ZScriptClass c && !string.IsNullOrEmpty(c.ReplacesName))
+                var rt = GetRuntime(vm);
+                string name = args[0].RefVal is ZScriptClass c ? c.Name : ReadStringOrName(vm, args[0]);
+                if (string.IsNullOrEmpty(name)) { res[0] = args[0]; return; }
+
+                string? replaceeName = null;
+                if (rt != null)
                 {
-                    var rep = vm.Program.FindClass(c.ReplacesName);
+                    var composer = rt.World.EntityManager.DefinitionComposer;
+                    var def = composer.GetByExactName(name);
+                    if (def != null)
+                        replaceeName = composer.GetStaticReplacee(def)?.Name;
+                }
+                if (replaceeName == null && args[0].RefVal is ZScriptClass zc && !string.IsNullOrEmpty(zc.ReplacesName))
+                    replaceeName = zc.ReplacesName;
+
+                if (rt != null && rt.Events.HasCheckReplaceeHandlers)
+                {
+                    string? dynamicReplacee = rt.Events.CheckReplacee(name, replaceeName);
+                    if (!string.IsNullOrEmpty(dynamicReplacee))
+                        replaceeName = dynamicReplacee;
+                }
+
+                if (!string.IsNullOrEmpty(replaceeName))
+                {
+                    var rep = vm.Program.FindClass(replaceeName) ?? rt?.ResolveDynamicActorClass(replaceeName, null);
                     if (rep != null) { res[0] = ZScriptValue.FromRef(rep); return; }
                 }
                 res[0] = args[0];

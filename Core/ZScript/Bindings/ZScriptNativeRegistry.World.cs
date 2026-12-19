@@ -80,6 +80,8 @@ public static partial class ZScriptNativeRegistry
         AddField(levelCls, "Found_Items", ZScriptType.Int, ZScriptScope.Data, (vm, _) => ZScriptValue.FromInt(GetRuntime(vm)?.World.LevelStats.ItemCount ?? 0), readOnly: true);
         AddField(levelCls, "Total_Secrets", ZScriptType.Int, ZScriptScope.Data, (vm, _) => ZScriptValue.FromInt(GetRuntime(vm)?.World.LevelStats.TotalSecrets ?? 0), readOnly: true);
         AddField(levelCls, "Found_Secrets", ZScriptType.Int, ZScriptScope.Data, (vm, _) => ZScriptValue.FromInt(GetRuntime(vm)?.World.LevelStats.SecretCount ?? 0), readOnly: true);
+        AddField(levelCls, "nomonsters", ZScriptType.Bool, ZScriptScope.Data,
+            (vm, _) => ZScriptValue.FromBool(GetRuntime(vm)?.World is { } w && (w.Config.Game.NoMonsters.Value || w.Config.Game.NoMonstersLevel.Value)), readOnly: true);
 
         AddField(levelCls, "Sectors", ZScriptType.ForArray(ZScriptType.ForClass(sectorCls)), ZScriptScope.Play,
             (vm, _) => ZScriptValue.FromRef(GetRuntime(vm)?.GetSectorsArray()), readOnly: true);
@@ -979,6 +981,8 @@ public static partial class ZScriptNativeRegistry
             (_, self) => ZScriptValue.FromRef(self?.NativeHost is ZScriptObjectEnumerator en ? en.Current : null), readOnly: true);
 
         // TraceResults & LineTracer
+        RegisterTraceConstants(traceResultsCls.Constants);
+        RegisterTraceConstants(lineTracerCls.Constants);
         AddScriptStructField(traceResultsCls, "HitType", ZScriptType.Int);
         AddScriptStructField(traceResultsCls, "HitPos", ZScriptType.Vector3);
         AddScriptStructField(traceResultsCls, "HitVector", ZScriptType.Vector3);
@@ -1026,7 +1030,7 @@ public static partial class ZScriptNativeRegistry
                 var cb = self.Class.FindMethod("TraceCallback") is { NativeImpl: null } customCb ? customCb : null;
 
                 // Trace level geometry first to establish maximum ray distance to first blocking wall/plane
-                var geomTrace = ExecuteWorldTrace(rt.World, ignoreEnt, start, dir, maxDist, traceFlags | 2);
+                var geomTrace = ExecuteWorldTrace(rt.World, ignoreEnt, start, dir, maxDist, 2, noSky: (traceFlags & 1) != 0);
                 double geomT = geomTrace.Distance;
 
                 // Test intersecting actors along [0, geomT] in ascending distance order so TraceCallback can Skip/Continue

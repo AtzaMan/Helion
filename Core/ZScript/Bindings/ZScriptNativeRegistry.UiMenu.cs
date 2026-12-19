@@ -198,6 +198,7 @@ public static partial class ZScriptNativeRegistry
         AddMethod(staticHandlerCls, "PlayerRespawned", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(playerEventCls), null));
         AddMethod(staticHandlerCls, "PlayerDied", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(playerEventCls), null));
         AddMethod(staticHandlerCls, "CheckReplacement", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(replaceEventCls), null));
+        AddMethod(staticHandlerCls, "CheckReplacee", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(replacedEventCls), null));
         AddMethod(staticHandlerCls, "RenderOverlay", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(renderEventCls), null));
         AddMethod(staticHandlerCls, "RenderUnderlay", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(renderEventCls), null));
         AddMethod(staticHandlerCls, "UiTick", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual, Noop);
@@ -1175,30 +1176,53 @@ public static partial class ZScriptNativeRegistry
                 rc = 1;
                 var rt = GetRuntime(vm);
                 int accuracy = args.Length > 0 ? Math.Clamp(args[0].AsInt(), 1, 9) : 5;
+                int stateFlags = args.Length > 1 ? args[1].AsInt() : 0;
                 string face = args.Length > 2 ? args[2].AsString() : "STF";
                 if (string.IsNullOrEmpty(face)) face = "STF";
                 int idx = 0;
                 if (rt != null)
                 {
                     var p = rt.World.Player;
+                    int hp = p?.Health ?? 100;
+                    int maxHp = Math.Max(1, p?.Definition.Properties.Health ?? 100);
+                    int dmgLevel = hp >= maxHp ? 0 : Math.Clamp((int)((1.0 - Math.Clamp(hp / (double)maxHp, 0.0, 1.0)) * accuracy), 0, accuracy - 1);
+
                     if (p != null && p.Health <= 0)
                     {
-                        idx = rt.ResolveTextureHandle(face + "DEAD0");
+                        if ((stateFlags & 1) != 0 && p.Health <= -maxHp) // XDEATHFACE
+                            idx = rt.ResolveTextureHandle(face + "XDTH0");
+                        if (idx <= 0)
+                            idx = rt.ResolveTextureHandle(face + "DEAD0");
                     }
-                    else if (p != null && (p.IsInvulnerable || p.Flags.Invulnerable()))
+                    else
                     {
-                        idx = rt.ResolveTextureHandle(face + "GOD0");
-                    }
-                    if (idx <= 0)
-                    {
-                        int hp = p?.Health ?? 100;
-                        int maxHp = Math.Max(1, p?.Definition.Properties.Health ?? 100);
-                        int dmgLevel = hp >= maxHp ? 0 : Math.Clamp((int)((1.0 - Math.Clamp(hp / (double)maxHp, 0.0, 1.0)) * accuracy), 0, accuracy - 1);
-                        int lookDir = (int)((rt.World.Gametick / 35) % 3); // 0=left, 1=straight, 2=right
-                        idx = rt.ResolveTextureHandle($"{face}ST{dmgLevel}{lookDir}");
-                        if (idx <= 0) idx = rt.ResolveTextureHandle($"{face}ST{dmgLevel}1");
-                        if (idx <= 0) idx = rt.ResolveTextureHandle($"{face}ST01");
-                        if (idx <= 0) idx = rt.ResolveTextureHandle("STFST01");
+                        if (p != null && p.ScriptMugshotTics > 0 && !string.IsNullOrEmpty(p.ScriptMugshotState))
+                            idx = ResolveScriptMugshotTexture(rt, face, p.ScriptMugshotState, dmgLevel);
+
+                        if (idx <= 0 && p != null && (p.IsInvulnerable || p.Flags.Invulnerable()))
+                        {
+                            if ((stateFlags & 2) != 0) // ANIMATEDGODMODE (e.g. PB SGDSG00..42 / SGISG00..42)
+                            {
+                                int godLookDir = (int)((rt.World.Gametick / 17) % 3);
+                                idx = rt.ResolveTextureHandle($"{face}SG{dmgLevel}{godLookDir}");
+                                if (idx <= 0) idx = rt.ResolveTextureHandle($"{face}SG{dmgLevel}1");
+                                if (idx <= 0) idx = rt.ResolveTextureHandle($"{face}SG0{godLookDir}");
+                                if (idx <= 0) idx = rt.ResolveTextureHandle($"{face}SG00");
+                            }
+                            if (idx <= 0)
+                                idx = rt.ResolveTextureHandle(face + "GOD0");
+                            if (idx <= 0)
+                                idx = rt.ResolveTextureHandle("STFGOD0");
+                        }
+
+                        if (idx <= 0)
+                        {
+                            int lookDir = (int)((rt.World.Gametick / 35) % 3); // 0=left, 1=straight, 2=right
+                            idx = rt.ResolveTextureHandle($"{face}ST{dmgLevel}{lookDir}");
+                            if (idx <= 0) idx = rt.ResolveTextureHandle($"{face}ST{dmgLevel}1");
+                            if (idx <= 0) idx = rt.ResolveTextureHandle($"{face}ST01");
+                            if (idx <= 0) idx = rt.ResolveTextureHandle("STFST01");
+                        }
                     }
                 }
                 res[0] = ZScriptValue.FromRef(rt != null ? rt.CreateTextureId(idx) : texIdCls.CreateInstance(0, idx));
@@ -1503,6 +1527,24 @@ public static partial class ZScriptNativeRegistry
             (_, _, args, res, out rc) => { rc = 1; res[0] = args.Length > 0 ? args[0] : ZScriptValue.Zero; });
         AddMethod(statusScreenCls, "DrawLF", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual, NoOpNative);
         AddMethod(statusScreenCls, "DrawEL", ZScriptType.Void, ZScriptScope.Ui, ZScriptModifiers.Virtual, NoOpNative);
+    }
+
+    private static int ResolveScriptMugshotTexture(ZScriptWorldRuntime rt, string face, string state, int dmgLevel)
+    {
+        if (state.Equals("Grin", StringComparison.OrdinalIgnoreCase) || state.Equals("EvilGrin", StringComparison.OrdinalIgnoreCase))
+        {
+            int idx = rt.ResolveTextureHandle($"{face}EVL{dmgLevel}0");
+            if (idx <= 0) idx = rt.ResolveTextureHandle($"{face}EVL{dmgLevel}");
+            if (idx <= 0) idx = rt.ResolveTextureHandle($"{face}EVL0");
+            return idx;
+        }
+        if (state.Equals("SoulsphereGrin", StringComparison.OrdinalIgnoreCase))
+            return rt.ResolveTextureHandle($"{face}SOL0");
+        if (state.Equals("MegasphereGrin", StringComparison.OrdinalIgnoreCase))
+            return rt.ResolveTextureHandle($"{face}MEG0");
+        if (state.Equals("BerserkGrin", StringComparison.OrdinalIgnoreCase))
+            return rt.ResolveTextureHandle($"{face}BER0");
+        return 0;
     }
 
     private static void ParseZScriptColor(ZScriptValue val, out byte r, out byte g, out byte b)

@@ -35,20 +35,24 @@ public static class ZScriptEntityBridge
                 continue;
 
             var parentDef = cls.Parent != null ? composer.GetByExactName(cls.Parent.Name) : composer.GetByExactName("Actor");
+
             var parentNames = new List<string> { cls.Name };
+            for (var pCls = cls.Parent; pCls != null; pCls = pCls.Parent)
+            {
+                if (!parentNames.Contains(pCls.Name, StringComparer.OrdinalIgnoreCase))
+                    parentNames.Add(pCls.Name);
+            }
             if (parentDef != null)
             {
                 foreach (var p in parentDef.ParentClassNames)
                     if (!parentNames.Contains(p, StringComparer.OrdinalIgnoreCase))
                         parentNames.Add(p);
             }
-            else if (cls.Parent != null)
-            {
-                parentNames.Add(cls.Parent.Name);
-                parentNames.Add("Actor");
-            }
 
             int? editorId = null;
+            bool hasScriptRandomSpawnerLogic = cls.IsDescendantOf("RandomSpawner") &&
+                (cls.HasCustomBeginPlay || cls.HasCustomPostBeginPlay || cls.HasCustomTick ||
+                 HasScriptMethodOverride(cls, "ChooseSpawn") || HasScriptMethodOverride(cls, "PostSpawn"));
             var def = new EntityDefinition(-1, cls.Name, editorId, parentNames)
             {
                 ScriptClass = cls,
@@ -64,7 +68,8 @@ public static class ZScriptEntityBridge
                 HasScriptSpecialMissileHit = cls.HasCustomSpecialMissileHit,
                 HasScriptTouch = cls.HasCustomTouch,
                 HasScriptUsed = cls.HasCustomUsed,
-                HasScriptCanRaise = cls.HasCustomCanRaise
+                HasScriptCanRaise = cls.HasCustomCanRaise,
+                HasScriptRandomSpawnerLogic = hasScriptRandomSpawnerLogic
             };
 
             if (parentDef != null)
@@ -129,6 +134,7 @@ public static class ZScriptEntityBridge
 
         // Also link native base classes (Actor, DoomImp, etc.) to existing EntityDefinitions when present
         LinkScriptClasses(program, composer);
+        ResolveZScriptAmmoBaseNames(program, composer);
     }
 
     public static void FinalizeZScriptAfterDecorate(ZScriptCompiledProgram program, EntityDefinitionComposer composer)
@@ -151,6 +157,57 @@ public static class ZScriptEntityBridge
 
         LinkScriptClasses(program, composer);
         SynthesizeDecorateScriptSubclasses(program, composer);
+        ResolveZScriptAmmoBaseNames(program, composer);
+    }
+
+    private static void ResolveZScriptAmmoBaseNames(ZScriptCompiledProgram program, EntityDefinitionComposer composer)
+    {
+        var ammoDefs = composer.GetAmmoDefinitions();
+        if (ammoDefs.Count == 0)
+            return;
+
+        ZScriptVm? vm = null;
+        for (int i = 0; i < ammoDefs.Count; i++)
+        {
+            var def = ammoDefs[i];
+            if (def.ScriptClass is not { } cls || cls.IsNative)
+                continue;
+
+            ZScriptClass? parentAmmoCls = null;
+            if (cls.FindMethod("GetParentAmmo") is { NativeImpl: null } customGetParentAmmo)
+            {
+                try
+                {
+                    vm ??= new ZScriptVm(program);
+                    var res = vm.InvokeMethod(customGetParentAmmo, cls.CreateInstance(0), ReadOnlySpan<ZScriptValue>.Empty);
+                    if (res.RefVal is ZScriptClass resolvedCls && resolvedCls.IsDescendantOf("Ammo"))
+                        parentAmmoCls = resolvedCls;
+                }
+                catch
+                {
+                    // Fall back to standard direct-child-of-Ammo resolution below if custom method fails at load time.
+                }
+            }
+            else
+            {
+                var cur = cls;
+                while (cur.Parent != null && !cur.Parent.Name.Equals("Ammo", StringComparison.OrdinalIgnoreCase))
+                    cur = cur.Parent;
+                if (cur.IsDescendantOf("Ammo") && !cur.Name.Equals("Ammo", StringComparison.OrdinalIgnoreCase))
+                    parentAmmoCls = cur;
+            }
+
+            if (parentAmmoCls != null && composer.GetByExactName(parentAmmoCls.Name) is { } baseDef)
+            {
+                def.BaseInventoryName = baseDef.Name;
+                def.BaseInventoryDefinition = baseDef;
+            }
+            else
+            {
+                def.BaseInventoryName = def.Name;
+                def.BaseInventoryDefinition = def;
+            }
+        }
     }
 
     private static void SynthesizeDecorateScriptSubclasses(ZScriptCompiledProgram program, EntityDefinitionComposer composer)
@@ -268,7 +325,7 @@ public static class ZScriptEntityBridge
                         {
                             var field = cls.FindField(propFields[i]);
                             string raw = kv.Value[i];
-                            cls.DefaultFieldValues[propFields[i]] = ParseDecorateCustomPropertyValue(raw, field?.Type ?? ZScriptType.String, program);
+                            cls.DefaultFieldValues[propFields[i]] = ParseDecorateCustomPropertyValue(raw, field?.Type ?? ZScriptType.String, program, composer);
                         }
                     }
                 }
@@ -293,7 +350,11 @@ public static class ZScriptEntityBridge
         return depth;
     }
 
-    private static ZScriptValue ParseDecorateCustomPropertyValue(string raw, ZScriptType targetType, ZScriptCompiledProgram program)
+    private static ZScriptValue ParseDecorateCustomPropertyValue(
+        string raw,
+        ZScriptType targetType,
+        ZScriptCompiledProgram program,
+        EntityDefinitionComposer composer)
     {
         switch (targetType.Kind)
         {
@@ -316,12 +377,89 @@ public static class ZScriptEntityBridge
             case ZScriptTypeKind.Name:
                 return ZScriptValue.FromInt(program.Names.Intern(raw));
             case ZScriptTypeKind.ClassRef:
-                return program.Classes.TryGetValue(raw, out var refCls)
-                    ? ZScriptValue.FromRef(refCls)
-                    : ZScriptValue.FromString(raw);
+            {
+                if (string.IsNullOrEmpty(raw) || raw.Equals("None", StringComparison.OrdinalIgnoreCase))
+                    return ZScriptValue.Null;
+                if (program.FindClass(raw) is { } refCls)
+                    return ZScriptValue.FromRef(refCls);
+                var proxy = GetOrCreateDecorateClassProxy(raw, program, composer);
+                return proxy != null ? ZScriptValue.FromRef(proxy) : ZScriptValue.Null;
+            }
             default:
                 return ZScriptValue.FromString(raw);
         }
+    }
+
+    private static ZScriptClass? GetOrCreateDecorateClassProxy(
+        string raw,
+        ZScriptCompiledProgram program,
+        EntityDefinitionComposer composer)
+    {
+        var def = composer.GetByExactName(raw) ?? composer.GetByName(raw);
+        if (def == null)
+            return null;
+
+        if (program.FindClass(def.Name) is { } existing)
+            return existing;
+
+        var proxy = CreateDecorateClassProxy(def, program);
+        program.DecorateClassProxies[def.Name] = proxy;
+        if (!raw.Equals(def.Name, StringComparison.OrdinalIgnoreCase))
+            program.DecorateClassProxies[raw] = proxy;
+        return proxy;
+    }
+
+    internal static ZScriptClass CreateDecorateClassProxy(EntityDefinition def, ZScriptCompiledProgram program)
+    {
+        ZScriptClass? parentCls = null;
+        int bestDepth = -1;
+        for (int i = 0; i < def.ParentClassNames.Count; i++)
+        {
+            string pName = def.ParentClassNames[i];
+            if (pName.Equals(def.Name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (program.Classes.TryGetValue(pName, out var exactParent))
+            {
+                int depth = GetClassDepth(exactParent);
+                if (depth > bestDepth)
+                {
+                    bestDepth = depth;
+                    parentCls = exactParent;
+                }
+            }
+        }
+
+        parentCls ??= ResolveFallbackParentClass(def, program);
+
+        return new ZScriptClass(def.Name, isStruct: false)
+        {
+            Parent = parentCls,
+            ParentName = parentCls?.Name,
+            Scope = ZScriptScope.Play,
+            Modifiers = ZScriptModifiers.Native,
+            IsActor = true,
+            IsThinker = true,
+            IsInventory = (parentCls?.IsInventory ?? false) || def.IsType("Inventory"),
+            IsWeapon = (parentCls?.IsWeapon ?? false) || def.IsType("Weapon"),
+            IsCustomInventory = (parentCls?.IsCustomInventory ?? false) || def.IsType("CustomInventory")
+        };
+    }
+
+    private static ZScriptClass? ResolveFallbackParentClass(EntityDefinition def, ZScriptCompiledProgram program)
+    {
+        if (def.IsType("Weapon") && program.Classes.TryGetValue("Weapon", out var wCls))
+            return wCls;
+        if (def.IsType("Ammo") && program.Classes.TryGetValue("Ammo", out var ammoCls))
+            return ammoCls;
+        if (def.IsType("Powerup") && program.Classes.TryGetValue("Powerup", out var pwrCls))
+            return pwrCls;
+        if (def.IsType("CustomInventory") && program.Classes.TryGetValue("CustomInventory", out var ciCls))
+            return ciCls;
+        if (def.IsType("Inventory") && program.Classes.TryGetValue("Inventory", out var invCls))
+            return invCls;
+        if (def.IsType("PlayerPawn") && program.Classes.TryGetValue("PlayerPawn", out var ppCls))
+            return ppCls;
+        return program.Classes.TryGetValue("Actor", out var actorCls) ? actorCls : null;
     }
 
     private static void LinkScriptClasses(ZScriptCompiledProgram program, EntityDefinitionComposer composer)
@@ -356,8 +494,10 @@ public static class ZScriptEntityBridge
             dst.RenderFlags = src.RenderFlags;
             dst.Properties = CloneProperties(src.Properties);
             dst.DontCorpse = src.DontCorpse;
+            dst.BossDeath = src.BossDeath;
             dst.NoExplodeFloor = src.NoExplodeFloor;
             dst.BounceOnCeilings = src.BounceOnCeilings;
+            dst.UseBounceState = src.UseBounceState;
             dst.CeilingHugger = src.CeilingHugger;
             dst.FloorHugger = src.FloorHugger;
             dst.InventoryNoScreenBlink = src.InventoryNoScreenBlink;
@@ -412,6 +552,7 @@ public static class ZScriptEntityBridge
             dst.HasScriptTouch = src.HasScriptTouch;
             dst.HasScriptUsed = src.HasScriptUsed;
             dst.HasScriptCanRaise = src.HasScriptCanRaise;
+            dst.HasScriptRandomSpawnerLogic = src.HasScriptRandomSpawnerLogic;
             dst.ScriptActorRefFields = src.ScriptActorRefFields;
             dst.IsSpotlight = src.IsSpotlight;
             dst.IsDynamicLight = src.IsDynamicLight;
@@ -600,9 +741,16 @@ public static class ZScriptEntityBridge
     private static string EvalConstString(ZScriptExpr expr, ZScriptValue evaluated) =>
         expr is NameLiteralExpr nl ? nl.Value : evaluated.AsString();
 
+    private static bool HasScriptMethodOverride(ZScriptClass cls, string methodName)
+    {
+        var m = cls.FindMethod(methodName);
+        return m != null && m.NativeImpl == null && (m.Bytecode != null || m.AstDecl?.Body != null);
+    }
+
     private static void ApplyDefaultItems(EntityDefinition def, ZScriptClass cls, ZScriptCompiler compiler)
     {
         bool clearedStartItems = false;
+        bool clearedDropItems = false;
         foreach (var item in cls.DefaultItems)
         {
             if (item is ZScriptDefaultFlag flag)
@@ -826,6 +974,16 @@ public static class ZScriptEntityBridge
                     case "armor.maxsaveamount":
                         def.Properties.Armor.MaxSaveAmount = v0.AsInt();
                         break;
+                    case "health.lowmessage":
+                        if (prop.Values.Count >= 2)
+                        {
+                            def.Properties.HealthProperty = new HealthProperty
+                            {
+                                LowMessageHealth = v0.AsInt(),
+                                LowMessage = compiler.EvaluateConstExpr(prop.Values[1], cls).AsString()
+                            };
+                        }
+                        break;
                     case "powerup.type":
                         def.Properties.Powerup.Type = v0.AsString();
                         break;
@@ -1013,6 +1171,12 @@ public static class ZScriptEntityBridge
                     }
                     case "dropitem":
                     {
+                        if (!clearedDropItems)
+                        {
+                            def.Properties.DropItem = null;
+                            def.Properties.DropItems = null;
+                            clearedDropItems = true;
+                        }
                         string dropClass = v0Str;
                         if (string.IsNullOrEmpty(dropClass) || dropClass.Equals("none", StringComparison.OrdinalIgnoreCase))
                         {
@@ -1096,6 +1260,14 @@ public static class ZScriptEntityBridge
                     def.ExplicitAllowRadiusDmg = false;
                 }
                 break;
+            case "bossdeath": def.BossDeath = set; break;
+            case "map07boss1": flags.SetMap07Boss1(set); break;
+            case "map07boss2": flags.SetMap07Boss2(set); break;
+            case "e1m8boss": flags.SetE1M8Boss(set); break;
+            case "e2m8boss": flags.SetE2M8Boss(set); break;
+            case "e3m8boss": flags.SetE3M8Boss(set); break;
+            case "e4m6boss": flags.SetE4M6Boss(set); break;
+            case "e4m8boss": flags.SetE4M8Boss(set); break;
             case "friendly": flags.SetFriendly(set); break;
             case "dormant": flags.SetDormant(set); break;
             case "bright": flags.SetBright(set); break;
@@ -1232,6 +1404,7 @@ public static class ZScriptEntityBridge
             case "bounceonfloors": SetZDoomFlag(def, ZDoomEntityFlags.BounceOnFloors, set); break;
             case "bounceonwalls": SetZDoomFlag(def, ZDoomEntityFlags.BounceOnWalls, set); break;
             case "bounceonceilings": def.BounceOnCeilings = set; break;
+            case "usebouncestate": def.UseBounceState = set; break;
             case "bounceonactors":
             case "allowbounceonactors":
                 SetZDoomFlag(def, ZDoomEntityFlags.BounceOnActors, set);

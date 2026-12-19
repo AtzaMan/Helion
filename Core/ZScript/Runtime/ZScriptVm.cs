@@ -477,6 +477,17 @@ public sealed class ZScriptVm
                     case VmOpcode.RefToString:
                         m_regS[baseS + ins.A] = m_regA[baseA + ins.B]?.ToString() ?? "null";
                         break;
+                    case VmOpcode.RefToName:
+                    {
+                        var rObj = m_regA[baseA + ins.B];
+                        m_regD[baseD + ins.A] = rObj switch
+                        {
+                            ZScriptClass rCls => Program.Names.Intern(rCls.Name),
+                            null => 0,
+                            _ => Program.Names.Intern(rObj.ToString() ?? string.Empty)
+                        };
+                        break;
+                    }
                     case VmOpcode.VecClone:
                         m_regA[baseA + ins.A] = m_regA[baseA + ins.B] switch
                         {
@@ -860,6 +871,7 @@ public sealed class ZScriptVm
                                 Entity? ownerEnt = host is ZScriptAttachedInventory att ? att.Owner
                                     : host is Weapon w ? w.Owner
                                     : host is Helion.World.Entities.Inventories.Powerups.PowerupBase pb ? pb.Owner
+                                    : host is ZScriptPlayerAmmoProxy ap ? ap.Owner
                                     : host is Entity ent ? ent.Owner() : null;
                                 regA[baseA + ins.A] = ownerEnt != null && !ownerEnt.IsDisposed
                                     ? (ownerEnt.ScriptInstance ?? (WorldContext as ZScriptWorldRuntime)?.GetOrWrapEntity(ownerEnt))
@@ -894,8 +906,20 @@ public sealed class ZScriptVm
                                 regA[baseA + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity ecs } && !ecs.IsDisposed && ecs.Definition != null ? ecs.FrameState.Frame : null;
                                 break;
                             case ZScriptNativeFieldFastKind.ActorSpawnState:
-                                regA[baseA + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity ess } && !ess.IsDisposed && ess.Definition?.SpawnState is int spIdx ? WorldStatic.Frames[spIdx] : null;
+                            {
+                                Helion.World.Entities.Definition.EntityDefinition? spawnDef = targetObj is { IsDestroyed: false }
+                                    ? targetObj.NativeHost switch
+                                    {
+                                        Entity ess when !ess.IsDisposed => ess.Definition,
+                                        ZScriptPlayerAmmoProxy ap => ap.Definition,
+                                        Weapon wp => wp.Definition,
+                                        Helion.World.Entities.Inventories.Powerups.IPowerup pw => pw.PowerupDefinition,
+                                        _ => null
+                                    }
+                                    : null;
+                                regA[baseA + ins.A] = spawnDef?.SpawnState is int spIdx ? WorldStatic.Frames[spIdx] : null;
                                 break;
+                            }
                             case ZScriptNativeFieldFastKind.ActorSeeState:
                                 regA[baseA + ins.A] = targetObj is { IsDestroyed: false, NativeHost: Entity esee } && !esee.IsDisposed && esee.Definition?.SeeState is int seeIdx ? WorldStatic.Frames[seeIdx] : null;
                                 break;
@@ -2034,7 +2058,18 @@ public sealed class ZScriptVm
     {
         if (a is ZScriptObject ao && ao.IsDestroyed) a = null;
         if (b is ZScriptObject bo && bo.IsDestroyed) b = null;
-        return ReferenceEquals(a, b);
+        if (ReferenceEquals(a, b))
+            return true;
+        if (a is ZScriptClass aCls && b is ZScriptClass bCls)
+            return aCls.Name.Equals(bCls.Name, StringComparison.OrdinalIgnoreCase);
+        // Value equality for ZScript struct wrappers like TextureId (backed by boxed int texture handle).
+        if (a is ZScriptObject aObj && b is ZScriptObject bObj &&
+            ReferenceEquals(aObj.Class, bObj.Class) &&
+            aObj.NativeHost is int aInt && bObj.NativeHost is int bInt)
+        {
+            return aInt == bInt;
+        }
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

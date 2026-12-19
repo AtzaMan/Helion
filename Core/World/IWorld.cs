@@ -205,6 +205,8 @@ public interface IWorld : IDisposable
     int EntityCount(int entityDefinitionId);
     int EntityAliveCount(int entityDefinitionId, int tid, int sectorTag, Entity? ignoreEntity = null);
     bool AnyEntityAlive(int entityDefinitionId, int tid, int sectorTag, Entity? ignoreEntity = null);
+    bool AnyBossEntityAlive(int bossDefinitionId, Entity? ignoreEntity = null);
+    EntityDefinition ResolveBossReplaceeDefinition(EntityDefinition definition);
     void NoiseAlert(Entity target, Entity source);
     void BossDeath(Entity entity);
     Player? GetLineOfSightPlayer(Entity entity, bool allAround);
@@ -265,4 +267,5 @@ public interface IWorld : IDisposable
     Player GetCameraPlayer();
     ListenerParams GetListener();
     void OnModCVarChanged(string name);
+    void ExplodeScriptMissile(Entity entity, Line? hitLine, Entity? hitEntity, bool onSky);
 }

@@ -227,6 +227,7 @@ public abstract partial class WorldBase : IWorld
     private readonly Dictionary<int, MusInfoDef> m_sectorToMusicChange = [];
     private readonly DynamicArray<Entity> m_fallCheckEntities = new(32);
     private readonly Dictionary<int, Player> m_itemPickupIndexToPlayers = [];
+    private Entity? m_preparedPickupItem;
     private readonly Entity m_checkRadiusEntity;
     private readonly Dictionary<int, LineHealthGroup> m_lineHealthGroups = [];
     private readonly IMap m_map;
@@ -236,6 +237,7 @@ public abstract partial class WorldBase : IWorld
     private readonly bool m_averageScrollCarry;
     private readonly bool m_sectorReturnStop;
     private readonly bool m_crusherCompat;
+    private readonly bool m_reuse;
     private MusInfoDef? m_lastMusicChange;
     private int m_changeMusicTicks;
     private string m_activeMusic = string.Empty;
@@ -296,6 +298,7 @@ public abstract partial class WorldBase : IWorld
         m_averageScrollCarry = map.UseAverageScrollCarry();
         m_sectorReturnStop = map.SectorReturnStop();
         m_crusherCompat = map.CrusherCompat();
+        m_reuse = reuse;
         BspTree = Geometry.CompactBspTree;
 
         if (map.Reject != null && map.Reject.Length > 0)
@@ -309,9 +312,9 @@ public abstract partial class WorldBase : IWorld
         Blockmap = CreateBlockMap();
         RenderBlockmap = CreateRenderBlockMap();
 
-        SoundManager = CreateSoundManager();
+        SoundManager = CreateSoundManager(reuse);
         EntityManager = CreateEntityManager(reuse);
-        PhysicsManager = CreatePhysicsManager();
+        PhysicsManager = CreatePhysicsManager(reuse);
         SpecialManager = CreateSpecialManager(reuse);
 
         IsFastMonsters = skillDef.IsFastMonsters(config);
@@ -349,10 +352,18 @@ public abstract partial class WorldBase : IWorld
         LoadAcsHubMap(map, 0);
 
         if (worldModel != null)
+        {
+            GlobalData.PersistentZScriptState = null;
             LoadSavedServerCVars(worldModel);
+        }
 
         if (ArchiveCollection.Definitions.ZScriptProgram != null)
-            ZScriptRuntime = new ZScriptWorldRuntime(this, ArchiveCollection.Definitions.ZScriptProgram);
+        {
+            ReadOnlyMemory<byte> persistentState = worldModel == null && GlobalData.PersistentZScriptState is { Length: > 0 } ps
+                ? ps
+                : ReadOnlyMemory<byte>.Empty;
+            ZScriptRuntime = new ZScriptWorldRuntime(this, ArchiveCollection.Definitions.ZScriptProgram, persistentState);
+        }
 
         if (worldModel != null)
         {
@@ -480,7 +491,10 @@ public abstract partial class WorldBase : IWorld
 
     private SpecialManager CreateSpecialManager(bool reuse)
     {
-        if (reuse && LastSpecialManager != null)
+        if (!reuse)
+            return new(this, m_random);
+
+        if (LastSpecialManager != null)
         {
             LastSpecialManager.UpdateTo(this, m_random);
             return LastSpecialManager;
@@ -490,8 +504,11 @@ public abstract partial class WorldBase : IWorld
         return LastSpecialManager;
     }
 
-    private PhysicsManager CreatePhysicsManager()
+    private PhysicsManager CreatePhysicsManager(bool reuse)
     {
+        if (!reuse)
+            return new(this, BspTree, Blockmap, Random, MapType == MapType.Doom);
+
         if (LastPhysicManager != null)
         {
             LastPhysicManager.UpdateTo(this, BspTree, Blockmap, Random, MapType == MapType.Doom);
@@ -504,7 +521,10 @@ public abstract partial class WorldBase : IWorld
 
     private EntityManager CreateEntityManager(bool reuse)
     {
-        if (reuse && LastEntityManager != null)
+        if (!reuse)
+            return new(this);
+
+        if (LastEntityManager != null)
         {
             LastEntityManager.UpdateTo(this);
             return LastEntityManager;
@@ -513,14 +533,18 @@ public abstract partial class WorldBase : IWorld
         return LastEntityManager;
     }
 
-    private WorldSoundManager CreateSoundManager()
+    private WorldSoundManager CreateSoundManager(bool reuse)
     {
-        if (LastWorldSoundManager != null)
+        if (!reuse)
+            return new WorldSoundManager(this, AudioSystem);
+
+        if (LastWorldSoundManager != null && LastWorldSoundManager.HasAudioSystem(AudioSystem))
         {
             LastWorldSoundManager.UpdateTo(this);
             return LastWorldSoundManager;
         }
 
+        LastWorldSoundManager?.Dispose();
         LastWorldSoundManager = new WorldSoundManager(this, AudioSystem);
         return LastWorldSoundManager;
     }
@@ -572,7 +596,7 @@ public abstract partial class WorldBase : IWorld
             return;
         }
 
-        LastStructLines.Clear();
+        LastStructLines.ClearReferences();
         LastStructLines.EnsureCapacityExact(Lines.Count);
         LastStructLines.SetLength(Lines.Count);
         var arrayData = LastStructLines.Data;
@@ -1963,10 +1987,12 @@ public abstract partial class WorldBase : IWorld
         if (!anyPlayerAlive)
             return;
 
+        int canonicalDefId = ResolveBossReplaceeDefinition(entity.Definition).Id;
         for (int i = 0; i < m_bossDeathSpecials.Count; i++)
         {
             var special = m_bossDeathSpecials[i];
-            if (special.EntityDefinitionId == entity.Definition.Id)
+            if (special.EntityDefinitionId == entity.Definition.Id ||
+                special.EntityDefinitionId == canonicalDefId)
                 special.Tick(entity);
         }
     }
@@ -2009,12 +2035,8 @@ public abstract partial class WorldBase : IWorld
         return null;
     }
 
-    private void AddMonsterCountSpecial(string monsterName, int sectorTag, MapSpecialAction mapSpecialAction)
+    private void AddMonsterCountSpecial(EntityDefinition definition, int sectorTag, MapSpecialAction mapSpecialAction)
     {
-        var definition = GetEntityDefinitionWithWarning(monsterName, mapSpecialAction);
-        if (definition == null)
-            return;
-
         var type = mapSpecialAction switch
         {
             MapSpecialAction.LowerFloor => VanillaLineSpecialType.S1_LowerFloorToLowestAdjacentFloor,
@@ -2032,11 +2054,19 @@ public abstract partial class WorldBase : IWorld
 
     private EntityDefinition? GetBossActionDefinition(BossAction bossAction)
     {
+        EntityDefinition? definition;
         if (bossAction.EditorNumber.HasValue)
-            return ArchiveCollection.EntityDefinitionComposer.GetByID(bossAction.EditorNumber.Value);
+        {
+            definition = ArchiveCollection.EntityDefinitionComposer.GetByID(bossAction.EditorNumber.Value);
+        }
+        else
+        {
+            var translatedName = GetTranslatedDehackedName(bossAction.ActorName);
+            definition = EntityManager.DefinitionComposer.GetByExactName(translatedName) ??
+                GetEntityDefinitionWithWarning(translatedName, "boss action");
+        }
 
-        var translatedName = GetTranslatedDehackedName(bossAction.ActorName);
-        return GetEntityDefinitionWithWarning(translatedName, "boss action");
+        return definition != null ? ResolveBossReplaceeDefinition(definition) : null;
     }
 
     private static string GetTranslatedDehackedName(string actorName)
@@ -2064,8 +2094,14 @@ public abstract partial class WorldBase : IWorld
     private void AddMonsterCountSpecial(Func<EntityFlags, bool> isMatch, int sectorTag,
         MapSpecialAction mapSpecialAction)
     {
+        HashSet<int>? addedDefIds = null;
         foreach (var def in GetEntityDefinitionsByFlag(isMatch))
-            AddMonsterCountSpecial(def.Name, sectorTag, mapSpecialAction);
+        {
+            var canonicalDef = ResolveBossReplaceeDefinition(def);
+            addedDefIds ??= [];
+            if (addedDefIds.Add(canonicalDef.Id))
+                AddMonsterCountSpecial(canonicalDef, sectorTag, mapSpecialAction);
+        }
     }
 
     private void InitBossBrainTargets()
@@ -2096,6 +2132,9 @@ public abstract partial class WorldBase : IWorld
 
     public void Dispose()
     {
+        if (IsDisposed)
+            return;
+
         ZScriptRuntime?.Events.OnWorldUnloaded(string.Empty);
         ZScriptRuntime?.Events.UnregisterAll();
         OnDestroying?.Invoke(this, EventArgs.Empty);
@@ -2113,6 +2152,11 @@ public abstract partial class WorldBase : IWorld
             args.Type != LevelChangeType.LoadNewest && args.Type != LevelChangeType.ResetOrLoadLast)
         {
             ZScriptRuntime?.Events.OnWorldUnloaded(args.MapName ?? string.Empty);
+            if (ZScriptRuntime != null &&
+                args.Type is LevelChangeType.Next or LevelChangeType.SecretNext or LevelChangeType.SpecificLevel or LevelChangeType.SpecificMap or LevelChangeType.SpecificMapName)
+            {
+                GlobalData.PersistentZScriptState = Helion.ZScript.Serialization.ZScriptSerializer.SavePersistentState(ZScriptRuntime);
+            }
         }
 
         if (m_hasAcsModules && WorldState != WorldState.Exit &&
@@ -3061,7 +3105,12 @@ public abstract partial class WorldBase : IWorld
             if (ZScriptRuntime != null)
             {
                 var dmgAttacker = source != null && !source.IsDisposed ? (source.Owner() ?? source) : null;
-                if (target.DamageScriptInventoryCount > 0 || (dmgAttacker != null && dmgAttacker.DamageScriptInventoryCount > 0))
+                bool hasScriptDamageHooks =
+                    target.DamageScriptInventoryCount > 0 ||
+                    (target.PlayerObj != null && target.PlayerObj.Inventory.HasScriptDamagePowerup) ||
+                    (dmgAttacker != null && (dmgAttacker.DamageScriptInventoryCount > 0 ||
+                        (dmgAttacker.PlayerObj != null && dmgAttacker.PlayerObj.Inventory.HasScriptDamagePowerup)));
+                if (hasScriptDamageHooks)
                 {
                     damage = ZScriptRuntime.ModifyDamage(target, source, dmgAttacker, damage, customDamageType, 0);
                     if (damage <= 0 || target.IsDisposed)
@@ -3295,10 +3344,12 @@ public abstract partial class WorldBase : IWorld
             if (replacement != null && replacement.IsType(Inventory.WeaponClassName) && !replacement.IsType("RandomSpawner"))
                 definition = replacement;
         }
-        return GiveItemInternal(player, definition, flags, pickupFlash, item.ScriptDropAmount > 0 ? item.ScriptDropAmount : -1);
+        return GiveItemInternal(player, definition, flags, pickupFlash, item.ScriptDropAmount > 0 ? item.ScriptDropAmount : -1,
+            skipScriptTryPickup: ReferenceEquals(item, m_preparedPickupItem));
     }
 
-    private bool GiveItemInternal(Player player, EntityDefinition pickupDef, EntityFlags? flags, bool pickupFlash, int amount = -1)
+    private bool GiveItemInternal(Player player, EntityDefinition pickupDef, EntityFlags? flags, bool pickupFlash, int amount = -1,
+        bool skipScriptTryPickup = false)
     {
         if (player.IsVooDooDoll)
             return GiveVooDooItem(player, pickupDef, flags, pickupFlash);
@@ -3306,7 +3357,12 @@ public abstract partial class WorldBase : IWorld
         if (ZScriptRuntime != null && pickupDef.ScriptClass != null &&
             (pickupDef.ScriptClass.IsCustomInventory || (pickupDef.ScriptClass.IsInventory && !pickupDef.ScriptClass.IsNative && !pickupDef.IsType(Inventory.WeaponClassName))))
         {
-            return ZScriptRuntime.GiveScriptInventory(player, pickupDef.Name, amount > 0 ? amount : 1);
+            int scriptAmount = amount > 0
+                ? amount
+                : (pickupDef.IsType(Inventory.AmmoClassName) ? Math.Max(1, pickupDef.Properties.Inventory.Amount) : 1);
+            return ZScriptRuntime.GiveScriptInventory(player, pickupDef.Name, scriptAmount,
+                includeNativePlayerInventory: true, pickupFlags: flags, pickupFlash: pickupFlash,
+                skipScriptTryPickup: skipScriptTryPickup);
         }
 
         if (pickupDef.IsType("CustomInventory"))
@@ -3358,9 +3414,31 @@ public abstract partial class WorldBase : IWorld
             return;
 
         int health = entity.PlayerObj.Health;
-        if (ZScriptRuntime != null && item.Definition.ScriptClass is { HasCustomPickupMessage: true, HasCustomTryPickup: true })
-            ZScriptRuntime.PrepareScriptPickupMessage(entity.PlayerObj, item);
-        if (!GiveItem(entity.PlayerObj, item, item.Flags, out EntityDefinition definition))
+        bool preparedTryPickup = false;
+        if (ZScriptRuntime != null && item.Definition.ScriptClass is { HasCustomTryPickup: true } pickupCls &&
+            (pickupCls.HasCustomPickupMessage ||
+             item.Definition.IsType(Inventory.HealthClassName) ||
+             item.Definition.IsType(Inventory.BasicArmorPickupClassName) ||
+             item.Definition.IsType(Inventory.BasicArmorBonusClassName)))
+        {
+            if (!ZScriptRuntime.PrepareScriptPickup(entity.PlayerObj, item))
+                return;
+            preparedTryPickup = true;
+        }
+        bool gave;
+        EntityDefinition definition;
+        Entity? prevPrepared = m_preparedPickupItem;
+        if (preparedTryPickup)
+            m_preparedPickupItem = item;
+        try
+        {
+            gave = GiveItem(entity.PlayerObj, item, item.Flags, out definition);
+        }
+        finally
+        {
+            m_preparedPickupItem = prevPrepared;
+        }
+        if (!gave)
             return;
 
         if (item.IsDisposed)
@@ -3459,10 +3537,15 @@ public abstract partial class WorldBase : IWorld
 
         string message = definition.Properties.Inventory.PickupMessage;
         if (ZScriptRuntime != null && definition.ScriptClass is { HasCustomPickupMessage: true })
-            message = ZScriptRuntime.GetScriptPickupMessage(player, definition, item) ?? message;
-        var healthProperty = definition.Properties.HealthProperty;
-        if (healthProperty != null && previousHealth < healthProperty.Value.LowMessageHealth && healthProperty.Value.LowMessage.Length > 0)
-            message = healthProperty.Value.LowMessage;
+        {
+            message = ZScriptRuntime.GetScriptPickupMessage(player, definition, item, previousHealth) ?? message;
+        }
+        else
+        {
+            var healthProperty = definition.Properties.HealthProperty;
+            if (healthProperty != null && previousHealth < healthProperty.Value.LowMessageHealth && healthProperty.Value.LowMessage.Length > 0)
+                message = healthProperty.Value.LowMessage;
+        }
 
         DisplayMessage(player, null, message);
 
@@ -3508,7 +3591,8 @@ public abstract partial class WorldBase : IWorld
         if (entity.ShouldDieOnCollision())
         {
             var hitEntity = entity.BlockingEntity;
-            if (hitEntity != null && entity.Flags.Missile() && entity.Definition.HasScriptSpecialMissileHit && ZScriptRuntime != null)
+            bool ripperStopped = tryMove?.RipperStoppedBySpecialMissileHit == true;
+            if (!ripperStopped && hitEntity != null && entity.Flags.Missile() && entity.Definition.HasScriptSpecialMissileHit && ZScriptRuntime != null)
             {
                 int smh = ZScriptRuntime.InvokeSpecialMissileHit(entity, hitEntity);
                 if (smh == 1)
@@ -3576,7 +3660,7 @@ public abstract partial class WorldBase : IWorld
                     entity.SetTarget(hitEntity);
             }
 
-            if (hitEntity != null || (tryMove != null && tryMove.ImpactSpecialLines.Length > 0))
+            if (!ripperStopped && (hitEntity != null || (tryMove != null && tryMove.ImpactSpecialLines.Length > 0)))
             {
                 int damage = GetProjectileDamage(entity);
                 if (hitEntity != null && !DamageEntity(hitEntity, entity, damage, DamageType.Normal) && damage > 0)
@@ -3623,11 +3707,7 @@ public abstract partial class WorldBase : IWorld
                 if (!bloodless && entity.Definition.XDeathState.HasValue)
                     entity.SetXDeathState(null, DamageType.Normal);
                 else if (bloodless && entity.Definition.CrashState is int crashState)
-                {
-                    entity.SetDeathState(null, DamageType.Normal);
-                    if (!entity.IsDisposed)
-                        entity.FrameState.SetFrameIndex(entity, crashState);
-                }
+                    entity.ExplodeMissileToState(crashState);
                 else
                     entity.SetDeathState(null, DamageType.Normal);
             }
@@ -3672,15 +3752,95 @@ public abstract partial class WorldBase : IWorld
         }
     }
 
+    public void ExplodeScriptMissile(Entity entity, Line? hitLine, Entity? hitEntity, bool onSky)
+    {
+        if (entity.IsDisposed)
+            return;
+
+        if (onSky && (entity.ZDoomFlags & ZDoomEntityFlags.SkyExplode) == 0)
+        {
+            EntityManager.Destroy(entity);
+            return;
+        }
+
+        if (hitEntity != null && !hitEntity.IsDisposed)
+        {
+            if ((entity.ZDoomFlags & ZDoomEntityFlags.HitTracer) != 0)
+                entity.SetTracer(hitEntity);
+            if ((entity.ZDoomFlags & ZDoomEntityFlags.HitMaster) != 0)
+                entity.SetMaster(hitEntity);
+            if ((entity.ZDoomFlags & ZDoomEntityFlags.HitTarget) != 0)
+                entity.SetTarget(hitEntity);
+
+            if (!entity.Flags.Ripper() && !entity.Definition.HasScriptSpecialMissileHit)
+            {
+                int damage = GetProjectileDamage(entity);
+                if (damage > 0 && !DamageEntity(hitEntity, entity, damage, DamageType.Normal))
+                    ClearFutileSameSpeciesTarget(entity, hitEntity);
+            }
+        }
+        else
+        {
+            Line? resolvedLine = hitLine;
+            if (resolvedLine == null && entity.BlockingBlockLineIndex != -1 &&
+                (uint)entity.BlockingBlockLineIndex < (uint)Blockmap.BlockLines.Length)
+            {
+                int lineId = Blockmap.BlockLines[entity.BlockingBlockLineIndex].LineId;
+                if ((uint)lineId < (uint)Lines.Count)
+                    resolvedLine = Lines[lineId];
+            }
+
+            if (resolvedLine != null)
+            {
+                if (resolvedLine.HasSpecial)
+                    ActivateSpecialLine(entity, resolvedLine, ActivationContext.EntityImpactsWall, entity.Position.X, entity.Position.Y);
+                Decals.SpawnFromProjectileWallHit(this, entity, resolvedLine);
+            }
+        }
+
+        if (entity.IsDisposed)
+            return;
+
+        if (!entity.Flags.IsMonster() && hitEntity != null && !hitEntity.IsDisposed && hitEntity.Flags.Shootable())
+        {
+            bool bloodless = hitEntity.Flags.NoBlood() || (entity.ZDoomFlags & ZDoomEntityFlags.BloodlessImpact) != 0;
+            if (!bloodless && entity.Definition.XDeathState.HasValue)
+                entity.SetXDeathState(null, DamageType.Normal);
+            else if (bloodless && entity.Definition.CrashState is int crashState)
+                entity.ExplodeMissileToState(crashState);
+            else if (entity.Definition.DeathState.HasValue)
+                entity.SetDeathState(null, DamageType.Normal);
+            else
+                EntityManager.Destroy(entity);
+        }
+        else if (entity.Definition.DeathState.HasValue)
+        {
+            entity.SetDeathState(null, DamageType.Normal);
+        }
+        else
+        {
+            EntityManager.Destroy(entity);
+        }
+    }
+
     public virtual void HandleFinalizeEntityIntersections(Entity entity, TryMoveData? tryMove)
     {
         if (tryMove == null || tryMove.IntersectEntities2D.Length == 0 || !entity.Flags.Ripper())
             return;
 
+        bool isMissile = entity.Flags.Missile();
+        bool hasScriptSpecialMissileHit = isMissile && entity.Definition.HasScriptSpecialMissileHit && ZScriptRuntime != null;
+
         for (int i = 0; i < tryMove.IntersectEntities2D.Length; i++)
         {
             var intersectEntity = tryMove.IntersectEntities2D.Data[i];
-            if (!entity.OverlapsZ(intersectEntity) || entity == intersectEntity)
+            if (entity == intersectEntity || intersectEntity.IsDisposed)
+                continue;
+
+            bool overlapsZ = isMissile
+                ? entity.OverlapsMissileClipZ(intersectEntity, WorldStatic.MissileClip)
+                : entity.OverlapsZ(intersectEntity);
+            if (!overlapsZ)
                 continue;
 
             if (!entity.CanRipEntity(intersectEntity))
@@ -3691,6 +3851,25 @@ public abstract partial class WorldBase : IWorld
                 !ZScriptRuntime.InvokeCanCollideWith(entity, intersectEntity))
             {
                 continue;
+            }
+
+            if (hasScriptSpecialMissileHit)
+            {
+                int smh = ZScriptRuntime!.InvokeSpecialMissileHit(entity, intersectEntity);
+                if (entity.IsDisposed)
+                    return;
+                if (smh == 1)
+                    continue;
+                if (smh == 0)
+                {
+                    entity.BlockingEntity = intersectEntity;
+                    tryMove.BlockingEntity = intersectEntity;
+                    tryMove.RipperStoppedBySpecialMissileHit = true;
+                    tryMove.Success = false;
+                    return;
+                }
+                if (GetProjectileDamage(entity) <= 0)
+                    continue;
             }
 
             RipDamage(entity, intersectEntity);
@@ -4588,13 +4767,20 @@ public abstract partial class WorldBase : IWorld
 
     protected virtual void PerformDispose()
     {
+        if (IsDisposed)
+            return;
+
         foreach (var sector in Sectors)
             sector.UnlinkFromWorld(this);
 
         IsDisposed = true;
         UnRegisterConfigChanges();
         SpecialManager.Dispose();
+        PhysicsManager.ClearReferences();
         SoundManager.ClearSounds();
+        if (!m_reuse)
+            SoundManager.Dispose();
+        AcsExecutor?.DetachWorld(this);
     }
 
     private void CreateBloodOrPulletPuff(Entity? entity, Vec3D intersect, double angle, double attackDistance, int damage, bool ripper = false,

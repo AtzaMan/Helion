@@ -1459,12 +1459,13 @@ public static partial class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromInt(0);
                 if (GetEntity(self) is not Entity target || args.Length < 3) return;
                 var inflictor = GetEntity(args[0].RefVal as ZScriptObject);
-                var source = GetEntity(args[1].RefVal as ZScriptObject) ?? inflictor;
+                var source = GetEntity(args[1].RefVal as ZScriptObject);
+                var dmgSource = inflictor ?? source;
                 int dmg = args[2].AsInt();
                 string mod = args.Length > 3 ? ReadStringOrName(vm, args[3]) : string.Empty;
                 if (mod.Equals("None", StringComparison.OrdinalIgnoreCase))
                     mod = string.Empty;
-                if (target.World.DamageEntity(target, source, dmg, DamageType.Normal, customDamageType: mod))
+                if (target.World.DamageEntity(target, dmgSource, dmg, DamageType.Normal, customDamageType: mod))
                     res[0] = ZScriptValue.FromInt(dmg);
             }, ("inflictor", ZScriptType.ForClass(actorCls), null), ("source", ZScriptType.ForClass(actorCls), null),
                ("damage", ZScriptType.Int, null), ("mod", ZScriptType.Null, ZScriptValue.FromInt(0)),
@@ -1589,7 +1590,8 @@ public static partial class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 if (rt == null || GetEntity(self) is not Entity e || args.Length == 0) { res[0] = ZScriptValue.Null; return; }
                 string type = ReadStringOrName(vm, args[0]);
-                res[0] = ZScriptValue.FromRef(rt.FindScriptInventory(e, type));
+                bool subclass = args.Length > 1 && args[1].AsBool();
+                res[0] = ZScriptValue.FromRef(rt.FindScriptInventory(e, type, subclass));
             }, ("type", ZScriptType.Null, null), ("subclass", ZScriptType.Bool, ZScriptValue.FromBool(false))).IsTransientSafe = true;
 
         AddMethod(actorCls, "RemoveInventory", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,

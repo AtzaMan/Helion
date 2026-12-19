@@ -141,6 +141,9 @@ public class Player : Entity
     public double ScriptFov;
     public bool ScriptHideWeapon;
     public int ScriptCrosshair;
+    public int ScriptPoisonCount;
+    public string? ScriptMugshotState;
+    public int ScriptMugshotTics;
     public bool WeaponDisableSwitch;
     public bool WeaponNoBob;
     public double ScriptMouseYawScale = 1.0;
@@ -280,6 +283,7 @@ public class Player : Entity
         ScriptViewHeight = null;
         ScriptAmmoCapacities = null;
         ScriptZoomFactor = 1.0;
+        ScriptCrosshair = 0;
         ScriptFov = 0;
         ScriptHideWeapon = false;
         ScriptMouseYawScale = 1.0;
@@ -377,6 +381,7 @@ public class Player : Entity
             ? new Dictionary<string, int>(playerModel.ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase)
             : null;
         ScriptZoomFactor = 1.0;
+        ScriptCrosshair = playerModel.ScriptCrosshair ?? 0;
         ScriptFov = 0;
         ScriptHideWeapon = false;
         ScriptMouseYawScale = 1.0;
@@ -534,6 +539,7 @@ public class Player : Entity
         playerModel.ScriptAmmoCapacities = ScriptAmmoCapacities is { Count: > 0 }
             ? new Dictionary<string, int>(ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase)
             : null;
+        playerModel.ScriptCrosshair = ScriptCrosshair != 0 ? ScriptCrosshair : null;
         playerModel.ScriptSpeedMultiplier = ScriptSpeedMultiplier != 1.0 ? ScriptSpeedMultiplier : null;
         playerModel.ScriptJumpZ = ScriptJumpZ;
         playerModel.ScriptSpawnHealthOverride = ScriptSpawnHealthOverride > 0 ? ScriptSpawnHealthOverride : null;
@@ -601,6 +607,10 @@ public class Player : Entity
                     continue;
                 GiveWeapon(weapon.Definition, giveDefaultAmmo: false, autoSwitch: false, amount: weapon.Amount);
             }
+
+            // Copy custom ZScript weapon fields (e.g. akimboMode, fireMode, rocketLauncherMode)
+            // before ChangeWeapon raises the restored weapon on the new map.
+            World.ZScriptRuntime?.CopyWeaponScriptStates(player, this);
 
             string? restoreWeaponName = player.IsMorphed && !string.IsNullOrEmpty(player.PreMorphWeaponName)
                 ? player.PreMorphWeaponName
@@ -684,6 +694,8 @@ public class Player : Entity
                     continue;
                 GiveWeapon(weapon.Definition, giveDefaultAmmo: false, autoSwitch: false, amount: weapon.Amount);
             }
+
+            World.ZScriptRuntime?.CopyWeaponScriptStates(previousPlayer, this);
 
             string? respawnWeaponName = previousPlayer.IsMorphed && !string.IsNullOrEmpty(previousPlayer.PreMorphWeaponName)
                 ? previousPlayer.PreMorphWeaponName
@@ -1316,6 +1328,13 @@ public class Player : Entity
         if (BonusCount > 0)
             BonusCount--;
 
+        if (ScriptMugshotTics > 0)
+        {
+            ScriptMugshotTics--;
+            if (ScriptMugshotTics == 0)
+                ScriptMugshotState = null;
+        }
+
         if (m_deathTics > 0)
         {
             m_deathTics--;
@@ -1344,7 +1363,19 @@ public class Player : Entity
             AirTicks--;
 
         if (AirTicks < 0 && (World.Gametick & 31) == 0)
-            World.DamageEntity(this, null, Math.Abs(AirTicks) / (int)Constants.TicksPerSecond, DamageType.Drowning, thrust: Thrust.None);
+            World.DamageEntity(this, null, Math.Abs(AirTicks) / (int)Constants.TicksPerSecond, DamageType.Drowning, thrust: Thrust.None, customDamageType: "Drowning");
+    }
+
+    public void SetScriptMugshotState(string? state, int durationTics = 70)
+    {
+        if (string.IsNullOrEmpty(state))
+        {
+            ScriptMugshotState = null;
+            ScriptMugshotTics = 0;
+            return;
+        }
+        ScriptMugshotState = state;
+        ScriptMugshotTics = Math.Max(1, durationTics);
     }
 
     public void ResetAirSupply(bool playSound = true)
@@ -1498,7 +1529,8 @@ public class Player : Entity
         if (baseDef.IsType(Inventory.AmmoClassName) && Inventory.HasItemOfClass(Inventory.BackPackBaseClassName))
         {
             int bpCap = baseDef.Properties.Ammo.BackpackMaxAmount;
-            cap = bpCap > 0 ? Math.Max(cap, bpCap) : cap * 2;
+            if (bpCap > cap)
+                cap = bpCap;
         }
         return cap;
     }
@@ -1529,11 +1561,9 @@ public class Player : Entity
             if (!ScriptAmmoCapacities.TryGetValue(baseName, out int currentCap))
                 continue;
 
-            int baseCap = baseDef.Properties.Inventory.MaxAmount;
             int bpCap = baseDef.Properties.Ammo.BackpackMaxAmount;
-            int targetCap = bpCap > 0 ? Math.Max(baseCap, bpCap) : baseCap * 2;
-            if (currentCap < targetCap)
-                ScriptAmmoCapacities[baseName] = targetCap;
+            if (bpCap > 0 && currentCap < bpCap)
+                ScriptAmmoCapacities[baseName] = bpCap;
         }
     }
 
@@ -2751,9 +2781,15 @@ public class Player : Entity
             SetWeaponTop();
     }
 
+    public double DefaultWeaponOffsetX =>
+        Weapon?.Definition is { } def &&
+        ((def.ScriptClass != null && !def.ScriptClass.IsNative) || def.IgnoreVanillaSpriteLookup)
+            ? 0.0
+            : 1.0;
+
     private void SetWeaponTop(bool resetWeaponBob = true)
     {
-        WeaponOffset.X = PrevWeaponOffset.X = 1;
+        WeaponOffset.X = PrevWeaponOffset.X = DefaultWeaponOffsetX;
         WeaponOffset.Y = PrevWeaponOffset.Y = Constants.WeaponTop;
         if (resetWeaponBob)
             WeaponBobOffset = PrevWeaponBobOffset = Vec2D.Zero;
@@ -2761,7 +2797,7 @@ public class Player : Entity
 
     private void SetWeaponBottom()
     {
-        WeaponOffset.X = PrevWeaponOffset.X = 1;
+        WeaponOffset.X = PrevWeaponOffset.X = DefaultWeaponOffsetX;
         WeaponOffset.Y = PrevWeaponOffset.Y = Constants.WeaponBottom;
         WeaponBobOffset = PrevWeaponBobOffset = Vec2D.Zero;
     }

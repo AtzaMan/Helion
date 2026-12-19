@@ -51,6 +51,8 @@ public static partial class ZScriptNativeRegistry
                     return ZScriptValue.FromRef(w.Owner.ScriptInstance ?? GetRuntime(vm)?.GetOrWrapEntity(w.Owner));
                 if (self?.NativeHost is PowerupBase pb && !pb.Owner.IsDisposed)
                     return ZScriptValue.FromRef(pb.Owner.ScriptInstance ?? GetRuntime(vm)?.GetOrWrapEntity(pb.Owner));
+                if (self?.NativeHost is ZScriptPlayerAmmoProxy ammoProxy && !ammoProxy.Owner.IsDisposed)
+                    return ZScriptValue.FromRef(ammoProxy.Owner.ScriptInstance ?? GetRuntime(vm)?.GetOrWrapEntity(ammoProxy.Owner));
                 if (self?.NativeHost is Entity ent && !ent.IsDisposed)
                 {
                     var owner = ent.Owner();
@@ -70,6 +72,8 @@ public static partial class ZScriptNativeRegistry
                     return ZScriptValue.FromInt(attached.Amount);
                 if (self?.NativeHost is Weapon w)
                     return ZScriptValue.FromInt(Math.Max(1, w.Amount));
+                if (self?.NativeHost is IPowerup)
+                    return ZScriptValue.FromInt(1);
                 if (self?.NativeHost is Entity ent && ent.Definition != null)
                     return ZScriptValue.FromInt(ent.ScriptDropAmount > 0 ? ent.ScriptDropAmount : Math.Max(1, ent.Definition.Properties.Inventory.Amount));
                 return ZScriptValue.Zero;
@@ -94,6 +98,8 @@ public static partial class ZScriptNativeRegistry
                     return ZScriptValue.FromInt(attached.MaxAmount);
                 if (self?.NativeHost is Weapon w)
                     return ZScriptValue.FromInt(Math.Max(1, w.Definition.Properties.Inventory.MaxAmount));
+                if (self?.NativeHost is IPowerup)
+                    return ZScriptValue.FromInt(1);
                 if (self?.NativeHost is Entity ent && ent.Definition != null)
                     return ZScriptValue.FromInt(Math.Max(1, ent.Definition.Properties.Inventory.MaxAmount));
                 return ZScriptValue.FromInt(1);
@@ -140,8 +146,16 @@ public static partial class ZScriptNativeRegistry
             {
                 rc = 1;
                 var def = ResolveActorEntityDef(vm, self);
+                var rt = GetRuntime(vm);
                 string msg = def?.Properties.Inventory.PickupMessage ?? string.Empty;
-                if (msg.StartsWith('$') && GetRuntime(vm) is { } rt)
+                if (def?.Properties.HealthProperty is { } hp &&
+                    !string.IsNullOrEmpty(hp.LowMessage) &&
+                    rt?.PickupPreviousHealth is int prevHp &&
+                    prevHp < hp.LowMessageHealth)
+                {
+                    msg = hp.LowMessage;
+                }
+                if (msg.StartsWith('$') && rt != null)
                     msg = rt.World.ArchiveCollection.Definitions.Language.GetMessage(msg);
                 res[0] = ZScriptValue.FromString(msg);
             });
@@ -194,6 +208,20 @@ public static partial class ZScriptNativeRegistry
         AddField(ammoCls, "BackpackMaxAmount", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(GetEntity(self)?.Properties.Ammo.BackpackMaxAmount ?? 0),
             (_, self, val) => { if (GetEntity(self) is Entity e) e.Properties.Ammo.BackpackMaxAmount = val.AsInt(); });
+        AddMethod(ammoCls, "GetParentAmmo", ZScriptType.ForClassRef(ammoCls), ZScriptScope.Data, ZScriptModifiers.Virtual,
+            (_, self, _, res, out rc) =>
+            {
+                rc = 1;
+                var cls = self?.Class;
+                if (cls == null)
+                {
+                    res[0] = ZScriptValue.Null;
+                    return;
+                }
+                while (cls.Parent != null && !cls.Parent.Name.Equals("Ammo", StringComparison.OrdinalIgnoreCase))
+                    cls = cls.Parent;
+                res[0] = ZScriptValue.FromRef(cls.IsDescendantOf("Ammo") ? cls : null);
+            }).IsTransientSafe = true;
 
         // Powerup bindings
         AddField(powerupCls, "EffectTics", ZScriptType.Int, ZScriptScope.Play,
@@ -208,6 +236,13 @@ public static partial class ZScriptNativeRegistry
                 if (self?.NativeHost is PowerupBase pb)
                     pb.SetEffectTics(val.AsInt());
             });
+        AddField(powerupCls, "Strength", ZScriptType.Double, ZScriptScope.Data,
+            (_, self) =>
+            {
+                if (self?.NativeHost is IPowerup p) return ZScriptValue.FromFloat(p.PowerupDefinition.Properties.Powerup.Strength);
+                if (GetEntity(self) is Entity e) return ZScriptValue.FromFloat(e.Properties.Powerup.Strength);
+                return ZScriptValue.FromFloat(0.0);
+            }, readOnly: true);
         AddField(powerupCls, "BlendColor", ZScriptType.Color, ZScriptScope.Play,
             (_, self) =>
             {

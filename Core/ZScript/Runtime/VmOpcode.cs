@@ -40,6 +40,7 @@ public enum VmOpcode : byte
     StringToColor,    // d[A] = ZScriptColor.Parse(s[B])
     StringToChar,     // d[A] = s[B].Length > 0 ? s[B][0] : 0
     RefToString,      // s[A] = a[B]?.ToString() ?? "null"
+    RefToName,        // d[A] = a[B] is ZScriptClass c ? Intern(c.Name) : (a[B] != null ? Intern(a[B].ToString()) : 0)
     VecClone,         // a[A] = clone(a[B]) for value-type vectors/quats/structs
     DynCastObj,       // a[A] = (a[B] is ZScriptObject o && o.Class.IsDescendantOf((ZScriptClass)RefConsts[C])) ? o : null
     DynCastClass,     // a[A] = (a[B] is ZScriptClass c && (target == null || c.IsDescendantOf(target))) ? c : null

@@ -26,7 +26,7 @@ public class BossActionMonsterCount : IMonsterCounterSpecial
 
     public SpecialTickStatus Tick(Entity? ignoreEntity)
     {
-        if (!m_world.AnyEntityAlive(EntityDefinitionId, EntityManager.NoTid, Sector.NoTag, ignoreEntity))
+        if (!m_world.AnyBossEntityAlive(EntityDefinitionId, ignoreEntity))
             ExecuteSpecial();
 
         return SpecialTickStatus.Continue;

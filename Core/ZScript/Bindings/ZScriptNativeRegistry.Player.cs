@@ -120,6 +120,9 @@ public static partial class ZScriptNativeRegistry
         AddField(playerInfoCls, "bonuscount", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(self?.NativeHost is Player p ? p.BonusCount : 0),
             (_, self, val) => { if (self?.NativeHost is Player p) p.BonusCount = Math.Max(0, val.AsInt()); });
+        AddField(playerInfoCls, "poisoncount", ZScriptType.Int, ZScriptScope.Play,
+            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Player p ? p.ScriptPoisonCount : 0),
+            (_, self, val) => { if (self?.NativeHost is Player p) p.ScriptPoisonCount = Math.Max(0, val.AsInt()); });
         AddField(playerInfoCls, "extralight", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(self?.NativeHost is Player p ? p.ExtraLight : 0),
             (_, self, val) => { if (self?.NativeHost is Player p) p.ExtraLight = val.AsInt(); });
@@ -294,7 +297,7 @@ public static partial class ZScriptNativeRegistry
                 if (p == null) return ZScriptValue.FromFloat(32.0);
                 if (layer == 1) return ZScriptValue.FromFloat(p.WeaponOffset.Y);
                 var w = p.AnimationWeapon ?? p.Weapon;
-                return ZScriptValue.FromFloat(w?.OverlayMeta != null && w.OverlayMeta.TryGetValue(layer, out var m) ? m.Offset.Y : 32.0);
+                return ZScriptValue.FromFloat(w?.OverlayMeta != null && w.OverlayMeta.TryGetValue(layer, out var m) ? m.Offset.Y : 0.0);
             },
             (_, self, val) =>
             {
@@ -712,7 +715,7 @@ public static partial class ZScriptNativeRegistry
                 (vm, _) =>
                 {
                     var rt = GetRuntime(vm);
-                    int idx = rt != null ? rt.ResolveTextureHandle(rt.World.GameInfo.SkyFlatName) : 0;
+                    int idx = rt != null ? rt.ResolveSkyFlatTextureHandle() : 0;
                     return ZScriptValue.FromRef(rt != null ? rt.CreateTextureId(idx) : texIdCls.CreateInstance(0, idx));
                 }, readOnly: true);
         }

@@ -29,7 +29,255 @@ public abstract partial class WorldBase
         if (ZScriptRuntime != null && worldModel.ZScriptState.Length > 0)
             ZScriptSerializer.Load(ZScriptRuntime, worldModel.ZScriptState);
 
+        RecoverLegacyGlobalStatsProgression();
+        RecoverLegacyScriptSprites();
+        ReconcileLegacyDualWieldWeapons();
         RecoverLegacyWeaponOverlays(worldModel);
+    }
+
+    /// <summary>
+    /// Recovers PB_GlobalStats progression counters in legacy savegames created across map
+    /// transitions before STAT_STATIC thinkers persisted in GlobalData: when VisitedMaps has
+    /// multiple maps but PB_GlobalStats.ProgressedMaps is empty and Counter_LevelsCompleted == 0,
+    /// reconstructs ProgressedMaps and Counter_LevelsCompleted from GlobalData.VisitedMaps.
+    /// </summary>
+    private void RecoverLegacyGlobalStatsProgression()
+    {
+        if (ZScriptRuntime == null || GlobalData.VisitedMaps.Count <= 1)
+            return;
+
+        Helion.ZScript.Runtime.ZScriptThinker? stats = null;
+        foreach (var t in ZScriptRuntime.Thinkers.Thinkers)
+        {
+            if (!t.IsDestroyed && t.StatNum == Helion.ZScript.Runtime.ZScriptThinker.StatStatic &&
+                t.Class.Name.Equals("PB_GlobalStats", StringComparison.OrdinalIgnoreCase))
+            {
+                stats = t;
+                break;
+            }
+        }
+        if (stats == null)
+            return;
+
+        var countersField = stats.Class.FindField("Counters");
+        var progressedField = stats.Class.FindField("ProgressedMaps");
+        if (countersField == null || progressedField == null || countersField.SlotIndex < 0 || progressedField.SlotIndex < 0)
+            return;
+
+        var countersArr = stats.RefFields[countersField.SlotIndex] as Helion.ZScript.Runtime.ZScriptArray;
+        var progressedArr = stats.GetScriptField(progressedField).RefVal as Helion.ZScript.Runtime.ZScriptArray;
+        if (countersArr == null || countersArr.Size <= 0 || progressedArr == null)
+            return;
+
+        if (progressedArr.Size > 0 || countersArr.Items[0].AsInt() > 0)
+            return;
+
+        int completedCount = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < GlobalData.VisitedMaps.Count; i++)
+        {
+            string visited = GlobalData.VisitedMaps[i].MapName;
+            if (string.IsNullOrWhiteSpace(visited) ||
+                visited.Equals(MapName, StringComparison.OrdinalIgnoreCase) ||
+                !seen.Add(visited))
+            {
+                continue;
+            }
+
+            progressedArr.Push(Helion.ZScript.Runtime.ZScriptValue.FromString(visited));
+            if (!visited.Equals("HUBMAP", StringComparison.OrdinalIgnoreCase))
+                completedCount++;
+        }
+
+        if (completedCount > 0)
+            countersArr.Items[0] = Helion.ZScript.Runtime.ZScriptValue.FromInt(completedCount + 1);
+    }
+
+    /// <summary>
+    /// Reconciles weapons in legacy savegames created across prior map transitions before
+    /// Weapon.ScriptInstance fields were copied: if the player carries multiple copies of a
+    /// dual-wieldable weapon along with its DualWieldToken while akimboMode was reset to false,
+    /// restores akimboMode and revives missing dual-wield PSprite overlays (layers 10/11).
+    /// </summary>
+    private void ReconcileLegacyDualWieldWeapons()
+    {
+        if (ZScriptRuntime == null || EntityManager.Players.Count == 0)
+            return;
+
+        for (int pIdx = 0; pIdx < EntityManager.Players.Count; pIdx++)
+        {
+            var player = EntityManager.Players[pIdx];
+            if (player.IsVooDooDoll)
+                continue;
+
+            foreach (var wep in player.Inventory.Weapons.GetWeaponsInSelectionOrder())
+            {
+                if (wep.Amount <= 1)
+                    continue;
+
+                var cls = wep.ScriptInstance?.Class ?? wep.Definition.ScriptClass;
+                if (cls == null)
+                    continue;
+
+                var akimboField = cls.FindField("akimboMode");
+                var tokenField = cls.FindField("dualwieldToken");
+                if (akimboField is not { Type.Kind: Helion.ZScript.Runtime.ZScriptTypeKind.Bool, IsNative: false, SlotIndex: >= 0 } ||
+                    tokenField is not { Type.Kind: Helion.ZScript.Runtime.ZScriptTypeKind.String, IsNative: false, SlotIndex: >= 0 })
+                    continue;
+
+                string? token = wep.ScriptInstance != null
+                    ? wep.ScriptInstance.GetScriptField(tokenField).AsString()
+                    : (cls.TryFindDefaultFieldValue("dualwieldToken", out var dv) ? dv.AsString() : null);
+                if (string.IsNullOrEmpty(token) || player.Inventory.CheckInventory(token) <= 0)
+                    continue;
+
+                var inst = ZScriptRuntime.WrapWeapon(wep);
+                if (inst == null)
+                    continue;
+
+                if (!inst.GetScriptField(akimboField).AsBool())
+                    inst.SetScriptField(akimboField, Helion.ZScript.Runtime.ZScriptValue.FromBool(true));
+
+                // If the active weapon was saved stuck on ReadyToFireDualWield / DualFireCheck (TNT1)
+                // without its left/right dual-wield overlays (layers 10 & 11), re-enter ReadyDualWield.
+                if (ReferenceEquals(wep, player.AnimationWeapon) &&
+                    wep.Definition.States.Labels.TryGetValue("ReadyDualWield", out int readyDualIdx))
+                {
+                    bool hasDualOverlay = wep.Overlays != null &&
+                        (wep.Overlays.ContainsKey(10) || wep.Overlays.ContainsKey(11));
+
+                    if (!hasDualOverlay)
+                    {
+                        int curIdx = wep.FrameState.FrameIndex;
+                        var labels = wep.Definition.States.Labels;
+                        bool inDualWait =
+                            (labels.TryGetValue("ReadyToFireDualWield", out int rtfIdx) && curIdx >= rtfIdx && curIdx <= rtfIdx + 2) ||
+                            (labels.TryGetValue("DualFireCheck", out int dfcIdx) && curIdx >= dfcIdx && curIdx <= dfcIdx + 2);
+                        if (inDualWait)
+                            wep.FrameState.SetFrameIndex(player, readyDualIdx);
+                    }
+                }
+            }
+        }
+    }
+
+    private void RecoverLegacyScriptSprites()
+    {
+        var frameTable = ArchiveCollection.EntityFrameTable;
+        var frames = frameTable.Frames;
+        var textureManager = ArchiveCollection.TextureManager;
+        int invisibleSpriteIndex = frameTable.InvisibleSpriteIndex;
+
+        for (var ent = EntityManager.Head; ent != null; ent = ent.Next)
+        {
+            if (ent.IsDisposed)
+                continue;
+
+            if (ent.ScriptSpriteIndex < 0 && ent.FrameState.Frame.KeepSprite)
+            {
+                // 1. Legacy saves created before EntityModel.ScriptSprite was serialized may have
+                // ZScript entities (e.g. PB_Ammo subclasses on `#### A -1`) whose dynamic sprite name
+                // was saved in their ZScript fields (e.g. `name s = "SB0X"`).
+                if (ent.ScriptInstance != null && ZScriptRuntime != null)
+                {
+                    int recovered = TryRecoverSpriteIndexFromScriptFields(ent.ScriptInstance, ZScriptRuntime, frameTable, textureManager);
+                    if (recovered >= 0)
+                        ent.ScriptSpriteIndex = recovered;
+                }
+
+                // 2. Fallback for any DECORATE/ZScript entity saved on a `####` KeepSprite frame:
+                // walk backwards along contiguous frames in the same state block to recover the prior visible sprite.
+                if (ent.ScriptSpriteIndex < 0)
+                {
+                    int idx = ent.FrameState.FrameIndex - 1;
+                    for (int step = 0; step < 16 && idx > 0 && idx < frames.Count; step++, idx--)
+                    {
+                        var prev = frames[idx];
+                        if (prev.NextFrameIndex != idx + 1)
+                            break;
+                        if (!prev.IsNullFrame && !prev.KeepSprite && prev.SpriteIndex >= 0 && prev.SpriteIndex != invisibleSpriteIndex)
+                        {
+                            ent.ScriptSpriteIndex = prev.SpriteIndex;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (ent.ScriptFrame < 0 && ent.FrameState.Frame.KeepFrame)
+            {
+                int idx = ent.FrameState.FrameIndex - 1;
+                for (int step = 0; step < 16 && idx > 0 && idx < frames.Count; step++, idx--)
+                {
+                    var prev = frames[idx];
+                    if (prev.NextFrameIndex != idx + 1)
+                        break;
+                    if (!prev.IsNullFrame && !prev.KeepFrame)
+                    {
+                        ent.ScriptFrame = prev.Frame;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    private static int TryRecoverSpriteIndexFromScriptFields(
+        Helion.ZScript.Runtime.ZScriptObject inst,
+        Helion.ZScript.Runtime.ZScriptWorldRuntime runtime,
+        EntityFrameTable frameTable,
+        Helion.Resources.TextureManager textureManager)
+    {
+        // Prefer an explicit sprite-name field (`s`, `skinSprite`, etc.) before scanning other fields.
+        var sField = inst.Class.FindField("s");
+        if (sField != null && TryResolveSpriteField(inst, sField, runtime, frameTable, textureManager, out int sIdx))
+            return sIdx;
+
+        var fields = inst.Class.AllFields;
+        for (int i = 0; i < fields.Count; i++)
+        {
+            var f = fields[i];
+            if (ReferenceEquals(f, sField) || f.IsNative || f.IsStatic || f.SlotIndex < 0)
+                continue;
+            if (f.Name.Contains("type", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (TryResolveSpriteField(inst, f, runtime, frameTable, textureManager, out int idx))
+                return idx;
+        }
+        return -1;
+    }
+
+    private static bool TryResolveSpriteField(
+        Helion.ZScript.Runtime.ZScriptObject inst,
+        Helion.ZScript.Runtime.ZScriptFieldInfo field,
+        Helion.ZScript.Runtime.ZScriptWorldRuntime runtime,
+        EntityFrameTable frameTable,
+        Helion.Resources.TextureManager textureManager,
+        out int spriteIndex)
+    {
+        spriteIndex = -1;
+        string? candidate = null;
+        if (field.Type.Kind == Helion.ZScript.Runtime.ZScriptTypeKind.Name)
+        {
+            int nameId = inst.GetScriptField(field).AsInt();
+            if (nameId > 0)
+                runtime.Program.Names.TryGetName(nameId, out candidate);
+        }
+        else if (field.Type.Kind == Helion.ZScript.Runtime.ZScriptTypeKind.String)
+        {
+            candidate = inst.GetScriptField(field).AsString();
+        }
+
+        if (string.IsNullOrEmpty(candidate) || candidate.Length != 4)
+            return false;
+        if (candidate.Equals(Constants.InvisibleSprite, StringComparison.OrdinalIgnoreCase) ||
+            candidate.Equals("####", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!frameTable.TryGetSpriteIndex(candidate, out int idx) || !textureManager.HasSprite(idx))
+            return false;
+
+        spriteIndex = idx;
+        return true;
     }
 
     private void RecoverLegacyWeaponOverlays(WorldModel worldModel)
@@ -834,5 +1082,56 @@ public abstract partial class WorldBase
 
         m_transientRespawnLockTokens = tokens;
         return tokens;
+    }
+
+    private readonly Dictionary<int, int> m_bossReplaceeIdCache = [];
+
+    public EntityDefinition ResolveBossReplaceeDefinition(EntityDefinition definition)
+    {
+        var composer = EntityManager.DefinitionComposer;
+        var staticReplacee = composer.GetStaticReplacee(definition);
+
+        if (ZScriptRuntime?.Events.HasCheckReplaceeHandlers == true)
+        {
+            string? dynamicReplaceeName = ZScriptRuntime.Events.CheckReplacee(definition.Name, staticReplacee?.Name);
+            if (!string.IsNullOrEmpty(dynamicReplaceeName))
+            {
+                var dynamicReplacee = composer.GetByExactName(dynamicReplaceeName);
+                if (dynamicReplacee != null)
+                    return dynamicReplacee;
+            }
+        }
+
+        return staticReplacee ?? definition;
+    }
+
+    public bool AnyBossEntityAlive(int bossDefinitionId, Entity? ignoreEntity = null)
+    {
+        bool hasDynamicReplacee = ZScriptRuntime?.Events.HasCheckReplaceeHandlers == true;
+        m_bossReplaceeIdCache.Clear();
+
+        for (var entity = EntityManager.Head; entity != null; entity = entity.Next)
+        {
+            if (entity == ignoreEntity || entity.IsDead())
+                continue;
+
+            var def = entity.Definition;
+            if (def.Id == bossDefinitionId)
+                return true;
+
+            if (!hasDynamicReplacee && string.IsNullOrEmpty(def.ReplacesName))
+                continue;
+
+            if (!m_bossReplaceeIdCache.TryGetValue(def.Id, out int resolvedId))
+            {
+                resolvedId = ResolveBossReplaceeDefinition(def).Id;
+                m_bossReplaceeIdCache[def.Id] = resolvedId;
+            }
+
+            if (resolvedId == bossDefinitionId)
+                return true;
+        }
+
+        return false;
     }
 }

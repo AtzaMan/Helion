@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Helion.Geometry.Vectors;
 using Helion.Resources;
@@ -12,6 +13,7 @@ using Helion.Util.Loggers;
 using Helion.World;
 using Helion.World.Entities;
 using Helion.World.Entities.Definition;
+using Helion.World.Entities.Definition.Flags;
 using Helion.World.Entities.Definition.States;
 using Helion.World.Entities.Inventories;
 using Helion.World.Entities.Inventories.Powerups;
@@ -174,13 +176,19 @@ public sealed class ZScriptWorldRuntime
     private readonly Dictionary<string, ZScriptObject> m_menuDescriptors = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> m_graphicTextureIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(string Name, int Width, int Height, int OffsetX, int OffsetY)> m_graphicTextures = [];
+    private readonly Dictionary<int, ZScriptObject> m_textureIdCache = [];
     private readonly Dictionary<(int PlayerNum, string AmmoName), ZScriptObject> m_playerAmmoProxies = [];
+    private readonly Dictionary<(int PlayerNum, int DefId), ZScriptObject> m_playerItemProxies = [];
+    private readonly ConditionalWeakTable<IPowerup, ZScriptObject> m_powerupFallbackWrappers = new();
+    private readonly List<ZScriptObject> m_invChainScratch = [];
+    private readonly HashSet<ZScriptObject> m_invChainSeen = new(ReferenceEqualityComparer.Instance);
     private Dictionary<string, int>? m_customFontColorIndices;
     private List<uint>? m_customFontColorValues;
     private bool m_statusBarNewGameCalled;
     private readonly ZScriptClass? m_actorClass;
     private readonly ZScriptClass? m_playerPawnClass;
     private readonly ZScriptClass? m_inventoryClass;
+    private readonly ZScriptClass? m_powerupClass;
     private readonly ZScriptClass? m_ammoClass;
     private readonly ZScriptClass? m_weaponClass;
     private readonly ZScriptClass? m_sectorClass;
@@ -207,7 +215,7 @@ public sealed class ZScriptWorldRuntime
 
     public bool HasActiveScripts => Events.HasHandlers || Thinkers.Thinkers.Count > 0 || Program.OrderedClasses.Exists(c => !c.IsNative);
 
-    public ZScriptWorldRuntime(IWorld world, ZScriptCompiledProgram program)
+    public ZScriptWorldRuntime(IWorld world, ZScriptCompiledProgram program, ReadOnlyMemory<byte> persistentState = default)
     {
         World = world;
         Program = program;
@@ -222,6 +230,7 @@ public sealed class ZScriptWorldRuntime
         m_actorClass = program.FindClass("Actor");
         m_playerPawnClass = program.FindClass("PlayerPawn") ?? m_actorClass;
         m_inventoryClass = program.FindClass("Inventory") ?? m_actorClass;
+        m_powerupClass = program.FindClass("Powerup") ?? m_inventoryClass;
         m_ammoClass = program.FindClass("Ammo") ?? m_inventoryClass;
         m_weaponClass = program.FindClass("Weapon") ?? m_inventoryClass;
         m_sectorClass = program.FindClass("Sector");
@@ -268,6 +277,8 @@ public sealed class ZScriptWorldRuntime
         GameInfoNormSideMoveArray.Push(ZScriptValue.FromFloat(giDef.NormSideMoveRun));
 
         InitializeCVars();
+        if (!persistentState.IsEmpty)
+            Serialization.ZScriptSerializer.LoadPersistentState(this, persistentState);
         Events.RegisterFromGameInfo(world.ArchiveCollection.GameInfo.EventHandlers);
 
         string sbClassName = world.ArchiveCollection.GameInfo.StatusBarClass;
@@ -521,10 +532,13 @@ public sealed class ZScriptWorldRuntime
         if (entityDef == null || m_actorClass == null)
             return null;
 
-        var hostCls = entityDef.IsType("Weapon") ? (m_weaponClass ?? m_actorClass)
-            : entityDef.IsType("Inventory") ? (m_inventoryClass ?? m_actorClass)
-            : entityDef.IsType("PlayerPawn") ? (m_playerPawnClass ?? m_actorClass)
-            : m_actorClass;
+        var hostCls = ResolveDynamicActorClass(entityDef.Name, null)
+            ?? (entityDef.IsType("Weapon") ? (m_weaponClass ?? m_actorClass)
+                : entityDef.IsType("Ammo") ? (m_ammoClass ?? m_inventoryClass ?? m_actorClass)
+                : entityDef.IsType("Powerup") ? (m_powerupClass ?? m_inventoryClass ?? m_actorClass)
+                : entityDef.IsType("Inventory") ? (m_inventoryClass ?? m_actorClass)
+                : entityDef.IsType("PlayerPawn") ? (m_playerPawnClass ?? m_actorClass)
+                : m_actorClass);
         var proto = hostCls.CreateInstance(0, entityDef);
         proto.IsDefaultObject = true;
         m_entityDefDefaultObjects[typeName] = proto;
@@ -608,6 +622,9 @@ public sealed class ZScriptWorldRuntime
         tex = tm.GetTexture(name, ResourceNamespace.Textures);
         if (tex.Index != Constants.NoTextureIndex)
             return tex.Index;
+        tex = tm.GetTexture(name, ResourceNamespace.Flats);
+        if (tex.Index != Constants.NoTextureIndex)
+            return tex.Index;
 
         if (m_graphicTextureIds.TryGetValue(name, out int existingId))
             return existingId;
@@ -680,13 +697,31 @@ public sealed class ZScriptWorldRuntime
         return false;
     }
 
+    public int ResolveSkyFlatTextureHandle()
+    {
+        string skyFlatName = World.GameInfo.SkyFlatName;
+        if (!string.IsNullOrEmpty(skyFlatName))
+        {
+            var flatTex = World.TextureManager.GetTexture(skyFlatName, ResourceNamespace.Flats);
+            if (flatTex.Index != Constants.NoTextureIndex)
+                return flatTex.Index;
+            int resolved = ResolveTextureHandle(skyFlatName);
+            if (resolved != Constants.NoTextureIndex)
+                return resolved;
+        }
+        return Constants.NoTextureIndex;
+    }
+
     public ZScriptObject CreateTextureId(int texIndex)
     {
+        if (m_textureIdCache.TryGetValue(texIndex, out var cached) && !cached.IsDestroyed)
+            return cached;
         if (m_textureIdClass == null)
             throw new InvalidOperationException("TextureId class not registered");
         var obj = m_textureIdClass.CreateInstance(0, texIndex);
         if (m_textureIdClass.FindField("TexIndex") is { } f)
             obj.SetScriptField(f, ZScriptValue.FromInt(texIndex));
+        m_textureIdCache[texIndex] = obj;
         return obj;
     }
 
@@ -880,7 +915,8 @@ public sealed class ZScriptWorldRuntime
         return FindScriptInventory(target, itemName);
     }
 
-    public bool GiveScriptInventory(Entity target, string itemName, int amount = 1, bool includeNativePlayerInventory = true)
+    public bool GiveScriptInventory(Entity target, string itemName, int amount = 1, bool includeNativePlayerInventory = true,
+        EntityFlags? pickupFlags = null, bool pickupFlash = false, bool skipScriptTryPickup = false)
     {
         if (string.IsNullOrEmpty(itemName) || amount <= 0 || target.IsDisposed)
             return false;
@@ -889,13 +925,12 @@ public sealed class ZScriptWorldRuntime
         var scriptCls = def?.ScriptClass ?? Program.FindClass(itemName);
 
         // CustomInventory executes its Pickup state immediately on the recipient
-        if (scriptCls != null && scriptCls.IsCustomInventory && def != null)
+        if (scriptCls != null && !scriptCls.IsNative && scriptCls.IsCustomInventory && def != null)
         {
             if (def.States.Labels.TryGetValue("Pickup", out int pickupIdx))
             {
                 var itemObj = scriptCls.CreateInstance(Thinkers.AllocateObjectId(), target);
-                ExecuteStateChain(target, pickupIdx, itemObj);
-                return true;
+                return ExecuteStateChain(target, pickupIdx, itemObj, def);
             }
         }
         else if (def != null && def.IsType("CustomInventory"))
@@ -920,35 +955,78 @@ public sealed class ZScriptWorldRuntime
         }
 
         // Standard Helion player inventory (Ammo, Health, Armor, Powerups, DECORATE tokens)
-        bool addedNative = false;
-        if (includeNativePlayerInventory && target is Player plr && def != null)
+        bool isNativePlayerHealth = target is Player && def != null &&
+            def.IsType(Helion.World.Entities.Inventories.Inventory.HealthClassName);
+        bool isNativePlayerArmor = target is Player && def != null &&
+            (def.IsType(Helion.World.Entities.Inventories.Inventory.BasicArmorPickupClassName) ||
+             def.IsType(Helion.World.Entities.Inventories.Inventory.BasicArmorBonusClassName));
+        bool isNativePlayerPowerup = target is Player && def != null &&
+            Helion.World.Entities.Inventories.Inventory.IsPowerup(def);
+        bool isAutoActivateCustomUse = scriptCls != null && scriptCls.IsInventory && !scriptCls.IsNative &&
+            !scriptCls.IsDescendantOf("Weapon") && !isNativePlayerHealth && !isNativePlayerArmor && !isNativePlayerPowerup && scriptCls.HasCustomUse &&
+            ((def != null && (def.ZDoomFlags & ZDoomEntityFlags.InventoryAutoActivate) != 0) ||
+             (scriptCls.TryFindDefaultFieldValue("bAUTOACTIVATE", out var aaDefault) && aaDefault.AsBool()));
+
+        // Instant-consume player Health and BasicArmorPickup/BasicArmorBonus pickups are owned
+        // authoritatively by Player.Health / Player.Armor — never attach shadow ZScriptAttachedInventory
+        // entries for them (doing so wrongly accepts pickups when at/above cap, producing negative
+        // messages like "Stimpack (+-189 HP)", and breaks subsequent pickups with MaxAmount=1).
+        if (isNativePlayerHealth || isNativePlayerArmor)
         {
-            if (def.IsType(Helion.World.Entities.Inventories.Inventory.HealthClassName) ||
-                def.IsType(Helion.World.Entities.Inventories.Inventory.ArmorClassName) ||
+            if (!includeNativePlayerInventory || target is not Player hpApPlr || def == null)
+                return false;
+
+            if (!skipScriptTryPickup && scriptCls is { HasCustomTryPickup: true } &&
+                scriptCls.FindMethod("TryPickup") is { } nativeTryPickup)
+            {
+                var tempObj = scriptCls.CreateInstance(0, new ZScriptAttachedInventory(target, 1, ResolveInventoryMaxAmount(scriptCls, def)));
+                bool accepted = SafeInvokeReturn(nativeTryPickup, tempObj, ZScriptValue.FromRef(GetOrWrapEntity(target))).AsBool();
+                tempObj.IsDestroyed = true;
+                if (!accepted)
+                    return false;
+            }
+
+            bool gaveAny = false;
+            int loops = Math.Clamp(amount, 1, 100);
+            for (int i = 0; i < loops; i++)
+            {
+                if (hpApPlr.GiveItem(def, pickupFlags, pickupFlash: pickupFlash))
+                    gaveAny = true;
+            }
+            return gaveAny;
+        }
+
+        bool addedNative = false;
+        if (includeNativePlayerInventory && target is Player plr && def != null && !isAutoActivateCustomUse)
+        {
+            if (def.IsType(Helion.World.Entities.Inventories.Inventory.ArmorClassName) ||
                 Helion.World.Entities.Inventories.Inventory.IsPowerup(def))
             {
                 int loops = Math.Clamp(amount, 1, 100);
                 for (int i = 0; i < loops; i++)
                 {
-                    if (plr.GiveItem(def, null, pickupFlash: false))
+                    if (plr.GiveItem(def, pickupFlags, pickupFlash: pickupFlash))
                         addedNative = true;
                 }
             }
             else
             {
-                addedNative = plr.GiveItem(def, null, pickupFlash: false, amount: amount, allowWhenDead: true);
+                addedNative = plr.GiveItem(def, pickupFlags, pickupFlash: pickupFlash, amount: amount, allowWhenDead: true);
             }
         }
 
-        // Scripted Inventory subclass (IStagger, ObjectMover, Z_SwayMe, kill_doppelganger, etc.).
-        // Built-in native inventory/ammo/pickup stubs (Clip, Shell, RocketAmmo, Cell, HealthBonus, etc.)
+        // Scripted Inventory subclass (IStagger, ObjectMover, Z_SwayMe, kill_doppelganger, PB_Invul, PB_RadSuit, etc.).
+        // Built-in native inventory/ammo/powerup/pickup stubs (Clip, Shell, RocketAmmo, Cell, HealthBonus, PowerupGiver, Powerup, etc.)
         // are owned authoritatively by Player.Inventory / ActorInventory — never create stale shadow
         // ZScriptAttachedInventory duplicates for them (unless an Ammo subclass overrides AttachToOwner,
-        // e.g. PB_LeechPickup).
-        bool isNativePlayerAmmo = target is Player && def != null &&
-            def.IsType(Helion.World.Entities.Inventories.Inventory.AmmoClassName) &&
+        // e.g. PB_LeechPickup, PB_GrenadeAmmo, PB_QuickLauncherAmmo).
+        bool isPlayerAmmo = target is Player && def != null &&
+            def.IsType(Helion.World.Entities.Inventories.Inventory.AmmoClassName);
+        if (isPlayerAmmo && includeNativePlayerInventory && !addedNative)
+            return false;
+        bool isNativePlayerAmmo = isPlayerAmmo &&
             (scriptCls == null || scriptCls.FindMethod("AttachToOwner") is not { NativeImpl: null });
-        if (scriptCls != null && scriptCls.IsInventory && !scriptCls.IsNative && !scriptCls.IsDescendantOf("Weapon") && !isNativePlayerAmmo)
+        if (scriptCls != null && scriptCls.IsInventory && !scriptCls.IsNative && !scriptCls.IsDescendantOf("Weapon") && !isNativePlayerAmmo && !isNativePlayerPowerup)
         {
             int maxAmt = ResolveInventoryMaxAmount(scriptCls, def);
             bool keepDepleted = scriptCls.TryFindDefaultFieldValue("bKEEPDEPLETED", out var kdVal) && kdVal.AsBool();
@@ -973,6 +1051,14 @@ public sealed class ZScriptWorldRuntime
 
             if (existing != null)
             {
+                if (isPlayerAmmo)
+                    return true;
+                if (isAutoActivateCustomUse && scriptCls.FindMethod("Use") is { NativeImpl: null } existingUseMethod)
+                {
+                    bool consumed = SafeInvokeReturn(existingUseMethod, existing, ZScriptValue.FromBool(true)).AsBool();
+                    if (consumed)
+                        return true;
+                }
                 if (existing.NativeHost is ZScriptAttachedInventory attached)
                 {
                     if (attached.Amount >= attached.MaxAmount && (def == null || !def.Flags.InventoryAlwaysPickup()))
@@ -1008,6 +1094,27 @@ public sealed class ZScriptWorldRuntime
                 SafeInvoke(pbp, invObj);
             if (scriptCls.FindMethod("AttachToOwner") is { } ato && ato.NativeImpl == null)
                 SafeInvoke(ato, invObj, ZScriptValue.FromRef(GetOrWrapEntity(target)));
+
+            // ZDoom +INVENTORY.AUTOACTIVATE: immediately invoke Use(pickup: true) on pickup and consume if used.
+            if (isAutoActivateCustomUse && !invObj.IsDestroyed && scriptCls.FindMethod("Use") is { NativeImpl: null } useMethod)
+            {
+                bool consumed = SafeInvokeReturn(useMethod, invObj, ZScriptValue.FromBool(true)).AsBool();
+                if (consumed)
+                {
+                    if (!invObj.IsDestroyed)
+                    {
+                        host.Amount--;
+                        if (host.Amount <= 0 && !host.KeepDepleted)
+                            RemoveScriptInventory(target, invObj);
+                    }
+                    return true;
+                }
+                if (def != null && def.Properties.Inventory.MaxAmount <= 0 && !def.Flags.InventoryAlwaysPickup())
+                {
+                    RemoveScriptInventory(target, invObj);
+                    return false;
+                }
+            }
             return true;
         }
 
@@ -1026,21 +1133,23 @@ public sealed class ZScriptWorldRuntime
         return 1;
     }
 
-    public void PrepareScriptPickupMessage(Entity recipient, Entity item)
+    internal int? PickupPreviousHealth { get; private set; }
+
+    public bool PrepareScriptPickup(Entity recipient, Entity item)
     {
         var cls = item.Definition.ScriptClass;
-        if (cls == null || !cls.HasCustomPickupMessage || !cls.HasCustomTryPickup)
-            return;
+        if (cls == null || !cls.HasCustomTryPickup)
+            return true;
         if (cls.FindMethod("TryPickup") is not { } tryPickup)
-            return;
+            return true;
         // Run TryPickup on the real pickup entity before Helion applies the pickup so scripted
-        // subclasses (e.g. PB_Ammo, PB_Health, PB_Armor2, PB_WeaponBase) compute exact pre-pickup
-        // gained amounts (`res`) and format strings (`p`) for PickupMessage().
+        // subclasses (e.g. PB_Ammo, PB_Health, PB_Armor, PB_Armor2, PB_WeaponBase) compute exact
+        // pre-pickup gained amounts (`res`), format strings (`p`), or armor-upgrade rejections.
         var itemObj = GetOrWrapEntity(item);
-        SafeInvokeReturn(tryPickup, itemObj, ZScriptValue.FromRef(GetOrWrapEntity(recipient)));
+        return SafeInvokeReturn(tryPickup, itemObj, ZScriptValue.FromRef(GetOrWrapEntity(recipient))).AsBool();
     }
 
-    public string? GetScriptPickupMessage(Entity recipient, EntityDefinition pickupDef, Entity? item = null)
+    public string? GetScriptPickupMessage(Entity recipient, EntityDefinition pickupDef, Entity? item = null, int? previousHealth = null)
     {
         var cls = pickupDef.ScriptClass;
         if (cls == null || !cls.HasCustomPickupMessage || cls.FindMethod("PickupMessage") is not { } pm)
@@ -1048,8 +1157,17 @@ public sealed class ZScriptWorldRuntime
         ZScriptObject itemObj = item != null && item.Definition.ScriptClass == cls
             ? GetOrWrapEntity(item)
             : (FindScriptInventoryObject(recipient, cls.Name) ?? cls.CreateInstance(0, new ZScriptAttachedInventory(recipient, 1, ResolveInventoryMaxAmount(cls, pickupDef))));
-        string msg = SafeInvokeReturn(pm, itemObj).AsString();
-        return string.IsNullOrEmpty(msg) ? null : msg;
+        int? prev = PickupPreviousHealth;
+        PickupPreviousHealth = previousHealth;
+        try
+        {
+            string msg = SafeInvokeReturn(pm, itemObj).AsString();
+            return string.IsNullOrEmpty(msg) ? null : msg;
+        }
+        finally
+        {
+            PickupPreviousHealth = prev;
+        }
     }
 
     public bool UseScriptInventory(Entity user, string itemName)
@@ -1362,36 +1480,37 @@ public sealed class ZScriptWorldRuntime
         if (string.IsNullOrEmpty(clsName))
             return null;
 
+        if (Program.FindClass(clsName) is { } knownCls)
+            return targetBase == null || knownCls.IsDescendantOf(targetBase) ? knownCls : null;
+
         if (m_decorateClassProxies.TryGetValue(clsName, out var cached))
             return targetBase == null || cached.IsDescendantOf(targetBase) ? cached : null;
 
-        var def = World.EntityManager.DefinitionComposer.GetByName(clsName);
+        var def = World.EntityManager.DefinitionComposer.GetByExactName(clsName)
+            ?? World.EntityManager.DefinitionComposer.GetByName(clsName);
         if (def == null)
             return null;
 
         if (targetBase != null && !targetBase.IsEntityDefMatch(def))
             return null;
 
-        var parentCls = def.IsType("Weapon") ? (m_weaponClass ?? m_inventoryClass ?? m_actorClass)
-            : def.IsType("Inventory") ? (m_inventoryClass ?? m_actorClass)
-            : def.IsType("PlayerPawn") ? (m_playerPawnClass ?? m_actorClass)
-            : m_actorClass;
+        if (Program.FindClass(def.Name) is { } defKnownCls)
+            return targetBase == null || defKnownCls.IsDescendantOf(targetBase) ? defKnownCls : null;
 
-        var proxy = new ZScriptClass(def.Name, isStruct: false)
+        if (m_decorateClassProxies.TryGetValue(def.Name, out var defCached))
         {
-            Parent = parentCls,
-            ParentName = parentCls?.Name,
-            Scope = ZScriptScope.Play,
-            Modifiers = ZScriptModifiers.Native,
-            IsActor = true,
-            IsThinker = true,
-            IsInventory = def.IsType("Inventory")
-        };
-        m_decorateClassProxies[clsName] = proxy;
+            m_decorateClassProxies[clsName] = defCached;
+            return targetBase == null || defCached.IsDescendantOf(targetBase) ? defCached : null;
+        }
+
+        var proxy = ZScriptEntityBridge.CreateDecorateClassProxy(def, Program);
+        m_decorateClassProxies[def.Name] = proxy;
+        if (!clsName.Equals(def.Name, StringComparison.OrdinalIgnoreCase))
+            m_decorateClassProxies[clsName] = proxy;
         return targetBase == null || proxy.IsDescendantOf(targetBase) ? proxy : null;
     }
 
-    public ZScriptObject? FindScriptInventory(Entity target, string itemName)
+    public ZScriptObject? FindScriptInventory(Entity target, string itemName, bool subclass = false)
     {
         if (string.IsNullOrEmpty(itemName) || target.IsDisposed)
             return null;
@@ -1405,11 +1524,15 @@ public sealed class ZScriptWorldRuntime
             var powerups = player.Inventory.Powerups;
             for (int i = 0; i < powerups.Count; i++)
             {
-                if (powerups[i] is PowerupBase pb && pb.ScriptInstance != null && !pb.ScriptInstance.IsDestroyed &&
-                    (pb.PowerupDefinition.Name.Equals(itemName, StringComparison.OrdinalIgnoreCase) ||
-                     pb.ScriptInstance.Class.IsDescendantOf(itemName)))
+                if (powerups[i] is PowerupBase pb)
                 {
-                    return pb.ScriptInstance;
+                    var inst = pb.EnsureScriptInstance(invokeInit: false) ?? WrapFallbackPowerup(pb);
+                    if (inst != null && !inst.IsDestroyed &&
+                        (pb.PowerupDefinition.Name.Equals(itemName, StringComparison.OrdinalIgnoreCase) ||
+                         inst.Class.IsDescendantOf(itemName)))
+                    {
+                        return inst;
+                    }
                 }
             }
         }
@@ -1424,7 +1547,8 @@ public sealed class ZScriptWorldRuntime
                 if (ammoAmt > 0 && m_inventoryClass != null)
                 {
                     int maxAmt = Math.Max(ammoAmt, ammoPlr.GetAmmoCapacity(ammoDef));
-                    var itemCls = Program.FindClass(itemName) is { IsInventory: true } foundAmmoCls ? foundAmmoCls : m_inventoryClass;
+                    var itemCls = Program.FindClass(ammoDef.Name) is { IsInventory: true } foundAmmoCls ? foundAmmoCls
+                        : (ResolveDynamicActorClass(ammoDef.Name, m_ammoClass) ?? m_ammoClass ?? m_inventoryClass);
                     return itemCls.CreateInstance(0, new ZScriptAttachedInventory(target, ammoAmt, maxAmt));
                 }
             }
@@ -1441,16 +1565,32 @@ public sealed class ZScriptWorldRuntime
             return basicArmorCls.CreateInstance(0, new ZScriptAttachedInventory(target, curArmor, Math.Max(curArmor, 200)));
         }
 
-        if (target is Player plr && plr.Inventory.CheckInventory(itemName) > 0 && m_inventoryClass != null)
+        if (target is Player plr && m_inventoryClass != null)
         {
-            int curAmt = Math.Max(1, plr.Inventory.CheckInventory(itemName));
-            var def = World.EntityManager.DefinitionComposer.GetAmmoDefinition(itemName) ??
-                      World.EntityManager.DefinitionComposer.GetByName(itemName);
-            int maxAmt = def != null && def.IsType(Helion.World.Entities.Inventories.Inventory.AmmoClassName)
-                ? Math.Max(curAmt, plr.GetAmmoCapacity(def))
-                : Math.Max(curAmt, def?.Properties.Inventory.MaxAmount ?? 1);
-            var itemCls = Program.FindClass(itemName) is { IsInventory: true } foundCls ? foundCls : m_inventoryClass;
-            return itemCls.CreateInstance(0, new ZScriptAttachedInventory(target, curAmt, maxAmt));
+            int checkAmt = plr.Inventory.CheckInventory(itemName);
+            if (checkAmt > 0)
+            {
+                int curAmt = Math.Max(1, checkAmt);
+                var def = World.EntityManager.DefinitionComposer.GetAmmoDefinition(itemName) ??
+                          World.EntityManager.DefinitionComposer.GetByName(itemName);
+                int maxAmt = def != null && def.IsType(Helion.World.Entities.Inventories.Inventory.AmmoClassName)
+                    ? Math.Max(curAmt, plr.GetAmmoCapacity(def))
+                    : Math.Max(curAmt, def?.Properties.Inventory.MaxAmount ?? 1);
+                var itemCls = Program.FindClass(def?.Name ?? itemName) is { IsInventory: true } foundCls ? foundCls
+                    : (def != null ? ResolveDynamicActorClass(def.Name, m_inventoryClass) : null) ?? m_inventoryClass;
+                return itemCls.CreateInstance(0, new ZScriptAttachedInventory(target, curAmt, maxAmt));
+            }
+            if (subclass && plr.Inventory.TryGetItemOfClass(itemName, out var subItem))
+            {
+                var def = subItem.Definition;
+                int curAmt = Math.Max(1, subItem.Amount);
+                int maxAmt = def.IsType(Helion.World.Entities.Inventories.Inventory.AmmoClassName)
+                    ? Math.Max(curAmt, plr.GetAmmoCapacity(def))
+                    : Math.Max(curAmt, def.Properties.Inventory.MaxAmount);
+                var itemCls = Program.FindClass(def.Name) is { IsInventory: true } foundCls ? foundCls
+                    : (ResolveDynamicActorClass(def.Name, m_inventoryClass) ?? m_inventoryClass);
+                return itemCls.CreateInstance(0, new ZScriptAttachedInventory(target, curAmt, maxAmt));
+            }
         }
 
         if (target is not Player && m_inventoryClass != null)
@@ -1587,7 +1727,115 @@ public sealed class ZScriptWorldRuntime
                 player.Inventory.Remove(item.Class.Name, int.MaxValue);
         }
 
+        item.NextInvChain = null;
         item.IsDestroyed = true;
+    }
+
+    public ZScriptObject? GetFirstInventoryObject(Entity entity)
+    {
+        if (entity.IsDisposed)
+            return null;
+
+        m_invChainScratch.Clear();
+        m_invChainSeen.Clear();
+
+        void TryAdd(ZScriptObject? obj)
+        {
+            if (obj != null && !obj.IsDestroyed && m_invChainSeen.Add(obj))
+                m_invChainScratch.Add(obj);
+        }
+
+        if (entity is Player player)
+        {
+            var powerups = player.Inventory.Powerups;
+            for (int i = 0; i < powerups.Count; i++)
+            {
+                if (powerups[i] is PowerupBase pb)
+                    TryAdd(pb.EnsureScriptInstance(invokeInit: false) ?? WrapFallbackPowerup(pb));
+                else
+                    TryAdd(WrapFallbackPowerup(powerups[i]));
+            }
+
+            var ownedWeapons = player.Inventory.Weapons.GetOwnedWeapons();
+            for (int i = 0; i < ownedWeapons.Count; i++)
+                TryAdd(WrapWeapon(ownedWeapons[i]));
+
+            var nativeItems = player.Inventory.GetInventoryItems();
+            for (int i = 0; i < nativeItems.Count; i++)
+            {
+                var invItem = nativeItems[i];
+                if (invItem.Amount <= 0)
+                    continue;
+                var def = invItem.Definition;
+                if (def.IsType(Helion.World.Entities.Inventories.Inventory.PowerupGiverClassName) ||
+                    def.IsType(Helion.World.Entities.Inventories.Inventory.PowerupClassName))
+                    continue;
+                if (FindScriptInventoryObject(player, def.Name) != null)
+                    continue;
+                TryAdd(WrapPlayerInventoryItem(player, def));
+            }
+        }
+
+        if (entity.ScriptInventory != null)
+        {
+            for (int i = 0; i < entity.ScriptInventory.Count; i++)
+                TryAdd(entity.ScriptInventory[i]);
+        }
+
+        if (m_invChainScratch.Count == 0)
+        {
+            m_invChainSeen.Clear();
+            return null;
+        }
+
+        for (int i = 0; i < m_invChainScratch.Count - 1; i++)
+            m_invChainScratch[i].NextInvChain = m_invChainScratch[i + 1];
+        m_invChainScratch[^1].NextInvChain = null;
+
+        var head = m_invChainScratch[0];
+        m_invChainScratch.Clear();
+        m_invChainSeen.Clear();
+        return head;
+    }
+
+    private ZScriptObject? WrapFallbackPowerup(IPowerup powerup)
+    {
+        if (m_powerupFallbackWrappers.TryGetValue(powerup, out var cached) && !cached.IsDestroyed)
+            return cached;
+
+        var cls = powerup.PowerupDefinition.ScriptClass
+            ?? Program.FindClass(powerup.PowerupDefinition.Name)
+            ?? ResolveDynamicActorClass(powerup.PowerupDefinition.Name, m_powerupClass)
+            ?? m_powerupClass;
+        if (cls == null)
+            return null;
+
+        var obj = cls.CreateInstance(0, powerup);
+        m_powerupFallbackWrappers.AddOrUpdate(powerup, obj);
+        return obj;
+    }
+
+    private ZScriptObject? WrapPlayerInventoryItem(Player player, EntityDefinition def)
+    {
+        var key = (player.PlayerNumber, def.Id);
+        if (m_playerItemProxies.TryGetValue(key, out var cached) &&
+            !cached.IsDestroyed &&
+            cached.NativeHost is ZScriptPlayerAmmoProxy cachedProxy &&
+            ReferenceEquals(cachedProxy.Owner, player))
+        {
+            return cached;
+        }
+
+        var cls = def.ScriptClass
+            ?? Program.FindClass(def.Name)
+            ?? ResolveDynamicActorClass(def.Name, m_inventoryClass)
+            ?? m_inventoryClass;
+        if (cls == null)
+            return null;
+
+        var obj = cls.CreateInstance(0, new ZScriptPlayerAmmoProxy(player, def, def.Name));
+        m_playerItemProxies[key] = obj;
+        return obj;
     }
 
     private void RecordPlayerInteractionTarget(Entity target, ZScriptObject item)
@@ -1629,12 +1877,103 @@ public sealed class ZScriptWorldRuntime
             if (item.IsDestroyed) continue;
             if (item.Class.FindMethod("DetachFromOwner") is { } dfo && dfo.NativeImpl == null)
                 SafeInvoke(dfo, item);
+            item.NextInvChain = null;
             item.IsDestroyed = true;
         }
         target.ScriptInventory.Clear();
         target.TickingScriptInventoryCount = 0;
         target.DamageScriptInventoryCount = 0;
         target.HasQuiescentScriptInventory = false;
+    }
+
+    public void CopyWeaponScriptStates(Player fromPlayer, Player toPlayer)
+    {
+        if (fromPlayer.IsDisposed || toPlayer.IsDisposed)
+            return;
+
+        var srcRuntime = fromPlayer.World?.ZScriptRuntime;
+        foreach (Weapon oldWep in fromPlayer.Inventory.Weapons.GetWeaponsInSelectionOrder())
+        {
+            var srcObj = oldWep.ScriptInstance;
+            if (srcObj == null || srcObj.IsDestroyed)
+                continue;
+
+            var newWep = toPlayer.Inventory.Weapons.GetWeapon(oldWep.Definition.Name);
+            if (newWep == null)
+                continue;
+
+            var dstObj = WrapWeapon(newWep);
+            if (dstObj == null || ReferenceEquals(dstObj, srcObj))
+                continue;
+
+            CopyWeaponScriptFields(srcObj, dstObj, srcRuntime);
+            AttachInventoryObjectToEntity(toPlayer, dstObj);
+        }
+    }
+
+    private void CopyWeaponScriptFields(ZScriptObject srcObj, ZScriptObject dstObj, ZScriptWorldRuntime? srcRuntime)
+    {
+        bool crossProgram = srcRuntime != null && !ReferenceEquals(srcRuntime.Program, Program);
+        var fields = srcObj.Class.AllFields;
+        for (int i = 0; i < fields.Count; i++)
+        {
+            var srcField = fields[i];
+            if (srcField.IsNative || srcField.IsStatic || srcField.IsTransient || srcField.SlotIndex < 0)
+                continue;
+
+            var dstField = ReferenceEquals(srcObj.Class, dstObj.Class)
+                ? srcField
+                : dstObj.Class.FindField(srcField.Name);
+            if (dstField == null || dstField.IsNative || dstField.IsStatic || dstField.IsTransient || dstField.SlotIndex < 0)
+                continue;
+
+            var val = srcObj.GetScriptField(srcField);
+            switch (srcField.Type.Kind)
+            {
+                case ZScriptTypeKind.Int:
+                case ZScriptTypeKind.UInt:
+                case ZScriptTypeKind.Bool:
+                case ZScriptTypeKind.Enum:
+                case ZScriptTypeKind.Color:
+                case ZScriptTypeKind.StateLabel:
+                case ZScriptTypeKind.Double:
+                case ZScriptTypeKind.String:
+                    dstObj.SetScriptField(dstField, val);
+                    break;
+
+                case ZScriptTypeKind.Name:
+                case ZScriptTypeKind.Sound:
+                    if (crossProgram && val.AsInt() > 0 && srcRuntime!.Program.Names.TryGetName(val.AsInt(), out string? nameStr) && nameStr != null)
+                        dstObj.SetScriptField(dstField, ZScriptValue.FromInt(Program.Names.Intern(nameStr)));
+                    else
+                        dstObj.SetScriptField(dstField, val);
+                    break;
+
+                case ZScriptTypeKind.ClassRef:
+                    if (val.RefVal is ZScriptClass srcRefCls)
+                    {
+                        var dstRefCls = crossProgram
+                            ? (Program.FindClass(srcRefCls.Name) ?? ResolveDynamicActorClass(srcRefCls.Name, dstField.Type.ClassDef))
+                            : srcRefCls;
+                        dstObj.SetScriptField(dstField, ZScriptValue.FromRef(dstRefCls));
+                    }
+                    else
+                    {
+                        dstObj.SetScriptField(dstField, ZScriptValue.Null);
+                    }
+                    break;
+
+                case ZScriptTypeKind.Vector2:
+                    if (val.RefVal is ZScriptVec2 v2)
+                        dstObj.SetScriptField(dstField, ZScriptValue.FromRef(new ZScriptVec2(v2.X, v2.Y)));
+                    break;
+
+                case ZScriptTypeKind.Vector3:
+                    if (val.RefVal is ZScriptVec3 v3)
+                        dstObj.SetScriptField(dstField, ZScriptValue.FromRef(new ZScriptVec3(v3.X, v3.Y, v3.Z)));
+                    break;
+            }
+        }
     }
 
     public void TransferScriptInventory(Entity from, Entity to) =>
@@ -1660,6 +1999,7 @@ public sealed class ZScriptWorldRuntime
                         item.Class.IsDescendantOf("Powerup") ||
                         item.Class.IsDescendantOf("PowerupGiver") ||
                         (excludedTransientItems != null && excludedTransientItems.Contains(item.Class.Name));
+            Weapon? reboundWeapon = null;
             if (!skip && item.Class.IsDescendantOf("Weapon"))
             {
                 if (toPlayer == null)
@@ -1668,9 +2008,13 @@ public sealed class ZScriptWorldRuntime
                 }
                 else
                 {
-                    var def = World.EntityManager.DefinitionComposer.GetByName(item.Class.Name);
-                    if (def == null || toPlayer.Inventory.Weapons.GetWeaponSlot(def).Slot < 0)
+                    reboundWeapon = toPlayer.Inventory.Weapons.GetWeapon(item.Class.Name);
+                    if (reboundWeapon == null ||
+                        toPlayer.Inventory.Weapons.GetWeaponSlot(reboundWeapon.Definition).Slot < 0 ||
+                        (reboundWeapon.ScriptInstance != null && !ReferenceEquals(reboundWeapon.ScriptInstance, item)))
+                    {
                         skip = true;
+                    }
                 }
             }
 
@@ -1685,7 +2029,12 @@ public sealed class ZScriptWorldRuntime
                 continue;
             }
 
-            if (item.NativeHost is ZScriptAttachedInventory attached)
+            if (reboundWeapon != null)
+            {
+                item.NativeHost = reboundWeapon;
+                reboundWeapon.ScriptInstance = item;
+            }
+            else if (item.NativeHost is ZScriptAttachedInventory attached)
             {
                 if (attached.IsQuiescent)
                     WakeAttachedInventoryItem(item, attached);
@@ -1929,24 +2278,53 @@ public sealed class ZScriptWorldRuntime
         }
     }
 
-    public void ExecuteStateChain(Entity target, int startFrameIdx, ZScriptObject? invoker = null)
+    public bool ExecuteStateChain(Entity target, int startFrameIdx, ZScriptObject? invoker = null, EntityDefinition? stateDef = null)
     {
         var frames = WorldStatic.Frames;
         if ((uint)startFrameIdx >= (uint)frames.Count)
-            return;
+            return false;
 
+        var actionDef = stateDef ?? (invoker != null ? World.EntityManager.DefinitionComposer.GetByExactName(invoker.Class.Name) : null) ?? target.Definition;
         int prevFrameIdx = Vm.CurrentStateFrameIndex;
+        bool succeeded = true;
         try
         {
             int idx = startFrameIdx;
-            for (int guard = 0; guard < 128 && (uint)idx < (uint)frames.Count; guard++)
+            for (int guard = 0; guard < 256 && (uint)idx < (uint)frames.Count && !target.IsDisposed; guard++)
             {
                 var f = frames[idx];
                 if (f.IsNullFrame)
                     break;
 
                 Vm.CurrentStateFrameIndex = idx;
-                f.ActionFunction?.Invoke(target);
+                if (f.ActionFunction != null)
+                {
+                    var prevFrame = FrameState.CurrentActionFrame;
+                    var prevDef = FrameState.CurrentActionDefinition;
+                    int prevJump = FrameState.PendingJumpFrameIndex;
+                    FrameState.CurrentActionFrame = f;
+                    FrameState.CurrentActionDefinition = actionDef;
+                    FrameState.PendingJumpFrameIndex = -1;
+                    int jumpIdx;
+                    try
+                    {
+                        f.ActionFunction.Invoke(target);
+                        jumpIdx = FrameState.PendingJumpFrameIndex;
+                    }
+                    finally
+                    {
+                        FrameState.CurrentActionFrame = prevFrame;
+                        FrameState.CurrentActionDefinition = prevDef;
+                        FrameState.PendingJumpFrameIndex = prevJump;
+                    }
+
+                    if (jumpIdx >= 0 && jumpIdx < frames.Count && !target.IsDisposed)
+                    {
+                        idx = jumpIdx;
+                        continue;
+                    }
+                }
+
                 if (f.ScriptAction != null)
                 {
                     var jump = ExecuteStateAction(target, f.ScriptAction, invoker, stateFrameIndex: idx);
@@ -1955,6 +2333,21 @@ public sealed class ZScriptWorldRuntime
                         idx = jump.MasterFrameIndex;
                         continue;
                     }
+                }
+                else if (f.ScriptActionMethod != null)
+                {
+                    var jump = ExecuteDecorateScriptMethod(target, f.ScriptActionMethod, f.Args, invoker, stateFrameIndex: idx);
+                    if (jump != null)
+                    {
+                        idx = jump.MasterFrameIndex;
+                        continue;
+                    }
+                }
+
+                if (f.BranchType == Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Fail)
+                {
+                    succeeded = false;
+                    break;
                 }
 
                 if (f.BranchType == Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Stop)
@@ -1967,6 +2360,7 @@ public sealed class ZScriptWorldRuntime
         {
             Vm.CurrentStateFrameIndex = prevFrameIdx;
         }
+        return succeeded;
     }
 
     private void InitializeCVars()
@@ -2587,9 +2981,11 @@ public sealed class ZScriptWorldRuntime
         if (entity.Definition.ScriptClass != null && !entity.Definition.ScriptClass.IsNative)
         {
             var inst = GetOrWrapEntity(entity);
-            if (!entity.IsDisposed && entity.Definition.HasScriptBeginPlay && inst.Class.FindMethod("BeginPlay") is { } bp)
+            bool invokeBegin = entity.Definition.HasScriptBeginPlay || entity.Definition.HasScriptRandomSpawnerLogic;
+            bool invokePostBegin = entity.Definition.HasScriptPostBeginPlay || entity.Definition.HasScriptRandomSpawnerLogic;
+            if (!entity.IsDisposed && invokeBegin && inst.Class.FindMethod("BeginPlay") is { } bp)
                 SafeInvoke(bp, inst);
-            if (!entity.IsDisposed && entity.Definition.HasScriptPostBeginPlay && inst.Class.FindMethod("PostBeginPlay") is { } pbp)
+            if (!entity.IsDisposed && invokePostBegin && inst.Class.FindMethod("PostBeginPlay") is { } pbp)
                 SafeInvoke(pbp, inst);
         }
 
@@ -2767,7 +3163,10 @@ public sealed class ZScriptWorldRuntime
             case ZScriptTypeKind.ClassRef:
             {
                 string clsName = args.GetString(index);
-                return ZScriptValue.FromRef(Program.FindClass(clsName));
+                var cls = Program.FindClass(clsName) ?? ResolveDynamicActorClass(clsName, targetType.ClassDef);
+                if (cls != null && targetType.ClassDef != null && !cls.IsDescendantOf(targetType.ClassDef))
+                    cls = null;
+                return ZScriptValue.FromRef(cls);
             }
             case ZScriptTypeKind.State:
             {
@@ -2794,31 +3193,70 @@ public sealed class ZScriptWorldRuntime
         ZScriptValue infVal = inflictor != null && !inflictor.IsDisposed ? ZScriptValue.FromRef(GetOrWrapEntity(inflictor)) : ZScriptValue.Null;
         ZScriptValue srcVal = source != null && !source.IsDisposed ? ZScriptValue.FromRef(GetOrWrapEntity(source)) : ZScriptValue.Null;
 
-        // 1. Active ModifyDamage on attacker's ScriptInventory (passive: false)
-        if (source != null && !source.IsDisposed && source.ScriptInventory != null && source.ScriptInventory.Count > 0)
+        // 1. Active ModifyDamage on attacker's ScriptInventory & active Powerups (passive: false)
+        if (source != null && !source.IsDisposed)
         {
-            for (int i = source.ScriptInventory.Count - 1; i >= 0; i--)
+            if (source.ScriptInventory != null && source.ScriptInventory.Count > 0)
             {
-                if (i >= source.ScriptInventory.Count) continue;
-                var item = source.ScriptInventory[i];
-                if (item.IsDestroyed || !item.Class.HasCustomModifyDamage) continue;
-                if (item.Class.FindMethod("ModifyDamage") is { } m)
-                    current = InvokeModifyDamageItem(m, item, current, dmgNameId, passive: false, infVal, srcVal, flags);
+                for (int i = source.ScriptInventory.Count - 1; i >= 0; i--)
+                {
+                    if (i >= source.ScriptInventory.Count) continue;
+                    var item = source.ScriptInventory[i];
+                    if (item.IsDestroyed || !item.Class.HasCustomModifyDamage) continue;
+                    if (item.Class.FindMethod("ModifyDamage") is { } m)
+                        current = InvokeModifyDamageItem(m, item, current, dmgNameId, passive: false, infVal, srcVal, flags);
+                }
+            }
+            if (source is Player atkPlayer && atkPlayer.Inventory.Powerups.Count > 0)
+            {
+                var atkPowerups = atkPlayer.Inventory.Powerups;
+                for (int i = atkPowerups.Count - 1; i >= 0; i--)
+                {
+                    if (i >= atkPowerups.Count) continue;
+                    if (atkPowerups[i] is PowerupBase pb && pb.PowerupDefinition.ScriptClass is { HasCustomModifyDamage: true })
+                    {
+                        var inst = pb.EnsureScriptInstance(invokeInit: false);
+                        if (inst != null && !inst.IsDestroyed && inst.Class.FindMethod("ModifyDamage") is { NativeImpl: null } m)
+                            current = InvokeModifyDamageItem(m, inst, current, dmgNameId, passive: false, infVal, srcVal, flags);
+                    }
+                }
             }
         }
 
-        // 2. Passive ModifyDamage and AbsorbDamage on target's ScriptInventory (passive: true)
-        if (!target.IsDisposed && target.ScriptInventory != null && target.ScriptInventory.Count > 0)
+        // 2. Passive ModifyDamage and AbsorbDamage on target's ScriptInventory & active Powerups (passive: true)
+        if (!target.IsDisposed)
         {
-            for (int i = target.ScriptInventory.Count - 1; i >= 0; i--)
+            if (target.ScriptInventory != null && target.ScriptInventory.Count > 0)
             {
-                if (i >= target.ScriptInventory.Count) continue;
-                var item = target.ScriptInventory[i];
-                if (item.IsDestroyed) continue;
-                if (item.Class.HasCustomModifyDamage && item.Class.FindMethod("ModifyDamage") is { } m)
-                    current = InvokeModifyDamageItem(m, item, current, dmgNameId, passive: true, infVal, srcVal, flags);
-                if (!item.IsDestroyed && item.Class.HasCustomAbsorbDamage && item.Class.FindMethod("AbsorbDamage") is { } ab)
-                    current = InvokeAbsorbDamageItem(ab, item, current, dmgNameId, infVal, srcVal);
+                for (int i = target.ScriptInventory.Count - 1; i >= 0; i--)
+                {
+                    if (i >= target.ScriptInventory.Count) continue;
+                    var item = target.ScriptInventory[i];
+                    if (item.IsDestroyed) continue;
+                    if (item.Class.HasCustomModifyDamage && item.Class.FindMethod("ModifyDamage") is { } m)
+                        current = InvokeModifyDamageItem(m, item, current, dmgNameId, passive: true, infVal, srcVal, flags);
+                    if (!item.IsDestroyed && item.Class.HasCustomAbsorbDamage && item.Class.FindMethod("AbsorbDamage") is { } ab)
+                        current = InvokeAbsorbDamageItem(ab, item, current, dmgNameId, infVal, srcVal);
+                }
+            }
+            if (target is Player tgtPlayer && tgtPlayer.Inventory.Powerups.Count > 0)
+            {
+                var tgtPowerups = tgtPlayer.Inventory.Powerups;
+                for (int i = tgtPowerups.Count - 1; i >= 0; i--)
+                {
+                    if (i >= tgtPowerups.Count) continue;
+                    if (tgtPowerups[i] is PowerupBase pb &&
+                        pb.PowerupDefinition.ScriptClass is { } sc &&
+                        (sc.HasCustomModifyDamage || sc.HasCustomAbsorbDamage))
+                    {
+                        var inst = pb.EnsureScriptInstance(invokeInit: false);
+                        if (inst == null || inst.IsDestroyed) continue;
+                        if (sc.HasCustomModifyDamage && inst.Class.FindMethod("ModifyDamage") is { NativeImpl: null } m)
+                            current = InvokeModifyDamageItem(m, inst, current, dmgNameId, passive: true, infVal, srcVal, flags);
+                        if (!inst.IsDestroyed && sc.HasCustomAbsorbDamage && inst.Class.FindMethod("AbsorbDamage") is { NativeImpl: null } ab)
+                            current = InvokeAbsorbDamageItem(ab, inst, current, dmgNameId, infVal, srcVal);
+                    }
+                }
             }
         }
 

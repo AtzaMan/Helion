@@ -184,6 +184,30 @@ public static partial class ZScriptNativeRegistry
             (_, self) => ZScriptValue.FromInt(GetEntity(self) is Entity e ? (int)e.GetUserVar("__accuracy") : 0),
             (_, self, val) => { if (GetEntity(self) is Entity e) e.SetUserVar("__accuracy", val.AsInt()); });
 
+        AddField(actorCls, "Species", ZScriptType.Name, ZScriptScope.Play,
+            (vm, self) =>
+            {
+                if (GetEntity(self) is Entity e)
+                {
+                    string sp = e.ScriptSpecies ?? e.Definition.Properties.Species ?? "None";
+                    return ZScriptValue.FromInt(vm.Program.Names.Intern(sp));
+                }
+                var def = ResolveActorEntityDef(vm, self);
+                return ZScriptValue.FromInt(vm.Program.Names.Intern(def?.Properties.Species ?? "None"));
+            },
+            (vm, self, val) =>
+            {
+                if (GetEntity(self) is Entity e)
+                {
+                    string sp = ReadStringOrName(vm, val);
+                    e.ScriptSpecies = string.IsNullOrEmpty(sp) ||
+                                      sp.Equals("None", StringComparison.OrdinalIgnoreCase) ||
+                                      sp.Equals("null", StringComparison.OrdinalIgnoreCase)
+                        ? null
+                        : sp;
+                }
+            });
+
         AddField(actorCls, "special", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(GetEntity(self) is Entity e ? (int)e.Special : 0),
             (_, self, val) => { if (GetEntity(self) is Entity e) e.Special = (ZDoomLineSpecialType)val.AsInt(); });
@@ -226,7 +250,7 @@ public static partial class ZScriptNativeRegistry
         AddField(actorCls, "curstate", ZScriptType.State, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromRef(GetEntity(self)?.FrameState.Frame), readOnly: true).FastKind = ZScriptNativeFieldFastKind.ActorCurState;
         AddField(actorCls, "spawnstate", ZScriptType.State, ZScriptScope.Data,
-            (_, self) => ZScriptValue.FromRef(GetEntity(self)?.Definition.SpawnState is int idx ? WorldStatic.Frames[idx] : null), readOnly: true).FastKind = ZScriptNativeFieldFastKind.ActorSpawnState;
+            (vm, self) => ZScriptValue.FromRef(ResolveActorEntityDef(vm, self)?.SpawnState is int idx ? WorldStatic.Frames[idx] : null), readOnly: true).FastKind = ZScriptNativeFieldFastKind.ActorSpawnState;
         AddField(actorCls, "seestate", ZScriptType.State, ZScriptScope.Data,
             (_, self) => ZScriptValue.FromRef(GetEntity(self)?.Definition.SeeState is int idx ? WorldStatic.Frames[idx] : null), readOnly: true).FastKind = ZScriptNativeFieldFastKind.ActorSeeState;
         AddField(actorCls, "meleestate", ZScriptType.State, ZScriptScope.Data,
@@ -355,6 +379,10 @@ public static partial class ZScriptNativeRegistry
                 SetZDoomFlag(e, ZDoomEntityFlags.NoInteraction, v);
             });
         AddActorFlagBit(actorCls, "bBOSS", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag25, (e, v) => e.Flags.SetBoss(v));
+        AddActorFlagBit(actorCls, "bSPAWNCEILING", ZScriptNativeFieldFastKind.ActorFlags1Bit, FlagValue.Flag26, (e, v) => e.Flags.SetSpawnCeiling(v));
+        AddActorFlagBit(actorCls, "bCOUNTSECRET", ZScriptNativeFieldFastKind.ActorFlags3Bit, FlagValue.Flag21, (e, v) => e.Flags.SetCountSecret(v));
+        AddActorFlag(actorCls, "bSPAWNFLOAT", _ => false, (_, _) => { });
+        AddActorFlag(actorCls, "bBOSSDEATH", e => e.BossDeath, (e, v) => e.BossDeath = v);
         AddActorFlag(actorCls, "bNOTIMEFREEZE", e => (e.ZDoomFlags & ZDoomEntityFlags.NoTimeFreeze) != 0, (e, v) => SetZDoomFlag(e, ZDoomEntityFlags.NoTimeFreeze, v));
         if (actorCls.FieldsByName.TryGetValue("bNOTIMEFREEZE", out var noTimeFreezeField))
         {
@@ -446,8 +474,11 @@ public static partial class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 if (rt == null || args.Length == 0) return;
                 string clsName = ReadStringOrName(vm, args[0]);
+                if (string.IsNullOrEmpty(clsName) || clsName.Equals("None", StringComparison.OrdinalIgnoreCase))
+                    return;
                 var pos = args.Length > 1 && args[1].RefVal is ZScriptVec3 v ? v.ToVec3D() : Vec3D.Zero;
-                var entity = rt.World.EntityManager.Create(clsName, pos);
+                bool skipReplacement = args.Length <= 2 || args[2].AsInt() == 0; // NO_REPLACE = 0, ALLOW_REPLACE = 1
+                var entity = rt.World.EntityManager.Create(clsName, pos, skipReplacement: skipReplacement);
                 if (entity != null)
                     res[0] = ZScriptValue.FromRef(rt.GetOrWrapEntity(entity));
             },
@@ -650,10 +681,10 @@ public static partial class ZScriptNativeRegistry
             (_, self, args, res, out rc) =>
             {
                 rc = 1;
-                if (GetEntity(self) is Entity e && args.Length > 0 && args[0].RefVal is EntityFrame ef)
+                if (GetEntity(self) is Entity e && !e.IsDisposed && args.Length > 0 && args[0].RefVal is EntityFrame ef)
                 {
                     e.FrameState.SetState(e, ef);
-                    res[0] = ZScriptValue.FromBool(true);
+                    res[0] = ZScriptValue.FromBool(!e.IsDisposed && !ef.IsNullFrame);
                 }
                 else
                 {
@@ -769,7 +800,9 @@ public static partial class ZScriptNativeRegistry
                     res[0] = ZScriptValue.FromBool(false);
             }, ("other", ZScriptType.ForClass(actorCls), null)).IsTransientSafe = true;
 
-        // FLineTraceData struct fields + Actor.LineTrace
+        // FLineTraceData struct fields, constants + Actor.LineTrace
+        RegisterTraceConstants(lineTraceDataCls.Constants);
+        RegisterLineTraceFlagConstants(lineTraceDataCls.Constants);
         AddScriptStructField(lineTraceDataCls, "HitType", ZScriptType.Int);
         AddScriptStructField(lineTraceDataCls, "HitActor", ZScriptType.ForClass(actorCls));
         AddScriptStructField(lineTraceDataCls, "HitLocation", ZScriptType.Vector3);
@@ -780,6 +813,8 @@ public static partial class ZScriptNativeRegistry
         AddScriptStructField(lineTraceDataCls, "LineSide", ZScriptType.Int);
         AddScriptStructField(lineTraceDataCls, "LinePart", ZScriptType.Int);
         AddScriptStructField(lineTraceDataCls, "HitTexture", ZScriptType.ForClass(texIdCls));
+        AddScriptStructField(lineTraceDataCls, "NumPortals", ZScriptType.Int);
+        AddScriptStructField(lineTraceDataCls, "SectorPlane", ZScriptType.Int);
 
         AddMethod(actorCls, "LineTrace", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.None,
             (vm, self, args, res, out rc) =>
@@ -803,7 +838,7 @@ public static partial class ZScriptNativeRegistry
                         ? new Vec3D(e.Position.X + offsetFwd, e.Position.Y + offsetSide, e.Position.Z + offsetZ)
                         : new Vec3D(e.Position.X + ca * offsetFwd + sa * offsetSide, e.Position.Y + sa * offsetFwd - ca * offsetSide, e.Position.Z + offsetZ));
                 Vec3D dir = Vec3D.UnitSphere(angRad, pitchRad);
-                var trace = ExecuteWorldTrace(e.World, e, start, dir, dist, flags);
+                var trace = ExecuteWorldTrace(e.World, e, start, dir, dist, flags, noSky: (flags & 32) != 0);
 
                 if (td != null)
                 {
@@ -924,7 +959,7 @@ public static partial class ZScriptNativeRegistry
         public int HitTexture;
     }
 
-    private static WorldTraceHit ExecuteWorldTrace(IWorld world, Entity? shooter, Vec3D start, Vec3D dir, double maxDist, int flags)
+    private static WorldTraceHit ExecuteWorldTrace(IWorld world, Entity? shooter, Vec3D start, Vec3D dir, double maxDist, int flags, bool noSky = false)
     {
         var hit = new WorldTraceHit
         {
@@ -952,7 +987,7 @@ public static partial class ZScriptNativeRegistry
         {
             Vec3D geomHit = Vec3D.Zero;
             double tanPitch = Math.Tan(Math.Clamp(pitchRad, -1.5, 1.5));
-            var hitOpts = HitScanOptions.PassThroughEntities | ((flags & 32) != 0 ? HitScanOptions.Default : HitScanOptions.NoIgnoreSky);
+            var hitOpts = HitScanOptions.PassThroughEntities | (noSky ? HitScanOptions.Default : HitScanOptions.NoIgnoreSky);
             var bi = world.FireHitScan(traceEntity, start, end, angRad, pitchRad, maxDist, Constants.HitscanTestDamage,
                 hitOpts, tanPitch, ref geomHit, out var hitSector, out var hitPlane3D);
             bool hasLineHit = bi.HasValue && bi.Value.GetIndex(out _) == IntersectType.Line;
@@ -986,9 +1021,13 @@ public static partial class ZScriptNativeRegistry
                     else if (hitSector != null)
                     {
                         bool isFloor = dir.Z < 0;
-                        hit.HitType = isFloor ? 1 : 2;
                         hit.HitSector = hitSector;
                         hit.HitTexture = isFloor ? hitSector.Floor.TextureHandle : hitSector.Ceiling.TextureHandle;
+                        bool isSky = world.ArchiveCollection.TextureManager.IsSkyTexture(hit.HitTexture);
+                        if (isSky)
+                            hit.HitType = noSky ? 0 : 6; // TRACE_HasHitSky
+                        else
+                            hit.HitType = isFloor ? 1 : 2;
                     }
                     else if (hasLineHit)
                     {
@@ -1011,15 +1050,47 @@ public static partial class ZScriptNativeRegistry
                                     hit.LinePart = 0; // TIER_Middle
                                     hit.HitTexture = side.Middle.TextureHandle;
                                 }
+                                else if (geomHit.Z > side.Sector.Ceiling.Z &&
+                                    world.ArchiveCollection.TextureManager.IsSkyTexture(side.Sector.Ceiling.TextureHandle))
+                                {
+                                    hit.LinePart = 1; // TIER_Upper
+                                    hit.HitTexture = side.Sector.Ceiling.TextureHandle;
+                                    hit.HitType = noSky ? 0 : 6; // TRACE_HasHitSky
+                                }
+                                else if (geomHit.Z < side.Sector.Floor.Z &&
+                                    world.ArchiveCollection.TextureManager.IsSkyTexture(side.Sector.Floor.TextureHandle))
+                                {
+                                    hit.LinePart = 2; // TIER_Lower
+                                    hit.HitTexture = side.Sector.Floor.TextureHandle;
+                                    hit.HitType = noSky ? 0 : 6; // TRACE_HasHitSky
+                                }
                                 else if (geomHit.Z > otherSide.Sector.Ceiling.Z)
                                 {
                                     hit.LinePart = 1; // TIER_Upper
-                                    hit.HitTexture = side.Upper.TextureHandle;
+                                    if (world.ArchiveCollection.TextureManager.IsSkyTexture(side.Sector.Ceiling.TextureHandle) &&
+                                        world.ArchiveCollection.TextureManager.IsSkyTexture(otherSide.Sector.Ceiling.TextureHandle))
+                                    {
+                                        hit.HitTexture = side.Sector.Ceiling.TextureHandle;
+                                        hit.HitType = noSky ? 0 : 6; // TRACE_HasHitSky
+                                    }
+                                    else
+                                    {
+                                        hit.HitTexture = side.Upper.TextureHandle;
+                                    }
                                 }
                                 else if (geomHit.Z < otherSide.Sector.Floor.Z)
                                 {
                                     hit.LinePart = 2; // TIER_Lower
-                                    hit.HitTexture = side.Lower.TextureHandle;
+                                    if (world.ArchiveCollection.TextureManager.IsSkyTexture(side.Sector.Floor.TextureHandle) &&
+                                        world.ArchiveCollection.TextureManager.IsSkyTexture(otherSide.Sector.Floor.TextureHandle))
+                                    {
+                                        hit.HitTexture = side.Sector.Floor.TextureHandle;
+                                        hit.HitType = noSky ? 0 : 6; // TRACE_HasHitSky
+                                    }
+                                    else
+                                    {
+                                        hit.HitTexture = side.Lower.TextureHandle;
+                                    }
                                 }
                                 else
                                 {
@@ -1028,6 +1099,15 @@ public static partial class ZScriptNativeRegistry
                                 }
                             }
                         }
+                    }
+
+                    if (hit.HitType == 0)
+                    {
+                        bestT = maxDist;
+                        hit.HitPos = end;
+                        hit.HitLine = null;
+                        hit.HitSector = null;
+                        hit.HitTexture = 0;
                     }
                 }
             }

@@ -232,36 +232,10 @@ public static partial class ZScriptNativeRegistry
         g["BT_USER3"] = ZScriptValue.FromInt(0x800000);
         g["BT_USER4"] = ZScriptValue.FromInt(0x1000000);
 
-        g["TRACE_HitNone"] = ZScriptValue.FromInt(0);
-        g["TRACE_HitFloor"] = ZScriptValue.FromInt(1);
-        g["TRACE_HitCeiling"] = ZScriptValue.FromInt(2);
-        g["TRACE_HitWall"] = ZScriptValue.FromInt(3);
-        g["TRACE_HitActor"] = ZScriptValue.FromInt(4);
-        g["TRACE_CrossingPortal"] = ZScriptValue.FromInt(5);
-        g["TRACE_HasHitSky"] = ZScriptValue.FromInt(6);
-        g["TRACE_Continue"] = ZScriptValue.FromInt(0);
-        g["TRACE_Stop"] = ZScriptValue.FromInt(1);
-        g["TRACE_Skip"] = ZScriptValue.FromInt(2);
-        g["TRACE_NoSky"] = ZScriptValue.FromInt(1);
-        g["TRACE_PortalRestrict"] = ZScriptValue.FromInt(2);
-        g["TRACE_PCross"] = ZScriptValue.FromInt(4);
-        g["TRACE_Impact"] = ZScriptValue.FromInt(8);
-        g["TRACE_ReportPortals"] = ZScriptValue.FromInt(16);
-        g["TIER_Middle"] = ZScriptValue.FromInt(0);
-        g["TIER_Upper"] = ZScriptValue.FromInt(1);
-        g["TIER_Lower"] = ZScriptValue.FromInt(2);
-        g["TIER_FFloor"] = ZScriptValue.FromInt(3);
+        RegisterTraceConstants(g);
 
         // LineTrace flags (TRF_*)
-        g["TRF_ALLACTORS"] = ZScriptValue.FromInt(1);
-        g["TRF_THRUACTORS"] = ZScriptValue.FromInt(2);
-        g["TRF_THRUSPECIES"] = ZScriptValue.FromInt(4);
-        g["TRF_THRUHITSCAN"] = ZScriptValue.FromInt(8);
-        g["TRF_SOLIDACTORS"] = ZScriptValue.FromInt(16);
-        g["TRF_NOSKY"] = ZScriptValue.FromInt(32);
-        g["TRF_ABSPOSITION"] = ZScriptValue.FromInt(64);
-        g["TRF_ABSOFFSET"] = ZScriptValue.FromInt(128);
-        g["TRF_ABSANGLE"] = ZScriptValue.FromInt(256);
+        RegisterLineTraceFlagConstants(g);
 
         g["QF_RELATIVE"] = ZScriptValue.FromInt(1);
         g["QF_SCALEDOWN"] = ZScriptValue.FromInt(2);
@@ -427,6 +401,43 @@ public static partial class ZScriptNativeRegistry
         target["MAX_STATNUM"] = ZScriptValue.FromInt(ZScriptThinker.MaxStatNum);
     }
 
+    private static void RegisterTraceConstants(Dictionary<string, ZScriptValue> target)
+    {
+        target["TRACE_HitNone"] = ZScriptValue.FromInt(0);
+        target["TRACE_HitFloor"] = ZScriptValue.FromInt(1);
+        target["TRACE_HitCeiling"] = ZScriptValue.FromInt(2);
+        target["TRACE_HitWall"] = ZScriptValue.FromInt(3);
+        target["TRACE_HitActor"] = ZScriptValue.FromInt(4);
+        target["TRACE_CrossingPortal"] = ZScriptValue.FromInt(5);
+        target["TRACE_HasHitSky"] = ZScriptValue.FromInt(6);
+        target["TRACE_Continue"] = ZScriptValue.FromInt(0);
+        target["TRACE_Stop"] = ZScriptValue.FromInt(1);
+        target["TRACE_Skip"] = ZScriptValue.FromInt(2);
+        target["TRACE_Abort"] = ZScriptValue.FromInt(3);
+        target["TRACE_NoSky"] = ZScriptValue.FromInt(1);
+        target["TRACE_PortalRestrict"] = ZScriptValue.FromInt(2);
+        target["TRACE_PCross"] = ZScriptValue.FromInt(4);
+        target["TRACE_Impact"] = ZScriptValue.FromInt(8);
+        target["TRACE_ReportPortals"] = ZScriptValue.FromInt(16);
+        target["TIER_Middle"] = ZScriptValue.FromInt(0);
+        target["TIER_Upper"] = ZScriptValue.FromInt(1);
+        target["TIER_Lower"] = ZScriptValue.FromInt(2);
+        target["TIER_FFloor"] = ZScriptValue.FromInt(3);
+    }
+
+    private static void RegisterLineTraceFlagConstants(Dictionary<string, ZScriptValue> target)
+    {
+        target["TRF_ALLACTORS"] = ZScriptValue.FromInt(1);
+        target["TRF_THRUACTORS"] = ZScriptValue.FromInt(2);
+        target["TRF_THRUSPECIES"] = ZScriptValue.FromInt(4);
+        target["TRF_THRUHITSCAN"] = ZScriptValue.FromInt(8);
+        target["TRF_SOLIDACTORS"] = ZScriptValue.FromInt(16);
+        target["TRF_NOSKY"] = ZScriptValue.FromInt(32);
+        target["TRF_ABSPOSITION"] = ZScriptValue.FromInt(64);
+        target["TRF_ABSOFFSET"] = ZScriptValue.FromInt(128);
+        target["TRF_ABSANGLE"] = ZScriptValue.FromInt(256);
+    }
+
 
     private static void RegisterExtendedConstants(ZScriptCompiledProgram program)
     {
@@ -582,6 +593,7 @@ public static partial class ZScriptNativeRegistry
         g["WARPF_ABSOLUTEPOSITION"] = ZScriptValue.FromInt(1024);
         g["WARPF_BOB"] = ZScriptValue.FromInt(2048);
         g["WARPF_MOVEPTR"] = ZScriptValue.FromInt(4096);
+        g["WARPF_USETID"] = ZScriptValue.FromInt(8192);
         g["WARPF_USEPTR"] = ZScriptValue.FromInt(8192);
         g["WARPF_COPYVELOCITY"] = ZScriptValue.FromInt(16384);
         g["WARPF_COPYPITCH"] = ZScriptValue.FromInt(32768);

@@ -321,7 +321,9 @@ public static partial class ZScriptNativeRegistry
         RegisterExtendedInventoryBindings2(program, weaponCls, basicArmorCls, basicArmorPickupCls, basicArmorBonusCls, out var dropItemCls, out var weaponSlotsCls);
         RegisterExtendedObjectBindings2(program, objCls, actorCls, texIdCls, fontCls, teamCls);
         RegisterExtendedWorldBindings2(program, actorCls, levelCls, sectorCls, secPlaneCls, f3dFloorCls, lineCls, texIdCls, lineTraceDataCls, visualThinkerCls, out var terrainDefCls);
+        var randomSpawnerCls = program.FindClass("RandomSpawner")!;
         RegisterExtendedActorBindings2(actorCls, invCls, weaponCls, ammoCls, dropItemCls, terrainDefCls);
+        RegisterRandomSpawnerBindings(randomSpawnerCls, actorCls);
         RegisterExtendedPlayerBindings2(playerPawnCls, playerInfoCls, weaponSlotsCls);
         RegisterExtendedUiMenuBindings2(program, actorCls, ammoCls, staticHandlerCls, statusScreenCls, optMenuCls, optMenuItemCls, cvarCls, statusBarCls, fontCls, screenCls, texIdCls, texManCls, bindingsCls, consoleCls);
     }
@@ -468,6 +470,10 @@ public static partial class ZScriptNativeRegistry
             return e.Definition;
         if (obj.NativeHost is Weapon w)
             return w.Definition;
+        if (obj.NativeHost is IPowerup p)
+            return p.PowerupDefinition;
+        if (obj.NativeHost is ZScriptPlayerAmmoProxy ap && ap.Definition != null)
+            return ap.Definition;
         if (obj.NativeHost is EntityDefinition ed)
             return ed;
         return GetRuntime(vm)?.World.EntityManager.DefinitionComposer.GetByName(obj.Class.Name);

@@ -360,34 +360,39 @@ public class EntityManager : IDisposable
         }
     }
 
-    public Entity? Create(ReadOnlySpan<char> className, in Vec3D pos, bool initSpawn = false, Action<Entity>? beforeInit = null, bool skipNoDelay = false)
+    public Entity? Create(ReadOnlySpan<char> className, in Vec3D pos, bool initSpawn = false, Action<Entity>? beforeInit = null, bool skipNoDelay = false, bool skipReplacement = false)
     {
-        var def = DefinitionComposer.GetByName(className);
-        return def != null ? Create(def, pos, 0.0, 0.0, 0, default, initSpawn: initSpawn, beforeInit: beforeInit, skipNoDelay: skipNoDelay) : null;
+        var def = skipReplacement
+            ? (DefinitionComposer.GetByExactName(className.ToString()) ?? DefinitionComposer.GetByName(className))
+            : DefinitionComposer.GetByName(className);
+        return def != null ? Create(def, pos, 0.0, 0.0, 0, default, initSpawn: initSpawn, beforeInit: beforeInit, skipNoDelay: skipNoDelay, skipReplacement: skipReplacement) : null;
     }
 
-    public Entity Create(EntityDefinition definition, Vec3D position, double zHeight, double angle, int tid, in SpecialArgs args, bool initSpawn = false, int editorId = -1, Action<Entity>? beforeInit = null, bool skipNoDelay = false)
+    public Entity Create(EntityDefinition definition, Vec3D position, double zHeight, double angle, int tid, in SpecialArgs args, bool initSpawn = false, int editorId = -1, Action<Entity>? beforeInit = null, bool skipNoDelay = false, bool skipReplacement = false)
     {
-        if (World.SkillDefinition.ReplaceActors.Count > 0 &&
-            World.SkillDefinition.ReplaceActors.TryGetValue(definition.Name, out string? skillRepName))
+        if (!skipReplacement)
         {
-            var skillRepDef = DefinitionComposer.GetByName(skillRepName);
-            if (skillRepDef != null)
-                definition = skillRepDef;
-        }
-
-        if (World.ZScriptRuntime?.Events.HasCheckReplacementHandlers == true)
-        {
-            string? replacementName = World.ZScriptRuntime.Events.CheckReplacement(definition.Name);
-            if (!string.IsNullOrEmpty(replacementName))
+            if (World.SkillDefinition.ReplaceActors.Count > 0 &&
+                World.SkillDefinition.ReplaceActors.TryGetValue(definition.Name, out string? skillRepName))
             {
-                var repDef = DefinitionComposer.GetByName(replacementName);
-                if (repDef != null)
-                    definition = repDef;
+                var skillRepDef = DefinitionComposer.GetByName(skillRepName);
+                if (skillRepDef != null)
+                    definition = skillRepDef;
+            }
+
+            if (World.ZScriptRuntime?.Events.HasCheckReplacementHandlers == true)
+            {
+                string? replacementName = World.ZScriptRuntime.Events.CheckReplacement(definition.Name);
+                if (!string.IsNullOrEmpty(replacementName))
+                {
+                    var repDef = DefinitionComposer.GetByName(replacementName);
+                    if (repDef != null)
+                        definition = repDef;
+                }
             }
         }
 
-        if (definition.IsRandomSpawner)
+        if (definition.IsRandomSpawner && !definition.HasScriptRandomSpawnerLogic)
             definition = ResolveRandomSpawnerDefinition(definition) ?? definition;
 
         EntityCount++;
@@ -672,14 +677,14 @@ public class EntityManager : IDisposable
                 continue;
             }
 
-            if (definition.IsType("RandomSpawner"))
+            if (definition.IsType("RandomSpawner") && !definition.HasScriptRandomSpawnerLogic)
             {
                 definition = ResolveRandomSpawnerDefinition(definition);
                 if (definition == null)
                     continue;
             }
 
-            if (!definition.SpawnState.HasValue)
+            if (!definition.SpawnState.HasValue && !definition.HasScriptRandomSpawnerLogic)
                 continue;
 
             if ((World.Config.Game.NoMonsters || World.Config.Game.NoMonstersLevel) && definition.Flags.CountKill())
@@ -1538,8 +1543,9 @@ public class EntityManager : IDisposable
     public void UpdateTo(IWorld world)
     {
         World = world;
+        DefinitionComposer = world.ArchiveCollection.EntityDefinitionComposer;
         ClearEntities();
-        SpawnLocations.Clear();
+        SpawnLocations.UpdateTo(world);
         TidToEntity.Clear();
         Players.Clear();
         RemovedPlayers.Clear();

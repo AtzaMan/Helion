@@ -163,8 +163,10 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public bool HasCrashed;
     public bool IsIceCorpse;
     public bool DontCorpse;
+    public bool BossDeath;
     public bool NoExplodeFloor;
     public bool BounceOnCeilings;
+    public bool UseBounceState;
     public bool CeilingHugger;
     public bool FloorHugger;
     public bool WasExtremeDeath;
@@ -422,6 +424,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public Vec3D PrevPosition;
     public Vec3D SpawnPoint;
     public int SpawnGametick;
+    public int ScriptAge;
+    public int ScriptBounceCount;
 
     public Vec3D CenterPoint => new(Position.X, Position.Y, Position.Z + (Height / 2));
     public Vec3D ProjectileAttackPos => new(Position.X, Position.Y, Position.Z + 32 + GetPlayerAttackZDelta());
@@ -561,6 +565,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         Sector sector, IWorld world, in SpecialArgs args)
     {
         IsDisposed = false;
+        BlockRange.StartX = Constants.ClearBlock;
         InPhysicsBlockmap = false;
         MasterChildHead = null;
         MasterChildNext = null;
@@ -581,6 +586,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         World = world;
         SpawnGametick = world.Gametick;
+        ScriptAge = 0;
+        ScriptBounceCount = 0;
         Index = index;
         Id = id;
         world.EntityManager.SetThingId(this, thingId);
@@ -652,6 +659,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         ScriptFrightened = (definition.ZDoomFlags & ZDoomEntityFlags.Frightened) != 0;
         ZDoomFlags = definition.ZDoomFlags;
         ScriptSpecies = null;
+        ScriptAge = 0;
+        ScriptBounceCount = 0;
         ScriptSpeedOverride = null;
         ScriptSpawnHealthOverride = 0;
         SpotInnerAngle = 0;
@@ -661,8 +670,10 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         HasCrashed = false;
         IsIceCorpse = false;
         DontCorpse = definition.DontCorpse;
+        BossDeath = definition.BossDeath;
         NoExplodeFloor = definition.NoExplodeFloor;
         BounceOnCeilings = definition.BounceOnCeilings;
+        UseBounceState = definition.UseBounceState;
         CeilingHugger = definition.CeilingHugger;
         FloorHugger = definition.FloorHugger;
         WasExtremeDeath = false;
@@ -719,8 +730,11 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     {
         World = world;
         SpawnGametick = world.Gametick;
+        ScriptAge = 0;
+        ScriptBounceCount = 0;
         Index = index;
         IsDisposed = false;
+        BlockRange.StartX = Constants.ClearBlock;
         InPhysicsBlockmap = false;
         MasterChildHead = null;
         MasterChildNext = null;
@@ -762,8 +776,10 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         SpriteOffset = Vec2D.Zero;
         WorldOffset = Vec3D.Zero;
         RenderFlags = entityModel.RenderFlags ?? definition.RenderFlags;
-        ScriptSpriteIndex = -1;
-        ScriptFrame = -1;
+        ScriptSpriteIndex = !string.IsNullOrEmpty(entityModel.ScriptSprite)
+            ? world.ArchiveCollection.EntityFrameTable.GetSpriteIndex(entityModel.ScriptSprite)
+            : -1;
+        ScriptFrame = entityModel.ScriptFrame ?? -1;
         if (ScriptInventory != null && ScriptInventory.Count > 0)
         {
             World?.ZScriptRuntime?.DetachAllScriptInventory(this);
@@ -812,6 +828,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         ScriptFrightened = (definition.ZDoomFlags & ZDoomEntityFlags.Frightened) != 0;
         ZDoomFlags = definition.ZDoomFlags;
         ScriptSpecies = null;
+        ScriptAge = 0;
+        ScriptBounceCount = 0;
         ScriptSpeedOverride = null;
         ScriptSpawnHealthOverride = 0;
         SpotInnerAngle = entityModel.SpotInnerAngle ?? 0;
@@ -820,8 +838,10 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         HasCrashed = entityModel.HasCrashed ?? false;
         IsIceCorpse = false;
         DontCorpse = definition.DontCorpse;
+        BossDeath = definition.BossDeath;
         NoExplodeFloor = definition.NoExplodeFloor;
         BounceOnCeilings = definition.BounceOnCeilings;
+        UseBounceState = definition.UseBounceState;
         CeilingHugger = definition.CeilingHugger;
         FloorHugger = definition.FloorHugger;
         WasExtremeDeath = false;
@@ -912,6 +932,10 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         entityModel.ScaleX = Scale.X != (Definition.Properties.ScaleX ?? Definition.Properties.Scale) ? Scale.X : null;
         entityModel.ScaleY = Scale.Y != (Definition.Properties.ScaleY ?? Definition.Properties.Scale) ? Scale.Y : null;
         entityModel.RenderFlags = RenderFlags != 0 ? RenderFlags : null;
+        entityModel.ScriptSprite = ScriptSpriteIndex >= 0
+            ? World.ArchiveCollection.EntityFrameTable.GetSpriteName(ScriptSpriteIndex)
+            : null;
+        entityModel.ScriptFrame = ScriptFrame >= 0 ? ScriptFrame : null;
         entityModel.SpawnPointX = SpawnPoint.X;
         entityModel.SpawnPointY = SpawnPoint.Y;
         entityModel.SpawnPointZ = SpawnPoint.Z;
@@ -1372,6 +1396,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (Flags.Dormant())
             return;
 
+        ScriptAge++;
+
         if (FrozenTics > 0)
             FrozenTics--;
 
@@ -1651,6 +1677,20 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             SetDeathRandomizeTicks();
     }
 
+    public void ExplodeMissileToState(int stateIdx)
+    {
+        if (IsDisposed)
+            return;
+
+        SetDeath(null, DamageType.Normal, false);
+
+        if (!IsDisposed)
+            FrameState.SetFrameIndex(this, stateIdx);
+
+        if (!IsDisposed)
+            SetDeathRandomizeTicks();
+    }
+
     private void SetDeathRandomizeTicks()
     {
         if (FrameState.CurrentTick == -1)
@@ -1744,8 +1784,10 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         {
             Flags = Definition.Flags;
             DontCorpse = Definition.DontCorpse;
+            BossDeath = Definition.BossDeath;
             NoExplodeFloor = Definition.NoExplodeFloor;
             BounceOnCeilings = Definition.BounceOnCeilings;
+            UseBounceState = Definition.UseBounceState;
             CeilingHugger = Definition.CeilingHugger;
             FloorHugger = Definition.FloorHugger;
         }
@@ -2540,6 +2582,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
                 AngleRadians = Math.Atan2(Velocity.Y, Velocity.X);
 
             PlayBounceSound(isWall: false);
+            TryEnterBounceState(isFloorHit ? "Floor" : "Ceiling");
             m_bouncedThisHit = true;
             return;
         }
@@ -2555,7 +2598,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
                 return;
             }
 
-            var bounceVelocity = MathHelper.BounceVelocity(velocity.XY, World.Blockmap.BlockLines[BlockingBlockLineIndex].Segment);
+            var bounceVelocity = ReflectVelocityOffSegment(velocity.XY, World.Blockmap.BlockLines[BlockingBlockLineIndex].Segment);
             double wallFactor = Properties.WallBounceFactor;
             Velocity.X = bounceVelocity.X * wallFactor;
             Velocity.Y = bounceVelocity.Y * wallFactor;
@@ -2564,8 +2607,138 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
                 AngleRadians = Math.Atan2(Velocity.Y, Velocity.X);
 
             PlayBounceSound(isWall: true);
+            TryEnterBounceState("Wall");
             m_bouncedThisHit = true;
         }
+    }
+
+    private static Vec2D ReflectVelocityOffSegment(in Vec2D velocity, in Helion.Geometry.Segments.Seg2D segment)
+    {
+        double dx = segment.End.X - segment.Start.X;
+        double dy = segment.End.Y - segment.Start.Y;
+        double lenSq = dx * dx + dy * dy;
+        if (lenSq < 1e-12)
+            return -velocity;
+
+        double invLen = 1.0 / Math.Sqrt(lenSq);
+        double nx = -dy * invLen;
+        double ny = dx * invLen;
+        double dot = velocity.X * nx + velocity.Y * ny;
+        if (Math.Abs(dot) < 1e-6)
+            return -velocity;
+
+        return new Vec2D(velocity.X - 2.0 * dot * nx, velocity.Y - 2.0 * dot * ny);
+    }
+
+    public bool TryEnterBounceState(string? surfaceLabel)
+    {
+        if (IsDisposed || !UseBounceState)
+            return false;
+
+        if (!string.IsNullOrEmpty(surfaceLabel) &&
+            Definition.States.Labels.TryGetValue($"Bounce.{surfaceLabel}", out int surfaceState))
+        {
+            FrameState.SetFrameIndex(this, surfaceState);
+            return true;
+        }
+
+        if (Definition.States.Labels.TryGetValue("Bounce", out int bounceState))
+        {
+            FrameState.SetFrameIndex(this, bounceState);
+            return true;
+        }
+
+        return false;
+    }
+
+    public bool TryScriptBounceWall()
+    {
+        if (IsDisposed || !CanBounceOnWall())
+            return false;
+
+        Helion.Geometry.Segments.Seg2D seg;
+        if (BlockingBlockLineIndex != -1 && (uint)BlockingBlockLineIndex < (uint)World.Blockmap.BlockLines.Length)
+            seg = World.Blockmap.BlockLines[BlockingBlockLineIndex].Segment;
+        else if (ScriptBlockingLine != null)
+            seg = ScriptBlockingLine.Segment;
+        else
+            return false;
+
+        if (Properties.BounceCount > 0 && --m_remainingBounces <= 0)
+        {
+            m_zdoomBounceActive = false;
+            return false;
+        }
+
+        var bounceVelocity = ReflectVelocityOffSegment(Velocity.XY, seg);
+        double wallFactor = Properties.WallBounceFactor;
+        Velocity.X = bounceVelocity.X * wallFactor;
+        Velocity.Y = bounceVelocity.Y * wallFactor;
+        if (Velocity.X != 0 || Velocity.Y != 0)
+            AngleRadians = Math.Atan2(Velocity.Y, Velocity.X);
+
+        PlayBounceSound(isWall: true);
+        TryEnterBounceState("Wall");
+        WakeForTick();
+        return true;
+    }
+
+    public bool TryScriptBouncePlane(SectorPlane? plane)
+    {
+        if (IsDisposed)
+            return false;
+
+        bool isFloor = plane != null ? plane.Facing == SectorPlaneFace.Floor : Velocity.Z <= 0;
+        var checkPlane = plane ?? (isFloor ? HighestFloorSector.Floor : LowestCeilingSector.Ceiling);
+        if (World.ArchiveCollection.TextureManager.IsSkyTexture(checkPlane.TextureHandle) &&
+            (ZDoomFlags & ZDoomEntityFlags.SkyExplode) == 0)
+        {
+            World.EntityManager.Destroy(this);
+            return false;
+        }
+
+        if ((isFloor ? !CanBounceOnFloor() : !CanBounceOnCeiling()) ||
+            (Properties.BounceCount > 0 && --m_remainingBounces <= 0))
+        {
+            m_zdoomBounceActive = false;
+            World.ExplodeScriptMissile(this, null, null, onSky: false);
+            return false;
+        }
+
+        double factor = Properties.BounceFactor;
+        if (Properties.BounceType is DecorateBounceType.Heretic or DecorateBounceType.HereticCompat)
+        {
+            Velocity = new Vec3D(Velocity.X, Velocity.Y, -Velocity.Z);
+            m_zdoomBounceActive = false;
+            PlayBounceSound(isWall: false);
+            TryEnterBounceState(isFloor ? "Floor" : "Ceiling");
+            WakeForTick();
+            return true;
+        }
+
+        double newVelZ = -Velocity.Z * factor;
+        if (isFloor && (newVelZ <= 0.0 || (!Flags.NoGravity() && HasZDoomBounceAutoOff() && newVelZ < 3.0)))
+        {
+            m_zdoomBounceActive = false;
+            World.ExplodeScriptMissile(this, null, null, onSky: false);
+            return false;
+        }
+
+        if (!isFloor && newVelZ >= 0.0)
+        {
+            m_zdoomBounceActive = false;
+            World.ExplodeScriptMissile(this, null, null, onSky: false);
+            return false;
+        }
+
+        Velocity = new Vec3D(Velocity.X * factor, Velocity.Y * factor, newVelZ);
+        if (Velocity.X != 0 || Velocity.Y != 0)
+            AngleRadians = Math.Atan2(Velocity.Y, Velocity.X);
+
+        PlayBounceSound(isWall: false);
+        TryEnterBounceState(isFloor ? "Floor" : "Ceiling");
+        WakeForTick();
+        return true;
     }
 
     private void PlayBounceSound(bool isWall)
@@ -2797,6 +2970,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         ScriptFrightened = false;
         ZDoomFlags = ZDoomEntityFlags.None;
         ScriptSpecies = null;
+        ScriptAge = 0;
+        ScriptBounceCount = 0;
         ScriptSpeedOverride = null;
         ScriptSpawnHealthOverride = 0;
         SpotInnerAngle = 0;
@@ -2806,8 +2981,10 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         HasCrashed = false;
         IsIceCorpse = false;
         DontCorpse = false;
+        BossDeath = false;
         NoExplodeFloor = false;
         BounceOnCeilings = false;
+        UseBounceState = false;
         CeilingHugger = false;
         FloorHugger = false;
         WasExtremeDeath = false;

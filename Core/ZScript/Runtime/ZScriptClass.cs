@@ -430,6 +430,7 @@ public class ZScriptObject
     public bool IsDestroyed { get; set; }
     public bool IsDefaultObject { get; set; }
     public object? NativeHost { get; set; }
+    internal ZScriptObject? NextInvChain;
 
     public long[] IntFields { get; }
     public double[] FloatFields { get; }
@@ -686,13 +687,16 @@ public sealed class ZScriptCompiledProgram
 {
     public ZScriptNameTable Names { get; } = new();
     public Dictionary<string, ZScriptClass> Classes { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, ZScriptClass> DecorateClassProxies { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<ZScriptClass> OrderedClasses { get; } = [];
     public Dictionary<string, ZScriptValue> GlobalConstants { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<ZScriptDiagnostic> Diagnostics { get; } = [];
 
     public bool HasErrors => Diagnostics.Exists(d => d.Severity == ZScriptDiagnosticSeverity.Error);
 
-    public ZScriptClass? FindClass(string name) => Classes.TryGetValue(name, out var cls) ? cls : null;
+    public ZScriptClass? FindClass(string name) =>
+        Classes.TryGetValue(name, out var cls) ? cls
+        : (DecorateClassProxies.TryGetValue(name, out cls) ? cls : null);
 
     public static ZScriptClass? ResolveReplacement(ZScriptClass? cls)
     {
