@@ -91,7 +91,7 @@ public class SectorDamageSpecial
             return;
 
         if (m_alwaysDamage || !player.Inventory.IsPowerupActive(PowerupType.IronFeet) || (m_radSuitLeakChance > 0 && m_world.Random.NextByte() < m_radSuitLeakChance))
-            m_world.DamageEntity(player, null, m_damage, DamageType.Normal, sectorSource: m_sector);
+            m_world.DamageEntity(player, null, m_damage, DamageType.Normal, sectorSource: m_sector, customDamageType: "Slime");
     }
 
     protected bool ShouldDamage(Entity entity, DamageTickOptions options)

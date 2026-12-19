@@ -585,18 +585,19 @@ public class PowerupBase : IPowerup
         EnsureScriptInstance(invokeInit: true);
     }
 
-    private void EnsureScriptInstance(bool invokeInit)
+    public Helion.ZScript.Runtime.ZScriptObject? EnsureScriptInstance(bool invokeInit = false)
     {
         if (ScriptInstance != null && !ScriptInstance.IsDestroyed)
-            return;
+            return ScriptInstance;
         var scriptCls = PowerupDefinition.ScriptClass;
         var rt = m_player.World?.ZScriptRuntime;
         if (scriptCls == null || rt == null)
-            return;
+            return null;
 
         ScriptInstance = scriptCls.CreateInstance(rt.Thinkers.AllocateObjectId(), this);
         if (invokeInit && scriptCls.FindMethod("InitEffect") is { NativeImpl: null } initEffect)
             rt.SafeInvoke(initEffect, ScriptInstance);
+        return ScriptInstance;
     }
 
     public void Destroy()

@@ -140,6 +140,7 @@ public class EntityDefinitionComposer
         m_definitionsByExactName[definition.Name] = definition;
         if (!string.IsNullOrEmpty(replacesName))
         {
+            definition.ReplacesName = replacesName;
             m_definitions[replacesName] = definition;
             if (definition.IsAmmo)
                 m_ammoReplacementDefinitions[replacesName] = definition;
@@ -254,12 +255,29 @@ public class EntityDefinitionComposer
 
     public void RegisterReplacement(string replacesName, EntityDefinition replacement)
     {
+        if (!string.IsNullOrEmpty(replacesName))
+            replacement.ReplacesName = replacesName;
         var replaced = GetByExactName(replacesName);
         if (replaced != null && (replaced.EditorId != null || replaced.IsMapPlaceable))
             replacement.IsMapPlaceable = true;
         m_definitions[replacesName] = replacement;
         if (replacement.IsAmmo)
             m_ammoReplacementDefinitions[replacesName] = replacement;
+    }
+
+    public EntityDefinition? GetStaticReplacee(EntityDefinition definition)
+    {
+        EntityDefinition current = definition;
+        EntityDefinition? lastResolved = null;
+        for (int depth = 0; depth < 16 && !string.IsNullOrEmpty(current.ReplacesName); depth++)
+        {
+            var replaced = GetByExactName(current.ReplacesName);
+            if (replaced == null || ReferenceEquals(replaced, current) || ReferenceEquals(replaced, definition))
+                break;
+            lastResolved = replaced;
+            current = replaced;
+        }
+        return lastResolved;
     }
 
     private static void ApplyFlagsAndPropertiesFrom(EntityDefinition definition, IList<ActorDefinition> parents)

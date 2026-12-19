@@ -593,10 +593,18 @@ public struct FrameState
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private TickStatus ExecuteTick(Entity entity)
     {
-        if (Frame.BranchType == ActorStateBranch.Stop && (Options & FrameStateOptions.DestroyOnStop) != 0)
+        if (Frame.BranchType == ActorStateBranch.Stop)
         {
-            WorldStatic.EntityManager.Destroy(entity);
-            return TickStatus.Stop;
+            if ((Options & FrameStateOptions.PlayerSprite) != 0)
+            {
+                SetFrameIndexMember(entity, Constants.NullFrameIndex);
+                return TickStatus.Stop;
+            }
+            if ((Options & FrameStateOptions.DestroyOnStop) != 0)
+            {
+                WorldStatic.EntityManager.Destroy(entity);
+                return TickStatus.Stop;
+            }
         }
 
         SetFrameIndexInternal(entity, Frame.NextFrameIndex);

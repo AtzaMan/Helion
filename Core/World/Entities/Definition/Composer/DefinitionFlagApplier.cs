@@ -45,6 +45,8 @@ public static class DefinitionFlagApplier
         
         if (flags.Boss != null)
             definition.Flags.SetBoss(flags.Boss.Value);
+        if (flags.BossDeath.HasValue)
+            definition.BossDeath = flags.BossDeath.Value;
                
         if (flags.Corpse != null)
             definition.Flags.SetCorpse(flags.Corpse.Value);
@@ -308,6 +310,8 @@ public static class DefinitionFlagApplier
         ApplyZDoomFlag(definition, flags.BounceOnWalls, ZDoomEntityFlags.BounceOnWalls);
         if (flags.BounceOnCeilings.HasValue)
             definition.BounceOnCeilings = flags.BounceOnCeilings.Value;
+        if (flags.UseBounceState.HasValue)
+            definition.UseBounceState = flags.UseBounceState.Value;
         ApplyZDoomFlag(definition, flags.BounceOnActors, ZDoomEntityFlags.BounceOnActors);
         if (flags.BounceAutoOff.HasValue)
             definition.Properties.BounceAutoOff = flags.BounceAutoOff.Value;

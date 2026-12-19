@@ -66,7 +66,7 @@ actor BasicArmor : Armor
 
 actor BasicArmorBonus : Armor
 {
-    Armor.SavePercent 0.333333
+    Armor.SavePercent 33.335
     Inventory.MaxAmount 0
     
     +INVENTORY.ALWAYSPICKUP

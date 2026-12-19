@@ -85,15 +85,40 @@ public sealed class Inventory
         Weapons = new Weapons(this, BuildWeaponSlots(owner, composer), composer);
         ItemsBySpan = Items.GetAlternateLookup<ReadOnlySpan<char>>();
 
+        // Pass 1: restore canonical base-inventory items first so stale ammo-subclass duplicates from older
+        // savegames (e.g. PB_ShellBox saved alongside PB_Shell) never overwrite or collide with the real base ammo.
         for (int i = 0; i < playerModel.Inventory.Items.Count; i++)
         {
             InventoryItemModel item = playerModel.Inventory.Items[i];
             EntityDefinition? definition = EntityDefinitionComposer.GetByExactName(item.Name);
-            if (definition != null)
-            {
-                InventoryItem inventoryItem = new(definition, item.Amount);
-                AddItem(definition, inventoryItem);
-            }
+            if (definition == null)
+                continue;
+
+            string baseName = GetBaseInventoryName(definition);
+            if (!definition.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (Items.ContainsKey(baseName))
+                continue;
+
+            InventoryItem inventoryItem = new(definition, item.Amount);
+            AddItem(definition, inventoryItem);
+        }
+
+        // Pass 2: migrate any non-canonical ammo-subclass entries only if the base ammo was not already restored.
+        for (int i = 0; i < playerModel.Inventory.Items.Count; i++)
+        {
+            InventoryItemModel item = playerModel.Inventory.Items[i];
+            EntityDefinition? definition = EntityDefinitionComposer.GetByExactName(item.Name);
+            if (definition == null)
+                continue;
+
+            string baseName = GetBaseInventoryName(definition);
+            if (definition.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase) || Items.ContainsKey(baseName))
+                continue;
+
+            EntityDefinition baseDef = EntityDefinitionComposer.GetAmmoDefinition(baseName) ?? definition;
+            InventoryItem inventoryItem = new(baseDef, item.Amount);
+            AddItem(baseDef, inventoryItem);
         }
 
         for (int i = 0; i < playerModel.Inventory.Weapons.Count; i++)
@@ -221,6 +246,20 @@ public sealed class Inventory
         return GetPowerup(type) != null;
     }
 
+    public bool HasScriptDamagePowerup
+    {
+        get
+        {
+            for (int i = 0; i < Powerups.Count; i++)
+            {
+                var cls = Powerups[i].PowerupDefinition.ScriptClass;
+                if (cls != null && (cls.HasCustomModifyDamage || cls.HasCustomAbsorbDamage))
+                    return true;
+            }
+            return false;
+        }
+    }
+
     public IPowerup? GetPowerup(PowerupType type)
     {
         for (int i = 0; i < Powerups.Count; i++)
@@ -320,7 +359,7 @@ public sealed class Inventory
         if (Items.TryGetValue(name, out InventoryItem? item))
         {
             // If the player is maxed on this item, return true if AlwaysPickup is set to remove from the world
-            bool alwaysPickup = flags != null && flags.Value.InventoryAlwaysPickup();
+            bool alwaysPickup = flags.HasValue ? flags.Value.InventoryAlwaysPickup() : definition.Flags.InventoryAlwaysPickup();
             if (isKey || item.Amount >= maxAmount)
                 return alwaysPickup;
 
@@ -774,6 +813,9 @@ public sealed class Inventory
                 continue;
 
             string baseName = GetBaseInventoryName(ammo);
+            if (!ammo.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase) &&
+                definitionComposer.GetByExactName(baseName) is { Properties.Ammo.BackpackAmount: > 0 })
+                continue;
             if (m_addedBaseNames.Contains(baseName))
                 continue;
 
@@ -797,6 +839,12 @@ public sealed class Inventory
         foreach (var ammo in ammoDefinitions)
         {
             if (ammo.Name.EqualsIgnoreCase(AmmoClassName))
+                continue;
+            string baseName = GetBaseInventoryName(ammo);
+            if (!ammo.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase) &&
+                definitionComposer.GetByExactName(baseName) != null)
+                continue;
+            if (ammo.Properties.Inventory.MaxAmount <= 0 && ammo.Properties.Ammo.BackpackMaxAmount <= 0)
                 continue;
             int cap = Owner.GetAmmoCapacity(ammo);
             Add(ammo, Math.Max(cap, Math.Max(ammo.Properties.Ammo.BackpackMaxAmount, ammo.Properties.Inventory.Amount)));
@@ -846,14 +894,20 @@ public sealed class Inventory
         return false;
     }
 
-    public bool HasItemOfClass(string name)
+    public bool HasItemOfClass(string name) => TryGetItemOfClass(name, out _);
+
+    public bool TryGetItemOfClass(string name, out InventoryItem found)
     {
         foreach (var item in ItemList)
         {
             if (item.Definition.IsType(name))
+            {
+                found = item;
                 return true;
+            }
         }
 
+        found = null!;
         return false;
     }
 

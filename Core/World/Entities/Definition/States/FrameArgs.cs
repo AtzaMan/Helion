@@ -287,6 +287,8 @@ namespace Helion.World.Entities.Definition.States
                     return new DecorateVal(EntityActionFunctions.EvalJumpIfTracerCloser(entity, new FrameArgs(rawArgs)) ? 1.0 : 0.0);
                 case "A_JUMPIFMASTERCLOSER":
                     return new DecorateVal(EntityActionFunctions.EvalJumpIfMasterCloser(entity, new FrameArgs(rawArgs)) ? 1.0 : 0.0);
+                case "OVERLAYID":
+                    return new DecorateVal(FrameState.ActivePlayerSpriteLayer);
             }
 
             if (entity.World.ZScriptRuntime is not { } zsRuntime)
@@ -562,6 +564,17 @@ namespace Helion.World.Entities.Definition.States
             if (count == 0)
                 count = ZScriptWorldRuntime.CountScriptInventory(entity, item);
             return count;
+        }
+
+        private static double EvalGetAmmoCapacityHelper(Entity? entity, string item)
+        {
+            if (entity == null || string.IsNullOrEmpty(item))
+                return 0.0;
+            var composer = WorldStatic.World?.EntityManager.DefinitionComposer;
+            var def = composer?.GetAmmoDefinition(item) ?? composer?.GetByName(item);
+            if (def == null)
+                return 0.0;
+            return entity.PlayerObj != null ? entity.PlayerObj.GetAmmoCapacity(def) : def.Properties.Inventory.MaxAmount;
         }
 
         private static double EvalCVarHelper(Entity? entity, string name)
@@ -1147,7 +1160,7 @@ namespace Helion.World.Entities.Definition.States
             {
                 MatchSingle('(');
 
-                if (upper is "COUNTINV" or "CHECKINVENTORY")
+                if (upper is "COUNTINV" or "CHECKINVENTORY" or "FINDINVENTORY")
                 {
                     string item = ReadStringOrIdent();
                     while (m_pos < m_s.Length && !MatchSingle(')'))
@@ -1155,6 +1168,16 @@ namespace Helion.World.Entities.Definition.States
                     if (string.IsNullOrEmpty(item))
                         return new CompiledExpr(0.0);
                     return new CompiledExpr(e => EvalCountInvHelper(e, item));
+                }
+
+                if (upper == "GETAMMOCAPACITY")
+                {
+                    string item = ReadStringOrIdent();
+                    while (m_pos < m_s.Length && !MatchSingle(')'))
+                        m_pos++;
+                    if (string.IsNullOrEmpty(item))
+                        return new CompiledExpr(0.0);
+                    return new CompiledExpr(e => EvalGetAmmoCapacityHelper(e, item));
                 }
 
                 if (upper == "GETCVAR")
@@ -2185,7 +2208,7 @@ namespace Helion.World.Entities.Definition.States
                 MatchSingle('(');
                 string upper = name.ToUpperInvariant();
 
-                if (upper is "COUNTINV" or "CHECKINVENTORY")
+                if (upper is "COUNTINV" or "CHECKINVENTORY" or "FINDINVENTORY")
                 {
                     string item = ReadStringOrIdent();
                     int ptr = 0;
@@ -2208,6 +2231,14 @@ namespace Helion.World.Entities.Definition.States
                     if (count == 0)
                         count = ZScriptWorldRuntime.CountScriptInventory(checkEnt, item);
                     return new DecorateVal(count);
+                }
+
+                if (upper == "GETAMMOCAPACITY")
+                {
+                    string item = ReadStringOrIdent();
+                    while (m_pos < m_s.Length && !MatchSingle(')'))
+                        m_pos++;
+                    return new DecorateVal(EvalGetAmmoCapacityHelper(m_entity, item));
                 }
 
                 if (upper == "GETCVAR")

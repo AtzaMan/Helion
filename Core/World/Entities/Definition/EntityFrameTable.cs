@@ -61,6 +61,9 @@ public class EntityFrameTable
         return spriteIndex;
     }
 
+    public bool TryGetSpriteIndex(string spriteName, out int spriteIndex) =>
+        m_spriteNameToIndex.TryGetValue(spriteName, out spriteIndex);
+
     public string? GetSpriteName(int spriteIndex) =>
         (uint)spriteIndex < (uint)m_indexToSpriteName.Count ? m_indexToSpriteName[spriteIndex] : null;
 

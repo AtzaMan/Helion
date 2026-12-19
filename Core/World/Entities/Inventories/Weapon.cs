@@ -45,8 +45,8 @@ public class Weapon : InventoryItem, ITickable
 
         public static OverlayMetadata DefaultOverlay => new()
         {
-            Offset = new Vec2D(0, Constants.WeaponTop),
-            PrevOffset = new Vec2D(0, Constants.WeaponTop),
+            Offset = Vec2D.Zero,
+            PrevOffset = Vec2D.Zero,
             Scale = Vec2D.One,
             Pivot = Vec2D.Zero,
             Alpha = 1f,
@@ -315,6 +315,8 @@ public class Weapon : InventoryItem, ITickable
         {
             ClearOverlaySpriteOverrides(layer);
             var existingMeta = OverlayMeta.TryGetValue(layer, out var m) ? m : OverlayMetadata.DefaultOverlay;
+            existingMeta.Offset = Vec2D.Zero;
+            existingMeta.PrevOffset = Vec2D.Zero;
             existingMeta.SpawnedThisTick = deferSameTick;
             OverlayMeta[layer] = existingMeta;
         }

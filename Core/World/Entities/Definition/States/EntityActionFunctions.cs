@@ -302,6 +302,7 @@ public static partial class EntityActionFunctions
         ["A_SETGRAVITY"] = ZD_SetGravity,
         ["A_SETHEALTH"] = ZD_SetHealth,
         ["A_SETINVENTORY"] = ZD_SetInventory,
+        ["SETAMMOCAPACITY"] = ZD_SetAmmoCapacity,
         ["A_SETINVULNERABLE"] = ZD_SetInvulnerable,
         ["A_SETMASS"] = ZD_SetMass,
         ["A_SETMUGSHOTSTATE"] = ZD_SetMugshotState,
@@ -1888,7 +1889,8 @@ public static partial class EntityActionFunctions
         A_Fall(entity);
 
         var world = WorldStatic.World;
-        if (!world.AnyEntityAlive(entity.Definition.Id, EntityManager.NoTid, Sector.NoTag, entity))
+        int canonicalDefId = world.ResolveBossReplaceeDefinition(entity.Definition).Id;
+        if (!world.AnyBossEntityAlive(canonicalDefId, entity))
         {
             var sectors = world.FindBySectorTag(666);
             foreach (var sector in sectors)
@@ -2381,7 +2383,7 @@ public static partial class EntityActionFunctions
         var player = entity.PlayerObj;
         player.Weapon.ReadyState = true;
         player.WeaponOffset.Y = Constants.WeaponTop;
-        player.WeaponOffset.X = 1;
+        player.WeaponOffset.X = player.DefaultWeaponOffsetX;
 
         bool playReadySound;
         // If using dehacked then use hard-coded vanilla frame index check

@@ -2791,6 +2791,21 @@ public static partial class EntityActionFunctions
             TakeActorInventory(target, itemName, cur - amount);
     }
 
+    private static void ZD_SetAmmoCapacity(Entity entity)
+    {
+        var args = GetActionArgs(entity);
+        if (args.Count < 2)
+            return;
+        string ammoName = args.GetString(0);
+        int amount = Math.Max(0, args.EvalInt(1, entity, 0));
+        Entity? target = args.Count > 2 ? ResolveDecoratePointer(entity, args.EvalInt(2, entity, 0)) : entity;
+        if (target?.PlayerObj is not Player player || player.IsDisposed)
+            return;
+        var def = WorldStatic.EntityManager.DefinitionComposer.GetByName(ammoName);
+        if (def != null)
+            player.SetAmmoCapacity(def, amount);
+    }
+
     internal static bool EvalJumpIfTargetInLOS(Entity entity, FrameArgs args)
     {
         if (args.Count == 0)
@@ -2996,9 +3011,10 @@ public static partial class EntityActionFunctions
         bool stop = (flags & 128) != 0;
         bool toFloor = (flags & 256) != 0;
         bool testOnly = (flags & 512) != 0;
+        bool absPos = (flags & 1024) != 0;
         bool movePtr = (flags & 4096) != 0;
-        bool copyPitch = (flags & 8192) != 0;
         bool copyVelocity = (flags & 16384) != 0;
+        bool copyPitch = (flags & 32768) != 0;
 
         double heightOffset = args.Count > 7 ? args.EvalDouble(7, entity, 0.0) : 0.0;
         double radiusOffset = args.Count > 8 ? args.EvalDouble(8, entity, 0.0) : 0.0;
@@ -3013,9 +3029,11 @@ public static partial class EntityActionFunctions
 
         double totalX = xofs + radiusOffset * anchor.Radius;
         double totalZ = zofs + heightOffset * anchor.Height;
-        Vec3D newPos = absOfs
-            ? new Vec3D(anchor.Position.X + totalX, anchor.Position.Y + yofs, anchor.Position.Z + totalZ)
-            : new Vec3D(anchor.Position.X + ca * totalX + sa * yofs, anchor.Position.Y + sa * totalX - ca * yofs, anchor.Position.Z + totalZ);
+        Vec3D newPos = absPos
+            ? new Vec3D(totalX, yofs, totalZ)
+            : absOfs
+                ? new Vec3D(anchor.Position.X + totalX, anchor.Position.Y + yofs, anchor.Position.Z + totalZ)
+                : new Vec3D(anchor.Position.X + ca * totalX + sa * yofs, anchor.Position.Y + sa * totalX - ca * yofs, anchor.Position.Z + totalZ);
 
         if (toFloor)
             newPos.Z = WorldStatic.World.ToSubsector(newPos.X, newPos.Y).Sector.Floor.Z + totalZ;
@@ -3025,10 +3043,11 @@ public static partial class EntityActionFunctions
 
         if (!testOnly)
         {
+            mover.UnlinkFromWorld();
             mover.Position = newPos;
             mover.AngleRadians = newAng;
             if (copyPitch)
-                mover.PitchRadians = anchor.PitchRadians;
+                mover.PitchRadians = Math.Clamp(anchor.PitchRadians - pitchArg * DegToRad, -1.45, 1.45);
             else if (args.Count > 9)
                 mover.PitchRadians = Math.Clamp(-pitchArg * DegToRad, -1.45, 1.45);
             if (stop)
@@ -3037,7 +3056,6 @@ public static partial class EntityActionFunctions
                 mover.Velocity = anchor.Velocity;
             if (!interpolate)
                 mover.ResetInterpolation();
-            mover.UnlinkFromWorld();
             WorldStatic.World.Link(mover);
         }
 

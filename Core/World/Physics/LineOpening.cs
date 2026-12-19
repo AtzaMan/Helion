@@ -106,4 +106,10 @@ public class LineOpening
 
         return true;
     }
+
+    public void ClearReferences()
+    {
+        FloorSector = null;
+        CeilingSector = null;
+    }
 }

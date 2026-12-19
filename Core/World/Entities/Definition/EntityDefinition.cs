@@ -57,11 +57,14 @@ public class EntityDefinition
     public bool HasExplodeState;
     internal sbyte SameSpeciesBlockedMeleeState;
     public bool DontCorpse;
+    public bool BossDeath;
     public bool NoExplodeFloor;
     public bool BounceOnCeilings;
+    public bool UseBounceState;
     public bool CeilingHugger;
     public bool FloorHugger;
     public bool InventoryNoScreenBlink;
+    public string? ReplacesName;
     public string? BaseInventoryName;
     public EntityDefinition? BaseInventoryDefinition;
     public string DehackedName = string.Empty;
@@ -104,6 +107,7 @@ public class EntityDefinition
     public bool HasScriptTouch;
     public bool HasScriptUsed;
     public bool HasScriptCanRaise;
+    public bool HasScriptRandomSpawnerLogic;
 
     private readonly HashSet<string> ParentClassLookup = new(StringComparer.OrdinalIgnoreCase);
 
