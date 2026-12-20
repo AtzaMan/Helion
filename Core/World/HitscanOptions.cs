@@ -8,5 +8,6 @@ public enum HitScanOptions
     Default = 0,
     PassThroughEntities = 1,
     DrawRail = 2,
-    NoIgnoreSky = 4
+    NoIgnoreSky = 4,
+    IgnoreEntities = 8
 }

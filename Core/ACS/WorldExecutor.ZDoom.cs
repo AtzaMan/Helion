@@ -2621,7 +2621,7 @@ public partial class WorldExecutor
         Vec3D wallHit = Vec3D.Zero;
         double tanPitch = Math.Tan(Math.Clamp(pitchRad, -1.5, 1.5));
         var bi = m_world.FireHitScan(origin, start, end, angleRad, pitchRad, distance, Constants.HitscanTestDamage,
-            Helion.World.HitScanOptions.PassThroughEntities | Helion.World.HitScanOptions.NoIgnoreSky,
+            Helion.World.HitScanOptions.IgnoreEntities | Helion.World.HitScanOptions.NoIgnoreSky,
             tanPitch, ref wallHit, out var hitSector, out var hitPlane3D);
         if ((bi.HasValue && bi.Value.GetIndex(out _) == Helion.World.Physics.Blockmap.IntersectType.Line) ||
             hitSector != null || hitPlane3D != null)

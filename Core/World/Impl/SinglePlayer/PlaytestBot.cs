@@ -3904,7 +3904,7 @@ public sealed class PlaytestBot
         Vec3D intersect = Vec3D.Zero;
         var bi = world.FireHitScan(player, start, end, angle, pitch, dist2D,
             Constants.HitscanTestDamage,
-            HitScanOptions.PassThroughEntities | HitScanOptions.NoIgnoreSky,
+            HitScanOptions.IgnoreEntities | HitScanOptions.NoIgnoreSky,
             tanPitch, ref intersect, out var hitSector, out var hitPlane3D);
         if (hitSector != null || hitPlane3D != null)
             return false;

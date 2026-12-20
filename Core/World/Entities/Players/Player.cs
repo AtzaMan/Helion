@@ -968,7 +968,7 @@ public class Player : Entity
         var end = new Vec3D(cameraPos.X, cameraPos.Y, playerPos.Z + zOffset);
 
         var bi = World.FireHitScan(this, playerPos, end, testAngle, pitch, distance, Constants.HitscanTestDamage,
-            HitScanOptions.PassThroughEntities | HitScanOptions.NoIgnoreSky, tanPitch, ref intersect, out var hitSector, out var hitPlane3D);
+            HitScanOptions.IgnoreEntities | HitScanOptions.NoIgnoreSky, tanPitch, ref intersect, out var hitSector, out var hitPlane3D);
 
         if (bi.HasValue && bi.Value.GetIndex(out var blockLine) == Physics.Blockmap.IntersectType.Line)
         {
