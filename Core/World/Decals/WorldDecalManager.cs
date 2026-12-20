@@ -1,10 +1,12 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Globalization;
 using Helion.Geometry.Segments;
 using Helion.Geometry.Vectors;
 using Helion.Graphics;
 using Helion.Resources;
+using Helion.Resources.Archives.Entries;
 using Helion.Resources.Definitions.ZDoom;
 using Helion.Util.Container;
 using Helion.World.Blockmap;
@@ -372,7 +374,7 @@ public sealed class WorldDecalManager
         var seg = new Seg2D(start.XY, end.XY);
 
         m_sprayIntersections.Clear();
-        world.BlockmapTraverser.ShootTraverse(seg, m_sprayIntersections);
+        world.BlockmapTraverser.ShootTraverse(seg, m_sprayIntersections, includeEntities: false);
         for (int i = 0; i < m_sprayIntersections.Length; i++)
         {
             ref var bi = ref m_sprayIntersections.Data[i];
@@ -419,6 +421,14 @@ public sealed class WorldDecalManager
         if (m_picMetricsCache.TryGetValue(picName, out var cached))
             return cached;
 
+        // Fast header-only path: read PNG IHDR+grAb or Doom patch dimensions without running full
+        // ImageSharp/zlib pixel decompression + palette matching on the playsim thread.
+        if (TryGetHeaderPicMetrics(world, picName, out var fastMetrics))
+        {
+            m_picMetricsCache[picName] = fastMetrics;
+            return fastMetrics;
+        }
+
         var img = world.ArchiveCollection.ImageRetriever.Get(picName, ResourceNamespace.Graphics)
             ?? world.ArchiveCollection.ImageRetriever.Get(picName, ResourceNamespace.Textures)
             ?? world.ArchiveCollection.ImageRetriever.Get(picName, ResourceNamespace.Sprites);
@@ -437,5 +447,124 @@ public sealed class WorldDecalManager
         var metrics = (img.Width, img.Height, leftOff, topOff);
         m_picMetricsCache[picName] = metrics;
         return metrics;
+    }
+
+    private static bool TryGetHeaderPicMetrics(
+        WorldBase world,
+        string picName,
+        out (int Width, int Height, double LeftOffset, double TopOffset) metrics)
+    {
+        metrics = default;
+        var archives = world.ArchiveCollection;
+        if (archives.Definitions.TexturesDef.Remaps.Count > 0 &&
+            archives.Definitions.TexturesDef.Remaps.ContainsKey(picName))
+            return false;
+
+        // Check explicit composite TextureDefinition first (matches ArchiveImageRetriever precedence).
+        var explicitDef = archives.Definitions.Textures.GetOnly(picName, ResourceNamespace.Graphics);
+        if (explicitDef != null && !explicitDef.IsAutoImageTexture)
+        {
+            (int dw, int dh) = explicitDef.Dimension;
+            if (dw <= 0 || dh <= 0)
+                return false;
+            int ox = (int)Math.Round(explicitDef.Options.Offset.X);
+            int oy = (int)Math.Round(explicitDef.Options.Offset.Y);
+            metrics = (dw, dh, ox != 0 || oy != 0 ? ox : dw * 0.5, ox != 0 || oy != 0 ? oy : dh * 0.5);
+            return true;
+        }
+
+        Entry? entry = archives.Entries.FindByNamespace(picName, ResourceNamespace.Graphics)
+            ?? archives.Entries.FindByNamespace(picName, ResourceNamespace.Textures);
+        if (entry == null || entry.Namespace == ResourceNamespace.Sprites)
+            return false;
+
+        string fullPath = entry.Path.FullPath;
+        if (fullPath.StartsWith("hires/", StringComparison.OrdinalIgnoreCase) ||
+            fullPath.StartsWith("hires\\", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        byte[] data = entry.ReadData();
+        if (TryReadPngHeaderMetrics(data, out int w, out int h, out Vec2I offset) ||
+            TryReadDoomPatchHeaderMetrics(data, out w, out h, out offset))
+        {
+            double leftOff = offset != Vec2I.Zero ? offset.X : w * 0.5;
+            double topOff = offset != Vec2I.Zero ? offset.Y : h * 0.5;
+            metrics = (w, h, leftOff, topOff);
+            return true;
+        }
+
+        return false;
+    }
+
+    public static bool TryReadPngHeaderMetrics(ReadOnlySpan<byte> data, out int width, out int height, out Vec2I offset)
+    {
+        width = 0;
+        height = 0;
+        offset = Vec2I.Zero;
+        if (data.Length < 33 || data[0] != 137 || data[1] != (byte)'P' || data[2] != (byte)'N' || data[3] != (byte)'G')
+            return false;
+        if (data[12] != (byte)'I' || data[13] != (byte)'H' || data[14] != (byte)'D' || data[15] != (byte)'R')
+            return false;
+
+        width = BinaryPrimitives.ReadInt32BigEndian(data.Slice(16, 4));
+        height = BinaryPrimitives.ReadInt32BigEndian(data.Slice(20, 4));
+        if (width <= 0 || height <= 0)
+            return false;
+
+        int pos = 8;
+        while (pos + 12 <= data.Length)
+        {
+            int chunkLen = BinaryPrimitives.ReadInt32BigEndian(data.Slice(pos, 4));
+            if (chunkLen < 0 || pos + 12L + chunkLen > data.Length)
+                break;
+
+            byte c0 = data[pos + 4], c1 = data[pos + 5], c2 = data[pos + 6], c3 = data[pos + 7];
+            if (c0 == (byte)'g' && c1 == (byte)'r' && c2 == (byte)'A' && c3 == (byte)'b' && chunkLen >= 8)
+            {
+                int x = BinaryPrimitives.ReadInt32BigEndian(data.Slice(pos + 8, 4));
+                int y = BinaryPrimitives.ReadInt32BigEndian(data.Slice(pos + 12, 4));
+                offset = new Vec2I(x, y);
+                break;
+            }
+            if (c0 == (byte)'I' && c1 == (byte)'E' && c2 == (byte)'N' && c3 == (byte)'D')
+                break;
+
+            pos += 12 + chunkLen;
+        }
+        return true;
+    }
+
+    public static bool TryReadDoomPatchHeaderMetrics(ReadOnlySpan<byte> data, out int width, out int height, out Vec2I offset)
+    {
+        width = 0;
+        height = 0;
+        offset = Vec2I.Zero;
+        if (data.Length < 12)
+            return false;
+        // Reject PNG, JPG, BMP
+        if ((data[0] == 137 && data[1] == (byte)'P' && data[2] == (byte)'N' && data[3] == (byte)'G') ||
+            (data[0] == 0xFF && data[1] == 0xD8) ||
+            (data[0] == (byte)'B' && data[1] == (byte)'M'))
+            return false;
+
+        short w = BinaryPrimitives.ReadInt16LittleEndian(data.Slice(0, 2));
+        short h = BinaryPrimitives.ReadInt16LittleEndian(data.Slice(2, 2));
+        if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
+            return false;
+
+        int tableEnd = 8 + w * 4;
+        if (data.Length < tableEnd)
+            return false;
+
+        int col0 = BinaryPrimitives.ReadInt32LittleEndian(data.Slice(8, 4));
+        if (col0 < tableEnd || col0 >= data.Length)
+            return false;
+
+        short left = BinaryPrimitives.ReadInt16LittleEndian(data.Slice(4, 2));
+        short top = BinaryPrimitives.ReadInt16LittleEndian(data.Slice(6, 2));
+        width = w;
+        height = h;
+        offset = new Vec2I(left, top);
+        return true;
     }
 }
