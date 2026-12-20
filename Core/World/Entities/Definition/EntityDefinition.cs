@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Helion.Resources.Definitions.Decorate.Properties.Enums;
+using Helion.Resources.Definitions.Zdoom;
 using Helion.Util;
 using Helion.World.Entities.Definition.Flags;
 using Helion.World.Entities.Definition.Properties;
@@ -94,6 +95,63 @@ public class EntityDefinition
     public bool IsDynamicLight;
     /// <summary>-1 = unchecked, 0 = no GLDEFS object/frame light, 1 = has GLDEFS object or frame Light().</summary>
     public sbyte HasGldefsLightCache = -1;
+    internal GldefsDefinition? CachedGldefsSource;
+    internal bool CachedGldefsHasNoObjectLights;
+    internal Dictionary<long, DynamicLightDefinition[]?>? CachedGldefsObjectLights;
+    private ZScriptNameTable? m_stateNameTable;
+    private int m_stateNameId0 = int.MinValue;
+    private int m_stateFrameIdx0 = -1;
+    private int m_stateNameId1 = int.MinValue;
+    private int m_stateFrameIdx1 = -1;
+    private Dictionary<int, int>? m_stateNameIdCache;
+
+    internal int ResolveStateFrameIndexByNameId(ZScriptNameTable names, int nameId, bool isResolveState)
+    {
+        int key = (nameId << 1) | (isResolveState ? 1 : 0);
+        if (ReferenceEquals(m_stateNameTable, names))
+        {
+            if (m_stateNameId0 == key)
+                return m_stateFrameIdx0;
+            if (m_stateNameId1 == key)
+                return m_stateFrameIdx1;
+            if (m_stateNameIdCache != null && m_stateNameIdCache.TryGetValue(key, out int cachedIdx))
+                return cachedIdx;
+        }
+        else
+        {
+            m_stateNameTable = names;
+            m_stateNameId0 = int.MinValue;
+            m_stateNameId1 = int.MinValue;
+            m_stateNameIdCache?.Clear();
+        }
+
+        string label = names.GetString(nameId);
+        int resolvedIdx = -1;
+        if (!string.IsNullOrEmpty(label) && !(isResolveState && label.Equals("None", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (isResolveState && label.Equals("Null", StringComparison.OrdinalIgnoreCase))
+                resolvedIdx = Constants.NullFrameIndex;
+            else if (States.Labels.TryGetValue(label, out int frameIdx))
+                resolvedIdx = frameIdx;
+        }
+
+        if (m_stateNameId0 == int.MinValue)
+        {
+            m_stateNameId0 = key;
+            m_stateFrameIdx0 = resolvedIdx;
+        }
+        else if (m_stateNameId1 == int.MinValue)
+        {
+            m_stateNameId1 = key;
+            m_stateFrameIdx1 = resolvedIdx;
+        }
+        else
+        {
+            m_stateNameIdCache ??= [];
+            m_stateNameIdCache[key] = resolvedIdx;
+        }
+        return resolvedIdx;
+    }
     public bool HasScriptTickOverride;
     public bool HasScriptDoEffect;
     public bool HasScriptModifyDamage;
@@ -142,6 +200,9 @@ public class EntityDefinition
     /// insensitive.</param>
     /// <returns>True if it is the type, false if not.</returns>
     public bool IsType(string className) => ParentClassLookup.Contains(className);
+
+    public bool IsType(ReadOnlySpan<char> className) =>
+        ParentClassLookup.GetAlternateLookup<ReadOnlySpan<char>>().Contains(className);
 
     public void ApplyBounceType(DecorateBounceType bounceType)
     {

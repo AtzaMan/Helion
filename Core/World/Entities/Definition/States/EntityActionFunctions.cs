@@ -844,6 +844,11 @@ public static partial class EntityActionFunctions
         A_ChaseCore(entity, meleeState, missileState, chaseFlags);
     }
 
+    public static void A_Chase(Entity entity, int? meleeState, int? missileState, int chaseFlags)
+    {
+        A_ChaseCore(entity, meleeState, missileState, chaseFlags);
+    }
+
     private static bool TryFinishCorruptedCorpseDeath(Entity entity)
     {
         if (!entity.Flags.IsMonster() || !entity.Flags.Corpse() || entity.Flags.Shootable())
@@ -955,14 +960,18 @@ public static partial class EntityActionFunctions
             !target.IsPlayer &&
             !WorldStatic.World.MapInfo.HasOption(MapOptions.TotalInfighting) &&
             entity.CannotHarmSameSpecies() &&
-            !target.Flags.DoHarmSpecies() &&
-            string.Equals(entity.GetSpeciesName(), target.GetSpeciesName(), StringComparison.OrdinalIgnoreCase))
+            !target.Flags.DoHarmSpecies())
         {
-            entity.SetTarget(null);
-            entity.Threshold = 0;
-            if (!entity.SetNewTarget(true) && (chaseFlags & ChfDontIdle) == 0 && !entity.IsDead())
-                entity.SetIdleState();
-            return;
+            string s1 = entity.GetSpeciesName();
+            string s2 = target.GetSpeciesName();
+            if (ReferenceEquals(s1, s2) || string.Equals(s1, s2, StringComparison.OrdinalIgnoreCase))
+            {
+                entity.SetTarget(null);
+                entity.Threshold = 0;
+                if (!entity.SetNewTarget(true) && (chaseFlags & ChfDontIdle) == 0 && !entity.IsDead())
+                    entity.SetIdleState();
+                return;
+            }
         }
 
         if (entity.Flags.JustAttacked())
@@ -1031,7 +1040,7 @@ public static partial class EntityActionFunctions
         }
     }
 
-    private static int? ResolveChaseStateArg(Entity entity, string stateArg, int? defaultState)
+    internal static int? ResolveChaseStateArg(Entity entity, string stateArg, int? defaultState)
     {
         if (string.IsNullOrEmpty(stateArg) ||
             stateArg.Equals("null", StringComparison.OrdinalIgnoreCase) ||
@@ -2001,6 +2010,11 @@ public static partial class EntityActionFunctions
         }
 
         entity.SetNewTarget(false);
+        if (entity.Target() == null && entity.LastFailedSightTargetId < 0)
+        {
+            entity.LastFailedSightTargetId = 0;
+            entity.LastSightResult = false;
+        }
     }
 
     private static void A_Look2(Entity entity)

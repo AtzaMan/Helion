@@ -169,10 +169,24 @@ public struct FrameState
 
     private void SetFrameIndexMember(Entity entity, int index)
     {
+        var prevFrame = Frame;
         FrameIndex = index;
         Frame = WorldStatic.Frames[FrameIndex];
-        if (entity != null && !entity.IsTickActive)
-            entity.WakeForTick();
+        if (entity != null)
+        {
+            if (prevFrame != null &&
+                (Frame.MasterFrameIndex != prevFrame.NextFrameIndex ||
+                 prevFrame.BranchType == Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Goto))
+            {
+                entity.ScriptTickProbeCooldown = 0;
+                bool wakeScript = entity.ScriptTickQuiescent && entity.ScriptTickReadsCurState;
+                bool wakeInv = entity.HasTickQuiescentInventory && entity.InvTickReadsCurState;
+                if (wakeScript || wakeInv)
+                    entity.World?.ZScriptRuntime?.WakeEntityTickQuiescence(entity, wakeForTick: false, wakeScript: wakeScript, wakeInv: wakeInv);
+            }
+            if (!entity.IsTickActive)
+                entity.WakeForTick();
+        }
 
         if (entity == null || entity.ClosetFlags == ClosetFlags.None)
             return;
@@ -233,6 +247,7 @@ public struct FrameState
 
             if (WorldStatic.SlowTickEnabled)
                 CheckSlowTickDistance(entity);
+            int postSlowTick = CurrentTick;
 
             // Doom set the offsets only if misc1 wasn't zero; DECORATE Offset(x, y) applies on PlayerSprite frames.
             if ((Options & FrameStateOptions.PlayerSprite) != 0 && entity.PlayerObj != null)
@@ -358,6 +373,8 @@ public struct FrameState
                     index = jumpIdx;
                     continue;
                 }
+                if (WorldStatic.SlowTickEnabled && CurrentTick != postSlowTick && CurrentTick > 0 && FrameIndex == curFrame.MasterFrameIndex)
+                    CheckSlowTickDistance(entity);
             }
 
             if (entity == null || entity.IsDisposed || FrameIndex == Constants.NullFrameIndex)
@@ -487,6 +504,7 @@ public struct FrameState
     private void CheckSlowTickDistance(Entity entity)
     {
         entity.SlowTickMultiplier = 1;
+        entity.SlowTickMoveMultiplier = 1;
         if (!WorldStatic.SlowTickEnabled || WorldStatic.SlowTickDistance <= 0)
             return;
 
@@ -506,10 +524,48 @@ public struct FrameState
             // into periodic thundering-herd spikes.
             int baseTicks = CurrentTick;
             int stagger = 0;
-            if (Frame.IsSlowTickChase && WorldStatic.SlowTickChaseMultiplier > 0)
+            bool preferIdleLook = Frame.IsSlowTickLook && WorldStatic.SlowTickLookMultiplier > 0 &&
+                entity.Target() == null && !entity.IsDead();
+            if (preferIdleLook)
+            {
+                entity.SlowTickMultiplier = WorldStatic.SlowTickLookMultiplier;
+                // Distant/off-screen idle monsters with 1-4 tic mod A_Look loops (e.g. 1-tic look frames)
+                // use vanilla Doom's standard 10-tic base look cadence when off-screen/distant, and a longer
+                // cadence when far beyond 2x SlowTickDistance and completely off-screen without a SoundTarget
+                // (NoiseAlert wakes monsters in sound-flooded sectors immediately).
+                int minBaseTicks = 10;
+                if (entity.LastRenderGametick != WorldStatic.World.Gametick &&
+                    entity.Sector.SoundTarget.Get() == null &&
+                    WorldStatic.World.Player is { } plr)
+                {
+                    double dx = entity.Position.X - plr.Position.X;
+                    double dy = entity.Position.Y - plr.Position.Y;
+                    if (dx * dx + dy * dy > slowDistSq * 4.0)
+                        minBaseTicks = 24;
+                }
+                int effectiveTicks = Math.Max(CurrentTick, minBaseTicks);
+                baseTicks = effectiveTicks * WorldStatic.SlowTickLookMultiplier;
+                int spread = baseTicks >= 23 ? 23 : baseTicks >= 19 ? 19 : baseTicks >= 13 ? 13 : baseTicks >= 7 ? 7 : 5;
+                stagger = (int)(unchecked((uint)SlowTickOffsetLook++) % (uint)spread) - (spread / 4);
+            }
+            else if (Frame.IsSlowTickChase && WorldStatic.SlowTickChaseMultiplier > 0)
             {
                 entity.SlowTickMultiplier = WorldStatic.SlowTickChaseMultiplier;
-                baseTicks = CurrentTick * WorldStatic.SlowTickChaseMultiplier;
+                int effectiveTicks = CurrentTick;
+                int moveScale = 1;
+                // 1-tic smooth-chase mod loops (e.g. 1-tic A_Chase/A_SmartChase frames) already inside
+                // SlowTick (> SlowTickDistance or off-screen) normalize to vanilla Doom's 3-tic base chase
+                // cadence, scaling movement step via SlowTickMoveMultiplier so movement speed and
+                // CheckMissileRange attack cadence both stay exact.
+                if (CurrentTick == 1 &&
+                    entity.MonsterMovementSpeed > 0.0 &&
+                    entity.MonsterMovementSpeed <= 12.0)
+                {
+                    effectiveTicks = 3;
+                    moveScale = 3;
+                }
+                entity.SlowTickMoveMultiplier = (short)(WorldStatic.SlowTickChaseMultiplier * moveScale);
+                baseTicks = effectiveTicks * WorldStatic.SlowTickChaseMultiplier;
                 int spread = baseTicks >= 13 ? 13 : baseTicks >= 7 ? 7 : baseTicks >= 5 ? 5 : 3;
                 stagger = (int)(unchecked((uint)SlowTickOffsetChase++) % (uint)spread) - (spread / 4);
             }

@@ -80,7 +80,6 @@ public class EntityManager : IDisposable
     public List<Entity> Spotlights = [];
     public List<Entity> DynamicLights = [];
     public List<Entity> DynamicLightEntities = [];
-    private readonly HashSet<int> m_dynamicLightEntityIds = [];
     private readonly LookupArray<Player?> RealPlayersByNumber = new();
     private readonly Dictionary<int, Entity> ActivatorLookup = new(1024);
     private IEntityIdLookup? m_activeLoadLookup;
@@ -360,6 +359,44 @@ public class EntityManager : IDisposable
         }
     }
 
+    public void WakeAllIdleLookSleepStaggered(bool allowWheel, int gametick, in Vec3D playerPos, double nearDistSq)
+    {
+        if (!allowWheel || IdleLookSleepCount < 64)
+        {
+            WakeAllIdleLookSleep();
+            return;
+        }
+
+        var entity = IdleLookHead;
+        IdleLookHead = null;
+        IdleLookSleepCount = 0;
+        uint stagger = 0;
+        while (entity != null)
+        {
+            var next = entity.IdleLookNext;
+            entity.IdleLookNext = null;
+            entity.IdleLookPrevious = null;
+            entity.IsInIdleLookSleep = false;
+            if (!entity.IsDisposed)
+            {
+                double dx = entity.Position.X - playerPos.X;
+                double dy = entity.Position.Y - playerPos.Y;
+                if (entity.LastRenderGametick >= gametick - 2 || (dx * dx + dy * dy) <= nearDistSq)
+                {
+                    entity.FrameState.CurrentTick = 1;
+                    AddToActiveTickList(entity);
+                }
+                else
+                {
+                    int delay = 2 + (int)(stagger++ % 23u);
+                    entity.FrameState.CurrentTick = delay;
+                    ScheduleInTickWheel(entity, delay);
+                }
+            }
+            entity = next;
+        }
+    }
+
     public Entity? Create(ReadOnlySpan<char> className, in Vec3D pos, bool initSpawn = false, Action<Entity>? beforeInit = null, bool skipNoDelay = false, bool skipReplacement = false)
     {
         var def = skipReplacement
@@ -485,7 +522,9 @@ public class EntityManager : IDisposable
             TidToEntity.Remove(lookupTid);
     }
 
-    public void Destroy(Entity entity)
+    public void Destroy(Entity entity) => DestroyInternal(entity, notifyScriptDestroy: true);
+
+    private void DestroyInternal(Entity entity, bool notifyScriptDestroy)
     {
         if (entity.IsDisposed)
             return;
@@ -526,17 +565,31 @@ public class EntityManager : IDisposable
         if (entity.Definition.IsDynamicLight)
             DynamicLights.Remove(entity);
 
-        if (m_dynamicLightEntityIds.Remove(entity.Id))
-            DynamicLightEntities.Remove(entity);
+        UnregisterDynamicLightEntity(entity);
 
         if (entity.PlayerObj != null)
-            Players.Remove(entity.PlayerObj);
+        {
+            // Player overrides Equals() with field-value comparison for save/load tests, so List<Player>.Remove()
+            // would mistakenly remove a distinct live Player (e.g. removing the real player when a voodoo doll is destroyed).
+            RemovePlayerByReference(Players, entity.PlayerObj);
+            RemovePlayerByReference(VoodooDolls, entity.PlayerObj);
+        }
 
         if (ActivatorLookup.Count > 0)
             ActivatorLookup.Remove(entity.Id);
 
-        World.ZScriptRuntime?.OnEntityDestroyed(entity);
+        if (notifyScriptDestroy)
+            World.ZScriptRuntime?.OnEntityDestroyed(entity);
         entity.Dispose();
+    }
+
+    private static void RemovePlayerByReference(List<Player> list, Player target)
+    {
+        for (int i = list.Count - 1; i >= 0; i--)
+        {
+            if (ReferenceEquals(list[i], target))
+                list.RemoveAt(i);
+        }
     }
 
     public void Destroy(LinkableList<Entity> entities)
@@ -602,26 +655,64 @@ public class EntityManager : IDisposable
             RemovedPlayers.Add(Players[playerIndex]);
 
         var isVoodooDoll = (options & CreatePlayerOptions.VooDooDoll) != 0;
-        player = CreatePlayerEntity(playerIndex, playerDefinition, spawnSpot.Position, 0.0, spawnSpot.AngleRadians);
-        player.IsVooDooDoll = isVoodooDoll;
-
-        if (isVoodooDoll)
-        {
-            VoodooDolls.Add(player);
-            return player;
-        }
-
-        if (addedPlayer)
-        {
-            AddRealPlayer(player);
-        }
-        else
-        {
-            Players[playerIndex] = player;
-            RealPlayersByNumber.Set(player.PlayerNumber, player);
-        }
+        player = CreatePlayerEntity(playerIndex, playerDefinition, spawnSpot.Position, 0.0, spawnSpot.AngleRadians,
+            isVoodooDoll, addedPlayer);
 
         return player;
+    }
+
+    /// <summary>
+    /// Promotes a ZScript-spawned actor (e.g. Project Brutality's PB_VoodooDoll created via
+    /// <c>let v = Spawn("PB_VoodooDoll", pos); v.player = player;</c>) into a true Player voodoo doll
+    /// so it triggers player-only walkover lines, forwards pickups/damage to the real player, and serializes cleanly.
+    /// </summary>
+    public Player? PromoteToVoodooDoll(Entity source, int playerNumber)
+    {
+        if (source.IsDisposed || source.PlayerObj != null)
+            return source.PlayerObj;
+
+        var sector = World.ToSubsector(source.Position.X, source.Position.Y).Sector;
+        var voodoo = World.DataCache.GetPlayer(0, source.Definition, source.Position, source.AngleRadians, sector, World, playerNumber);
+        voodoo.IsVooDooDoll = true;
+        voodoo.Velocity = source.Velocity;
+        voodoo.PitchRadians = source.PitchRadians;
+        voodoo.RollRadians = source.RollRadians;
+        voodoo.Scale = source.Scale;
+        voodoo.Alpha = source.Alpha;
+        voodoo.Health = source.Health;
+        voodoo.Flags = source.Flags;
+        voodoo.ZDoomFlags = source.ZDoomFlags;
+        voodoo.RenderStyle = source.RenderStyle;
+        voodoo.ScriptTranslation = source.ScriptTranslation;
+        voodoo.ScriptSpriteIndex = source.ScriptSpriteIndex;
+        voodoo.ScriptFrame = source.ScriptFrame;
+        voodoo.SpawnPoint = source.SpawnPoint;
+
+        var armor = DefinitionComposer.GetByName(Inventory.ArmorClassName);
+        if (armor != null)
+            voodoo.Inventory.Add(armor, 0);
+
+        VoodooDolls.Add(voodoo);
+        AddEntityToList(voodoo);
+        World.Link(voodoo);
+        FinalizeEntity(voodoo, checkOnGround: true, zHeight: 0, initSpawn: false);
+        voodoo.FrameState.SetFrameIndexNoAction(voodoo, source.FrameState.FrameIndex);
+        PostProcessEntity(voodoo);
+
+        int tid = source.ThingId;
+        if (tid != NoTid)
+            SetThingId(voodoo, tid);
+
+        if (source.ScriptInstance != null)
+        {
+            voodoo.ScriptInstance = source.ScriptInstance;
+            voodoo.ScriptInstance.NativeHost = voodoo;
+            source.ScriptInstance = null;
+        }
+
+        source.LevelStatsCounted = false;
+        DestroyInternal(source, notifyScriptDestroy: false);
+        return voodoo;
     }
 
     public CameraPlayer CreateCameraPlayer(Entity spawnSpot)
@@ -1428,10 +1519,29 @@ public class EntityManager : IDisposable
 
     public void RegisterDynamicLightEntity(Entity entity)
     {
-        if (entity.IsDisposed)
+        if (entity.IsDisposed || entity.DynamicLightListIndex >= 0)
             return;
-        if (m_dynamicLightEntityIds.Add(entity.Id))
-            DynamicLightEntities.Add(entity);
+        entity.DynamicLightListIndex = DynamicLightEntities.Count;
+        DynamicLightEntities.Add(entity);
+    }
+
+    public void UnregisterDynamicLightEntity(Entity entity)
+    {
+        int idx = entity.DynamicLightListIndex;
+        if (idx < 0)
+            return;
+        int last = DynamicLightEntities.Count - 1;
+        if ((uint)idx <= (uint)last && ReferenceEquals(DynamicLightEntities[idx], entity))
+        {
+            if (idx != last)
+            {
+                var moved = DynamicLightEntities[last];
+                DynamicLightEntities[idx] = moved;
+                moved.DynamicLightListIndex = idx;
+            }
+            DynamicLightEntities.RemoveAt(last);
+        }
+        entity.DynamicLightListIndex = -1;
     }
 
     private bool DefinitionHasGldefsLight(EntityDefinition def)
@@ -1520,15 +1630,31 @@ public class EntityManager : IDisposable
         entity.SetThingIdWithoutAddingToList(NoTid);
     }
 
-    private Player CreatePlayerEntity(int playerNumber, EntityDefinition definition, Vec3D position, double zHeight, double angle)
+    private Player CreatePlayerEntity(int playerNumber, EntityDefinition definition, Vec3D position, double zHeight, double angle,
+        bool isVoodooDoll = false, bool addToPlayers = false)
     {
         Sector sector = World.ToSubsector(position.X, position.Y).Sector;
         position.Z = GetPositionZ(sector, position, zHeight);
         var player = World.DataCache.GetPlayer(0, definition, position, angle, sector, World, playerNumber);
+        player.IsVooDooDoll = isVoodooDoll;
 
         var armor = DefinitionComposer.GetByName(Inventory.ArmorClassName);
         if (armor != null)
             player.Inventory.Add(armor, 0);
+
+        if (isVoodooDoll)
+        {
+            VoodooDolls.Add(player);
+        }
+        else if (addToPlayers)
+        {
+            AddRealPlayer(player);
+        }
+        else if (playerNumber >= 0 && playerNumber < Players.Count)
+        {
+            Players[playerNumber] = player;
+            RealPlayersByNumber.Set(player.PlayerNumber, player);
+        }
 
         FinishCreatingEntity(player, zHeight, false, true, true);
         return player;
@@ -1554,8 +1680,9 @@ public class EntityManager : IDisposable
         MusicChangers.Clear();
         Spotlights.Clear();
         DynamicLights.Clear();
+        for (int i = 0; i < DynamicLightEntities.Count; i++)
+            DynamicLightEntities[i].DynamicLightListIndex = -1;
         DynamicLightEntities.Clear();
-        m_dynamicLightEntityIds.Clear();
         RealPlayersByNumber.SetAll(null);
         ActivatorLookup.Clear();
         m_activeLoadLookup = null;

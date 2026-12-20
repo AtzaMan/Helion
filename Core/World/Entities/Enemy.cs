@@ -226,6 +226,7 @@ public partial class Entity
             dir1 = MoveDir.None;
 
         bool isClosetChase = (ClosetFlags & ClosetFlags.ClosetChase) != 0;
+        bool skipDuplicates = isClosetChase || !WorldStatic.World.PlayingDemo;
         int testedMask = 0;
 
         if (dir0 != MoveDir.None && dir1 != MoveDir.None)
@@ -237,9 +238,10 @@ public partial class Entity
 
             if (m_direction != oppositeDirection)
             {
-                testedMask |= 1 << (int)m_direction;
-                if (TryWalk())
+                if (TryWalk(out bool activatedSpecial))
                     return;
+                if (!activatedSpecial)
+                    testedMask |= 1 << (int)m_direction;
             }
         }
 
@@ -258,26 +260,29 @@ public partial class Entity
         if (dir0 != MoveDir.None)
         {
             m_direction = dir0;
-            testedMask |= 1 << (int)dir0;
-            if (TryWalk())
+            if (TryWalk(out bool activatedSpecial))
                 return;  // either moved forward or attacked
+            if (!activatedSpecial)
+                testedMask |= 1 << (int)dir0;
         }
 
         if (dir1 != MoveDir.None)
         {
             m_direction = dir1;
-            testedMask |= 1 << (int)dir1;
-            if (TryWalk())
+            if (TryWalk(out bool activatedSpecial))
                 return;
+            if (!activatedSpecial)
+                testedMask |= 1 << (int)dir1;
         }
 
         // there is no direct path to the player, so pick another direction.
-        if (oldDirection != MoveDir.None && (!isClosetChase || (testedMask & (1 << (int)oldDirection)) == 0))
+        if (oldDirection != MoveDir.None && (!skipDuplicates || (testedMask & (1 << (int)oldDirection)) == 0))
         {
             m_direction = oldDirection;
-            testedMask |= 1 << (int)oldDirection;
-            if (TryWalk())
+            if (TryWalk(out bool activatedSpecial))
                 return;
+            if (!activatedSpecial)
+                testedMask |= 1 << (int)oldDirection;
         }
 
         if (SlowTickMultiplier <= 1)
@@ -287,7 +292,7 @@ public partial class Entity
             {
                 for (tdir = MoveDir.East; tdir <= MoveDir.SouthEast; tdir++)
                 {
-                    if (tdir != oppositeDirection && (!isClosetChase || (testedMask & (1 << (int)tdir)) == 0))
+                    if (tdir != oppositeDirection && (!skipDuplicates || (testedMask & (1 << (int)tdir)) == 0))
                     {
                         m_direction = tdir;
                         if (TryWalk())
@@ -299,7 +304,7 @@ public partial class Entity
             {
                 for (tdir = MoveDir.SouthEast; tdir != (MoveDir.East - 1); tdir--)
                 {
-                    if (tdir != oppositeDirection && (!isClosetChase || (testedMask & (1 << (int)tdir)) == 0))
+                    if (tdir != oppositeDirection && (!skipDuplicates || (testedMask & (1 << (int)tdir)) == 0))
                     {
                         m_direction = tdir;
                         if (TryWalk())
@@ -321,7 +326,7 @@ public partial class Entity
                 addDir = 1;
             }
 
-            if (tdir != oppositeDirection && tdir >= MoveDir.East && tdir <= MoveDir.SouthEast)
+            if (tdir != oppositeDirection && tdir >= MoveDir.East && tdir <= MoveDir.SouthEast && (!skipDuplicates || (testedMask & (1 << (int)tdir)) == 0))
             {
                 m_direction = tdir;
                 if (TryWalk())
@@ -329,7 +334,7 @@ public partial class Entity
             }
 
             tdir += addDir;
-            if (tdir != oppositeDirection && tdir >= MoveDir.East && tdir <= MoveDir.SouthEast)
+            if (tdir != oppositeDirection && tdir >= MoveDir.East && tdir <= MoveDir.SouthEast && (!skipDuplicates || (testedMask & (1 << (int)tdir)) == 0))
             {
                 m_direction = tdir;
                 if (TryWalk())
@@ -337,7 +342,7 @@ public partial class Entity
             }
 
             tdir += addDir;
-            if (tdir != oppositeDirection && tdir >= MoveDir.East && tdir <= MoveDir.SouthEast)
+            if (tdir != oppositeDirection && tdir >= MoveDir.East && tdir <= MoveDir.SouthEast && (!skipDuplicates || (testedMask & (1 << (int)tdir)) == 0))
             {
                 m_direction = tdir;
                 if (TryWalk())
@@ -356,7 +361,15 @@ public partial class Entity
             MoveCount = WorldStatic.Random.NextByte() & 15;
 
         if (WorldStatic.SlowTickEnabled)
-            ChaseFailureSkipCount = (short)(WorldStatic.SlowTickChaseFailureSkipCount + (ChaseFailureCount++ & 1));
+        {
+            int skip = WorldStatic.SlowTickChaseFailureSkipCount;
+            // Smooth-chase 1-tic mods call A_Chase 3x more often per second than vanilla Doom (3-4 tic frames).
+            // Once a monster is completely boxed in (all 8 directions blocked), match vanilla Doom's retry cadence.
+            if (SlowTickMultiplier <= 1 && FrameState.Frame.Ticks == 1 &&
+                MonsterMovementSpeed > 0 && MonsterMovementSpeed <= 12.0)
+                skip *= 3;
+            ChaseFailureSkipCount = (short)(skip + (ChaseFailureCount++ & 1));
+        }
         else if (isClosetChase)
             ChaseFailureSkipCount = (short)(2 + (ChaseFailureCount++ & 1));
 
@@ -375,7 +388,7 @@ public partial class Entity
         }
 
         var speed = (ClosetFlags & ClosetFlags.ClosetChase) != 0 ? ClosetChaseSpeed :
-            Math.Clamp(MonsterMovementSpeed * SlowTickMultiplier, -128, 128);
+            Math.Clamp(MonsterMovementSpeed * SlowTickMoveMultiplier, -128, 128);
 
         if (moveFactor.Friction < Constants.DefaultFriction)
         {
@@ -576,12 +589,18 @@ public partial class Entity
         return WorldStatic.Random.NextByte() >= distance;
     }
 
-    public bool TryWalk()
+    public bool TryWalk() => TryWalk(out _);
+
+    public bool TryWalk(out bool activatedSpecial)
     {
+        activatedSpecial = false;
         if (!MoveEnemy(out TryMoveData? tryMove))
         {
             if (tryMove != null)
             {
+                if (tryMove.ImpactSpecialLines.Length > 0 || tryMove.IntersectSpecialLines.Length > 0)
+                    activatedSpecial = true;
+
                 for (int i = 0; i < tryMove.ImpactSpecialLines.Length; i++)
                     WorldStatic.World.ActivateSpecialLine(this, WorldStatic.World.Lines[tryMove.ImpactSpecialLines[i]], ActivationContext.UseLine, Position.X, Position.Y);
 

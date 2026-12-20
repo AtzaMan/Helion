@@ -1383,57 +1383,67 @@ public sealed partial class PhysicsManager
         // Only check against other entities if CanPass is set (height sensitive clip detection)
         if (!entity.Flags.NoClip())
         {
-            m_canPassData.Entity = entity;
-            m_canPassData.HighestFloorEntity = highestFloorEntity;
-            m_canPassData.LowestCeilingEntity = lowestCeilingEntity;
-            m_canPassData.EntityTopZ = entity.Position.Z + entity.Height;
-            m_canPassData.HighestFloorZ = highestFloorZ;
-            m_canPassData.LowestCeilZ = lowestCeilZ;
-            m_canPassData.ClampToLinkedSectors = clampToLinkedSectors;
-            m_canPassData.ClippedWithEntity = false;
-            WorldStatic.CheckCounter++;
-
-            if (tryMove == null)
+            bool needCanPass = (canPass && (tryMove == null || tryMove.IntersectEntities2D.Length > 0)) ||
+                               (tryMove != null ? tryMove.IntersectMidTexLines.Length > 0 : entity.IntersectMidTexLines.Length > 0) ||
+                               WorldStatic.Sector3D;
+            if (!needCanPass)
             {
-                // Get intersecting entities here - They are not stored in the entity because other entities can move around after this entity has linked
-                if (canPass)
-                    m_world.BlockmapTraverser.PhysicsEntityTraverse(entity.GetBox2D(), m_canPassTraverseFunc);
-
-                for (int i = entity.IntersectMidTexLines.Length - 1; i >= 0; i--)
-                    CanPassTraverse(GetMidTexEntity(entity.IntersectMidTexLines.Data[i]));
-
-                if (WorldStatic.Sector3D)
-                {
-                    for (int i = entity.IntersectSectors.Length - 1; i >= 0; i--)
-                        CanPassTraverseSector3D(entity.IntersectSectors.Data[i].Sector);
-                }
+                entity.Flags.SetClippedEntity(false);
             }
             else
             {
-                if (canPass)
-                {
-                    for (int i = tryMove.IntersectEntities2D.Length - 1; i >= 0; i--)
-                        CanPassTraverse(tryMove.IntersectEntities2D.Data[i]);
-                }
+                m_canPassData.Entity = entity;
+                m_canPassData.HighestFloorEntity = highestFloorEntity;
+                m_canPassData.LowestCeilingEntity = lowestCeilingEntity;
+                m_canPassData.EntityTopZ = entity.Position.Z + entity.Height;
+                m_canPassData.HighestFloorZ = highestFloorZ;
+                m_canPassData.LowestCeilZ = lowestCeilZ;
+                m_canPassData.ClampToLinkedSectors = clampToLinkedSectors;
+                m_canPassData.ClippedWithEntity = false;
+                WorldStatic.CheckCounter++;
 
-                for (int i = tryMove.IntersectMidTexLines.Length - 1; i >= 0; i--)
-                    CanPassTraverse(GetMidTexEntity(tryMove.IntersectMidTexLines.Data[i]));
+                if (tryMove == null)
+                {
+                    // Get intersecting entities here - They are not stored in the entity because other entities can move around after this entity has linked
+                    if (canPass)
+                        m_world.BlockmapTraverser.PhysicsEntityTraverse(entity.GetBox2D(), m_canPassTraverseFunc);
+
+                    for (int i = entity.IntersectMidTexLines.Length - 1; i >= 0; i--)
+                        CanPassTraverse(GetMidTexEntity(entity.IntersectMidTexLines.Data[i]));
+
+                    if (WorldStatic.Sector3D)
+                    {
+                        for (int i = entity.IntersectSectors.Length - 1; i >= 0; i--)
+                            CanPassTraverseSector3D(entity.IntersectSectors.Data[i].Sector);
+                    }
+                }
+                else
+                {
+                    if (canPass)
+                    {
+                        for (int i = tryMove.IntersectEntities2D.Length - 1; i >= 0; i--)
+                            CanPassTraverse(tryMove.IntersectEntities2D.Data[i]);
+                    }
+
+                    for (int i = tryMove.IntersectMidTexLines.Length - 1; i >= 0; i--)
+                        CanPassTraverse(GetMidTexEntity(tryMove.IntersectMidTexLines.Data[i]));
+
+                    if (WorldStatic.Sector3D)
+                    {
+                        for (int i = tryMove.IntersectSectors.Length - 1; i >= 0; i--)
+                            CanPassTraverseSector3D(tryMove.IntersectSectors.Data[i]);
+                    }
+                }
 
                 if (WorldStatic.Sector3D)
-                {
-                    for (int i = tryMove.IntersectSectors.Length - 1; i >= 0; i--)
-                        CanPassTraverseSector3D(tryMove.IntersectSectors.Data[i]);
-                }
+                    CanPassTraverseSector3D(entity.Sector);
+
+                highestFloorEntity = m_canPassData.HighestFloorEntity;
+                lowestCeilingEntity = m_canPassData.LowestCeilingEntity;
+                highestFloorZ = m_canPassData.HighestFloorZ;
+                lowestCeilZ = m_canPassData.LowestCeilZ;
+                entity.Flags.SetClippedEntity(m_canPassData.ClippedWithEntity);
             }
-
-            if (WorldStatic.Sector3D)
-                CanPassTraverseSector3D(entity.Sector);
-
-            highestFloorEntity = m_canPassData.HighestFloorEntity;
-            lowestCeilingEntity = m_canPassData.LowestCeilingEntity;
-            highestFloorZ = m_canPassData.HighestFloorZ;
-            lowestCeilZ = m_canPassData.LowestCeilZ;
-            entity.Flags.SetClippedEntity(m_canPassData.ClippedWithEntity);
         }
 
         entity.HighestFloorZ = highestFloorZ;
@@ -1656,9 +1666,9 @@ public sealed partial class PhysicsManager
             centerSubsector = m_world.ToSubsector(entity.Position.X, entity.Position.Y);
 
         Sector centerSector = centerSubsector.Sector;
-        centerSector.CheckCount = checkCounter;
         if (tryMove != null)
         {
+            centerSector.CheckCount = checkCounter;
             for (int i = tryMove.IntersectSectors.Length - 1; i >= 0; i--)
             {
                 var sector = tryMove.IntersectSectors.Data[i];
@@ -1670,8 +1680,12 @@ public sealed partial class PhysicsManager
 
             entity.IntersectMidTexLines.AddRange(tryMove.IntersectMidTexLines);
         }
-        else
+        else if (!((entity.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0 &&
+                   entity.Flags.NoBlockmap() &&
+                   entity.Flags.NoClip() &&
+                   entity.Flags.NoGravity()))
         {
+            centerSector.CheckCount = checkCounter;
             var minX = entity.Position.X - entity.Radius;
             var minY = entity.Position.Y - entity.Radius;
             var maxX = entity.Position.X + entity.Radius;
@@ -1739,11 +1753,240 @@ doneLinkToSectors:
         Math.PI
     ];
 
+    public void RelinkNoInteraction(Entity entity)
+    {
+        if (entity.Id < 0)
+            return;
+
+        entity.WakeForTick();
+
+        int newRenderBlock = m_world.RenderBlockmap.GetBlockIndex(entity.Position.X, entity.Position.Y);
+        if (newRenderBlock != entity.RenderBlock)
+        {
+            if (entity.RenderBlock != -1)
+            {
+                m_world.RenderBlockmap.RemoveRenderLink(entity);
+                entity.RenderBlock = -1;
+            }
+            m_world.RenderBlockmap.RenderLink(entity, newRenderBlock);
+        }
+
+        var centerSubsector = m_world.ToSubsector(entity.Position.X, entity.Position.Y);
+        var centerSector = centerSubsector.Sector;
+        entity.SubsectorId = centerSubsector.Id;
+        if (entity.IntersectSectors.Length == 1 && ReferenceEquals(entity.IntersectSectors.Data[0].Sector, centerSector))
+        {
+            entity.Sector = centerSector;
+            entity.SectorId = centerSector.Id;
+            return;
+        }
+
+        for (int i = entity.IntersectSectors.Length - 1; i >= 0; i--)
+        {
+            entity.IntersectSectors.Data[i].Node.Unlink();
+            entity.IntersectSectors.Data[i].Node = null!;
+        }
+        entity.IntersectSectors.Clear();
+        entity.Sector = centerSector;
+        entity.SectorId = centerSector.Id;
+        entity.IntersectSectors.Add(new IntersectSectorNode(centerSector, centerSector.Link(entity)));
+    }
+
+    public void SetOriginFast(Entity entity, in Vec3D newPos, bool moving)
+    {
+        bool xyChanged = entity.Position.X != newPos.X || entity.Position.Y != newPos.Y;
+        if ((xyChanged || entity.Position.Z != newPos.Z) &&
+            entity.ScriptTickQuiescentWatcher is { IsDisposed: false, ScriptTickQuiescent: true } watcher)
+        {
+            entity.ScriptTickQuiescentWatcher = null;
+            entity.World.ZScriptRuntime?.WakeEntityTickQuiescence(watcher, wakeForTick: true, wakeScript: true, wakeInv: false);
+        }
+
+        if ((entity.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0 &&
+            entity.Flags.NoBlockmap() && entity.Flags.NoClip() && entity.Flags.NoGravity() &&
+            entity.RenderBlock >= 0 && entity.Id >= 0)
+        {
+            entity.Position = newPos;
+            if (!moving) entity.PrevPosition = entity.Position;
+            if (xyChanged)
+                RelinkNoInteraction(entity);
+            return;
+        }
+
+        if (!xyChanged && entity.Id >= 0 && entity.Sector != null)
+        {
+            entity.Position.Z = newPos.Z;
+            if (!moving) entity.PrevPosition.Z = newPos.Z;
+            if (entity.Flags.NoClip() && entity.Flags.NoGravity())
+                return;
+            if (!entity.Flags.CanPass() &&
+                !WorldStatic.Sector3D &&
+                entity.IntersectMidTexLines.Length == 0 &&
+                !entity.FloorHugger &&
+                !entity.CeilingHugger &&
+                entity.PlayerObj == null &&
+                entity.OnEntity() == null &&
+                entity.Position.Z > entity.HighestFloorZ &&
+                entity.Position.Z + entity.Height <= entity.LowestCeilingZ)
+            {
+                entity.OnGround = false;
+                entity.WakeForTick();
+                return;
+            }
+            ClampBetweenFloorAndCeiling(entity, entity.IntersectSectors, smoothZ: true, clampToLinkedSectors: true);
+            return;
+        }
+
+        if (entity.Id >= 0 &&
+            !entity.Flags.CanPass() &&
+            !WorldStatic.Sector3D &&
+            entity.IntersectMidTexLines.Length == 0 &&
+            entity.IntersectSectors.Length == 1 &&
+            !entity.FloorHugger &&
+            !entity.CeilingHugger &&
+            entity.PlayerObj == null &&
+            entity.OnEntity() == null)
+        {
+            var centerSubsector = m_world.ToSubsector(newPos.X, newPos.Y);
+            var centerSector = centerSubsector.Sector;
+            if (ReferenceEquals(entity.IntersectSectors.Data[0].Sector, centerSector) &&
+                !BoxIntersectsAnyBlockLine(newPos.X - entity.Radius, newPos.Y - entity.Radius, newPos.X + entity.Radius, newPos.Y + entity.Radius))
+            {
+                entity.Position = newPos;
+                if (!moving) entity.PrevPosition = entity.Position;
+                entity.WakeForTick();
+
+                if (!entity.Flags.NoBlockmap())
+                    m_blockmap.Link(entity, checkLastBlock: true);
+
+                int newRenderBlock = m_world.RenderBlockmap.GetBlockIndex(newPos.X, newPos.Y);
+                if (newRenderBlock != entity.RenderBlock)
+                {
+                    if (entity.RenderBlock != -1)
+                    {
+                        m_world.RenderBlockmap.RemoveRenderLink(entity);
+                        entity.RenderBlock = -1;
+                    }
+                    m_world.RenderBlockmap.RenderLink(entity, newRenderBlock);
+                }
+
+                entity.SubsectorId = centerSubsector.Id;
+                entity.Sector = centerSector;
+                entity.SectorId = centerSector.Id;
+
+                if (entity.Flags.NoClip() && entity.Flags.NoGravity())
+                    return;
+
+                double floorZ = centerSector.Floor.Z;
+                double ceilZ = centerSector.Ceiling.Z;
+                entity.HighestFloorZ = floorZ;
+                entity.LowestCeilingZ = ceilZ;
+                entity.HighestFloorSector = centerSector;
+                entity.LowestCeilingSector = centerSector;
+                entity.HighestFloorObject = centerSector;
+                entity.LowestCeilingObject = centerSector;
+                entity.Flags.SetClippedEntity(false);
+
+                if (entity.Position.Z > floorZ && entity.Position.Z + entity.Height <= ceilZ)
+                {
+                    entity.OnGround = false;
+                    return;
+                }
+
+                ClampBetweenFloorAndCeiling(entity, entity.IntersectSectors, smoothZ: true, clampToLinkedSectors: true);
+                return;
+            }
+        }
+
+        // General path: still avoid tearing down blockmap/renderblock if unchanged
+        var savedBlockingEntity = entity.BlockingEntity;
+        int savedBlockingLine = entity.BlockingBlockLineIndex;
+        var savedScriptBlockingLine = entity.ScriptBlockingLine;
+        var savedBlockingPlane = entity.BlockingSectorPlane;
+        var savedBlockingSector3D = entity.BlockingSector3D;
+
+        int nextRenderBlock = entity.Id >= 0 ? m_world.RenderBlockmap.GetBlockIndex(newPos.X, newPos.Y) : -1;
+        bool keepRenderBlock = entity.RenderBlock != -1 && entity.RenderBlock == nextRenderBlock;
+
+        for (int i = entity.IntersectSectors.Length - 1; i >= 0; i--)
+        {
+            entity.IntersectSectors.Data[i].Node.Unlink();
+            entity.IntersectSectors.Data[i].Node = null!;
+        }
+        entity.IntersectSectors.Clear();
+        if (!keepRenderBlock && entity.RenderBlock != -1)
+        {
+            m_world.RenderBlockmap.RemoveRenderLink(entity);
+            entity.RenderBlock = -1;
+        }
+        if (entity.IntersectMidTexLines.Length > 0)
+            entity.IntersectMidTexLines.Clear();
+
+        entity.Position = newPos;
+        if (!moving) entity.PrevPosition = entity.Position;
+
+        if (entity.Id >= 0)
+        {
+            entity.WakeForTick();
+            if (!entity.Flags.NoBlockmap())
+                m_blockmap.Link(entity, checkLastBlock: true);
+            if (!keepRenderBlock)
+                m_world.RenderBlockmap.RenderLink(entity, nextRenderBlock);
+            LinkToSectors(entity, null);
+            ClampBetweenFloorAndCeiling(entity, entity.IntersectSectors, smoothZ: true, clampToLinkedSectors: true);
+        }
+
+        entity.BlockingEntity = savedBlockingEntity;
+        entity.BlockingBlockLineIndex = savedBlockingLine;
+        entity.ScriptBlockingLine = savedScriptBlockingLine;
+        entity.BlockingSectorPlane = savedBlockingPlane;
+        entity.BlockingSector3D = savedBlockingSector3D;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool BoxIntersectsAnyBlockLine(double minX, double minY, double maxX, double maxY)
+    {
+        int blockStartX = MathHelper.Max(0, (int)(minX - m_blockmap.Bounds.Min.X) >> m_blockmap.DimensionShift);
+        int blockStartY = MathHelper.Max(0, (int)(minY - m_blockmap.Bounds.Min.Y) >> m_blockmap.DimensionShift);
+        int blockEndX = MathHelper.Min((int)(maxX - m_blockmap.Bounds.Min.X) >> m_blockmap.DimensionShift, m_blockmap.Width - 1);
+        int blockEndY = MathHelper.Min((int)(maxY - m_blockmap.Bounds.Min.Y) >> m_blockmap.DimensionShift, m_blockmap.Height - 1);
+
+        for (int by = blockStartY; by <= blockEndY; by++)
+        {
+            int rowOffset = by * m_blockmap.Width;
+            for (int bx = blockStartX; bx <= blockEndX; bx++)
+            {
+                ref var block = ref m_blockmap.Lines[rowOffset + bx];
+                int count = block.BlockLineIndex + block.BlockLineCount;
+                for (int i = block.BlockLineIndex; i < count; i++)
+                {
+                    if (m_blockmap.BlockLines[i].Segment.Intersects(minX, minY, maxX, maxY))
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public TryMoveData TryMoveXY(Entity entity, double x, double y, Action<Entity, TryMoveData>? onMoveTo = null, bool handleHit = true)
     {
         TryMoveData.Clear();
         if (entity.Flags.NoClip())
         {
+            if ((entity.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0 &&
+                entity.Flags.NoBlockmap() &&
+                entity.Flags.NoGravity() &&
+                entity.RenderBlock >= 0 &&
+                entity.Id >= 0)
+            {
+                bool xyChanged = entity.Position.X != x || entity.Position.Y != y;
+                entity.Position.X = x;
+                entity.Position.Y = y;
+                if (xyChanged)
+                    RelinkNoInteraction(entity);
+                TryMoveData.Success = true;
+                return TryMoveData;
+            }
             entity.UnlinkFromWorld();
             entity.Position.X = x;
             entity.Position.Y = y;
@@ -1813,7 +2056,9 @@ doneLinkToSectors:
                 }
             }
 
-            if (entity.Flags.SlidesOnWalls() && slidesLeft > 0)
+            // Match Doom/GZDoom: +SLIDESONWALLS applies to velocity-driven XY movement (P_XYMovement),
+            // never to discrete A_Chase / P_Move monster stepping (Flags.MonsterMove).
+            if (entity.Flags.SlidesOnWalls() && !entity.Flags.MonsterMove() && slidesLeft > 0)
             {
                 // BlockingLine and BlockingEntity will get cleared on HandleSlide(IsPositionValid) calls.
                 // Carry them over so other functions after TryMoveXY can use them for verification.
@@ -1899,32 +2144,28 @@ doneLinkToSectors:
 
         var blockLineIndex = -1;
         tryMove.DropOffZ_3D = double.MaxValue;
-        tryMove.Subsector = m_world.ToSubsector(x, y);
-        var sector = tryMove.Subsector.Sector;
-        tryMove.HighestFloorZ = sector.Floor.Z;
-        tryMove.LowestCeilingZ = sector.Ceiling.Z;
-        tryMove.LowestCeiling = sector;
-        tryMove.HighestFloor = sector;
-        tryMove.DropOffZ = sector.Floor.Z;
-        tryMove.HighestValidStepFloorZ = tryMove.HighestFloorZ;
+        bool subsectorInit = false;
 
         entity.BlockingBlockLineIndex = -1;
         entity.BlockingEntity = null;
-        
+
         int checkCounter = ++WorldStatic.CheckCounter;
         bool isMissile = entity.Flags.Missile();
         bool canPickup = entity.Flags.Pickup();
         bool checkEntities = canPickup || (!entity.Flags.ThruActors() && (isMissile || entity.Flags.Solid()));
+        bool isPlayer = entity.IsPlayer;
+        double entityRadius = entity.Radius;
         Entity? nextEntity;
-                
-        var boxMinX = x - entity.Radius;
-        var boxMaxX = x + entity.Radius;
-        var boxMinY = y - entity.Radius;
-        var boxMaxY = y + entity.Radius;
+
+        var boxMinX = x - entityRadius;
+        var boxMaxX = x + entityRadius;
+        var boxMinY = y - entityRadius;
+        var boxMaxY = y + entityRadius;
         int blockStartX = MathHelper.Max(0, (int)(boxMinX - m_blockmap.Bounds.Min.X) >> m_blockmap.DimensionShift);
         int blockStartY = MathHelper.Max(0, (int)(boxMinY - m_blockmap.Bounds.Min.Y) >> m_blockmap.DimensionShift);
         int blockEndX = MathHelper.Min((int)(boxMaxX - m_blockmap.Bounds.Min.X) >> m_blockmap.DimensionShift, m_blockmap.Width - 1);
         int blockEndY = MathHelper.Min((int)(boxMaxY - m_blockmap.Bounds.Min.Y) >> m_blockmap.DimensionShift, m_blockmap.Height - 1);
+        bool singleBlock = blockStartX == blockEndX && blockStartY == blockEndY;
         int intersectSectorLength = 0;
 
         for (int by = blockStartY; by <= blockEndY; by++)
@@ -1935,27 +2176,30 @@ doneLinkToSectors:
                 if (checkEntities)
                 {
                     ref var blockEntities = ref m_blockmap.Entities[index];
-                    var entityIndices = blockEntities.PhysicsEntityIndices;
-
-                    tryMove.IntersectEntities2D.EnsureCapacity(tryMove.IntersectEntities2D.Length + blockEntities.PhysicsEntityIndicesLength);
+                    var physicsEntities = blockEntities.PhysicsEntities;
 
                     for (int i = blockEntities.PhysicsEntityIndicesLength - 1; i >= 0; i--)
                     {
-                        nextEntity = m_dataCache.Entities[entityIndices[i]];
-                        if (nextEntity.BlockmapCount == checkCounter)
+                        nextEntity = physicsEntities[i];
+                        if (ReferenceEquals(entity, nextEntity))
                             continue;
 
-                        nextEntity.BlockmapCount = checkCounter;
-
-                        if (entity == nextEntity || ((nextEntity.Flags.Flags1 & PositionValidFlags1) == 0 && (nextEntity.Flags.Flags2 & PositionValidFlags2) == 0))
-                            continue;
-
-                        var blockDist = nextEntity.Radius + entity.Radius;
+                        var blockDist = nextEntity.Radius + entityRadius;
                         if (Math.Abs(nextEntity.Position.X - x) >= blockDist | Math.Abs(nextEntity.Position.Y - y) >= blockDist)
                             continue;
 
+                        if (!singleBlock)
+                        {
+                            if (nextEntity.BlockmapCount == checkCounter)
+                                continue;
+                            nextEntity.BlockmapCount = checkCounter;
+                        }
+
+                        if ((nextEntity.Flags.Flags1 & PositionValidFlags1) == 0 && (nextEntity.Flags.Flags2 & PositionValidFlags2) == 0)
+                            continue;
+
                         tryMove.HasTouchy = tryMove.HasTouchy || nextEntity.Flags.Touchy();
-                        tryMove.IntersectEntities2D.AddUnsafe(nextEntity);
+                        tryMove.IntersectEntities2D.Add(nextEntity);
                         bool overlapsZ = isMissile ?
                             entity.OverlapsMissileClipZ(nextEntity, WorldStatic.MissileClip) : entity.OverlapsZ(nextEntity);
 
@@ -1999,7 +2243,26 @@ doneLinkToSectors:
                                 continue;
                             }
 
-                            if (BlocksEntityZ(entity, nextEntity, tryMove, overlapsZ, m_lineOpening))
+                            bool blocked;
+                            if (WorldStatic.InfinitelyTallThings && !isMissile && !nextEntity.Flags.Missile() && nextEntity.MidTexLine == null && nextEntity.Sector3D == null)
+                            {
+                                blocked = true;
+                            }
+                            else if (overlapsZ && !isPlayer && nextEntity.MidTexLine == null && nextEntity.Sector3D == null)
+                            {
+                                blocked = true;
+                            }
+                            else
+                            {
+                                if (!subsectorInit)
+                                {
+                                    InitSubsectorForTryMove(x, y, tryMove);
+                                    subsectorInit = true;
+                                }
+                                blocked = BlocksEntityZ(entity, nextEntity, tryMove, overlapsZ, m_lineOpening);
+                            }
+
+                            if (blocked)
                             {
                                 if ((entity.Definition.HasScriptCanCollideWith || nextEntity.Definition.HasScriptCanCollideWith) &&
                                     m_world.ZScriptRuntime != null &&
@@ -2017,6 +2280,8 @@ doneLinkToSectors:
                 }
 
                 ref var block = ref m_blockmap.Lines[index];
+                if (block.BlockLineCount == 0)
+                    continue;
                 tryMove.IntersectSectors.EnsureCapacity(intersectSectorLength + block.BlockLineCount * 2);
 
                 Sector? lastSector = null;
@@ -2031,6 +2296,11 @@ doneLinkToSectors:
                     WorldStatic.CheckedLines[blockLine.LineId] = checkCounter;
                     if (blockLine.Segment.Intersects(boxMinX, boxMinY, boxMaxX, boxMaxY))
                     {
+                        if (!subsectorInit)
+                        {
+                            InitSubsectorForTryMove(x, y, tryMove);
+                            subsectorInit = true;
+                        }
                         var blockType = LineBlocksEntity(entity, x, y, ref blockLine, tryMove, true, out var blockingSector3D);
                         if (blockType != LineBlock.NoBlock)
                         {
@@ -2066,6 +2336,8 @@ doneLinkToSectors:
             }
         }
 
+        if (!subsectorInit)
+            InitSubsectorForTryMove(x, y, tryMove);
 
     doneIsPositionValid:
         tryMove.IntersectSectors.Length = intersectSectorLength;
@@ -2108,6 +2380,20 @@ doneLinkToSectors:
         }
 
         return tryMove.Success;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void InitSubsectorForTryMove(double x, double y, TryMoveData tryMove)
+    {
+        var subsector = m_world.ToSubsector(x, y);
+        tryMove.Subsector = subsector;
+        var sector = subsector.Sector;
+        tryMove.HighestFloorZ = sector.Floor.Z;
+        tryMove.LowestCeilingZ = sector.Ceiling.Z;
+        tryMove.LowestCeiling = sector;
+        tryMove.HighestFloor = sector;
+        tryMove.DropOffZ = sector.Floor.Z;
+        tryMove.HighestValidStepFloorZ = tryMove.HighestFloorZ;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2375,15 +2661,70 @@ doneLinkToSectors:
 
     public void MoveTo(Entity entity, double x, double y, TryMoveData tryMove, Action<Entity, TryMoveData>? onMoveTo = null)
     {
-        entity.UnlinkFromWorld(unlinkBlockmapBlocks: false);
+        bool hasTrySubsector = tryMove.Subsector != null && tryMove.Success;
+        bool sameSector = hasTrySubsector &&
+            entity.IntersectSectors.Length == 1 &&
+            tryMove.IntersectSectors.Length == 0 &&
+            ReferenceEquals(entity.IntersectSectors.Data[0].Sector, tryMove.Subsector!.Sector);
+        int newRenderBlock = entity.Id >= 0 ? m_world.RenderBlockmap.GetBlockIndex(x, y) : -1;
+        bool sameRenderBlock = entity.RenderBlock != -1 && entity.RenderBlock == newRenderBlock;
+
+        if (!sameSector)
+        {
+            for (int i = entity.IntersectSectors.Length - 1; i >= 0; i--)
+            {
+                entity.IntersectSectors.Data[i].Node.Unlink();
+                entity.IntersectSectors.Data[i].Node = null!;
+            }
+            entity.IntersectSectors.Clear();
+        }
+
+        if (!sameRenderBlock && entity.RenderBlock != -1)
+        {
+            m_world.RenderBlockmap.RemoveRenderLink(entity);
+            entity.RenderBlock = -1;
+        }
+
+        if (entity.IntersectMidTexLines.Length > 0)
+            entity.IntersectMidTexLines.Clear();
+        entity.BlockingBlockLineIndex = -1;
+        entity.ScriptBlockingLine = null;
+        entity.BlockingEntity = null;
+        entity.BlockingSectorPlane = null;
+        entity.BlockingSector3D = null;
 
         double prevX = entity.Position.X;
         double prevY = entity.Position.Y;
         entity.Position.X = x;
         entity.Position.Y = y;
-        onMoveTo?.Invoke(entity, tryMove);            
+        onMoveTo?.Invoke(entity, tryMove);
 
-        LinkToWorld(entity, tryMove, checkLastBlock: true);
+        if (entity.Id >= 0)
+        {
+            entity.WakeForTick();
+
+            if (!entity.Flags.NoBlockmap())
+                m_blockmap.Link(entity, checkLastBlock: true);
+
+            if (!sameRenderBlock)
+                m_world.RenderBlockmap.RenderLink(entity, newRenderBlock);
+
+            if (sameSector)
+            {
+                var centerSubsector = tryMove.Subsector!;
+                entity.SubsectorId = centerSubsector.Id;
+                entity.Sector = centerSubsector.Sector;
+                entity.SectorId = centerSubsector.Sector.Id;
+                if (tryMove.IntersectMidTexLines.Length > 0)
+                    entity.IntersectMidTexLines.AddRange(tryMove.IntersectMidTexLines);
+            }
+            else
+            {
+                LinkToSectors(entity, tryMove);
+            }
+
+            ClampBetweenFloorAndCeiling(entity, entity.IntersectSectors, smoothZ: true, clampToLinkedSectors: true, tryMove: tryMove);
+        }
 
         if (entity.AllowOverlapEscape)
         {
@@ -2937,20 +3278,23 @@ doneLinkToSectors:
             for (int bx = blockStartX; bx <= blockEndX; bx++)
             {
                 ref var blockEntities = ref m_blockmap.Entities[by * m_blockmap.Width + bx];
-                var entityIndices = blockEntities.PhysicsEntityIndices;
+                var physicsEntities = blockEntities.PhysicsEntities;
                 for (int i = blockEntities.PhysicsEntityIndicesLength - 1; i >= 0; i--)
                 {
-                    var nextEntity = m_dataCache.Entities[entityIndices[i]];
-                    if (nextEntity.BlockmapCount == checkCounter)
-                        continue;
-
-                    nextEntity.BlockmapCount = checkCounter;
-                    if (entity == nextEntity || nextEntity.IsDisposed ||
-                        ((nextEntity.Flags.Flags1 & PositionValidFlags1) == 0 && (nextEntity.Flags.Flags2 & PositionValidFlags2) == 0))
+                    var nextEntity = physicsEntities[i];
+                    if (ReferenceEquals(entity, nextEntity))
                         continue;
 
                     var blockDist = nextEntity.Radius + entity.Radius;
                     if (Math.Abs(nextEntity.Position.X - x) >= blockDist || Math.Abs(nextEntity.Position.Y - y) >= blockDist)
+                        continue;
+
+                    if (nextEntity.BlockmapCount == checkCounter)
+                        continue;
+
+                    nextEntity.BlockmapCount = checkCounter;
+                    if (nextEntity.IsDisposed ||
+                        ((nextEntity.Flags.Flags1 & PositionValidFlags1) == 0 && (nextEntity.Flags.Flags2 & PositionValidFlags2) == 0))
                         continue;
 
                     if (!entity.CanBlockEntity(nextEntity))

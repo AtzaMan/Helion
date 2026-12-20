@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Helion.Geometry.Planes;
 using Helion.Maps.Specials;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Geometry.Static;
@@ -13,7 +14,21 @@ public sealed class SectorPlane : SectorSoundSource
     public SectorPlaneFace Facing;
     public PlaneD Plane;
     public Sector Sector;
-    public double Z;
+    private double m_z;
+    public double Z
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => m_z;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set
+        {
+            if (m_z == value)
+                return;
+            m_z = value;
+            unchecked { GlobalZVersion++; }
+            Sector?.NotifyPlaneZChanged();
+        }
+    }
     public double PrevZ;
     public int TextureHandle;
     public short LightLevel;
@@ -44,7 +59,7 @@ public sealed class SectorPlane : SectorSoundSource
     {
         Id = ++StaticPlaneId;
         Facing = facing;
-        Z = z;
+        m_z = z;
         PrevZ = z;
         TextureHandle = textureHandle;
         LightLevel = lightLevel;
@@ -82,11 +97,12 @@ public sealed class SectorPlane : SectorSoundSource
 
     public void SetZ(double z)
     {
-        if (Z == z)
+        if (m_z == z)
             return;
-        Plane.MoveZ(z - Z);
-        Z = z;
+        Plane.MoveZ(z - m_z);
+        m_z = z;
         unchecked { GlobalZVersion++; }
+        Sector?.NotifyPlaneZChanged();
     }
 
     public void SetSectorMoveChanged(int gametick) => LastRenderChangeGametick = gametick;

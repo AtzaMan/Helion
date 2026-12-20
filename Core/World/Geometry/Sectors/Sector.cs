@@ -115,6 +115,14 @@ public sealed class Sector : SectorSoundSource, IFloorCeilingAnchor
     public SectorDamageSpecial? SectorDamageSpecial { get; private set; }
 
     private Box2D? m_boundingBox;
+    internal ulong SpatialTileMask = ulong.MaxValue;
+    internal WorldBase? SpatialWorld;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void NotifyPlaneZChanged()
+    {
+        SpatialWorld?.NotifySpatialGeometryChanged(SpatialTileMask);
+    }
 
     private short m_initialLightLevel;
     private SectorEffect m_initialSectorEffect;
@@ -385,6 +393,7 @@ public sealed class Sector : SectorSoundSource, IFloorCeilingAnchor
     public void SetTransferHeights(Sector controlSector, Colormap? upper, Colormap? middle, Colormap? lower)
     {
         TransferHeights = new TransferHeights(this, controlSector, upper, middle, lower);
+        controlSector.SpatialTileMask |= SpatialTileMask;
         Floor.TransferHeights = TransferHeights;
         Ceiling.TransferHeights = TransferHeights;
         DataChanges |= SectorDataTypes.TransferHeights;

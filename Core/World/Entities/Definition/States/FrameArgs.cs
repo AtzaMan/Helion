@@ -18,8 +18,8 @@ namespace Helion.World.Entities.Definition.States
 
         public static readonly FrameArgs Default = new();
 
-        public readonly IList<object> Values;
-        private readonly ArgType[] m_types;
+        public IList<object> Values { get; private set; }
+        private ArgType[] m_types;
         private Func<Entity?, double>?[]? m_compiledExprs;
         private Composer.EntityDefinitionComposer? m_cachedDefComposer;
         private int m_cachedDefArgIndex = -1;
@@ -38,6 +38,20 @@ namespace Helion.World.Entities.Definition.States
 
             for (int i = 0; i < args.Count; i++)
                 m_types[i] = GetType(args[i]);
+        }
+
+        internal void ResetValues(IList<object> args)
+        {
+            Values = args;
+            int count = args.Count;
+            if (m_types.Length < count)
+                m_types = new ArgType[count];
+            for (int i = 0; i < count; i++)
+                m_types[i] = GetType(args[i]);
+            m_compiledExprs = null;
+            m_cachedDefComposer = null;
+            m_cachedDefArgIndex = -1;
+            m_cachedDef = null;
         }
 
         private static ArgType GetType(object obj)

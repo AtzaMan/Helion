@@ -29,25 +29,82 @@ public static partial class EntityActionFunctions
     private static FrameArgs GetActionArgs(Entity entity) =>
         GetActionFrame(entity).Args;
 
-    public static int InvokeWithArgs(Entity entity, string actionName, List<object> args)
+    private sealed class SyntheticInvokeSlot
     {
-        if (!ActionFunctions.TryGetValue(actionName, out var actionFunc))
-            return -1;
+        public EntityFrame? Frame;
+        public readonly FrameArgs FrameArgs = new();
+        public readonly List<object> ArgList = new(8);
+    }
 
-        var origFrame = GetActionFrame(entity);
-        var syntheticFrame = new EntityFrame(
-            entity.World.ArchiveCollection.EntityFrameTable,
-            origFrame.Sprite,
-            origFrame.Frame,
-            origFrame.Ticks,
-            origFrame.Properties,
-            actionFunc,
-            origFrame.NextFrameIndex,
-            origFrame.VanillaActorName,
-            args)
+    private const int SmallIntCacheMin = -16;
+    private const int SmallIntCacheMax = 256;
+    private static readonly object[] s_boxedSmallInts = CreateBoxedSmallInts();
+    private static readonly object s_boxedDoubleZero = 0.0;
+    private static readonly object s_boxedDoubleOne = 1.0;
+
+    [ThreadStatic]
+    private static SyntheticInvokeSlot[]? s_syntheticInvokePool;
+    [ThreadStatic]
+    private static int s_syntheticInvokeDepth;
+
+    private static object[] CreateBoxedSmallInts()
+    {
+        var arr = new object[SmallIntCacheMax - SmallIntCacheMin + 1];
+        for (int i = 0; i < arr.Length; i++)
+            arr[i] = SmallIntCacheMin + i;
+        return arr;
+    }
+
+    private static object BoxIntFast(int v) =>
+        (uint)(v - SmallIntCacheMin) <= (uint)(SmallIntCacheMax - SmallIntCacheMin)
+            ? s_boxedSmallInts[v - SmallIntCacheMin]
+            : v;
+
+    private static object BoxDoubleFast(double v) =>
+        v == 0.0 ? s_boxedDoubleZero : (v == 1.0 ? s_boxedDoubleOne : v);
+
+    private static SyntheticInvokeSlot AcquireSyntheticInvokeSlot(out bool pooled)
+    {
+        int depth = s_syntheticInvokeDepth;
+        if (depth < 8)
         {
-            MasterFrameIndex = origFrame.MasterFrameIndex
-        };
+            var pool = s_syntheticInvokePool ??= new SyntheticInvokeSlot[8];
+            var slot = pool[depth] ??= new SyntheticInvokeSlot();
+            s_syntheticInvokeDepth = depth + 1;
+            pooled = true;
+            return slot;
+        }
+        pooled = false;
+        return new SyntheticInvokeSlot();
+    }
+
+    private static int InvokeWithSyntheticSlot(Entity entity, ActionFunction actionFunc, SyntheticInvokeSlot slot, IList<object> args)
+    {
+        var origFrame = GetActionFrame(entity);
+        var table = entity.World.ArchiveCollection.EntityFrameTable;
+        slot.FrameArgs.ResetValues(args);
+        var syntheticFrame = slot.Frame;
+        if (syntheticFrame == null)
+        {
+            syntheticFrame = new EntityFrame(
+                table,
+                origFrame.Sprite,
+                origFrame.Frame,
+                origFrame.Ticks,
+                origFrame.Properties,
+                actionFunc,
+                origFrame.NextFrameIndex,
+                origFrame.VanillaActorName)
+            {
+                MasterFrameIndex = origFrame.MasterFrameIndex,
+                Args = slot.FrameArgs
+            };
+            slot.Frame = syntheticFrame;
+        }
+        else
+        {
+            syntheticFrame.ResetSynthetic(table, origFrame, actionFunc, slot.FrameArgs);
+        }
 
         var prevFrame = FrameState.CurrentActionFrame;
         var prevDef = FrameState.CurrentActionDefinition;
@@ -65,6 +122,70 @@ public static partial class EntityActionFunctions
             FrameState.CurrentActionFrame = prevFrame;
             FrameState.CurrentActionDefinition = prevDef;
             FrameState.PendingJumpFrameIndex = prevJump;
+        }
+    }
+
+    public static int InvokeWithArgs(Entity entity, string actionName, List<object> args)
+    {
+        if (!ActionFunctions.TryGetValue(actionName, out var actionFunc))
+            return -1;
+
+        var slot = AcquireSyntheticInvokeSlot(out bool pooled);
+        try
+        {
+            return InvokeWithSyntheticSlot(entity, actionFunc, slot, args);
+        }
+        finally
+        {
+            if (pooled)
+                s_syntheticInvokeDepth--;
+        }
+    }
+
+    public static int InvokeWithZScriptArgs(Entity entity, ActionFunction actionFunc, ReadOnlySpan<ZScriptValue> args, ZScriptNameTable names)
+    {
+        var slot = AcquireSyntheticInvokeSlot(out bool pooled);
+        var argList = slot.ArgList;
+        argList.Clear();
+        try
+        {
+            for (int i = 0; i < args.Length; i++)
+            {
+                var a = args[i];
+                switch (a.Kind)
+                {
+                    case ZScriptRegKind.String:
+                        argList.Add(a.StringVal ?? string.Empty);
+                        break;
+                    case ZScriptRegKind.Float:
+                        argList.Add(BoxDoubleFast(a.FloatVal));
+                        break;
+                    case ZScriptRegKind.Int:
+                        if (a.IntVal >= ZScriptNameTable.NameIdBase &&
+                            names.TryGetName((int)a.IntVal, out string nameStr))
+                            argList.Add(nameStr);
+                        else
+                            argList.Add(BoxIntFast((int)a.IntVal));
+                        break;
+                    case ZScriptRegKind.Ref:
+                        if (a.RefVal is ZScriptClass zc)
+                            argList.Add(zc.Name);
+                        else
+                            argList.Add(a.AsString());
+                        break;
+                    default:
+                        argList.Add(s_boxedSmallInts[-SmallIntCacheMin]);
+                        break;
+                }
+            }
+
+            return InvokeWithSyntheticSlot(entity, actionFunc, slot, argList);
+        }
+        finally
+        {
+            argList.Clear();
+            if (pooled)
+                s_syntheticInvokeDepth--;
         }
     }
 
@@ -235,6 +356,43 @@ public static partial class EntityActionFunctions
         }
 
         return RequestStateJumpByLabel(def, str);
+    }
+
+    internal static bool TryResolveStaticJumpTarget(EntityFrame frame, EntityDefinition def, int stateArgIndex, out int targetIndex)
+    {
+        targetIndex = -1;
+        var args = frame.Args;
+        if ((uint)stateArgIndex >= (uint)args.Count)
+            return false;
+
+        object raw = args.Values[stateArgIndex];
+        if (raw is int relOffset)
+        {
+            int target = frame.MasterFrameIndex + relOffset;
+            if ((uint)target < (uint)WorldStatic.Frames.Count)
+            {
+                targetIndex = target;
+                return true;
+            }
+            return false;
+        }
+
+        string str = args.GetString(stateArgIndex).Trim();
+        if (string.IsNullOrEmpty(str))
+            return false;
+
+        if (int.TryParse(str, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedOffset))
+        {
+            int target = frame.MasterFrameIndex + parsedOffset;
+            if ((uint)target < (uint)WorldStatic.Frames.Count)
+            {
+                targetIndex = target;
+                return true;
+            }
+            return false;
+        }
+
+        return TryResolveStateLabelIndex(def, str, out targetIndex) && (uint)targetIndex < (uint)WorldStatic.Frames.Count;
     }
 
     private static bool TryResolveStateLabelIndex(EntityDefinition def, string label, out int idx)
@@ -1269,6 +1427,8 @@ public static partial class EntityActionFunctions
             return FastActionKind.JumpIf;
         if (func == ZD_JumpIfInventory)
             return FastActionKind.JumpIfInventory;
+        if (func == ZD_CheckSight)
+            return FastActionKind.CheckSight;
         return FastActionKind.General;
     }
 
@@ -3208,23 +3368,219 @@ public static partial class EntityActionFunctions
 
     // --- DECORATE Anonymous { ... } State Block Executor ---
 
-    private static void ExecuteDecorateAnonymousBlock(Entity entity)
+    private enum DecorateAssignTarget : byte
     {
-        var args = GetActionArgs(entity);
-        if (args.Count == 0)
-            return;
-        string code = args.GetString(0);
-        if (string.IsNullOrWhiteSpace(code))
-            return;
-
-        int pos = 0;
-        bool didReturn = false;
-        ExecuteDecorateBlockRange(entity, code, ref pos, code.Length, ref didReturn);
+        UserVar = 0,
+        VelX,
+        VelY,
+        VelZ,
+        Angle,
+        Pitch,
+        Alpha,
+        Health,
+        UserArray
     }
 
-    private static void ExecuteDecorateBlockRange(Entity entity, string code, ref int pos, int end, ref bool didReturn)
+    private abstract class DecorateAnonNode;
+
+    private sealed class DecorateCallNode(string fnName, ActionFunction? actionFunc, EntityFrame? syntheticFrame, FrameArgs parsedArgs) : DecorateAnonNode
     {
-        while (pos < end && !entity.IsDisposed && !didReturn)
+        public readonly string FnName = fnName;
+        public readonly ActionFunction? ActionFunc = actionFunc;
+        public readonly EntityFrame? SyntheticFrame = syntheticFrame;
+        public readonly FrameArgs ParsedArgs = parsedArgs;
+    }
+
+    private sealed class DecorateAssignNode(DecorateAssignTarget target, string lhs, string op, string rhs, string? arrayName, string? indexExpr) : DecorateAnonNode
+    {
+        public readonly DecorateAssignTarget Target = target;
+        public readonly string Lhs = lhs;
+        public readonly string Op = op;
+        public readonly string Rhs = rhs;
+        public readonly string? ArrayName = arrayName;
+        public readonly string? IndexExpr = indexExpr;
+    }
+
+    private sealed class DecorateReturnNode(bool isStateJump, bool isRelativeOffset, int relativeOffset, string? label, DecorateCallNode? returnCall) : DecorateAnonNode
+    {
+        public readonly bool IsStateJump = isStateJump;
+        public readonly bool IsRelativeOffset = isRelativeOffset;
+        public readonly int RelativeOffset = relativeOffset;
+        public readonly string? Label = label;
+        public readonly DecorateCallNode? ReturnCall = returnCall;
+    }
+
+    private sealed class DecorateIfChainNode((string? Cond, DecorateAnonNode[] Body)[] branches) : DecorateAnonNode
+    {
+        public readonly (string? Cond, DecorateAnonNode[] Body)[] Branches = branches;
+    }
+
+    private sealed class DecorateWhileNode(string cond, DecorateAnonNode[] body) : DecorateAnonNode
+    {
+        public readonly string Cond = cond;
+        public readonly DecorateAnonNode[] Body = body;
+    }
+
+    private static void ExecuteDecorateAnonymousBlock(Entity entity)
+    {
+        var origFrame = GetActionFrame(entity);
+        if (origFrame.CachedDecorateAnonBlock is not DecorateAnonNode[] nodes)
+        {
+            var args = origFrame.Args;
+            if (args.Count == 0)
+            {
+                origFrame.CachedDecorateAnonBlock = Array.Empty<DecorateAnonNode>();
+                return;
+            }
+            string code = args.GetString(0);
+            if (string.IsNullOrWhiteSpace(code))
+            {
+                origFrame.CachedDecorateAnonBlock = Array.Empty<DecorateAnonNode>();
+                return;
+            }
+
+            int pos = 0;
+            nodes = ParseDecorateBlockRange(origFrame, WorldStatic.World.ArchiveCollection.EntityFrameTable, code, ref pos, code.Length);
+            origFrame.CachedDecorateAnonBlock = nodes;
+        }
+
+        if (nodes.Length == 0)
+            return;
+
+        bool didReturn = false;
+        ExecuteDecorateNodes(entity, nodes, ref didReturn);
+    }
+
+    private static void ExecuteDecorateNodes(Entity entity, DecorateAnonNode[] nodes, ref bool didReturn)
+    {
+        for (int i = 0; i < nodes.Length && !entity.IsDisposed && !didReturn; i++)
+        {
+            switch (nodes[i])
+            {
+                case DecorateCallNode call:
+                    ExecuteCompiledDecorateCall(entity, call);
+                    break;
+                case DecorateAssignNode assign:
+                    ExecuteCompiledDecorateAssign(entity, assign);
+                    break;
+                case DecorateIfChainNode ifChain:
+                {
+                    var branches = ifChain.Branches;
+                    for (int b = 0; b < branches.Length; b++)
+                    {
+                        var (cond, body) = branches[b];
+                        if (cond == null || FrameArgs.EvaluateExpression(cond, entity) != 0.0)
+                        {
+                            ExecuteDecorateNodes(entity, body, ref didReturn);
+                            break;
+                        }
+                    }
+                    break;
+                }
+                case DecorateWhileNode whileNode:
+                {
+                    int guard = 0;
+                    while (guard++ < 256 && !entity.IsDisposed && !didReturn && FrameArgs.EvaluateExpression(whileNode.Cond, entity) != 0.0)
+                        ExecuteDecorateNodes(entity, whileNode.Body, ref didReturn);
+                    break;
+                }
+                case DecorateReturnNode ret:
+                {
+                    if (ret.IsStateJump)
+                    {
+                        if (ret.IsRelativeOffset)
+                        {
+                            int target = GetActionFrame(entity).MasterFrameIndex + ret.RelativeOffset;
+                            if (target >= 0 && target < WorldStatic.Frames.Count)
+                                FrameState.PendingJumpFrameIndex = target;
+                        }
+                        else if (!string.IsNullOrEmpty(ret.Label))
+                        {
+                            RequestStateJumpByLabel(GetActionDefinition(entity), ret.Label);
+                        }
+                    }
+                    else if (ret.ReturnCall != null)
+                    {
+                        ExecuteCompiledDecorateCall(entity, ret.ReturnCall);
+                    }
+                    didReturn = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    private static void ExecuteCompiledDecorateCall(Entity entity, DecorateCallNode call)
+    {
+        if (call.ActionFunc != null && call.SyntheticFrame != null)
+        {
+            var prevFrame = FrameState.CurrentActionFrame;
+            FrameState.CurrentActionFrame = call.SyntheticFrame;
+            try
+            {
+                call.ActionFunc(entity);
+            }
+            finally
+            {
+                FrameState.CurrentActionFrame = prevFrame;
+            }
+            return;
+        }
+
+        // Bridge DECORATE anonymous blocks calling ZScript methods inherited from ZScript base classes (e.g. PB_WeaponBase)
+        var actionDef = GetActionDefinition(entity);
+        var zsMethod = actionDef.ScriptClass?.FindMethod(call.FnName);
+        if (zsMethod != null && WorldStatic.World.ZScriptRuntime != null)
+        {
+            Helion.ZScript.Runtime.ZScriptObject? invoker = null;
+            if (entity.PlayerObj is { } plr && (plr.AnimationWeapon ?? plr.Weapon) is { } activeWep &&
+                ReferenceEquals(activeWep.Definition, actionDef))
+                invoker = WorldStatic.World.ZScriptRuntime.WrapWeapon(activeWep);
+
+            var jump = WorldStatic.World.ZScriptRuntime.ExecuteDecorateScriptMethod(
+                entity, zsMethod, call.ParsedArgs, invoker, GetActionFrame(entity).MasterFrameIndex);
+            if (jump != null)
+                FrameState.PendingJumpFrameIndex = jump.MasterFrameIndex;
+        }
+    }
+
+    private static void ExecuteCompiledDecorateAssign(Entity entity, DecorateAssignNode assign)
+    {
+        double rhsVal = FrameArgs.EvaluateExpression(assign.Rhs, entity);
+        static double Combine(double cur, string opStr, double v) => opStr switch
+        {
+            "+=" => cur + v,
+            "-=" => cur - v,
+            "*=" => cur * v,
+            "/=" => Math.Abs(v) > 1e-12 ? cur / v : cur,
+            _ => v
+        };
+
+        switch (assign.Target)
+        {
+            case DecorateAssignTarget.UserArray:
+            {
+                int idx = (int)FrameArgs.EvaluateExpression(assign.IndexExpr!, entity);
+                entity.SetUserArray(assign.ArrayName!, idx, Combine(entity.GetUserArray(assign.ArrayName!, idx), assign.Op, rhsVal));
+                break;
+            }
+            case DecorateAssignTarget.VelX: entity.Velocity.X = Combine(entity.Velocity.X, assign.Op, rhsVal); break;
+            case DecorateAssignTarget.VelY: entity.Velocity.Y = Combine(entity.Velocity.Y, assign.Op, rhsVal); break;
+            case DecorateAssignTarget.VelZ: entity.Velocity.Z = Combine(entity.Velocity.Z, assign.Op, rhsVal); break;
+            case DecorateAssignTarget.Angle: entity.AngleRadians = Combine(entity.AngleRadians * 180.0 / Math.PI, assign.Op, rhsVal) * DegToRad; break;
+            case DecorateAssignTarget.Pitch: entity.PitchRadians = -Combine(-entity.PitchRadians * 180.0 / Math.PI, assign.Op, rhsVal) * DegToRad; break;
+            case DecorateAssignTarget.Alpha: entity.Alpha = (float)Math.Clamp(Combine(entity.Alpha, assign.Op, rhsVal), 0.0, 1.0); break;
+            case DecorateAssignTarget.Health: entity.Health = (int)Combine(entity.Health, assign.Op, rhsVal); break;
+            default:
+                entity.SetUserVar(assign.Lhs, Combine(entity.GetUserVar(assign.Lhs), assign.Op, rhsVal));
+                break;
+        }
+    }
+
+    private static DecorateAnonNode[] ParseDecorateBlockRange(EntityFrame origFrame, EntityFrameTable table, string code, ref int pos, int end)
+    {
+        var nodes = new List<DecorateAnonNode>();
+        while (pos < end)
         {
             SkipBlockWs(code, ref pos, end);
             if (pos >= end)
@@ -3239,7 +3595,7 @@ public static partial class EntityActionFunctions
             if (MatchKeywordAt(code, pos, end, "if"))
             {
                 pos += 2;
-                ExecuteDecorateIfChain(entity, code, ref pos, end, ref didReturn);
+                nodes.Add(ParseDecorateIfChain(origFrame, table, code, ref pos, end));
                 continue;
             }
 
@@ -3248,12 +3604,9 @@ public static partial class EntityActionFunctions
                 pos += 5;
                 string cond = ExtractParenContent(code, ref pos, end);
                 var (bodyStart, bodyEnd) = ExtractStatementOrBlock(code, ref pos, end);
-                int guard = 0;
-                while (guard++ < 256 && !entity.IsDisposed && !didReturn && FrameArgs.EvaluateExpression(cond, entity) != 0.0)
-                {
-                    int bPos = bodyStart;
-                    ExecuteDecorateBlockRange(entity, code, ref bPos, bodyEnd, ref didReturn);
-                }
+                int bPos = bodyStart;
+                var body = ParseDecorateBlockRange(origFrame, table, code, ref bPos, bodyEnd);
+                nodes.Add(new DecorateWhileNode(cond, body));
                 continue;
             }
 
@@ -3267,17 +3620,9 @@ public static partial class EntityActionFunctions
                     string argContent = ExtractParenContent(code, ref pos, end).Trim();
                     bool isQuoted = argContent.Length >= 2 && argContent[0] == '"' && argContent[^1] == '"';
                     if (!isQuoted && int.TryParse(argContent, NumberStyles.Integer, CultureInfo.InvariantCulture, out int relOffset))
-                    {
-                        int target = GetActionFrame(entity).MasterFrameIndex + relOffset;
-                        if (target >= 0 && target < WorldStatic.Frames.Count)
-                            FrameState.PendingJumpFrameIndex = target;
-                    }
+                        nodes.Add(new DecorateReturnNode(isStateJump: true, isRelativeOffset: true, relativeOffset: relOffset, label: null, returnCall: null));
                     else
-                    {
-                        string lbl = argContent.Trim('"');
-                        if (!string.IsNullOrEmpty(lbl))
-                            RequestStateJumpByLabel(GetActionDefinition(entity), lbl);
-                    }
+                        nodes.Add(new DecorateReturnNode(isStateJump: true, isRelativeOffset: false, relativeOffset: 0, label: argContent.Trim('"'), returnCall: null));
                 }
                 else
                 {
@@ -3285,14 +3630,16 @@ public static partial class EntityActionFunctions
                     while (pos < end && code[pos] != ';' && code[pos] != '}')
                         pos++;
                     string retExpr = code[rStart..pos].Trim();
-                    if (retExpr.Length > 0 && !retExpr.Equals("null", StringComparison.OrdinalIgnoreCase))
-                        ExecuteDecorateCallStatement(entity, retExpr);
+                    DecorateCallNode? retCall = (retExpr.Length > 0 && !retExpr.Equals("null", StringComparison.OrdinalIgnoreCase))
+                        ? ParseDecorateStatement(origFrame, table, retExpr) as DecorateCallNode
+                        : null;
+                    nodes.Add(new DecorateReturnNode(isStateJump: false, isRelativeOffset: false, relativeOffset: 0, label: null, returnCall: retCall));
                 }
-                didReturn = true;
-                return;
+                if (pos < end && code[pos] == ';')
+                    pos++;
+                continue;
             }
 
-            // Read statement up to ';' or '}'
             int stmtStart = pos;
             int paren = 0;
             bool inStr = false;
@@ -3314,28 +3661,22 @@ public static partial class EntityActionFunctions
             if (pos < end && code[pos] == ';')
                 pos++;
 
-            if (stmt.Length > 0)
-                ExecuteDecorateCallStatement(entity, stmt);
+            if (stmt.Length > 0 && ParseDecorateStatement(origFrame, table, stmt) is { } parsed)
+                nodes.Add(parsed);
         }
+        return nodes.Count > 0 ? nodes.ToArray() : Array.Empty<DecorateAnonNode>();
     }
 
-    private static void ExecuteDecorateIfChain(Entity entity, string code, ref int pos, int end, ref bool didReturn)
+    private static DecorateIfChainNode ParseDecorateIfChain(EntityFrame origFrame, EntityFrameTable table, string code, ref int pos, int end)
     {
-        bool taken = false;
+        var branches = new List<(string? Cond, DecorateAnonNode[] Body)>();
         while (pos < end)
         {
             string cond = ExtractParenContent(code, ref pos, end);
-            bool condVal = !taken && FrameArgs.EvaluateExpression(cond, entity) != 0.0;
             var (bodyStart, bodyEnd) = ExtractStatementOrBlock(code, ref pos, end);
-
-            if (condVal)
-            {
-                taken = true;
-                int bPos = bodyStart;
-                ExecuteDecorateBlockRange(entity, code, ref bPos, bodyEnd, ref didReturn);
-                if (didReturn)
-                    return;
-            }
+            int bPos = bodyStart;
+            var body = ParseDecorateBlockRange(origFrame, table, code, ref bPos, bodyEnd);
+            branches.Add((cond, body));
 
             SkipBlockWs(code, ref pos, end);
             if (!MatchKeywordAt(code, pos, end, "else"))
@@ -3349,37 +3690,43 @@ public static partial class EntityActionFunctions
             }
 
             var (elseStart, elseEnd) = ExtractStatementOrBlock(code, ref pos, end);
-            if (!taken)
-            {
-                int ePos = elseStart;
-                ExecuteDecorateBlockRange(entity, code, ref ePos, elseEnd, ref didReturn);
-            }
+            int ePos = elseStart;
+            var elseBody = ParseDecorateBlockRange(origFrame, table, code, ref ePos, elseEnd);
+            branches.Add((null, elseBody));
             break;
         }
+        return new DecorateIfChainNode(branches.ToArray());
     }
 
-    private static void ExecuteDecorateCallStatement(Entity entity, string stmt)
+    private static DecorateAnonNode? ParseDecorateStatement(EntityFrame origFrame, EntityFrameTable table, string stmt)
     {
-        // Strip optional local variable type prefix (int/float/double/bool x = expr)
         string work = stmt.Trim();
-        foreach (string kw in new[] { "int ", "float ", "double ", "bool " })
-        {
-            if (work.StartsWith(kw, StringComparison.OrdinalIgnoreCase))
-            {
-                work = work[kw.Length..].Trim();
-                break;
-            }
-        }
+        if (work.StartsWith("int ", StringComparison.OrdinalIgnoreCase)) work = work[4..].Trim();
+        else if (work.StartsWith("float ", StringComparison.OrdinalIgnoreCase)) work = work[6..].Trim();
+        else if (work.StartsWith("double ", StringComparison.OrdinalIgnoreCase)) work = work[7..].Trim();
+        else if (work.StartsWith("bool ", StringComparison.OrdinalIgnoreCase)) work = work[5..].Trim();
 
-        // Check for assignment outside parentheses (e.g. user_x = 1, user_x += 2, user_arr[0] = 5, velx = 0)
         int eqIdx = FindTopLevelAssignment(work, out string assignOp);
         if (eqIdx > 0)
         {
             string lhs = work[..eqIdx].Trim();
             string rhs = work[(eqIdx + assignOp.Length)..].Trim();
-            double rhsVal = FrameArgs.EvaluateExpression(rhs, entity);
-            ApplyDecorateAssignment(entity, lhs, assignOp, rhsVal);
-            return;
+            int bracket = lhs.IndexOf('[');
+            if (bracket > 0 && lhs.EndsWith(']'))
+                return new DecorateAssignNode(DecorateAssignTarget.UserArray, lhs, assignOp, rhs, lhs[..bracket].Trim(), lhs[(bracket + 1)..^1]);
+
+            DecorateAssignTarget target = lhs.ToUpperInvariant() switch
+            {
+                "VELX" or "MOMX" => DecorateAssignTarget.VelX,
+                "VELY" or "MOMY" => DecorateAssignTarget.VelY,
+                "VELZ" or "MOMZ" => DecorateAssignTarget.VelZ,
+                "ANGLE" => DecorateAssignTarget.Angle,
+                "PITCH" => DecorateAssignTarget.Pitch,
+                "ALPHA" => DecorateAssignTarget.Alpha,
+                "HEALTH" => DecorateAssignTarget.Health,
+                _ => DecorateAssignTarget.UserVar
+            };
+            return new DecorateAssignNode(target, lhs, assignOp, rhs, null, null);
         }
 
         int openParen = work.IndexOf('(');
@@ -3387,7 +3734,6 @@ public static partial class EntityActionFunctions
         List<object> parsedArgs;
         if (openParen < 0)
         {
-            // Support zero-argument paren-less calls inside anonymous blocks (e.g. A_AlertMonsters; A_Chase;)
             fnName = work;
             parsedArgs = [];
         }
@@ -3399,54 +3745,28 @@ public static partial class EntityActionFunctions
         }
         else
         {
-            return;
+            return null;
         }
 
-        if (!ActionFunctions.TryGetValue(fnName, out var actionFunc))
+        if (ActionFunctions.TryGetValue(fnName, out var actionFunc))
         {
-            // Bridge DECORATE anonymous blocks calling ZScript methods inherited from ZScript base classes (e.g. PB_WeaponBase)
-            var actionDef = GetActionDefinition(entity);
-            var zsMethod = actionDef.ScriptClass?.FindMethod(fnName);
-            if (zsMethod != null && WorldStatic.World.ZScriptRuntime != null)
+            var syntheticFrame = new EntityFrame(
+                table,
+                origFrame.Sprite,
+                origFrame.Frame,
+                origFrame.Ticks,
+                origFrame.Properties,
+                actionFunc,
+                origFrame.NextFrameIndex,
+                origFrame.VanillaActorName,
+                parsedArgs)
             {
-                Helion.ZScript.Runtime.ZScriptObject? invoker = null;
-                if (entity.PlayerObj is { } plr && (plr.AnimationWeapon ?? plr.Weapon) is { } activeWep &&
-                    ReferenceEquals(activeWep.Definition, actionDef))
-                    invoker = WorldStatic.World.ZScriptRuntime.WrapWeapon(activeWep);
-
-                var jump = WorldStatic.World.ZScriptRuntime.ExecuteDecorateScriptMethod(
-                    entity, zsMethod, new FrameArgs(parsedArgs), invoker, GetActionFrame(entity).MasterFrameIndex);
-                if (jump != null)
-                    FrameState.PendingJumpFrameIndex = jump.MasterFrameIndex;
-            }
-            return;
+                MasterFrameIndex = origFrame.MasterFrameIndex
+            };
+            return new DecorateCallNode(fnName, actionFunc, syntheticFrame, syntheticFrame.Args);
         }
 
-        var origFrame = GetActionFrame(entity);
-        var syntheticFrame = new EntityFrame(
-            WorldStatic.World.ArchiveCollection.EntityFrameTable,
-            origFrame.Sprite,
-            origFrame.Frame,
-            origFrame.Ticks,
-            origFrame.Properties,
-            actionFunc,
-            origFrame.NextFrameIndex,
-            origFrame.VanillaActorName,
-            parsedArgs)
-        {
-            MasterFrameIndex = origFrame.MasterFrameIndex
-        };
-
-        var prevFrame = FrameState.CurrentActionFrame;
-        FrameState.CurrentActionFrame = syntheticFrame;
-        try
-        {
-            actionFunc(entity);
-        }
-        finally
-        {
-            FrameState.CurrentActionFrame = prevFrame;
-        }
+        return new DecorateCallNode(fnName, null, null, parsedArgs.Count > 0 ? new FrameArgs(parsedArgs) : FrameArgs.Default);
     }
 
     private static int FindTopLevelAssignment(string s, out string op)
@@ -3475,41 +3795,6 @@ public static partial class EntityActionFunctions
             }
         }
         return -1;
-    }
-
-    private static void ApplyDecorateAssignment(Entity entity, string lhs, string op, double rhsVal)
-    {
-        static double Combine(double cur, string opStr, double v) => opStr switch
-        {
-            "+=" => cur + v,
-            "-=" => cur - v,
-            "*=" => cur * v,
-            "/=" => Math.Abs(v) > 1e-12 ? cur / v : cur,
-            _ => v
-        };
-
-        int bracket = lhs.IndexOf('[');
-        if (bracket > 0 && lhs.EndsWith(']'))
-        {
-            string arrName = lhs[..bracket].Trim();
-            int idx = (int)FrameArgs.EvaluateExpression(lhs[(bracket + 1)..^1], entity);
-            entity.SetUserArray(arrName, idx, Combine(entity.GetUserArray(arrName, idx), op, rhsVal));
-            return;
-        }
-
-        switch (lhs.ToUpperInvariant())
-        {
-            case "VELX": case "MOMX": entity.Velocity.X = Combine(entity.Velocity.X, op, rhsVal); break;
-            case "VELY": case "MOMY": entity.Velocity.Y = Combine(entity.Velocity.Y, op, rhsVal); break;
-            case "VELZ": case "MOMZ": entity.Velocity.Z = Combine(entity.Velocity.Z, op, rhsVal); break;
-            case "ANGLE": entity.AngleRadians = Combine(entity.AngleRadians * 180.0 / Math.PI, op, rhsVal) * DegToRad; break;
-            case "PITCH": entity.PitchRadians = -Combine(-entity.PitchRadians * 180.0 / Math.PI, op, rhsVal) * DegToRad; break;
-            case "ALPHA": entity.Alpha = (float)Math.Clamp(Combine(entity.Alpha, op, rhsVal), 0.0, 1.0); break;
-            case "HEALTH": entity.Health = (int)Combine(entity.Health, op, rhsVal); break;
-            default:
-                entity.SetUserVar(lhs, Combine(entity.GetUserVar(lhs), op, rhsVal));
-                break;
-        }
     }
 
     private static List<object> SplitCallArguments(string argBody)

@@ -66,6 +66,18 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     internal Entity? IdleLookNext;
     internal Entity? IdleLookPrevious;
     public bool IsInIdleLookSleep;
+    public bool ScriptTickQuiescent;
+    public bool HasTickQuiescentInventory;
+    internal bool ScriptTickReadsCurState;
+    internal bool InvTickReadsCurState;
+    internal bool ScriptTickReadsPosition;
+    internal bool InvTickReadsPosition;
+    internal bool ScriptTickReadsInventory;
+    internal bool InvTickReadsInventory;
+    internal byte ScriptTickProbeCooldown;
+    internal Entity? ScriptTickQuiescentWatcher;
+    internal int TickQuiescentListIndex = -1;
+    internal int DynamicLightListIndex = -1;
     internal double CachedLookAngle = double.NaN;
     internal double CachedLookCos;
     internal double CachedLookSin;
@@ -80,6 +92,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public int BlockmapCount;
     public EntityFlags Flags;
+    public Vec3D Position;
+    public double Radius;
+    public double Height;
     public int SubsectorId;
     public FrameState FrameState;
     public double AngleRadians;
@@ -100,6 +115,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     internal int MoveDirInt { get => (int)m_direction; set => m_direction = (MoveDir)value; }
     public ZScriptObject? ScriptInstance;
     public System.Collections.Generic.List<ZScriptObject>? ScriptInventory;
+    internal ulong ScriptInventoryBloom;
     public int TickingScriptInventoryCount;
     public int DamageScriptInventoryCount;
     public bool HasQuiescentScriptInventory;
@@ -173,6 +189,21 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public bool InChase;
     public string? LastDeathDamageType;
     public Dictionary<string, int>? ActorInventory;
+    internal ulong ActorInventoryBloom;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong ComputeInventoryBloomMask(ReadOnlySpan<char> name)
+    {
+        uint h = 2166136261u;
+        for (int i = 0; i < name.Length; i++)
+        {
+            uint c = name[i];
+            if (c - 'A' <= ('Z' - 'A'))
+                c |= 32u;
+            h = (h ^ c) * 16777619u;
+        }
+        return (1UL << (int)(h & 63u)) | (1UL << (int)((h >> 6) & 63u));
+    }
     public List<AttachedDynamicLight>? AttachedLights;
 
     public struct AttachedDynamicLight
@@ -286,15 +317,14 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             return exact;
 
         var composer = World?.EntityManager?.DefinitionComposer;
-        if (composer == null)
+        if (composer == null || !composer.HasDerivedDefinitions(itemName))
             return 0;
 
         int total = 0;
-        string targetName = itemName.ToString();
         foreach (var kv in ActorInventory)
         {
             var def = composer.GetByName(kv.Key);
-            if (def != null && def.IsType(targetName))
+            if (def != null && def.IsType(itemName))
                 total += kv.Value;
         }
         return total;
@@ -319,9 +349,20 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             return false;
 
         ActorInventory[key] = next;
+        ActorInventoryBloom |= ComputeInventoryBloomMask(key);
+        WakeTickQuiescenceForInventoryChange();
         if (IsInIdleLookSleep)
             WakeForTick();
         return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void WakeTickQuiescenceForInventoryChange()
+    {
+        bool wakeScript = ScriptTickQuiescent && ScriptTickReadsInventory;
+        bool wakeInv = HasTickQuiescentInventory && InvTickReadsInventory;
+        if (wakeScript || wakeInv)
+            World?.ZScriptRuntime?.WakeEntityTickQuiescence(this, wakeForTick: true, wakeScript: wakeScript, wakeInv: wakeInv);
     }
 
     public bool TakeActorInventory(string itemName, int amount)
@@ -333,9 +374,14 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (ActorInventory.TryGetValue(itemName, out int exact))
         {
             if (takeAmount >= exact)
+            {
                 ActorInventory.Remove(itemName);
+                if (ActorInventory.Count == 0)
+                    ActorInventoryBloom = 0;
+            }
             else
                 ActorInventory[itemName] = exact - takeAmount;
+            WakeTickQuiescenceForInventoryChange();
             return true;
         }
 
@@ -375,16 +421,26 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         {
             for (int i = 0; i < toRemove.Count; i++)
                 ActorInventory.Remove(toRemove[i]);
+            if (ActorInventory.Count == 0)
+                ActorInventoryBloom = 0;
         }
         if (toDecrementKey != null)
             ActorInventory[toDecrementKey] = toDecrementNewVal;
+
+        if (removedAny)
+            WakeTickQuiescenceForInventoryChange();
 
         return removedAny;
     }
 
     public void ClearActorInventory()
     {
-        ActorInventory?.Clear();
+        if (ActorInventory != null && ActorInventory.Count > 0)
+        {
+            ActorInventory.Clear();
+            ActorInventoryBloom = 0;
+            WakeTickQuiescenceForInventoryChange();
+        }
     }
     private int m_remainingBounces;
     private bool m_zdoomBounceActive;
@@ -392,7 +448,6 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     private int m_lastReflectTick = int.MinValue / 2;
     private int m_lastReflectDefId = -1;
     private int m_lastReflectOwnerId = -1;
-    public Vec3D Position;
     public Vec3D Velocity;
     public IAudioSource? AudioSource;
     public SubmersionLevel WaterSubmersionLevel;
@@ -483,11 +538,14 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public int LastRenderGametick;
     public double RenderDistanceSquared = double.MaxValue;
     public short SlowTickMultiplier = 1;
+    internal short SlowTickMoveMultiplier = 1;
     public short ChaseFailureSkipCount;
     public int LastSightBlockerLineIndex = -1;
     internal int LastFailedSightTargetId = -1;
     internal int LastFailedSightGeometryVersion;
+    internal ulong LastSightRayMask;
     internal int LastFailedSightGametick = int.MinValue;
+    internal bool LastSightResult;
     internal Vec3D LastFailedSightFromPos;
     internal Vec3D LastFailedSightToPos;
     internal double LastFailedSightFromHeight;
@@ -505,8 +563,6 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public ClosetFlags ClosetFlags;
 
-    public double Height;
-    public double Radius;
     public double Gravity;
     public int MaxTargetRange;
     public int MinMissileChance;
@@ -581,6 +637,18 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         IdleLookNext = null;
         IdleLookPrevious = null;
         IsInIdleLookSleep = false;
+        ScriptTickQuiescent = false;
+        HasTickQuiescentInventory = false;
+        ScriptTickReadsCurState = false;
+        InvTickReadsCurState = false;
+        ScriptTickReadsPosition = false;
+        InvTickReadsPosition = false;
+        ScriptTickReadsInventory = false;
+        InvTickReadsInventory = false;
+        ScriptTickProbeCooldown = 0;
+        ScriptTickQuiescentWatcher = null;
+        TickQuiescentListIndex = -1;
+        DynamicLightListIndex = -1;
         CachedLookAngle = double.NaN;
         Health = definition.Properties.Health;
 
@@ -616,6 +684,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             World?.ZScriptRuntime?.DetachAllScriptInventory(this);
             ScriptInventory.Clear();
         }
+        ScriptInventoryBloom = 0;
         TickingScriptInventoryCount = 0;
         DamageScriptInventoryCount = 0;
         HasQuiescentScriptInventory = false;
@@ -679,6 +748,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         WasExtremeDeath = false;
         LastDeathDamageType = null;
         ActorInventory?.Clear();
+        ActorInventoryBloom = 0;
         AttachedLights?.Clear();
         m_remainingBounces = definition.Properties.BounceCount;
         m_zdoomBounceActive = HasZDoomBounceConfigured(definition.Properties.BounceType, definition.ZDoomFlags, definition.BounceOnCeilings);
@@ -750,6 +820,18 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         IdleLookNext = null;
         IdleLookPrevious = null;
         IsInIdleLookSleep = false;
+        ScriptTickQuiescent = false;
+        HasTickQuiescentInventory = false;
+        ScriptTickReadsCurState = false;
+        InvTickReadsCurState = false;
+        ScriptTickReadsPosition = false;
+        InvTickReadsPosition = false;
+        ScriptTickReadsInventory = false;
+        InvTickReadsInventory = false;
+        ScriptTickProbeCooldown = 0;
+        ScriptTickQuiescentWatcher = null;
+        TickQuiescentListIndex = -1;
+        DynamicLightListIndex = -1;
         CachedLookAngle = double.NaN;
         Id = entityModel.Id;
         world.EntityManager.SetThingId(this, entityModel.ThingId);
@@ -785,6 +867,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             World?.ZScriptRuntime?.DetachAllScriptInventory(this);
             ScriptInventory.Clear();
         }
+        ScriptInventoryBloom = 0;
         TickingScriptInventoryCount = 0;
         DamageScriptInventoryCount = 0;
         HasQuiescentScriptInventory = false;
@@ -899,6 +982,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         LevelStatsCounted = false;
         AllowOverlapEscape = false;
         ActorInventory?.Clear();
+        ActorInventoryBloom = 0;
         if (entityModel.ActorInventory != null && entityModel.ActorInventory.Count > 0)
         {
             ActorInventory ??= new Dictionary<string, int>(entityModel.ActorInventory.Count, StringComparer.OrdinalIgnoreCase);
@@ -906,7 +990,10 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             {
                 var item = entityModel.ActorInventory[i];
                 if (!string.IsNullOrEmpty(item.Name) && item.Amount > 0)
+                {
                     ActorInventory[item.Name] = item.Amount;
+                    ActorInventoryBloom |= ComputeInventoryBloomMask(item.Name);
+                }
             }
         }
 
@@ -1057,34 +1144,93 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         !CanEnemyFloatMove();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TrySkipStationaryPhysics()
+    {
+        if (Velocity.X != 0 || Velocity.Y != 0 || Velocity.Z != 0 ||
+            (!OnGround && !Flags.NoGravity()) ||
+            Flags.Skullfly() ||
+            Flags.Missile() ||
+            Flags.IgnoreDropOff() ||
+            OnEntity() != null ||
+            HasPendingCorpseCrash() ||
+            CanEnemyFloatMove())
+            return false;
+
+        BlockingEntity = null;
+        BlockingBlockLineIndex = -1;
+        BlockingSectorPlane = null;
+        BlockingSector3D = null;
+        m_bouncedThisHit = false;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WakeForTick()
     {
         StaticSleepTicks = 0;
-        if (!IsTickActive && !IsDisposed && World != null)
+        if (!IsDisposed && World != null)
         {
             var em = World.EntityManager;
-            if (ReferenceEquals(em.CurrentTickingWheelEntity, this))
-                return;
-            if (IsInIdleLookSleep)
-                em.WakeFromIdleLookSleep(this);
-            else if (TickWheelSlot >= 0)
-                em.WakeFromTickWheel(this);
-            else
-                em.AddToActiveTickList(this);
+            bool isCurrentWheel = ReferenceEquals(em.CurrentTickingWheelEntity, this);
+            if (!isCurrentWheel && (ScriptTickQuiescent || HasTickQuiescentInventory))
+            {
+                bool wakeScript = ScriptTickQuiescent && (!IsTickActive || ScriptTickReadsPosition);
+                bool wakeInv = HasTickQuiescentInventory && (!IsTickActive || InvTickReadsPosition);
+                if (wakeScript || wakeInv)
+                    World.ZScriptRuntime?.WakeEntityTickQuiescence(this, wakeForTick: false, wakeScript: wakeScript, wakeInv: wakeInv);
+            }
+            if (!isCurrentWheel && m_master != null && m_master.Id == m_masterId &&
+                !m_master.IsDisposed && m_master.ScriptTickQuiescent && m_master.ScriptTickReadsPosition)
+            {
+                World.ZScriptRuntime?.WakeEntityTickQuiescence(m_master, wakeForTick: true, wakeScript: true, wakeInv: false);
+            }
+            if (!isCurrentWheel && ScriptTickQuiescentWatcher is { } watcher)
+            {
+                if (watcher.IsDisposed)
+                {
+                    ScriptTickQuiescentWatcher = null;
+                }
+                else if (watcher.ScriptTickQuiescent)
+                {
+                    ScriptTickQuiescentWatcher = null;
+                    World.ZScriptRuntime?.WakeEntityTickQuiescence(watcher, wakeForTick: true, wakeScript: true, wakeInv: false);
+                }
+            }
+            if (!IsTickActive)
+            {
+                if (isCurrentWheel)
+                    return;
+                if (IsInIdleLookSleep)
+                    em.WakeFromIdleLookSleep(this);
+                else if (TickWheelSlot >= 0)
+                    em.WakeFromTickWheel(this);
+                else
+                    em.AddToActiveTickList(this);
+            }
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetTarget(Entity? entity)
     {
+        bool changed = !ReferenceEquals(m_target, entity);
         m_target = entity;
         m_targetId = entity == null ? 0 : entity.Id;
         if (entity != null)
         {
-            if (HasQuiescentScriptInventory)
-                World?.ZScriptRuntime?.WakeEntityScriptInventory(this);
+            if (changed)
+            {
+                if (HasQuiescentScriptInventory)
+                    World?.ZScriptRuntime?.WakeEntityScriptInventory(this);
+                if (ScriptTickQuiescent || HasTickQuiescentInventory)
+                    World?.ZScriptRuntime?.WakeEntityTickQuiescence(this);
+            }
             if (Flags.Float() || IsInIdleLookSleep)
                 WakeForTick();
+        }
+        else if (changed)
+        {
+            ScriptTickProbeCooldown = 0;
         }
     }
 
@@ -1142,6 +1288,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (ReferenceEquals(m_master, entity) && m_masterId == newId)
             return;
 
+        if (m_master != null && m_master.Id == m_masterId && !m_master.IsDisposed && m_master.ScriptTickQuiescent)
+            World?.ZScriptRuntime?.WakeEntityTickQuiescence(m_master, wakeForTick: true, wakeScript: true, wakeInv: false);
         UnlinkFromMasterChildren();
 
         m_master = entity;
@@ -1335,14 +1483,15 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
                 if (wasInPhysics)
                 {
-                    var pdata = block.PhysicsEntityIndices;
+                    var pdata = block.PhysicsEntities;
                     for (int index = block.PhysicsEntityIndicesLength - 1; index >= 0; index--)
                     {
-                        if (pdata[index] == Index)
+                        if (ReferenceEquals(pdata[index], this))
                         {
                             block.PhysicsEntityIndicesLength--;
                             if (index < block.PhysicsEntityIndicesLength)
                                 Array.Copy(pdata, index + 1, pdata, index, block.PhysicsEntityIndicesLength - index);
+                            pdata[block.PhysicsEntityIndicesLength] = null!;
                             break;
                         }
                     }
@@ -1361,7 +1510,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         EnsureAngleInterpolationCurrent();
         Flags.ClearTeleported();
 
-        if (!IsDisposed && Definition != null && Definition.HasScriptTickOverride)
+        if (!IsDisposed && Definition != null && Definition.HasScriptTickOverride && !ScriptTickQuiescent)
         {
             World.ZScriptRuntime?.TickEntity(this);
             if (!IsDisposed && TickingScriptInventoryCount > 0)
@@ -1384,7 +1533,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (IsDisposed)
             return;
 
-        if (!IsPlayer && !CanSkipStationaryPhysics())
+        if (!IsPlayer && !TrySkipStationaryPhysics())
             World.PhysicsManager.Move(this);
 
         if (!IsDisposed)
@@ -2897,6 +3046,21 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         World?.EntityManager.RemoveFromActiveTickList(this);
         World?.EntityManager.RemoveFromTickWheel(this);
         World?.EntityManager.RemoveFromIdleLookSleep(this);
+        ScriptTickQuiescent = false;
+        HasTickQuiescentInventory = false;
+        ScriptTickReadsCurState = false;
+        InvTickReadsCurState = false;
+        ScriptTickReadsPosition = false;
+        InvTickReadsPosition = false;
+        ScriptTickReadsInventory = false;
+        InvTickReadsInventory = false;
+        ScriptTickProbeCooldown = 0;
+        if (ScriptTickQuiescentWatcher is { IsDisposed: false, ScriptTickQuiescent: true } disposeWatcher)
+            World?.ZScriptRuntime?.WakeEntityTickQuiescence(disposeWatcher, wakeForTick: true, wakeScript: true, wakeInv: false);
+        ScriptTickQuiescentWatcher = null;
+        ScriptInventoryBloom = 0;
+        TickQuiescentListIndex = -1;
+        DynamicLightListIndex = -1;
         StaticSleepTicks = 0;
         CachedLookAngle = double.NaN;
         ThingId = EntityManager.NoTid;
@@ -2916,6 +3080,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         m_owner = null;
         m_ownerId = 0;
+        if (m_master != null && m_master.Id == m_masterId && !m_master.IsDisposed && m_master.ScriptTickQuiescent)
+            World?.ZScriptRuntime?.WakeEntityTickQuiescence(m_master, wakeForTick: true, wakeScript: true, wakeInv: false);
         UnlinkFromMasterChildren();
         m_master = null;
         m_masterId = 0;
@@ -2935,6 +3101,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             World?.ZScriptRuntime?.DetachAllScriptInventory(this);
             ScriptInventory.Clear();
         }
+        ScriptInventoryBloom = 0;
         TickingScriptInventoryCount = 0;
         DamageScriptInventoryCount = 0;
         HasQuiescentScriptInventory = false;
@@ -2991,6 +3158,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         InChase = false;
         LastDeathDamageType = null;
         ActorInventory?.Clear();
+        ActorInventoryBloom = 0;
         AttachedLights?.Clear();
         m_remainingBounces = 0;
         m_zdoomBounceActive = false;

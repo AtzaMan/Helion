@@ -383,6 +383,14 @@ public class DefinitionStateApplier
                 KeepSprite = frame.KeepSprite,
                 KeepFrame = frame.KeepFrame
             };
+            if (scriptActionMethod?.Bytecode != null)
+            {
+                Helion.ZScript.Bindings.ZScriptEntityBridge.ClassifyZScriptSlowTick(
+                    scriptActionMethod.Bytecode, out bool slowLook, out bool slowChase, out bool slowTracer);
+                if (slowLook) entityFrame.IsSlowTickLook = true;
+                if (slowChase) entityFrame.IsSlowTickChase = true;
+                if (slowTracer) entityFrame.IsSlowTickTracer = true;
+            }
 
             HandleNonGotoFlowControl(frame, entityFrame, absoluteFrameOffset, lastLabelIndex, unresolvedGotoFrames);
 

@@ -33,8 +33,10 @@ public class EntityDefinitionComposer
     private readonly Dictionary<string, EntityDefinition> m_definitions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EntityDefinition> m_definitionsByExactName = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EntityDefinition> m_ammoReplacementDefinitions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> m_parentClassNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EntityDefinition>.AlternateLookup<ReadOnlySpan<char>> m_definitionsBySpan;
     private readonly Dictionary<string, EntityDefinition>.AlternateLookup<ReadOnlySpan<char>> m_ammoReplacementDefinitionsBySpan;
+    private readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> m_parentClassNamesBySpan;
     private readonly List<EntityDefinition> m_listDefinitions = new();
     private readonly List<EntityDefinition> m_ammoDefinitions = new();
     private readonly List<EntityDefinition> m_keyDefinitions = new();
@@ -48,6 +50,20 @@ public class EntityDefinitionComposer
         m_archiveCollection = archiveCollection;
         m_definitionsBySpan = m_definitions.GetAlternateLookup<ReadOnlySpan<char>>();
         m_ammoReplacementDefinitionsBySpan = m_ammoReplacementDefinitions.GetAlternateLookup<ReadOnlySpan<char>>();
+        m_parentClassNamesBySpan = m_parentClassNames.GetAlternateLookup<ReadOnlySpan<char>>();
+    }
+
+    public bool HasDerivedDefinitions(ReadOnlySpan<char> className) => m_parentClassNamesBySpan.Contains(className);
+
+    private void RecordParentClassNames(EntityDefinition definition)
+    {
+        var parents = definition.ParentClassNames;
+        for (int i = 0; i < parents.Count; i++)
+        {
+            string parent = parents[i];
+            if (!parent.Equals(definition.Name, StringComparison.OrdinalIgnoreCase))
+                m_parentClassNames.Add(parent);
+        }
     }
 
     public void LoadAllDefinitions()
@@ -138,6 +154,7 @@ public class EntityDefinitionComposer
             m_keyDefinitions.Add(definition);
         m_definitions[definition.Name] = definition;
         m_definitionsByExactName[definition.Name] = definition;
+        RecordParentClassNames(definition);
         if (!string.IsNullOrEmpty(replacesName))
         {
             definition.ReplacesName = replacesName;
@@ -251,6 +268,7 @@ public class EntityDefinitionComposer
         }
         m_definitions[definition.Name] = definition;
         m_definitionsByExactName[definition.Name] = definition;
+        RecordParentClassNames(definition);
     }
 
     public void RegisterReplacement(string replacesName, EntityDefinition replacement)

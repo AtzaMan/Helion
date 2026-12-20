@@ -58,8 +58,8 @@ public static partial class ZScriptNativeRegistry
         AddScriptStructField(particleParamsCls, "rollvel", ZScriptType.Double);
         AddScriptStructField(particleParamsCls, "rollacc", ZScriptType.Double);
 
-        AddField(levelCls, "time", ZScriptType.Int, ZScriptScope.Data, (vm, _) => ZScriptValue.FromInt(GetRuntime(vm)?.World.LevelTime ?? 0), readOnly: true);
-        AddField(levelCls, "maptime", ZScriptType.Int, ZScriptScope.Data, (vm, _) => ZScriptValue.FromInt(GetRuntime(vm)?.World.LevelTime ?? 0), readOnly: true);
+        AddField(levelCls, "time", ZScriptType.Int, ZScriptScope.Data, (vm, _) => ZScriptValue.FromInt(GetRuntime(vm)?.World.LevelTime ?? 0), readOnly: true).FastKind = ZScriptNativeFieldFastKind.LevelMapTime;
+        AddField(levelCls, "maptime", ZScriptType.Int, ZScriptScope.Data, (vm, _) => ZScriptValue.FromInt(GetRuntime(vm)?.World.LevelTime ?? 0), readOnly: true).FastKind = ZScriptNativeFieldFastKind.LevelMapTime;
         AddField(levelCls, "totaltime", ZScriptType.Int, ZScriptScope.Data, (vm, _) => ZScriptValue.FromInt(GetRuntime(vm)?.World.GlobalData.TotalTime ?? 0), readOnly: true);
         AddField(levelCls, "mapname", ZScriptType.String, ZScriptScope.Data, (vm, _) => ZScriptValue.FromString(GetRuntime(vm)?.World.MapName ?? string.Empty), readOnly: true);
         AddField(levelCls, "levelname", ZScriptType.String, ZScriptScope.Data, (vm, _) => ZScriptValue.FromString(GetRuntime(vm)?.World.MapInfo.NiceName ?? GetRuntime(vm)?.World.MapName ?? string.Empty), readOnly: true);
@@ -795,6 +795,32 @@ public static partial class ZScriptNativeRegistry
                     return;
                 }
 
+                // Zero-allocation direct FIFO bucket path for entities assigned to custom StatNums (e.g. STAT_USER..STAT_USER_MAX)
+                if (rt != null && !allStats && statNum != ZScriptThinker.StatDefault && statNum != ZScriptThinker.StatInventory)
+                {
+                    var statBucket = rt.GetCustomStatBucket(statNum);
+                    bool hasStandaloneMatch = false;
+                    var standaloneThinkers = vm.Thinkers.Thinkers;
+                    for (int i = 0; i < standaloneThinkers.Count; i++)
+                    {
+                        var t = standaloneThinkers[i];
+                        if (!t.IsDestroyed && t.NativeHost == null && t.StatNum == statNum &&
+                            (matchAll || t.Class.IsDescendantOf(filter)))
+                        {
+                            hasStandaloneMatch = true;
+                            break;
+                        }
+                    }
+
+                    if (!hasStandaloneMatch)
+                    {
+                        var statEnum = new ZScriptObjectEnumerator(statBucket, statNum, filter, matchAll);
+                        var statIter = thinkerIterCls.CreateInstance(vm.Thinkers.AllocateObjectId(), statEnum);
+                        res[0] = ZScriptValue.FromRef(statIter);
+                        return;
+                    }
+                }
+
                 var list = new List<ZScriptObject>();
                 if (rt != null)
                 {
@@ -806,6 +832,18 @@ public static partial class ZScriptNativeRegistry
                             var wrapped = rt.GetOrWrapEntity(e);
                             if (!allStats && wrapped is ZScriptThinker et && et.StatNum != statNum) continue;
                             list.Add(wrapped);
+                        }
+                    }
+                    else if (statNum != ZScriptThinker.StatInventory && rt.GetCustomStatBucket(statNum) is { } customBucket)
+                    {
+                        customBucket.CompactIfNeeded(statNum);
+                        var items = customBucket.Items;
+                        for (int i = customBucket.Head; i < items.Count; i++)
+                        {
+                            var t = items[i];
+                            if (t.IsDestroyed || t.StatNum != statNum) continue;
+                            if (t.NativeHost is Entity ent && (ent.IsDisposed || !EntityMatchesTypeFilter(vm, ent, filter, matchAll))) continue;
+                            list.Add(t);
                         }
                     }
                     if (allStats || statNum == ZScriptThinker.StatInventory)
@@ -998,7 +1036,20 @@ public static partial class ZScriptNativeRegistry
         AddScriptStructField(traceResultsCls, "Crossed3DWater", ZScriptType.Bool);
 
         AddScriptStructField(lineTracerCls, "Results", ZScriptType.ForClass(traceResultsCls));
-        AddMethod(lineTracerCls, "TraceCallback", ZScriptType.Int, ZScriptScope.Play, ZScriptModifiers.Virtual,
+        var trHitType = traceResultsCls.FindField("HitType");
+        var trHitPos = traceResultsCls.FindField("HitPos");
+        var trHitVector = traceResultsCls.FindField("HitVector");
+        var trDistance = traceResultsCls.FindField("Distance");
+        var trFraction = traceResultsCls.FindField("Fraction");
+        var trHitActor = traceResultsCls.FindField("HitActor");
+        var trHitLine = traceResultsCls.FindField("HitLine");
+        var trHitSector = traceResultsCls.FindField("HitSector");
+        var trHitTexture = traceResultsCls.FindField("HitTexture");
+        var trSide = traceResultsCls.FindField("Side");
+        var trTier = traceResultsCls.FindField("Tier");
+        var ltResultsField = lineTracerCls.FindField("Results");
+
+        var traceCallbackMethod = AddMethod(lineTracerCls, "TraceCallback", ZScriptType.Int, ZScriptScope.Play, ZScriptModifiers.Virtual,
             (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromInt(1); }); // TRACE_Stop
         AddMethod(lineTracerCls, "Trace", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.None,
             (vm, self, args, res, out rc) =>
@@ -1007,27 +1058,28 @@ public static partial class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromBool(false);
                 var rt = GetRuntime(vm);
                 if (rt == null || self == null || args.Length < 4) return;
-                var startV = args[0].RefVal as ZScriptVec3 ?? new ZScriptVec3();
-                var dirV = args[2].RefVal as ZScriptVec3 ?? new ZScriptVec3(1, 0, 0);
+                Vec3D start = args[0].RefVal is ZScriptVec3 startV ? startV.ToVec3D() : Vec3D.Zero;
+                Vec3D dir = args[2].RefVal is ZScriptVec3 dirV ? dirV.ToVec3D() : new Vec3D(1, 0, 0);
                 double maxDist = Math.Max(0.0, args[3].AsDouble());
                 int traceFlags = args.Length > 4 ? args[4].AsInt() : 0;
                 bool ignoreAllActors = args.Length > 6 && args[6].AsBool();
                 var ignoreEnt = args.Length > 7 ? GetEntity(args[7].RefVal as ZScriptObject) : null;
 
-                var start = startV.ToVec3D();
-                var dir = dirV.ToVec3D();
                 double dirLen = dir.Length();
                 if (dirLen > 1e-9) dir /= dirLen;
 
-                var resultsField = self.Class.FindField("Results");
-                var resultsObj = resultsField != null ? self.GetScriptField(resultsField).RefVal as ZScriptObject : null;
-                if (resultsObj == null && resultsField != null)
+                var resultsObj = ltResultsField != null ? self.GetScriptField(ltResultsField).RefVal as ZScriptObject : null;
+                if (resultsObj == null && ltResultsField != null)
                 {
                     resultsObj = traceResultsCls.CreateInstance(0);
-                    self.SetScriptField(resultsField, ZScriptValue.FromRef(resultsObj));
+                    self.SetScriptField(ltResultsField, ZScriptValue.FromRef(resultsObj));
                 }
 
-                var cb = self.Class.FindMethod("TraceCallback") is { NativeImpl: null } customCb ? customCb : null;
+                int cbVtIdx = traceCallbackMethod.VTableIndex;
+                var resolvedCb = (uint)cbVtIdx < (uint)self.Class.VTable.Count
+                    ? self.Class.VTable[cbVtIdx]
+                    : self.Class.FindMethod("TraceCallback");
+                var cb = resolvedCb is { NativeImpl: null } customCb ? customCb : null;
 
                 // Trace level geometry first to establish maximum ray distance to first blocking wall/plane
                 var geomTrace = ExecuteWorldTrace(rt.World, ignoreEnt, start, dir, maxDist, 2, noSky: (traceFlags & 1) != 0);
@@ -1036,59 +1088,68 @@ public static partial class ZScriptNativeRegistry
                 // Test intersecting actors along [0, geomT] in ascending distance order so TraceCallback can Skip/Continue
                 if (!ignoreAllActors && (traceFlags & 2) == 0 && geomT > 0.0)
                 {
-                    var actorHits = CollectWorldTraceActors(rt.World, ignoreEnt, start, dir, geomT, traceFlags);
-                    if (actorHits.Count > 0)
+                    var actorHits = RentTraceActorHitList();
+                    try
                     {
-                        for (int i = 0; i < actorHits.Count; i++)
+                        CollectWorldTraceActors(rt.World, ignoreEnt, start, dir, geomT, traceFlags, actorHits);
+                        if (actorHits.Count > 0)
                         {
-                            var (ent, hitT) = actorHits[i];
-                            if (ent.IsDisposed) continue;
-                            if (resultsObj != null)
+                            var zeroTexVal = ZScriptValue.FromRef(rt.CreateTextureId(0));
+                            for (int i = 0; i < actorHits.Count; i++)
                             {
-                                SetStructField(resultsObj, "HitType", ZScriptValue.FromInt(4)); // TRACE_HitActor
-                                SetStructField(resultsObj, "HitPos", ZScriptValue.FromRef(ZScriptVec3.FromVec3D(start + dir * hitT)));
-                                SetStructField(resultsObj, "HitVector", ZScriptValue.FromRef(ZScriptVec3.FromVec3D(dir)));
-                                SetStructField(resultsObj, "Distance", ZScriptValue.FromFloat(hitT));
-                                SetStructField(resultsObj, "Fraction", ZScriptValue.FromFloat(maxDist > 0.0 ? Math.Clamp(hitT / maxDist, 0.0, 1.0) : 1.0));
-                                SetStructField(resultsObj, "HitActor", ZScriptValue.FromRef(rt.GetOrWrapEntity(ent)));
-                                SetStructField(resultsObj, "HitLine", ZScriptValue.Null);
-                                SetStructField(resultsObj, "HitSector", ZScriptValue.FromRef(rt.WrapSector(ent.Sector)));
-                                SetStructField(resultsObj, "HitTexture", ZScriptValue.FromRef(rt.CreateTextureId(0)));
-                                SetStructField(resultsObj, "Side", ZScriptValue.Zero);
-                                SetStructField(resultsObj, "Tier", ZScriptValue.Zero);
-                            }
+                                var (ent, hitT) = actorHits[i];
+                                if (ent.IsDisposed) continue;
+                                if (resultsObj != null)
+                                {
+                                    SetCachedStructField(resultsObj, trHitType, ZScriptValue.FromInt(4)); // TRACE_HitActor
+                                    SetCachedVec3StructField(resultsObj, trHitPos, start + dir * hitT);
+                                    SetCachedVec3StructField(resultsObj, trHitVector, dir);
+                                    SetCachedStructField(resultsObj, trDistance, ZScriptValue.FromFloat(hitT));
+                                    SetCachedStructField(resultsObj, trFraction, ZScriptValue.FromFloat(maxDist > 0.0 ? Math.Clamp(hitT / maxDist, 0.0, 1.0) : 1.0));
+                                    SetCachedStructField(resultsObj, trHitActor, ZScriptValue.FromRef(rt.GetOrWrapEntity(ent)));
+                                    SetCachedStructField(resultsObj, trHitLine, ZScriptValue.Null);
+                                    SetCachedStructField(resultsObj, trHitSector, ZScriptValue.FromRef(rt.WrapSector(ent.Sector)));
+                                    SetCachedStructField(resultsObj, trHitTexture, zeroTexVal);
+                                    SetCachedStructField(resultsObj, trSide, ZScriptValue.Zero);
+                                    SetCachedStructField(resultsObj, trTier, ZScriptValue.Zero);
+                                }
 
-                            if (cb == null)
-                            {
-                                res[0] = ZScriptValue.FromBool(true);
-                                return;
-                            }
+                                if (cb == null)
+                                {
+                                    res[0] = ZScriptValue.FromBool(true);
+                                    return;
+                                }
 
-                            int status = vm.InvokeMethod(cb, self, ReadOnlySpan<ZScriptValue>.Empty).AsInt();
-                            if (status == 1) // TRACE_Stop
-                            {
-                                res[0] = ZScriptValue.FromBool(true);
-                                return;
+                                int status = vm.InvokeMethod(cb, self, ReadOnlySpan<ZScriptValue>.Empty).AsInt();
+                                if (status == 1) // TRACE_Stop
+                                {
+                                    res[0] = ZScriptValue.FromBool(true);
+                                    return;
+                                }
+                                // TRACE_Continue (0) or TRACE_Skip (2): keep advancing to subsequent actors / geometry
                             }
-                            // TRACE_Continue (0) or TRACE_Skip (2): keep advancing to subsequent actors / geometry
                         }
+                    }
+                    finally
+                    {
+                        ReturnTraceActorHitList(actorHits);
                     }
                 }
 
                 // Populate Results with the geometry trace hit (or miss at maxDist)
                 if (resultsObj != null)
                 {
-                    SetStructField(resultsObj, "HitType", ZScriptValue.FromInt(geomTrace.HitType));
-                    SetStructField(resultsObj, "HitPos", ZScriptValue.FromRef(ZScriptVec3.FromVec3D(geomTrace.HitPos)));
-                    SetStructField(resultsObj, "HitVector", ZScriptValue.FromRef(ZScriptVec3.FromVec3D(dir)));
-                    SetStructField(resultsObj, "Distance", ZScriptValue.FromFloat(geomTrace.Distance));
-                    SetStructField(resultsObj, "Fraction", ZScriptValue.FromFloat(geomTrace.Fraction));
-                    SetStructField(resultsObj, "HitActor", ZScriptValue.Null);
-                    SetStructField(resultsObj, "HitLine", geomTrace.HitLine != null ? ZScriptValue.FromRef(rt.WrapLine(geomTrace.HitLine)) : ZScriptValue.Null);
-                    SetStructField(resultsObj, "HitSector", geomTrace.HitSector != null ? ZScriptValue.FromRef(rt.WrapSector(geomTrace.HitSector)) : ZScriptValue.Null);
-                    SetStructField(resultsObj, "HitTexture", ZScriptValue.FromRef(rt.CreateTextureId(geomTrace.HitTexture)));
-                    SetStructField(resultsObj, "Side", ZScriptValue.FromInt(geomTrace.LineSide));
-                    SetStructField(resultsObj, "Tier", ZScriptValue.FromInt(geomTrace.LinePart));
+                    SetCachedStructField(resultsObj, trHitType, ZScriptValue.FromInt(geomTrace.HitType));
+                    SetCachedVec3StructField(resultsObj, trHitPos, geomTrace.HitPos);
+                    SetCachedVec3StructField(resultsObj, trHitVector, dir);
+                    SetCachedStructField(resultsObj, trDistance, ZScriptValue.FromFloat(geomTrace.Distance));
+                    SetCachedStructField(resultsObj, trFraction, ZScriptValue.FromFloat(geomTrace.Fraction));
+                    SetCachedStructField(resultsObj, trHitActor, ZScriptValue.Null);
+                    SetCachedStructField(resultsObj, trHitLine, geomTrace.HitLine != null ? ZScriptValue.FromRef(rt.WrapLine(geomTrace.HitLine)) : ZScriptValue.Null);
+                    SetCachedStructField(resultsObj, trHitSector, geomTrace.HitSector != null ? ZScriptValue.FromRef(rt.WrapSector(geomTrace.HitSector)) : ZScriptValue.Null);
+                    SetCachedStructField(resultsObj, trHitTexture, ZScriptValue.FromRef(rt.CreateTextureId(geomTrace.HitTexture)));
+                    SetCachedStructField(resultsObj, trSide, ZScriptValue.FromInt(geomTrace.LineSide));
+                    SetCachedStructField(resultsObj, trTier, ZScriptValue.FromInt(geomTrace.LinePart));
                 }
 
                 if (geomTrace.HitType != 0 && cb != null)
@@ -1096,10 +1157,10 @@ public static partial class ZScriptNativeRegistry
                     int status = vm.InvokeMethod(cb, self, ReadOnlySpan<ZScriptValue>.Empty).AsInt();
                     if (status == 2 && resultsObj != null) // TRACE_Skip
                     {
-                        SetStructField(resultsObj, "HitType", ZScriptValue.Zero);
-                        SetStructField(resultsObj, "HitPos", ZScriptValue.FromRef(ZScriptVec3.FromVec3D(start + dir * maxDist)));
-                        SetStructField(resultsObj, "Distance", ZScriptValue.FromFloat(maxDist));
-                        SetStructField(resultsObj, "Fraction", ZScriptValue.FromFloat(1.0));
+                        SetCachedStructField(resultsObj, trHitType, ZScriptValue.Zero);
+                        SetCachedVec3StructField(resultsObj, trHitPos, start + dir * maxDist);
+                        SetCachedStructField(resultsObj, trDistance, ZScriptValue.FromFloat(maxDist));
+                        SetCachedStructField(resultsObj, trFraction, ZScriptValue.FromFloat(1.0));
                         res[0] = ZScriptValue.FromBool(false);
                         return;
                     }
@@ -1115,9 +1176,47 @@ public static partial class ZScriptNativeRegistry
             ("ignore", ZScriptType.ForClass(actorCls), ZScriptValue.Null));
     }
 
-    private static List<(Entity Ent, double T)> CollectWorldTraceActors(IWorld world, Entity? ignoreEnt, Vec3D start, Vec3D dir, double maxT, int flags)
+    [ThreadStatic]
+    private static Stack<List<(Entity Ent, double T)>>? s_traceActorHitPool;
+
+    private static List<(Entity Ent, double T)> RentTraceActorHitList()
     {
-        var hits = new List<(Entity Ent, double T)>();
+        var pool = s_traceActorHitPool;
+        if (pool != null && pool.Count > 0)
+            return pool.Pop();
+        return new List<(Entity Ent, double T)>(8);
+    }
+
+    private static void ReturnTraceActorHitList(List<(Entity Ent, double T)> list)
+    {
+        list.Clear();
+        var pool = s_traceActorHitPool ??= new Stack<List<(Entity Ent, double T)>>(4);
+        if (pool.Count < 8)
+            pool.Push(list);
+    }
+
+    private static void SetCachedStructField(ZScriptObject obj, ZScriptFieldInfo? field, ZScriptValue val)
+    {
+        if (field != null)
+            obj.SetScriptField(field, val);
+    }
+
+    private static void SetCachedVec3StructField(ZScriptObject obj, ZScriptFieldInfo? field, Vec3D v)
+    {
+        if (field == null)
+            return;
+        if (obj.GetScriptField(field).RefVal is ZScriptVec3 existing)
+        {
+            existing.X = v.X;
+            existing.Y = v.Y;
+            existing.Z = v.Z;
+            return;
+        }
+        obj.SetScriptField(field, ZScriptValue.FromRef(new ZScriptVec3(v.X, v.Y, v.Z)));
+    }
+
+    private static void CollectWorldTraceActors(IWorld world, Entity? ignoreEnt, Vec3D start, Vec3D dir, double maxT, int flags, List<(Entity Ent, double T)> hits)
+    {
         bool allActors = (flags & 1) != 0;    // TRF_ALLACTORS
         bool solidActors = (flags & 16) != 0; // TRF_SOLIDACTORS
 
@@ -1127,7 +1226,7 @@ public static partial class ZScriptNativeRegistry
 
         Vec3D rayEnd = start + dir * maxT;
         if (!world.TryClipSegmentToBlockmap(start.XY, rayEnd.XY, out var clipStart, out var clipEnd))
-            return hits;
+            return;
 
         var bm = world.Blockmap;
         var entities = world.DataCache.Entities;
@@ -1137,10 +1236,10 @@ public static partial class ZScriptNativeRegistry
         while ((blockIndex = segIt.NextIndex()) != -1)
         {
             ref var block = ref bm.Entities[blockIndex];
-            var indices = block.EntityIndices;
-            for (int i = block.EntityIndicesLength - 1; i >= 0; i--)
+            int len = allActors ? block.EntityIndicesLength : block.PhysicsEntityIndicesLength;
+            for (int i = len - 1; i >= 0; i--)
             {
-                var ent = entities[indices[i]];
+                var ent = allActors ? entities[block.EntityIndices[i]] : block.PhysicsEntities[i];
                 if (ent.BlockmapCount == checkCounter)
                     continue;
                 ent.BlockmapCount = checkCounter;
@@ -1178,7 +1277,6 @@ public static partial class ZScriptNativeRegistry
 
         if (hits.Count > 1)
             hits.Sort((a, b) => a.T.CompareTo(b.T));
-        return hits;
     }
 
     private static void CollectBlockThings(ZScriptWorldRuntime rt, double cx, double cy, double radius, List<ZScriptObject> list)
@@ -1416,8 +1514,10 @@ public static partial class ZScriptNativeRegistry
         AddField(sectorCls, "ColorMap", ZScriptType.ForClass(fColormapCls), ZScriptScope.Data,
             (_, _) => ZScriptValue.FromRef(defaultColorMapObj), readOnly: true);
         // LevelLocals methods
-        AddMethod(levelCls, "IsFrozen", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
+        var levelIsFrozenMethod = AddMethod(levelCls, "IsFrozen", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
             (vm, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(GetRuntime(vm)?.GlobalFreeze ?? false); });
+        levelIsFrozenMethod.IsTickQuiescencePure = true;
+        levelIsFrozenMethod.FastKind = ZScriptNativeMethodFastKind.LevelIsFrozen;
         AddMethod(levelCls, "SetFrozen", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
             (vm, _, args, _, out rc) =>
             {
@@ -1543,6 +1643,10 @@ public static partial class ZScriptNativeRegistry
     {
         private readonly List<ZScriptObject>? m_items;
         private readonly ZScriptAttachedInventoryBucket? m_bucket;
+        private readonly ZScriptCustomStatBucket? m_customStatBucket;
+        private readonly int m_customStatNum;
+        private readonly string? m_customFilter;
+        private readonly bool m_customMatchAll;
         private readonly ZScriptWorldRuntime? m_runtime;
         private int m_idx = -1;
         private int m_bucketPhase; // 0 = Active, 1 = Quiescent (full bucket scan)
@@ -1573,9 +1677,27 @@ public static partial class ZScriptNativeRegistry
             m_runtime = runtime;
         }
 
+        public ZScriptObjectEnumerator(ZScriptCustomStatBucket? customStatBucket, int statNum, string filter, bool matchAll)
+        {
+            m_customStatBucket = customStatBucket;
+            m_customStatNum = statNum;
+            m_customFilter = filter;
+            m_customMatchAll = matchAll;
+            m_customStatBucket?.CompactIfNeeded(statNum);
+            m_idx = (m_customStatBucket?.Head ?? 0) - 1;
+        }
+
         public void Reset()
         {
-            m_idx = -1;
+            if (m_customStatBucket != null)
+            {
+                m_customStatBucket.CompactIfNeeded(m_customStatNum);
+                m_idx = m_customStatBucket.Head - 1;
+            }
+            else
+            {
+                m_idx = -1;
+            }
             m_bucketPhase = 0;
             Current = null;
         }
@@ -1635,6 +1757,31 @@ public static partial class ZScriptNativeRegistry
 
         public bool MoveNext(ZScriptVm vm)
         {
+            if (m_customStatBucket != null)
+            {
+                var items = m_customStatBucket.Items;
+                while (++m_idx < items.Count)
+                {
+                    var t = items[m_idx];
+                    if (t.IsDestroyed || t.StatNum != m_customStatNum)
+                        continue;
+                    if (t.NativeHost is Entity ent)
+                    {
+                        if (ent.IsDisposed)
+                            continue;
+                        if (!m_customMatchAll && !EntityMatchesTypeFilter(vm, ent, m_customFilter ?? string.Empty, matchAll: false))
+                            continue;
+                    }
+                    else if (!m_customMatchAll && !t.Class.IsDescendantOf(m_customFilter ?? string.Empty))
+                    {
+                        continue;
+                    }
+                    Current = t;
+                    return true;
+                }
+                Current = null;
+                return false;
+            }
             if (!m_pureMode)
                 return MoveNext();
 

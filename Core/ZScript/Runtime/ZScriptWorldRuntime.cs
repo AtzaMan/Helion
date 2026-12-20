@@ -71,6 +71,30 @@ public sealed class ZScriptVisualThinkerHost
     public bool HasTicked;
 }
 
+public sealed class ZScriptCustomStatBucket
+{
+    public readonly List<ZScriptThinker> Items = [];
+    public int Head;
+
+    public void CompactIfNeeded(int statNum)
+    {
+        int count = Items.Count;
+        while (Head < count)
+        {
+            var t = Items[Head];
+            if (t.IsDestroyed || t.StatNum != statNum || (t.NativeHost is Entity e && e.IsDisposed))
+                Head++;
+            else
+                break;
+        }
+        if (Head > 32 && Head * 2 >= count)
+        {
+            Items.RemoveRange(0, Head);
+            Head = 0;
+        }
+    }
+}
+
 public sealed class ZScriptStatusScreenHost
 {
     public Action<string>? PlaySound;
@@ -113,6 +137,7 @@ public sealed class ZScriptWorldRuntime
     public ZScriptObject? OptionMenuSettingsObject { get; }
     public ZScriptArray PlayersArray { get; }
     public ZScriptArray PlayerInGameArray { get; }
+    private ZScriptObject? m_skyFlatTextureId;
     public ZScriptArray GameInfoNormForwardMoveArray { get; }
     public ZScriptArray GameInfoNormSideMoveArray { get; }
     public bool GlobalFreeze { get; set; }
@@ -150,9 +175,13 @@ public sealed class ZScriptWorldRuntime
     private int[] m_entityDefNameIdCache = [];
     private readonly Dictionary<string, ZScriptClass> m_decorateClassProxies = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<ZScriptClass, ZScriptAttachedInventoryBucket> m_attachedInventoryByClass = [];
+    private readonly ZScriptCustomStatBucket?[] m_customStatBuckets = new ZScriptCustomStatBucket?[ZScriptThinker.MaxStatNum];
     private int m_totalActiveAttachedInventory;
     private int m_quiescentEnvironmentVersion;
     private bool m_lastObservedGlobalFreeze;
+    private bool m_lastObservedTickFreeze;
+    private readonly List<Entity> m_tickQuiescentEntities = [];
+    public int TickQuiescentEntityCount => m_tickQuiescentEntities.Count;
     private ZScriptObject? m_reusableActorWrapper;
     private bool m_inTransientActorWrapper;
     private readonly Dictionary<int, ZScriptObject> m_sideWrappers = [];
@@ -165,6 +194,10 @@ public sealed class ZScriptWorldRuntime
     private Dictionary<(string Name, int StartLump, bool NoExt), int>? m_findLumpFullNameCache;
     private readonly Dictionary<int, ZScriptObject> m_playerWrappers = [];
     private readonly Dictionary<int, ZScriptObject> m_userCmdWrappers = [];
+    private readonly Dictionary<string, int> m_resolvedTextureHandleCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<int, (string Name, int Width, int Height, int OffsetX, int OffsetY)> m_textureInfoCache = [];
+    private readonly Dictionary<int, Dictionary<string, ZScriptObject>> m_playerInventoryProxies = [];
+    private ZScriptClass? m_basicArmorClass;
     private readonly Dictionary<(int PlayerNum, int Layer), ZScriptObject> m_pspriteWrappers = [];
     private readonly Dictionary<int, List<Entity>> m_playerInteractionTargets = [];
     private readonly Dictionary<string, ZScriptObject> m_entityDefDefaultObjects = new(StringComparer.OrdinalIgnoreCase);
@@ -223,7 +256,8 @@ public sealed class ZScriptWorldRuntime
         Vm = new ZScriptVm(program, Thinkers)
         {
             WorldContext = this,
-            DefaultNativeFieldResolver = TryResolveDefaultNativeField
+            DefaultNativeFieldResolver = TryResolveDefaultNativeField,
+            OnWakeTickQuiescent = WakeTickQuiescentObject
         };
         Events = new ZScriptEventManager(this);
 
@@ -251,6 +285,7 @@ public sealed class ZScriptWorldRuntime
 
         var levelCls = program.FindClass("LevelLocals");
         LevelObject = levelCls?.CreateInstance(0, world);
+        Vm.TraceLevelObject = LevelObject;
 
         var gameInfoCls = program.FindClass("GameInfoStruct");
         GameInfoObject = gameInfoCls?.CreateInstance(0, world);
@@ -609,25 +644,46 @@ public sealed class ZScriptWorldRuntime
         if (string.IsNullOrEmpty(name))
             return 0;
 
+        if (m_resolvedTextureHandleCache.TryGetValue(name, out int cachedHandle))
+            return cachedHandle;
+
         var tm = World.TextureManager;
         var tex = tm.GetTexture(name, ResourceNamespace.Graphics);
         if (tex.Index != Constants.NoTextureIndex)
+        {
+            m_resolvedTextureHandleCache[name] = tex.Index;
             return tex.Index;
+        }
         tex = tm.GetTexture(name, ResourceNamespace.Global);
         if (tex.Index != Constants.NoTextureIndex)
+        {
+            m_resolvedTextureHandleCache[name] = tex.Index;
             return tex.Index;
+        }
         tex = tm.GetTexture(name, ResourceNamespace.Sprites);
         if (tex.Index != Constants.NoTextureIndex)
+        {
+            m_resolvedTextureHandleCache[name] = tex.Index;
             return tex.Index;
+        }
         tex = tm.GetTexture(name, ResourceNamespace.Textures);
         if (tex.Index != Constants.NoTextureIndex)
+        {
+            m_resolvedTextureHandleCache[name] = tex.Index;
             return tex.Index;
+        }
         tex = tm.GetTexture(name, ResourceNamespace.Flats);
         if (tex.Index != Constants.NoTextureIndex)
+        {
+            m_resolvedTextureHandleCache[name] = tex.Index;
             return tex.Index;
+        }
 
         if (m_graphicTextureIds.TryGetValue(name, out int existingId))
+        {
+            m_resolvedTextureHandleCache[name] = existingId;
             return existingId;
+        }
 
         var retriever = World.ArchiveCollection.ImageRetriever;
         var img = retriever.Get(name, ResourceNamespace.Graphics);
@@ -640,6 +696,7 @@ public sealed class ZScriptWorldRuntime
             int id = GraphicTextureHandleBase + m_graphicTextures.Count;
             m_graphicTextures.Add((name, img.Width, img.Height, img.Offset.X, img.Offset.Y));
             m_graphicTextureIds[name] = id;
+            m_resolvedTextureHandleCache[name] = id;
             return id;
         }
 
@@ -651,10 +708,12 @@ public sealed class ZScriptWorldRuntime
                 int id = GraphicTextureHandleBase + m_graphicTextures.Count;
                 m_graphicTextures.Add((canvasTextures[i].Name, canvasTextures[i].Width, canvasTextures[i].Height, 0, 0));
                 m_graphicTextureIds[name] = id;
+                m_resolvedTextureHandleCache[name] = id;
                 return id;
             }
         }
 
+        m_resolvedTextureHandleCache[name] = 0;
         return 0;
     }
 
@@ -674,6 +733,11 @@ public sealed class ZScriptWorldRuntime
         }
         else if (handle > Constants.NoTextureIndex)
         {
+            if (m_textureInfoCache.TryGetValue(handle, out var cached))
+            {
+                (name, width, height, offsetX, offsetY) = cached;
+                return true;
+            }
             var tm = World.TextureManager;
             var tex = tm.GetTexture(handle);
             if (tex.Index != Constants.NoTextureIndex && !string.IsNullOrEmpty(tex.Name))
@@ -685,6 +749,7 @@ public sealed class ZScriptWorldRuntime
                 height = img?.Height ?? 0;
                 offsetX = img?.Offset.X ?? 0;
                 offsetY = img?.Offset.Y ?? 0;
+                m_textureInfoCache[handle] = (name, width, height, offsetX, offsetY);
                 return true;
             }
         }
@@ -712,6 +777,14 @@ public sealed class ZScriptWorldRuntime
         return Constants.NoTextureIndex;
     }
 
+    public ZScriptObject GetSkyFlatTextureId()
+    {
+        if (m_skyFlatTextureId != null && !m_skyFlatTextureId.IsDestroyed)
+            return m_skyFlatTextureId;
+        m_skyFlatTextureId = CreateTextureId(ResolveSkyFlatTextureHandle());
+        return m_skyFlatTextureId;
+    }
+
     public ZScriptObject CreateTextureId(int texIndex)
     {
         if (m_textureIdCache.TryGetValue(texIndex, out var cached) && !cached.IsDestroyed)
@@ -729,8 +802,9 @@ public sealed class ZScriptWorldRuntime
 
     private Player ResolveLivePlayer(Player player)
     {
-        if (!player.IsVooDooDoll &&
-            World.EntityManager.GetRealPlayer(player.PlayerNumber) is { } live &&
+        // Always resolve PlayerInfo/PSprite/UserCmd to the live real player for this player number —
+        // voodoo dolls share players[n] whose .mo is the real player, never the voodoo doll itself.
+        if (World.EntityManager.GetRealPlayer(player.PlayerNumber) is { } live &&
             !live.IsDisposed)
         {
             return live;
@@ -1064,10 +1138,14 @@ public sealed class ZScriptWorldRuntime
                     if (attached.Amount >= attached.MaxAmount && (def == null || !def.Flags.InventoryAlwaysPickup()))
                         return false;
                     attached.Amount = Math.Min(attached.MaxAmount, attached.Amount + amount);
+                    WakeTickQuiescenceForInventoryChange(target, existing);
                     return true;
                 }
                 if (existing.Class.FindField("Amount") is { } amtField && !amtField.IsNative)
+                {
                     existing.SetScriptField(amtField, ZScriptValue.FromInt(existing.GetScriptField(amtField).AsInt() + amount));
+                    WakeTickQuiescenceForInventoryChange(target, existing);
+                }
                 return true;
             }
 
@@ -1223,6 +1301,8 @@ public sealed class ZScriptWorldRuntime
                 return;
         }
         target.ScriptInventory.Add(invObj);
+        target.ScriptInventoryBloom |= invObj.Class.GetAncestorNameBloom();
+        WakeTickQuiescenceForInventoryChange(target);
         if (IsTickingInventory(invObj.Class))
         {
             target.TickingScriptInventoryCount++;
@@ -1238,6 +1318,8 @@ public sealed class ZScriptWorldRuntime
     {
         target.ScriptInventory ??= [];
         target.ScriptInventory.Add(invObj);
+        target.ScriptInventoryBloom |= invObj.Class.GetAncestorNameBloom();
+        WakeTickQuiescenceForInventoryChange(target);
         if (IsTickingInventory(invObj.Class))
             target.TickingScriptInventoryCount++;
         if (IsDamageInventory(invObj.Class))
@@ -1549,7 +1631,7 @@ public sealed class ZScriptWorldRuntime
                     int maxAmt = Math.Max(ammoAmt, ammoPlr.GetAmmoCapacity(ammoDef));
                     var itemCls = Program.FindClass(ammoDef.Name) is { IsInventory: true } foundAmmoCls ? foundAmmoCls
                         : (ResolveDynamicActorClass(ammoDef.Name, m_ammoClass) ?? m_ammoClass ?? m_inventoryClass);
-                    return itemCls.CreateInstance(0, new ZScriptAttachedInventory(target, ammoAmt, maxAmt));
+                    return GetOrUpdatePlayerInventoryProxy(ammoPlr, itemCls, ammoDef.Name, ammoAmt, maxAmt);
                 }
             }
         }
@@ -1558,11 +1640,14 @@ public sealed class ZScriptWorldRuntime
         if (found != null)
             return found;
 
-        if (target is Player armorPlr && itemName.Equals("BasicArmor", StringComparison.OrdinalIgnoreCase) &&
-            Program.FindClass("BasicArmor") is { } basicArmorCls)
+        if (target is Player armorPlr && itemName.Equals("BasicArmor", StringComparison.OrdinalIgnoreCase))
         {
-            int curArmor = armorPlr.Armor;
-            return basicArmorCls.CreateInstance(0, new ZScriptAttachedInventory(target, curArmor, Math.Max(curArmor, 200)));
+            var basicArmorCls = m_basicArmorClass ??= Program.FindClass("BasicArmor");
+            if (basicArmorCls != null)
+            {
+                int curArmor = armorPlr.Armor;
+                return GetOrUpdatePlayerInventoryProxy(armorPlr, basicArmorCls, "BasicArmor", curArmor, Math.Max(curArmor, 200));
+            }
         }
 
         if (target is Player plr && m_inventoryClass != null)
@@ -1578,7 +1663,7 @@ public sealed class ZScriptWorldRuntime
                     : Math.Max(curAmt, def?.Properties.Inventory.MaxAmount ?? 1);
                 var itemCls = Program.FindClass(def?.Name ?? itemName) is { IsInventory: true } foundCls ? foundCls
                     : (def != null ? ResolveDynamicActorClass(def.Name, m_inventoryClass) : null) ?? m_inventoryClass;
-                return itemCls.CreateInstance(0, new ZScriptAttachedInventory(target, curAmt, maxAmt));
+                return GetOrUpdatePlayerInventoryProxy(plr, itemCls, def?.Name ?? itemName, curAmt, maxAmt);
             }
             if (subclass && plr.Inventory.TryGetItemOfClass(itemName, out var subItem))
             {
@@ -1589,7 +1674,7 @@ public sealed class ZScriptWorldRuntime
                     : Math.Max(curAmt, def.Properties.Inventory.MaxAmount);
                 var itemCls = Program.FindClass(def.Name) is { IsInventory: true } foundCls ? foundCls
                     : (ResolveDynamicActorClass(def.Name, m_inventoryClass) ?? m_inventoryClass);
-                return itemCls.CreateInstance(0, new ZScriptAttachedInventory(target, curAmt, maxAmt));
+                return GetOrUpdatePlayerInventoryProxy(plr, itemCls, def.Name, curAmt, maxAmt);
             }
         }
 
@@ -1601,6 +1686,28 @@ public sealed class ZScriptWorldRuntime
         }
 
         return null;
+    }
+
+    private ZScriptObject GetOrUpdatePlayerInventoryProxy(Player player, ZScriptClass itemCls, string cacheKey, int amount, int maxAmount)
+    {
+        if (!m_playerInventoryProxies.TryGetValue(player.Id, out var byName))
+        {
+            byName = new Dictionary<string, ZScriptObject>(StringComparer.OrdinalIgnoreCase);
+            m_playerInventoryProxies[player.Id] = byName;
+        }
+        if (byName.TryGetValue(cacheKey, out var cached) &&
+            !cached.IsDestroyed &&
+            ReferenceEquals(cached.Class, itemCls) &&
+            cached.NativeHost is ZScriptAttachedInventory cachedHost)
+        {
+            cachedHost.Owner = player;
+            cachedHost.Amount = amount;
+            cachedHost.MaxAmount = Math.Max(1, maxAmount);
+            return cached;
+        }
+        var proxy = itemCls.CreateInstance(0, new ZScriptAttachedInventory(player, amount, maxAmount));
+        byName[cacheKey] = proxy;
+        return proxy;
     }
 
     private static ZScriptObject? FindScriptInventoryObject(Entity target, string className)
@@ -1664,6 +1771,8 @@ public sealed class ZScriptWorldRuntime
                     removed = true;
                 }
             }
+            if (removed)
+                WakeTickQuiescenceForInventoryChange(target);
         }
 
         if (includeNativePlayerInventory)
@@ -1710,10 +1819,15 @@ public sealed class ZScriptWorldRuntime
         bool wasRemovedFromList = target.ScriptInventory != null && target.ScriptInventory.Remove(item);
         if (wasRemovedFromList)
         {
-            if (IsTickingInventory(item.Class) && target.TickingScriptInventoryCount > 0)
+            bool wasTickQuiescent = item.IsTickQuiescent;
+            item.IsTickQuiescent = false;
+            if (!wasTickQuiescent && IsTickingInventory(item.Class) && target.TickingScriptInventoryCount > 0)
                 target.TickingScriptInventoryCount--;
             if (IsDamageInventory(item.Class) && target.DamageScriptInventoryCount > 0)
                 target.DamageScriptInventoryCount--;
+            if (wasTickQuiescent)
+                RecomputeHasTickQuiescentInventory(target);
+            WakeTickQuiescenceForInventoryChange(target);
         }
         UnregisterAttachedInventory(item);
         if (item.Class.FindMethod("DetachFromOwner") is { } dfo && dfo.NativeImpl == null)
@@ -1867,12 +1981,16 @@ public sealed class ZScriptWorldRuntime
             target.TickingScriptInventoryCount = 0;
             target.DamageScriptInventoryCount = 0;
             target.HasQuiescentScriptInventory = false;
+            target.HasTickQuiescentInventory = false;
+            if (!target.ScriptTickQuiescent)
+                UnregisterTickQuiescentEntity(target);
             return;
         }
 
         for (int i = target.ScriptInventory.Count - 1; i >= 0; i--)
         {
             var item = target.ScriptInventory[i];
+            item.IsTickQuiescent = false;
             UnregisterAttachedInventory(item);
             if (item.IsDestroyed) continue;
             if (item.Class.FindMethod("DetachFromOwner") is { } dfo && dfo.NativeImpl == null)
@@ -1881,9 +1999,13 @@ public sealed class ZScriptWorldRuntime
             item.IsDestroyed = true;
         }
         target.ScriptInventory.Clear();
+        target.ScriptInventoryBloom = 0;
         target.TickingScriptInventoryCount = 0;
         target.DamageScriptInventoryCount = 0;
         target.HasQuiescentScriptInventory = false;
+        target.HasTickQuiescentInventory = false;
+        if (!target.ScriptTickQuiescent)
+            UnregisterTickQuiescentEntity(target);
     }
 
     public void CopyWeaponScriptStates(Player fromPlayer, Player toPlayer)
@@ -2042,6 +2164,7 @@ public sealed class ZScriptWorldRuntime
             }
             to.ScriptInventory ??= [];
             to.ScriptInventory.Add(item);
+            to.ScriptInventoryBloom |= item.Class.GetAncestorNameBloom();
             if (IsTickingInventory(item.Class))
             {
                 to.TickingScriptInventoryCount++;
@@ -2052,6 +2175,7 @@ public sealed class ZScriptWorldRuntime
         }
 
         from.ScriptInventory.Clear();
+        from.ScriptInventoryBloom = 0;
         from.TickingScriptInventoryCount = 0;
         from.DamageScriptInventoryCount = 0;
         from.HasQuiescentScriptInventory = false;
@@ -2192,6 +2316,166 @@ public sealed class ZScriptWorldRuntime
         }
     }
 
+    private struct InvNameCacheEntry
+    {
+        public string? Name;
+        public ulong BloomMask;
+        public bool HasDerived;
+    }
+
+    private InvNameCacheEntry[] m_invNameCache = [];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int CountScriptInventoryByNameId(Entity target, int nameId)
+    {
+        if (target.IsDisposed)
+            return 0;
+
+        int idx = nameId - ZScriptNameTable.NameIdBase;
+        if ((uint)idx >= (uint)m_invNameCache.Length)
+            return CountScriptInventoryByNameIdSlow(target, nameId);
+
+        ref var entry = ref m_invNameCache[idx];
+        if (entry.Name == null)
+            return CountScriptInventoryByNameIdSlow(target, nameId);
+
+        if (target is Player player)
+        {
+            int count = player.Inventory.CheckInventory(entry.Name);
+            if (count > 0)
+                return count;
+        }
+        else if (target.ActorInventory != null && target.ActorInventory.Count > 0 &&
+                 (entry.HasDerived || (target.ActorInventoryBloom & entry.BloomMask) == entry.BloomMask))
+        {
+            int count = target.GetActorInventoryCount(entry.Name);
+            if (count > 0)
+                return count;
+        }
+
+        if (target.ScriptInventory != null &&
+            (target.ScriptInventoryBloom & entry.BloomMask) == entry.BloomMask &&
+            target.ScriptInventory.Count > 0)
+        {
+            int total = 0;
+            ulong mask = entry.BloomMask;
+            for (int i = 0; i < target.ScriptInventory.Count; i++)
+            {
+                var item = target.ScriptInventory[i];
+                if (!item.IsDestroyed && (item.Class.GetAncestorNameBloom() & mask) == mask && item.Class.IsDescendantOf(entry.Name))
+                    total += item.NativeHost is ZScriptAttachedInventory attached ? attached.Amount : 1;
+            }
+            return total;
+        }
+        return 0;
+    }
+
+    private int CountScriptInventoryByNameIdSlow(Entity target, int nameId)
+    {
+        string name = Program.Names.GetString(nameId);
+        if (string.IsNullOrEmpty(name))
+            return 0;
+
+        int idx = nameId - ZScriptNameTable.NameIdBase;
+        if (idx >= 0 && idx < 65536)
+        {
+            if (idx >= m_invNameCache.Length)
+                Array.Resize(ref m_invNameCache, Math.Max(idx + 64, m_invNameCache.Length * 2));
+            var composer = World.EntityManager.DefinitionComposer;
+            m_invNameCache[idx] = new InvNameCacheEntry
+            {
+                Name = name,
+                BloomMask = Entity.ComputeInventoryBloomMask(name),
+                HasDerived = composer.HasDerivedDefinitions(name)
+            };
+            return CountScriptInventoryByNameId(target, nameId);
+        }
+
+        return CountScriptInventory(target, name);
+    }
+
+    public void PrewarmHotJitFunctions()
+    {
+#if !AOT
+        // Pre-queue only the hottest active Tick/DoEffect classes (top 16 by entity count) and their direct
+        // static/super callees onto the single-worker background JIT queue so gameplay starts fast without
+        // saturating the background thread with hundreds of cold classes.
+        var classCounts = new Dictionary<ZScriptClass, int>(ReferenceEqualityComparer.Instance);
+        for (var e = World.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (e.IsDisposed) continue;
+            var cls = e.Definition.ScriptClass;
+            if (cls != null && (cls.CachedTickMethod?.Bytecode != null || cls.CachedDoEffectMethod?.Bytecode != null))
+            {
+                classCounts.TryGetValue(cls, out int c);
+                classCounts[cls] = c + 1;
+            }
+        }
+        if (classCounts.Count == 0)
+            return;
+
+        var topClasses = new List<KeyValuePair<ZScriptClass, int>>(classCounts);
+        topClasses.Sort((a, b) => b.Value.CompareTo(a.Value));
+
+        var queued = new HashSet<VmFunction>(ReferenceEqualityComparer.Instance);
+        void EnqueueWithCallees(VmFunction? fn, int depth, ZScriptClass? ownerCls)
+        {
+            if (fn == null || !queued.Add(fn))
+                return;
+            ZScriptVm.EnqueueJitCompilation(fn);
+            if (depth <= 0)
+                return;
+            var code = fn.Code;
+            var refs = fn.RefConsts;
+            for (int i = 0; i < code.Length; i++)
+            {
+                var op = code[i].Op;
+                if (op is VmOpcode.CallStatic or VmOpcode.CallSuper)
+                {
+                    int rIdx = code[i].A;
+                    if ((uint)rIdx < (uint)refs.Length && refs[rIdx] is ZScriptMethodInfo m && m.Bytecode != null)
+                        EnqueueWithCallees(m.Bytecode, depth - 1, m.Owner);
+                }
+                else if (op == VmOpcode.CallVirtual && ownerCls != null)
+                {
+                    int vtIdx = code[i].A;
+                    if ((uint)vtIdx < (uint)ownerCls.VTable.Count && ownerCls.VTable[vtIdx].Bytecode is { } vFn)
+                        EnqueueWithCallees(vFn, depth - 1, ownerCls);
+                }
+            }
+        }
+
+        int limit = Math.Min(16, topClasses.Count);
+        var frames = WorldStatic.Frames;
+        for (int i = 0; i < limit; i++)
+        {
+            var cls = topClasses[i].Key;
+            if (cls.CachedTickMethod?.Bytecode != null)
+                EnqueueWithCallees(cls.CachedTickMethod.Bytecode, 2, cls);
+            if (cls.CachedDoEffectMethod?.Bytecode != null)
+                EnqueueWithCallees(cls.CachedDoEffectMethod.Bytecode, 2, cls);
+
+            // Also prewarm the SeeState action frames (e.g. custom ZScript chase loops) of the hottest actor classes
+            var entDef = World.EntityManager.DefinitionComposer.GetByExactName(cls.Name);
+            if (entDef?.SeeState is int seeIdx && (uint)seeIdx < (uint)frames.Count)
+            {
+                int idx = seeIdx;
+                for (int step = 0; step < 12 && (uint)idx < (uint)frames.Count; step++)
+                {
+                    var fr = frames[idx];
+                    if (fr.ScriptAction != null)
+                        EnqueueWithCallees(fr.ScriptAction, 1, cls);
+                    else if (fr.ScriptActionMethod?.Bytecode != null)
+                        EnqueueWithCallees(fr.ScriptActionMethod.Bytecode, 1, cls);
+                    if (fr.NextFrameIndex == idx || fr.NextFrameIndex == Constants.NullFrameIndex)
+                        break;
+                    idx = fr.NextFrameIndex;
+                }
+            }
+        }
+#endif
+    }
+
     public static int CountScriptInventory(Entity target, string itemName) =>
         string.IsNullOrEmpty(itemName) ? 0 : CountScriptInventory(target, itemName.AsSpan());
 
@@ -2232,11 +2516,14 @@ public sealed class ZScriptWorldRuntime
         if (entity.ScriptInventory == null || entity.ScriptInventory.Count == 0)
             return;
 
+        bool canProbe = !entity.IsPlayer && Vm.CallDepth == 0 && !Vm.TraceTickPurity;
         for (int i = entity.ScriptInventory.Count - 1; i >= 0; i--)
         {
             if (i >= entity.ScriptInventory.Count)
                 continue;
             var item = entity.ScriptInventory[i];
+            if (item.IsTickQuiescent)
+                continue;
             if (item.IsDestroyed)
             {
                 entity.ScriptInventory.RemoveAt(i);
@@ -2248,11 +2535,53 @@ public sealed class ZScriptWorldRuntime
                 continue;
             }
 
-            if (item.Class.CachedDoEffectMethod is { } doEffect)
-                SafeInvokeVoidNoArgs(doEffect, item);
+            var doEffect = item.Class.CachedDoEffectMethod;
+            var tick = item.Class.CachedTickMethod;
+            if (doEffect == null && tick == null)
+                continue;
 
-            if (!item.IsDestroyed && item.Class.CachedTickMethod is { } tick)
-                SafeInvokeVoidNoArgs(tick, item);
+            bool probeThis = canProbe && ShouldProbeAndAdvanceCooldown(ref item.TickProbeCooldown);
+            if (probeThis)
+            {
+                Vm.TraceTickPurity = true;
+                Vm.TraceImpure = false;
+                Vm.TraceReadCurState = false;
+                Vm.TraceReadPosition = false;
+                Vm.TraceReadInventory = false;
+                Vm.TraceSuperTickCalls = 0;
+                Vm.TraceSelfEntity = entity;
+                Vm.TraceSelfObject = item;
+            }
+
+            bool isPureNoOp = false;
+            bool readCurState = false;
+            bool readPosition = false;
+            bool readInventory = false;
+            try
+            {
+                if (doEffect != null)
+                    SafeInvokeVoidNoArgs(doEffect, item);
+
+                if (!item.IsDestroyed && tick != null)
+                    SafeInvokeVoidNoArgs(tick, item);
+
+                if (probeThis && !Vm.TraceImpure && !item.IsDestroyed && !entity.IsDisposed)
+                {
+                    isPureNoOp = true;
+                    readCurState = Vm.TraceReadCurState;
+                    readPosition = Vm.TraceReadPosition;
+                    readInventory = Vm.TraceReadInventory;
+                }
+            }
+            finally
+            {
+                if (probeThis)
+                {
+                    Vm.TraceTickPurity = false;
+                    Vm.TraceSelfEntity = null;
+                    Vm.TraceSelfObject = null;
+                }
+            }
 
             if (item.IsDestroyed)
             {
@@ -2268,12 +2597,31 @@ public sealed class ZScriptWorldRuntime
                 }
                 if (removedNow)
                 {
-                    if (IsTickingInventory(item.Class) && entity.TickingScriptInventoryCount > 0)
+                    if (!item.IsTickQuiescent && IsTickingInventory(item.Class) && entity.TickingScriptInventoryCount > 0)
                         entity.TickingScriptInventoryCount--;
                     if (IsDamageInventory(item.Class) && entity.DamageScriptInventoryCount > 0)
                         entity.DamageScriptInventoryCount--;
                 }
                 UnregisterAttachedInventory(item);
+            }
+            else if (isPureNoOp && !item.IsTickQuiescent)
+            {
+                item.TickProbeCooldown = 0;
+                item.IsTickQuiescent = true;
+                if (IsTickingInventory(item.Class) && entity.TickingScriptInventoryCount > 0)
+                    entity.TickingScriptInventoryCount--;
+                entity.HasTickQuiescentInventory = true;
+                if (readCurState)
+                    entity.InvTickReadsCurState = true;
+                if (readPosition)
+                    entity.InvTickReadsPosition = true;
+                if (readInventory)
+                    entity.InvTickReadsInventory = true;
+                RegisterTickQuiescentEntity(entity);
+            }
+            else if (probeThis)
+            {
+                RecordProbeFailure(ref item.TickProbeCooldown);
             }
         }
     }
@@ -2455,6 +2803,7 @@ public sealed class ZScriptWorldRuntime
     private void OnCVarChanged(ZScriptCVar cvar)
     {
         m_quiescentEnvironmentVersion++;
+        WakeAllTickQuiescentEntities();
         bool isMenuCVar = m_menuCVars.Contains(cvar.Name);
         bool hasEntry = World.ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(cvar.Name, out var entry);
         bool isBuiltIn = WorldBase.TryGetBuiltInCVarDefault(cvar.Name, out _);
@@ -2553,6 +2902,7 @@ public sealed class ZScriptWorldRuntime
             bool hasEntry = World.ArchiveCollection.Definitions.CVarInfo.Entries.TryGetValue(name, out var entry);
             m_cvars[name] = cvar;
             m_quiescentEnvironmentVersion++;
+            WakeAllTickQuiescentEntities();
             if (hasEntry && entry!.IsServerScope && !isMenuCVar)
                 World.GlobalData.SessionServerCVars[entry.Name] = cvar.StringValue;
             if ((hasEntry && entry!.SaveToUserConfig) || isMenuCVar)
@@ -2993,8 +3343,28 @@ public sealed class ZScriptWorldRuntime
             Events.OnWorldThingSpawned(entity);
     }
 
+    public void OnEntityStatNumChanged(ZScriptThinker thinker, int newStat)
+    {
+        if ((uint)newStat >= (uint)m_customStatBuckets.Length || newStat == ZScriptThinker.StatDefault)
+            return;
+        var bucket = m_customStatBuckets[newStat] ??= new ZScriptCustomStatBucket();
+        bucket.CompactIfNeeded(newStat);
+        bucket.Items.Add(thinker);
+    }
+
+    public ZScriptCustomStatBucket? GetCustomStatBucket(int statNum) =>
+        (uint)statNum < (uint)m_customStatBuckets.Length ? m_customStatBuckets[statNum] : null;
+
     public void OnEntityDestroyed(Entity entity)
     {
+        if (entity is Player destroyedPlayer)
+            m_playerInventoryProxies.Remove(destroyedPlayer.Id);
+        UnregisterTickQuiescentEntity(entity);
+        entity.ScriptTickQuiescent = false;
+        entity.HasTickQuiescentInventory = false;
+        if (entity.ScriptInstance != null)
+            entity.ScriptInstance.IsTickQuiescent = false;
+
         if (Events.HasHandlers)
             Events.OnWorldThingDestroyed(entity);
 
@@ -3009,15 +3379,244 @@ public sealed class ZScriptWorldRuntime
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool ShouldProbeAndAdvanceCooldown(ref byte probeState)
+    {
+        int cooldown = probeState & 0x3F;
+        if (cooldown > 0)
+        {
+            probeState = (byte)((probeState & 0xC0) | (cooldown - 1));
+            return false;
+        }
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void RecordProbeFailure(ref byte probeState)
+    {
+        int strikes = (probeState >> 6) & 0x3;
+        if (strikes < 3) strikes++;
+        int nextCooldown = strikes == 1 ? 0 : (strikes == 2 ? 3 : 63);
+        probeState = (byte)((strikes << 6) | nextCooldown);
+    }
+
     public void TickEntity(Entity entity)
     {
-        if (!entity.Definition.HasScriptTickOverride)
+        if (!entity.Definition.HasScriptTickOverride || entity.ScriptTickQuiescent)
             return;
 
         var inst = GetOrWrapEntity(entity);
         var tickMethod = entity.Definition.ScriptTickMethod ??= inst.Class.FindMethod("Tick");
-        if (tickMethod != null)
-            SafeInvoke(tickMethod, inst);
+        if (tickMethod == null)
+            return;
+
+        bool eligibleForProbe = !entity.IsPlayer && !entity.Flags.Missile() && entity.Target() == null && !entity.IsDead() &&
+            entity.Velocity.X == 0 && entity.Velocity.Y == 0 && entity.Velocity.Z == 0;
+        bool canProbe = eligibleForProbe && Vm.CallDepth == 0 && !Vm.TraceTickPurity &&
+            ShouldProbeAndAdvanceCooldown(ref entity.ScriptTickProbeCooldown);
+        if (!canProbe)
+        {
+            SafeInvokeVoidNoArgs(tickMethod, inst);
+            return;
+        }
+
+        Vm.TraceTickPurity = true;
+        Vm.TraceImpure = false;
+        Vm.TraceReadCurState = false;
+        Vm.TraceReadPosition = false;
+        Vm.TraceReadInventory = false;
+        Vm.TraceSuperTickCalls = 0;
+        Vm.TraceSelfEntity = entity;
+        Vm.TraceWatchedChild = null;
+        Vm.TraceSelfObject = inst;
+
+        bool pureSuperOnly = false;
+        bool readCurState = false;
+        bool readPosition = false;
+        bool readInventory = false;
+        Entity? watchedChild = null;
+        try
+        {
+            SafeInvokeVoidNoArgs(tickMethod, inst);
+            if (!Vm.TraceImpure && Vm.TraceSuperTickCalls == 1 &&
+                !entity.IsDisposed && !inst.IsDestroyed && entity.Target() == null && !entity.IsDead())
+            {
+                watchedChild = Vm.TraceWatchedChild;
+                if (watchedChild == null ||
+                    (!watchedChild.IsDisposed &&
+                     (watchedChild.ScriptTickQuiescentWatcher == null || ReferenceEquals(watchedChild.ScriptTickQuiescentWatcher, entity))))
+                {
+                    pureSuperOnly = true;
+                    readCurState = Vm.TraceReadCurState;
+                    readPosition = Vm.TraceReadPosition;
+                    readInventory = Vm.TraceReadInventory;
+                }
+            }
+        }
+        finally
+        {
+            Vm.TraceTickPurity = false;
+            Vm.TraceSelfEntity = null;
+            Vm.TraceWatchedChild = null;
+            Vm.TraceSelfObject = null;
+        }
+
+        if (pureSuperOnly)
+        {
+            if (watchedChild != null)
+                watchedChild.ScriptTickQuiescentWatcher = entity;
+            entity.ScriptTickProbeCooldown = 0;
+            entity.ScriptTickQuiescent = true;
+            entity.ScriptTickReadsCurState = readCurState;
+            entity.ScriptTickReadsPosition = readPosition;
+            entity.ScriptTickReadsInventory = readInventory;
+            inst.IsTickQuiescent = true;
+            RegisterTickQuiescentEntity(entity);
+        }
+        else if (!entity.IsDisposed)
+        {
+            RecordProbeFailure(ref entity.ScriptTickProbeCooldown);
+        }
+    }
+
+    private void RegisterTickQuiescentEntity(Entity entity)
+    {
+        if (entity.TickQuiescentListIndex >= 0 || entity.IsDisposed)
+            return;
+        entity.TickQuiescentListIndex = m_tickQuiescentEntities.Count;
+        m_tickQuiescentEntities.Add(entity);
+    }
+
+    private void UnregisterTickQuiescentEntity(Entity entity)
+    {
+        int idx = entity.TickQuiescentListIndex;
+        if (idx < 0)
+            return;
+        int last = m_tickQuiescentEntities.Count - 1;
+        if ((uint)idx <= (uint)last && ReferenceEquals(m_tickQuiescentEntities[idx], entity))
+        {
+            if (idx != last)
+            {
+                var moved = m_tickQuiescentEntities[last];
+                m_tickQuiescentEntities[idx] = moved;
+                moved.TickQuiescentListIndex = idx;
+            }
+            m_tickQuiescentEntities.RemoveAt(last);
+        }
+        entity.TickQuiescentListIndex = -1;
+    }
+
+    private static void RecomputeHasTickQuiescentInventory(Entity entity)
+    {
+        bool any = false;
+        var inv = entity.ScriptInventory;
+        if (inv != null)
+        {
+            for (int i = 0; i < inv.Count; i++)
+            {
+                if (!inv[i].IsDestroyed && inv[i].IsTickQuiescent)
+                {
+                    any = true;
+                    break;
+                }
+            }
+        }
+        entity.HasTickQuiescentInventory = any;
+    }
+
+    private void WakeTickQuiescentObject(ZScriptObject obj)
+    {
+        if (!obj.IsTickQuiescent)
+            return;
+
+        obj.IsTickQuiescent = false;
+        if (obj.NativeHost is Entity ent)
+        {
+            if (ReferenceEquals(ent.ScriptInstance, obj))
+                ent.ScriptTickQuiescent = false;
+            if (!ent.ScriptTickQuiescent && !ent.HasTickQuiescentInventory)
+                UnregisterTickQuiescentEntity(ent);
+            if (!ent.IsDisposed)
+                ent.WakeForTick();
+            return;
+        }
+
+        if (obj.NativeHost is ZScriptAttachedInventory att && att.Owner is { IsDisposed: false } owner)
+        {
+            if (!obj.IsDestroyed && IsTickingInventory(obj.Class))
+                owner.TickingScriptInventoryCount++;
+            RecomputeHasTickQuiescentInventory(owner);
+            if (!owner.ScriptTickQuiescent && !owner.HasTickQuiescentInventory)
+                UnregisterTickQuiescentEntity(owner);
+            owner.WakeForTick();
+        }
+    }
+
+    private void WakeTickQuiescenceForInventoryChange(Entity target, ZScriptObject? changedItem = null)
+    {
+        if (changedItem != null && changedItem.IsTickQuiescent)
+            WakeTickQuiescentObject(changedItem);
+        bool wakeScript = target.ScriptTickQuiescent && target.ScriptTickReadsInventory;
+        bool wakeInv = target.HasTickQuiescentInventory && target.InvTickReadsInventory;
+        if (wakeScript || wakeInv)
+            WakeEntityTickQuiescence(target, wakeForTick: true, wakeScript: wakeScript, wakeInv: wakeInv);
+    }
+
+    public void WakeEntityTickQuiescence(Entity entity, bool wakeForTick = true, bool wakeScript = true, bool wakeInv = true)
+    {
+        bool wokeAny = false;
+        if (wakeScript && entity.ScriptTickQuiescent)
+        {
+            entity.ScriptTickQuiescent = false;
+            entity.ScriptTickReadsCurState = false;
+            entity.ScriptTickReadsPosition = false;
+            entity.ScriptTickReadsInventory = false;
+            if (entity.ScriptInstance != null)
+                entity.ScriptInstance.IsTickQuiescent = false;
+            wokeAny = true;
+        }
+
+        if (wakeInv && entity.HasTickQuiescentInventory)
+        {
+            entity.HasTickQuiescentInventory = false;
+            entity.InvTickReadsCurState = false;
+            entity.InvTickReadsPosition = false;
+            entity.InvTickReadsInventory = false;
+            var inv = entity.ScriptInventory;
+            if (inv != null)
+            {
+                for (int i = 0; i < inv.Count; i++)
+                {
+                    var item = inv[i];
+                    if (!item.IsTickQuiescent)
+                        continue;
+                    item.IsTickQuiescent = false;
+                    if (!item.IsDestroyed && IsTickingInventory(item.Class))
+                        entity.TickingScriptInventoryCount++;
+                }
+            }
+            wokeAny = true;
+        }
+
+        if (wokeAny)
+        {
+            if (!entity.ScriptTickQuiescent && !entity.HasTickQuiescentInventory)
+                UnregisterTickQuiescentEntity(entity);
+            if (wakeForTick && !entity.IsDisposed)
+                entity.WakeForTick();
+        }
+    }
+
+    public void WakeAllTickQuiescentEntities()
+    {
+        while (m_tickQuiescentEntities.Count > 0)
+        {
+            int last = m_tickQuiescentEntities.Count - 1;
+            var ent = m_tickQuiescentEntities[last];
+            m_tickQuiescentEntities.RemoveAt(last);
+            ent.TickQuiescentListIndex = -1;
+            WakeEntityTickQuiescence(ent, wakeForTick: true);
+        }
     }
 
     public int EvaluateDamageFunction(Entity entity, VmFunction damageFunc)
@@ -3078,6 +3677,12 @@ public sealed class ZScriptWorldRuntime
         return pendingJump;
     }
 
+    [InlineArray(16)]
+    private struct DecorateCallArgBuffer
+    {
+        private ZScriptValue _element0;
+    }
+
     public ZScriptValue EvaluateDecorateScriptMethod(
         Entity entity,
         ZScriptMethodInfo method,
@@ -3092,28 +3697,70 @@ public sealed class ZScriptWorldRuntime
             ? null
             : (method.IsAction ? inst : (invoker ?? inst));
         int paramCount = method.Parameters.Count;
-        var callArgs = paramCount > 0 ? new ZScriptValue[paramCount] : Array.Empty<ZScriptValue>();
+        EntityFrame? stateFrame = stateFrameIndex.HasValue && (uint)stateFrameIndex.Value < (uint)WorldStatic.Frames.Count
+            ? WorldStatic.Frames[stateFrameIndex.Value]
+            : null;
+        bool useFrameCache = stateFrame != null && ReferenceEquals(stateFrame.ScriptActionMethod, method) && ReferenceEquals(stateFrame.Args, args);
 
-        for (int i = 0; i < paramCount; i++)
+        DecorateCallArgBuffer stackBuf = default;
+        ReadOnlySpan<ZScriptValue> callArgs = ((Span<ZScriptValue>)stackBuf)[..Math.Min(paramCount, 16)];
+        if (paramCount == 0)
         {
-            var p = method.Parameters[i];
-            if (i < args.Count)
+            callArgs = ReadOnlySpan<ZScriptValue>.Empty;
+        }
+        else if (useFrameCache && ReferenceEquals(stateFrame!.CachedDecorateArgsProgram, Program) && !stateFrame.CachedDecorateArgsDynamic && stateFrame.CachedDecorateScriptArgs != null)
+        {
+            callArgs = stateFrame.CachedDecorateScriptArgs;
+        }
+        else
+        {
+            Span<ZScriptValue> buf = paramCount <= 16 ? ((Span<ZScriptValue>)stackBuf)[..paramCount] : new ZScriptValue[paramCount];
+            bool allConst = useFrameCache;
+            for (int i = 0; i < paramCount; i++)
             {
-                callArgs[i] = ConvertFrameArgToZScriptValue(entity, args, i, p.Type);
+                var p = method.Parameters[i];
+                if (i < args.Count)
+                {
+                    if (allConst && !IsConstantFrameArg(args, i, p.Type))
+                        allConst = false;
+                    buf[i] = ConvertFrameArgToZScriptValue(entity, args, i, p.Type);
+                }
+                else if (p.DefaultValue.HasValue)
+                {
+                    buf[i] = p.DefaultValue.Value;
+                }
+                else
+                {
+                    buf[i] = p.Type.RegKind switch
+                    {
+                        ZScriptRegKind.Float => ZScriptValue.FromFloat(0.0),
+                        ZScriptRegKind.String => ZScriptValue.FromString(string.Empty),
+                        ZScriptRegKind.Ref => ZScriptValue.Null,
+                        _ => ZScriptValue.Zero
+                    };
+                }
             }
-            else if (p.DefaultValue.HasValue)
+
+            if (useFrameCache)
             {
-                callArgs[i] = p.DefaultValue.Value;
+                stateFrame!.CachedDecorateArgsProgram = Program;
+                if (allConst)
+                {
+                    var cached = buf.ToArray();
+                    stateFrame.CachedDecorateScriptArgs = cached;
+                    stateFrame.CachedDecorateArgsDynamic = false;
+                    callArgs = cached;
+                }
+                else
+                {
+                    stateFrame.CachedDecorateScriptArgs = null;
+                    stateFrame.CachedDecorateArgsDynamic = true;
+                    callArgs = buf;
+                }
             }
             else
             {
-                callArgs[i] = p.Type.RegKind switch
-                {
-                    ZScriptRegKind.Float => ZScriptValue.FromFloat(0.0),
-                    ZScriptRegKind.String => ZScriptValue.FromString(string.Empty),
-                    ZScriptRegKind.Ref => ZScriptValue.Null,
-                    _ => ZScriptValue.Zero
-                };
+                callArgs = buf;
             }
         }
 
@@ -3137,6 +3784,20 @@ public sealed class ZScriptWorldRuntime
             Vm.CurrentStateFrameIndex = prevFrameIdx;
         }
         return ZScriptValue.Zero;
+    }
+
+    private static bool IsConstantFrameArg(FrameArgs args, int index, ZScriptType targetType)
+    {
+        if (targetType.Kind == ZScriptTypeKind.State)
+            return false;
+        object val = args.Values[index];
+        return targetType.Kind switch
+        {
+            ZScriptTypeKind.String or ZScriptTypeKind.Name or ZScriptTypeKind.StateLabel or ZScriptTypeKind.Sound or ZScriptTypeKind.ClassRef => true,
+            ZScriptTypeKind.Bool or ZScriptTypeKind.Int or ZScriptTypeKind.UInt or ZScriptTypeKind.Color or ZScriptTypeKind.Double =>
+                val is int or double,
+            _ => val is int or double
+        };
     }
 
     private ZScriptValue ConvertFrameArgToZScriptValue(Entity entity, FrameArgs args, int index, ZScriptType targetType)
@@ -3452,6 +4113,14 @@ public sealed class ZScriptWorldRuntime
 
     public void TickWorldPost()
     {
+        bool currentFreeze = GlobalFreeze || World.Player?.Inventory.IsPowerupActive(PowerupType.TimeFreezer) == true;
+        if (currentFreeze != m_lastObservedTickFreeze)
+        {
+            m_lastObservedTickFreeze = currentFreeze;
+            if (m_tickQuiescentEntities.Count > 0)
+                WakeAllTickQuiescentEntities();
+        }
+
         // Scale default watchdog budget on large-map initialization / CVar-toggle passes where many attached
         // inventory tokens are active simultaneously (custom explicit InstructionLimit values are preserved).
         int prevLimit = Vm.InstructionLimit;

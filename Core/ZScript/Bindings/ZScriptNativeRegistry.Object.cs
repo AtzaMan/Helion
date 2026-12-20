@@ -40,7 +40,7 @@ public static partial class ZScriptNativeRegistry
         ZScriptClass playerInfoCls, ZScriptClass statusBarCls, ZScriptClass fontCls)
     {
         AddField(objCls, "level", ZScriptType.ForClass(levelCls), ZScriptScope.Data,
-            (vm, _) => ZScriptValue.FromRef(GetRuntime(vm)?.LevelObject), readOnly: true);
+            (vm, _) => ZScriptValue.FromRef(GetRuntime(vm)?.LevelObject), readOnly: true).IsTickQuiescencePure = true;
         AddField(objCls, "gameinfo", ZScriptType.ForClass(gameInfoCls), ZScriptScope.Data,
             (vm, _) => ZScriptValue.FromRef(GetRuntime(vm)?.GameInfoObject), readOnly: true);
         AddField(objCls, "players", ZScriptType.ForArray(ZScriptType.ForClass(playerInfoCls)), ZScriptScope.Data,
@@ -216,7 +216,7 @@ public static partial class ZScriptNativeRegistry
                 {
                     res[0] = ZScriptValue.FromRef(new ZScriptVec2());
                 }
-            }, ("vec", ZScriptType.Vector2, null), ("angle", ZScriptType.Double, null));
+            }, ("vec", ZScriptType.Vector2, null), ("angle", ZScriptType.Double, null)).FastKind = ZScriptNativeMethodFastKind.ObjectRotateVector;
 
         AddMethod(objCls, "VectorAngle", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.Static,
             (_, _, args, res, out rc) =>
@@ -248,7 +248,7 @@ public static partial class ZScriptNativeRegistry
                 int range = hi - lo + 1;
                 res[0] = ZScriptValue.FromInt(range > 0 ? lo + (r % range) : lo);
                 rc = 1;
-            }, ("min", ZScriptType.Int, ZScriptValue.FromInt(0)), ("max", ZScriptType.Int, ZScriptValue.FromInt(255)));
+            }, ("min", ZScriptType.Int, ZScriptValue.FromInt(0)), ("max", ZScriptType.Int, ZScriptValue.FromInt(255))).FastKind = ZScriptNativeMethodFastKind.ObjectRandom;
 
         AddMethod(objCls, "FRandom", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
@@ -258,7 +258,7 @@ public static partial class ZScriptNativeRegistry
                 double t = (GetRuntime(vm)?.World.Random.NextByte() ?? Random.Shared.Next(0, 256)) / 255.0;
                 res[0] = ZScriptValue.FromFloat(lo + (hi - lo) * t);
                 rc = 1;
-            }, ("min", ZScriptType.Double, ZScriptValue.FromFloat(0)), ("max", ZScriptType.Double, ZScriptValue.FromFloat(1)));
+            }, ("min", ZScriptType.Double, ZScriptValue.FromFloat(0)), ("max", ZScriptType.Double, ZScriptValue.FromFloat(1))).FastKind = ZScriptNativeMethodFastKind.ObjectFRandom;
 
         AddMethod(objCls, "ThrowAbortException", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.Static | ZScriptModifiers.VarArg,
             (_, _, args, _, out rc) =>
@@ -291,7 +291,10 @@ public static partial class ZScriptNativeRegistry
                     if (t.StatNum != newStat)
                     {
                         t.StatNum = newStat;
-                        vm.Thinkers.MarkStatOrderDirty();
+                        if (t.NativeHost is Entity)
+                            GetRuntime(vm)?.OnEntityStatNumChanged(t, newStat);
+                        else
+                            vm.Thinkers.MarkStatOrderDirty();
                     }
                 }
             }, ("stat", ZScriptType.Int, null));
@@ -306,9 +309,8 @@ public static partial class ZScriptNativeRegistry
             (vm, _) =>
             {
                 var rt = GetRuntime(vm);
-                int idx = rt != null ? rt.ResolveSkyFlatTextureHandle() : 0;
-                return ZScriptValue.FromRef(rt != null ? rt.CreateTextureId(idx) : texIdCls.CreateInstance(0, idx));
-            }, readOnly: true);
+                return ZScriptValue.FromRef(rt != null ? rt.GetSkyFlatTextureId() : texIdCls.CreateInstance(0, 0));
+            }, readOnly: true).FastKind = ZScriptNativeFieldFastKind.GlobalSkyFlatNum;
 
         AddField(objCls, "intermissioncounter", ZScriptType.Bool, ZScriptScope.Data,
             (vm, _) => ZScriptValue.FromBool(GetRuntime(vm)?.World.GameInfo.IntermissionCounter ?? true), readOnly: true);
@@ -367,14 +369,14 @@ public static partial class ZScriptNativeRegistry
             res[0] = ZScriptValue.FromFloat(min + Random.Shared.NextDouble() * (max - min));
         }
 
-        AddMethod(objCls, "RandomPick", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static | ZScriptModifiers.VarArg, DoRandomPick);
-        AddMethod(objCls, "FRandomPick", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.Static | ZScriptModifiers.VarArg, DoRandomPick);
+        AddMethod(objCls, "RandomPick", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static | ZScriptModifiers.VarArg, DoRandomPick).FastKind = ZScriptNativeMethodFastKind.ObjectRandomPick;
+        AddMethod(objCls, "FRandomPick", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.Static | ZScriptModifiers.VarArg, DoRandomPick).FastKind = ZScriptNativeMethodFastKind.ObjectRandomPick;
         AddMethod(objCls, "CRandom", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static, DoCRandom,
             ("min", ZScriptType.Int, ZScriptValue.FromInt(0)), ("max", ZScriptType.Int, ZScriptValue.FromInt(255)));
         AddMethod(objCls, "CFRandom", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.Static, DoCFRandom,
             ("min", ZScriptType.Double, ZScriptValue.FromFloat(0.0)), ("max", ZScriptType.Double, ZScriptValue.FromFloat(1.0)));
-        AddMethod(objCls, "CRandomPick", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static | ZScriptModifiers.VarArg, DoRandomPick);
-        AddMethod(objCls, "CFRandomPick", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.Static | ZScriptModifiers.VarArg, DoRandomPick);
+        AddMethod(objCls, "CRandomPick", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static | ZScriptModifiers.VarArg, DoRandomPick).FastKind = ZScriptNativeMethodFastKind.ObjectRandomPick;
+        AddMethod(objCls, "CFRandomPick", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.Static | ZScriptModifiers.VarArg, DoRandomPick).FastKind = ZScriptNativeMethodFastKind.ObjectRandomPick;
 
         // Global sound, music, and skill property helpers
         AddMethod(objCls, "S_StartSound", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.Static | ZScriptModifiers.VarArg,
@@ -492,7 +494,7 @@ public static partial class ZScriptNativeRegistry
                 rc = 1;
                 string name = args.Length > 0 && args[0].RefVal is ZScriptClass c ? c.Name : string.Empty;
                 res[0] = ZScriptValue.FromInt(vm.Program.Names.Intern(name));
-            });
+            }).FastKind = ZScriptNativeMethodFastKind.ClassMetaGetClassName;
         AddMethod(classMetaCls, "IsAbstract", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.Static,
             (_, _, args, res, out rc) =>
             {

@@ -28,7 +28,7 @@ public struct BlockEntities
 {
     public int[] EntityIndices;
     public int EntityIndicesLength;
-    public int[] PhysicsEntityIndices;
+    public Entity[] PhysicsEntities;
     public int PhysicsEntityIndicesLength;
 }
 
@@ -83,7 +83,7 @@ public class BlockMap
         for (int i = 0; i < TotalBlocks; i++)
         {
             Entities[i].EntityIndices = new int[8];
-            Entities[i].PhysicsEntityIndices = [];
+            Entities[i].PhysicsEntities = [];
         }
 
         AddLinesToBlocks(lines);
@@ -248,12 +248,12 @@ public class BlockMap
 
                 if (wantPhysics)
                 {
-                    if (block.PhysicsEntityIndicesLength == block.PhysicsEntityIndices.Length)
+                    if (block.PhysicsEntityIndicesLength == block.PhysicsEntities.Length)
                     {
-                        int newLen = block.PhysicsEntityIndices.Length == 0 ? 8 : block.PhysicsEntityIndices.Length * 2;
-                        Array.Resize(ref block.PhysicsEntityIndices, newLen);
+                        int newLen = block.PhysicsEntities.Length == 0 ? 8 : block.PhysicsEntities.Length * 2;
+                        Array.Resize(ref block.PhysicsEntities, newLen);
                     }
-                    block.PhysicsEntityIndices[block.PhysicsEntityIndicesLength++] = entity.Index;
+                    block.PhysicsEntities[block.PhysicsEntityIndicesLength++] = entity;
                 }
             }
         }
@@ -265,7 +265,6 @@ public class BlockMap
             return;
 
         entity.InPhysicsBlockmap = wantPhysics;
-        int entityIndex = entity.Index;
 
         for (var by = entity.BlockRange.StartY; by <= entity.BlockRange.EndY; by++)
         {
@@ -275,23 +274,24 @@ public class BlockMap
                 ref var block = ref Entities[rowOffset + bx];
                 if (wantPhysics)
                 {
-                    if (block.PhysicsEntityIndicesLength == block.PhysicsEntityIndices.Length)
+                    if (block.PhysicsEntityIndicesLength == block.PhysicsEntities.Length)
                     {
-                        int newLen = block.PhysicsEntityIndices.Length == 0 ? 8 : block.PhysicsEntityIndices.Length * 2;
-                        Array.Resize(ref block.PhysicsEntityIndices, newLen);
+                        int newLen = block.PhysicsEntities.Length == 0 ? 8 : block.PhysicsEntities.Length * 2;
+                        Array.Resize(ref block.PhysicsEntities, newLen);
                     }
-                    block.PhysicsEntityIndices[block.PhysicsEntityIndicesLength++] = entityIndex;
+                    block.PhysicsEntities[block.PhysicsEntityIndicesLength++] = entity;
                 }
                 else
                 {
-                    var pdata = block.PhysicsEntityIndices;
+                    var pdata = block.PhysicsEntities;
                     for (int index = block.PhysicsEntityIndicesLength - 1; index >= 0; index--)
                     {
-                        if (pdata[index] == entityIndex)
+                        if (ReferenceEquals(pdata[index], entity))
                         {
                             block.PhysicsEntityIndicesLength--;
                             if (index < block.PhysicsEntityIndicesLength)
                                 Array.Copy(pdata, index + 1, pdata, index, block.PhysicsEntityIndicesLength - index);
+                            pdata[block.PhysicsEntityIndicesLength] = null!;
                             break;
                         }
                     }
@@ -303,20 +303,27 @@ public class BlockMap
     public void RenderLink(Entity entity)
     {
         Assert.Precondition(entity.RenderBlock == -1, "Forgot to unlink entity from render blockmap");
-        entity.RenderBlock = GetBlockIndex(entity.Position);
-        if (entity.RenderBlock == -1)
+        RenderLink(entity, GetBlockIndex(entity.Position));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void RenderLink(Entity entity, int renderBlock)
+    {
+        Assert.Precondition(entity.RenderBlock == -1, "Forgot to unlink entity from render blockmap");
+        entity.RenderBlock = renderBlock;
+        if (renderBlock == -1)
             return;
 
-        var headEntity = HeadRenderEntities[entity.RenderBlock];
+        var headEntity = HeadRenderEntities[renderBlock];
         if (headEntity == null)
         {
-            HeadRenderEntities[entity.RenderBlock] = entity;
+            HeadRenderEntities[renderBlock] = entity;
             return;
         }
 
         entity.RenderBlockNext = headEntity;
         headEntity.RenderBlockPrevious = entity;
-        HeadRenderEntities[entity.RenderBlock] = entity;
+        HeadRenderEntities[renderBlock] = entity;
     }
 
     public void RemoveRenderLink(Entity entity)

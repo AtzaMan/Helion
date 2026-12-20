@@ -48,6 +48,48 @@ public static partial class ZScriptNativeRegistry
         AddMethod(actorCls, "A_Look", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
             (_, self, _, _, out rc) => { rc = 0; if (GetEntity(self) is Entity e) EntityActionFunctions.A_Look(e); });
 
+        AddMethod(actorCls, "A_LookEx", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
+            (vm, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self) is not Entity e) return;
+                if (args.Length == 0)
+                {
+                    EntityActionFunctions.A_Look(e);
+                    return;
+                }
+                int flags = args[0].AsInt();
+                double minSee = args.Length > 1 ? args[1].AsDouble() : 0.0;
+                double maxSee = args.Length > 2 ? args[2].AsDouble() : 0.0;
+                double maxHear = args.Length > 3 ? args[3].AsDouble() : 0.0;
+                double fov = args.Length > 4 ? args[4].AsDouble() : 0.0;
+                string seeLabel = args.Length > 5 ? ReadStringOrName(vm, args[5]) : string.Empty;
+                if (flags == 0 && minSee == 0.0 && maxSee == 0.0 && maxHear == 0.0 && fov == 0.0 && string.IsNullOrEmpty(seeLabel))
+                {
+                    EntityActionFunctions.A_Look(e);
+                    return;
+                }
+                var argList = new List<object>(6) { flags, minSee, maxSee, maxHear, fov, seeLabel };
+                EntityActionFunctions.InvokeWithArgs(e, "A_LOOKEX", argList);
+            }, ("flags", ZScriptType.Int, ZScriptValue.Zero),
+               ("minseedist", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+               ("maxseedist", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+               ("maxheardist", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+               ("fov", ZScriptType.Double, ZScriptValue.FromFloat(0.0)),
+               ("label", ZScriptType.Null, ZScriptValue.FromString(string.Empty)));
+
+        AddMethod(actorCls, "A_SetRoll", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
+            (_, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self) is not Entity e || args.Length == 0) return;
+                double deg = args[0].AsDouble();
+                int flags = args.Length > 1 ? args[1].AsInt() : 0;
+                Entity? target = args.Length > 2 ? ResolveActorPointer(e, args[2].AsInt()) : e;
+                if (target != null && !target.IsDisposed)
+                    target.SetInterpolatedRoll(deg * ZScriptMath.DegToRad, interpolate: (flags & 2) != 0);
+            }, ("roll", ZScriptType.Double, null), ("flags", ZScriptType.Int, ZScriptValue.Zero), ("ptr", ZScriptType.Int, ZScriptValue.Zero));
+
         AddMethod(actorCls, "A_Chase", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
             (vm, self, args, _, out rc) =>
             {
@@ -66,7 +108,7 @@ public static partial class ZScriptNativeRegistry
             },
             ("melee", ZScriptType.Null, ZScriptValue.FromString("_a_chase_default")),
             ("missile", ZScriptType.Null, ZScriptValue.FromString("_a_chase_default")),
-            ("flags", ZScriptType.Int, ZScriptValue.FromInt(0)));
+            ("flags", ZScriptType.Int, ZScriptValue.FromInt(0))).FastKind = ZScriptNativeMethodFastKind.ActorChase;
 
         AddMethod(actorCls, "A_Wander", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
             (_, self, args, _, out rc) =>
@@ -76,7 +118,7 @@ public static partial class ZScriptNativeRegistry
                 int flags = args.Length > 0 ? args[0].AsInt() : 0;
                 EntityActionFunctions.A_Wander(e, flags);
             },
-            ("flags", ZScriptType.Int, ZScriptValue.FromInt(0)));
+            ("flags", ZScriptType.Int, ZScriptValue.FromInt(0))).FastKind = ZScriptNativeMethodFastKind.ActorWander;
 
         AddMethod(actorCls, "A_FaceTarget", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
             (_, self, args, _, out rc) =>
@@ -88,7 +130,7 @@ public static partial class ZScriptNativeRegistry
                 double angOfs = args.Length > 2 ? args[2].AsDouble() * ZScriptMath.DegToRad : 0.0;
                 double pitchOfs = args.Length > 3 ? -args[3].AsDouble() * ZScriptMath.DegToRad : 0.0;
                 EntityActionFunctions.FaceTarget(e, maxTurn, maxPitch, angOfs, pitchOfs);
-            });
+            }).FastKind = ZScriptNativeMethodFastKind.ActorFaceTarget;
 
         AddMethod(actorCls, "A_SetAngle", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
             (_, self, args, _, out rc) =>
@@ -128,10 +170,10 @@ public static partial class ZScriptNativeRegistry
                 double rad = args[0].AsDouble() * ZScriptMath.DegToRad;
                 int flags = args.Length > 1 ? args[1].AsInt() : 0;
                 e.SetInterpolatedRoll(rad, interpolate: (flags & 1) != 0);
-            }, ("roll", ZScriptType.Double, null), ("flags", ZScriptType.Int, ZScriptValue.FromInt(0)));
+            }, ("roll", ZScriptType.Double, null), ("flags", ZScriptType.Int, ZScriptValue.FromInt(0))).FastKind = ZScriptNativeMethodFastKind.ActorSetRoll;
 
-        AddMethod(actorCls, "A_SetScale", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
-            (_, self, args, _, out rc) =>
+        var setScaleMethod = AddMethod(actorCls, "A_SetScale", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
+            (vm, self, args, _, out rc) =>
             {
                 rc = 0;
                 if (GetEntity(self) is not Entity e || args.Length == 0) return;
@@ -139,8 +181,33 @@ public static partial class ZScriptNativeRegistry
                 double sy = args.Length > 1 ? args[1].AsDouble() : 0.0;
                 if (sy == 0.0)
                     sy = sx;
+                if (vm.TraceTickPurity &&
+                    (!ReferenceEquals(e, vm.TraceSelfEntity) || Math.Abs(e.Scale.X - sx) > 1e-6 || Math.Abs(e.Scale.Y - sy) > 1e-6))
+                {
+                    if (vm.TraceCaptureReason) vm.MarkTraceImpure("A_SetScale:changed");
+                    else vm.TraceImpure = true;
+                }
                 e.Scale = new Vec2D(sx, sy);
             }, ("scalex", ZScriptType.Double, null), ("scaley", ZScriptType.Double, ZScriptValue.FromFloat(0)));
+        setScaleMethod.IsTickQuiescencePure = true;
+        setScaleMethod.FastKind = ZScriptNativeMethodFastKind.ActorSetScale;
+
+        AddMethod(actorCls, "A_SetFloatSpeed", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
+            (vm, self, args, _, out rc) =>
+            {
+                rc = 0;
+                if (GetEntity(self) is not Entity e || args.Length == 0) return;
+                double fs = args[0].AsDouble();
+                if (vm.TraceTickPurity &&
+                    (!ReferenceEquals(e, vm.TraceSelfEntity) ||
+                     !e.ScriptFloatSpeedOverride.HasValue ||
+                     Math.Abs(e.ScriptFloatSpeedOverride.Value - fs) > 1e-6))
+                {
+                    if (vm.TraceCaptureReason) vm.MarkTraceImpure("A_SetFloatSpeed:changed");
+                    else vm.TraceImpure = true;
+                }
+                e.ScriptFloatSpeedOverride = fs;
+            }, ("speed", ZScriptType.Double, null)).IsTickQuiescencePure = true;
 
         AddMethod(actorCls, "A_SetSize", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.Action,
             (_, self, args, res, out rc) =>
@@ -217,7 +284,7 @@ public static partial class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromRef(e != null
                     ? new ZScriptVec3(e.Position.X + dx, e.Position.Y + dy, e.Position.Z + dz)
                     : new ZScriptVec3(dx, dy, dz));
-            }, ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null), ("z", ZScriptType.Double, null), ("absolute", ZScriptType.Bool, ZScriptValue.FromBool(false)));
+            }, ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null), ("z", ZScriptType.Double, null), ("absolute", ZScriptType.Bool, ZScriptValue.FromBool(false))).FastKind = ZScriptNativeMethodFastKind.ActorVec3Offset;
 
         AddMethod(actorCls, "Vec3Angle", ZScriptType.Vector3, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, args, res, out rc) =>
@@ -267,7 +334,7 @@ public static partial class ZScriptNativeRegistry
                     if (e.Alpha <= 0.0f)
                         e.World.EntityManager.Destroy(e);
                 }
-            }, ("reduce", ZScriptType.Double, ZScriptValue.FromFloat(0.1)), ("flags", ZScriptType.Int, ZScriptValue.FromInt(1)));
+            }, ("reduce", ZScriptType.Double, ZScriptValue.FromFloat(0.1)), ("flags", ZScriptType.Int, ZScriptValue.FromInt(1))).FastKind = ZScriptNativeMethodFastKind.ActorFadeOut;
 
         AddMethod(actorCls, "A_ChangeLinkFlags", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
             (_, self, args, _, out rc) =>
@@ -294,10 +361,12 @@ public static partial class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromInt(idx);
             }, ("name", ZScriptType.Null, null));
 
-        AddMethod(actorCls, "IsFrozen", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
-            (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(GetEntity(self)?.IsFrozen() == true); }).FastKind = ZScriptNativeMethodFastKind.ActorIsFrozen;
+        var isFrozenMethod = AddMethod(actorCls, "IsFrozen", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
+            (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(GetEntity(self)?.IsFrozen() == true); });
+        isFrozenMethod.FastKind = ZScriptNativeMethodFastKind.ActorIsFrozen;
+        isFrozenMethod.IsTickQuiescencePure = true;
 
-        AddMethod(actorCls, "InStateSequence", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.Static,
+        var inStateSeqMethod = AddMethod(actorCls, "InStateSequence", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.Static,
             (_, _, args, res, out rc) =>
             {
                 rc = 1;
@@ -306,7 +375,9 @@ public static partial class ZScriptNativeRegistry
                     args[0].RefVal is EntityFrame cur &&
                     args[1].RefVal is EntityFrame baseState &&
                     baseState.ContainsInSequence(cur, WorldStatic.Frames));
-            }, ("newstate", ZScriptType.State, null), ("basestate", ZScriptType.State, null)).FastKind = ZScriptNativeMethodFastKind.InStateSequence;
+            }, ("newstate", ZScriptType.State, null), ("basestate", ZScriptType.State, null));
+        inStateSeqMethod.FastKind = ZScriptNativeMethodFastKind.InStateSequence;
+        inStateSeqMethod.IsTickQuiescencePure = true;
 
         AddMethod(actorCls, "A_FaceMovementDirection", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
             (_, self, _, _, out rc) =>
@@ -1444,13 +1515,41 @@ public static partial class ZScriptNativeRegistry
             });
 
         // Damage, lifecycle, collision & Inventory methods on Actor
-        AddMethod(actorCls, "Tick", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual,
-            (_, self, _, _, out rc) =>
+        var actorTickMethod = AddMethod(actorCls, "Tick", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual,
+            (vm, self, _, _, out rc) =>
             {
                 rc = 0;
                 if (GetEntity(self) is Entity e)
-                    e.TickBaseFromScript();
+                {
+                    if (vm.TraceTickPurity)
+                    {
+                        if (ReferenceEquals(e, vm.TraceSelfEntity))
+                        {
+                            vm.TraceSuperTickCalls++;
+                            vm.TraceTickPurity = false;
+                            try
+                            {
+                                e.TickBaseFromScript();
+                            }
+                            finally
+                            {
+                                vm.TraceTickPurity = true;
+                            }
+                        }
+                        else
+                        {
+                            vm.TraceImpure = true;
+                            e.TickBaseFromScript();
+                        }
+                    }
+                    else
+                    {
+                        e.TickBaseFromScript();
+                    }
+                }
             });
+        actorTickMethod.IsTickQuiescencePure = true;
+        actorTickMethod.FastKind = ZScriptNativeMethodFastKind.ActorTick;
 
         AddMethod(actorCls, "DamageMobj", ZScriptType.Int, ZScriptScope.Play, ZScriptModifiers.Virtual,
             (vm, self, args, res, out rc) =>
@@ -1611,7 +1710,7 @@ public static partial class ZScriptNativeRegistry
                     item.IsDestroyed = true;
             }, ("item", ZScriptType.ForClass(invCls), null));
 
-        AddMethod(actorCls, "CountInv", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.None,
+        var countInvMethod = AddMethod(actorCls, "CountInv", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.None,
             (vm, self, args, res, out rc) =>
             {
                 rc = 1;
@@ -1619,6 +1718,8 @@ public static partial class ZScriptNativeRegistry
                 if (rt != null && GetEntity(self) is Entity e && args.Length > 0)
                 {
                     Entity? invOwner = args.Length > 1 ? ResolveActorPointer(e, args[1].AsInt()) : e;
+                    if (vm.TraceTickPurity && !ReferenceEquals(invOwner, vm.TraceSelfEntity))
+                        vm.TraceImpure = true;
                     res[0] = ZScriptValue.FromInt(invOwner != null
                         ? ZScriptWorldRuntime.CountScriptInventory(invOwner, ReadStringOrName(vm, args[0]))
                         : 0);
@@ -1627,15 +1728,20 @@ public static partial class ZScriptNativeRegistry
                 {
                     res[0] = ZScriptValue.FromInt(0);
                 }
-            }, ("type", ZScriptType.Null, null), ("ptr_select", ZScriptType.Int, ZScriptValue.Zero)).IsTransientSafe = true;
+            }, ("type", ZScriptType.Null, null), ("ptr_select", ZScriptType.Int, ZScriptValue.Zero));
+        countInvMethod.IsTransientSafe = true;
+        countInvMethod.IsTickQuiescencePure = true;
+        countInvMethod.FastKind = ZScriptNativeMethodFastKind.ActorCountInv;
 
-        AddMethod(actorCls, "CheckInventory", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
+        var checkInvMethod = AddMethod(actorCls, "CheckInventory", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
             (vm, self, args, res, out rc) =>
             {
                 rc = 1;
                 if (GetEntity(self) is Entity e && args.Length > 0)
                 {
                     Entity? invOwner = args.Length > 2 ? ResolveActorPointer(e, args[2].AsInt()) : e;
+                    if (vm.TraceTickPurity && !ReferenceEquals(invOwner, vm.TraceSelfEntity))
+                        vm.TraceImpure = true;
                     string type = ReadStringOrName(vm, args[0]);
                     int count = args.Length > 1 ? Math.Max(1, args[1].AsInt()) : 1;
                     res[0] = ZScriptValue.FromBool(invOwner != null && ZScriptWorldRuntime.CountScriptInventory(invOwner, type) >= count);
@@ -1645,6 +1751,8 @@ public static partial class ZScriptNativeRegistry
                     res[0] = ZScriptValue.FromBool(false);
                 }
             }, ("type", ZScriptType.Null, null), ("count", ZScriptType.Int, ZScriptValue.FromInt(1)), ("owner", ZScriptType.Int, ZScriptValue.Zero));
+        checkInvMethod.IsTickQuiescencePure = true;
+        checkInvMethod.FastKind = ZScriptNativeMethodFastKind.ActorCheckInventory;
 
         AddMethod(actorCls, "ClearInventory", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
             (vm, self, _, _, out rc) =>
@@ -1681,38 +1789,7 @@ public static partial class ZScriptNativeRegistry
                         return;
                     }
 
-                    var argList = new List<object>(args.Length);
-                    for (int i = 0; i < args.Length; i++)
-                    {
-                        var a = args[i];
-                        switch (a.Kind)
-                        {
-                            case ZScriptRegKind.String:
-                                argList.Add(a.StringVal ?? string.Empty);
-                                break;
-                            case ZScriptRegKind.Float:
-                                argList.Add(a.FloatVal);
-                                break;
-                            case ZScriptRegKind.Int:
-                                if (a.IntVal >= ZScriptNameTable.NameIdBase &&
-                                    vm.Program.Names.TryGetName((int)a.IntVal, out string nameStr))
-                                    argList.Add(nameStr);
-                                else
-                                    argList.Add((int)a.IntVal);
-                                break;
-                            case ZScriptRegKind.Ref:
-                                if (a.RefVal is ZScriptClass zc)
-                                    argList.Add(zc.Name);
-                                else
-                                    argList.Add(a.AsString());
-                                break;
-                            default:
-                                argList.Add(0);
-                                break;
-                        }
-                    }
-
-                    int jumpIdx = EntityActionFunctions.InvokeWithArgs(e, actionName, argList);
+                    int jumpIdx = EntityActionFunctions.InvokeWithZScriptArgs(e, actionFn, args, vm.Program.Names);
                     if (jumpIdx >= 0 && jumpIdx < WorldStatic.Frames.Count)
                     {
                         var frame = WorldStatic.Frames[jumpIdx];

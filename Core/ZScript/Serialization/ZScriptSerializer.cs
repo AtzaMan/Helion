@@ -667,6 +667,7 @@ public static class ZScriptSerializer
                 weapon.ScriptInstance = inst;
                 plr.ScriptInventory ??= [];
                 plr.ScriptInventory.Add(inst);
+                plr.ScriptInventoryBloom |= inst.Class.GetAncestorNameBloom();
                 idToObject[oid] = inst;
                 weaponReadQueue.Add((inst, rawFields));
             }
@@ -1044,6 +1045,8 @@ public static class ZScriptSerializer
             if (field.FixedArrayLength > 0)
             {
                 var resolved = ResolveRawValue(runtime, kv.Value, ZScriptType.ForArray(field.Type), idToObj);
+                if (resolved.RefVal is ZScriptArray fixedArr)
+                    fixedArr.AssignOwner(obj);
                 obj.RefFields[field.SlotIndex] = resolved.RefVal;
             }
             else

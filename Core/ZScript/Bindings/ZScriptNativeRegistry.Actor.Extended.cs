@@ -47,7 +47,7 @@ public static partial class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 int idx = GetEntity(self) is Entity e ? (e.LowestCeilingSector ?? e.Sector).Ceiling.TextureHandle : 0;
                 return ZScriptValue.FromRef(rt != null ? rt.CreateTextureId(idx) : texIdCls.CreateInstance(0, idx));
-            }, readOnly: true);
+            }, readOnly: true).FastKind = ZScriptNativeFieldFastKind.ActorCeilingPic;
 
         AddField(actorCls, "FloorPic", ZScriptType.ForClass(texIdCls), ZScriptScope.Play,
             (vm, self) =>
@@ -55,7 +55,7 @@ public static partial class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 int idx = GetEntity(self) is Entity e ? (e.HighestFloorSector ?? e.Sector).Floor.TextureHandle : 0;
                 return ZScriptValue.FromRef(rt != null ? rt.CreateTextureId(idx) : texIdCls.CreateInstance(0, idx));
-            }, readOnly: true);
+            }, readOnly: true).FastKind = ZScriptNativeFieldFastKind.ActorFloorPic;
 
         AddField(actorCls, "FloorSector", ZScriptType.ForClass(sectorCls), ZScriptScope.Play,
             (vm, self) => ZScriptValue.FromRef(GetEntity(self) is Entity e ? GetRuntime(vm)?.WrapSector(e.HighestFloorSector ?? e.Sector) : null), readOnly: true);
@@ -207,7 +207,7 @@ public static partial class ZScriptNativeRegistry
                 dst.Properties.BloodColor = src.Properties.BloodColor;
                 dst.Properties.BloodPaletteColor = src.Properties.BloodPaletteColor;
                 dst.Properties.ColormapIndex = src.Properties.ColormapIndex;
-            }, ("other", ZScriptType.ForClass(actorCls), null));
+            }, ("other", ZScriptType.ForClass(actorCls), null)).FastKind = ZScriptNativeMethodFastKind.ActorCopyBloodColor;
 
         AddMethod(actorCls, "Vel3DFromAngle", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
             (_, self, args, _, out rc) =>
@@ -346,7 +346,7 @@ public static partial class ZScriptNativeRegistry
             {
                 rc = 1;
                 res[0] = ZScriptValue.FromInt(GetEntity(self)?.ScriptAge ?? 0);
-            });
+            }).FastKind = ZScriptNativeMethodFastKind.ActorGetAge;
 
         AddMethod(actorCls, "Warp", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.VarArg,
             (vm, self, args, res, out rc) =>
@@ -747,7 +747,7 @@ public static partial class ZScriptNativeRegistry
             (_, self, val) => { if (GetEntity(self) is Entity e) e.ScriptBounceCount = val.AsInt(); });
         AddField(actorCls, "FloatBobStrength", ZScriptType.Double, ZScriptScope.Data,
             (_, self) => ZScriptValue.FromFloat(GetEntity(self)?.Definition.Properties.FloatBobStrength ?? 1.0),
-            (_, _, _) => { });
+            (_, _, _) => { }).IsTickQuiescencePure = true;
         AddField(actorCls, "MinVel", ZScriptType.Double, ZScriptScope.Data,
             (_, _) => ZScriptValue.FromFloat(0.0), (_, _, _) => { });
         AddField(actorCls, "MissileHeight", ZScriptType.Double, ZScriptScope.Data,
@@ -894,7 +894,7 @@ public static partial class ZScriptNativeRegistry
                     res[0] = ZScriptValue.FromFloat(dx * dx + dy * dy + dz * dz);
                 }
                 else res[0] = ZScriptValue.FromFloat(0.0);
-            });
+            }).FastKind = ZScriptNativeMethodFastKind.ActorDistance3DSquared;
         AddMethod(actorCls, "DistanceBySpeed", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, args, res, out rc) =>
             {
@@ -908,7 +908,7 @@ public static partial class ZScriptNativeRegistry
                 else res[0] = ZScriptValue.FromFloat(1.0);
             });
 
-        AddMethod(actorCls, "Vec2Angle", ZScriptType.Vector2, ZScriptScope.Data, ZScriptModifiers.None,
+        var vec2AngleMethod = AddMethod(actorCls, "Vec2Angle", ZScriptType.Vector2, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, args, res, out rc) =>
             {
                 rc = 1;
@@ -919,6 +919,8 @@ public static partial class ZScriptNativeRegistry
                 double oy = e != null ? e.Position.Y : 0.0;
                 res[0] = ZScriptValue.FromRef(new ZScriptVec2(ox + Math.Cos(angRad) * len, oy + Math.Sin(angRad) * len));
             });
+        vec2AngleMethod.FastKind = ZScriptNativeMethodFastKind.ActorVec2Angle;
+        vec2AngleMethod.IsTickQuiescencePure = true;
         AddMethod(actorCls, "Vec2OffsetZ", ZScriptType.Vector3, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, args, res, out rc) =>
             {
@@ -977,7 +979,7 @@ public static partial class ZScriptNativeRegistry
                     res[0] = ZScriptValue.FromBool(aGood && bGood);
                 }
                 else res[0] = ZScriptValue.FromBool(false);
-            });
+            }).FastKind = ZScriptNativeMethodFastKind.ActorIsFriend;
         AddMethod(actorCls, "IsVisible", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.None,
             (_, self, args, res, out rc) =>
             {
@@ -1004,7 +1006,7 @@ public static partial class ZScriptNativeRegistry
                 else res[0] = ZScriptValue.FromBool(false);
             });
         AddMethod(actorCls, "CheckNoDelay", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.None,
-            (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(true); });
+            (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(true); }).FastKind = ZScriptNativeMethodFastKind.ActorCheckNoDelay;
         AddMethod(actorCls, "ClearCounters", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
             (_, self, _, _, out rc) =>
             {
@@ -1044,7 +1046,7 @@ public static partial class ZScriptNativeRegistry
                 var e = GetEntity(self);
                 var hit = e != null ? FindAimTarget(e, 2048.0) : null;
                 res[0] = hit != null && rt != null ? ZScriptValue.FromRef(rt.GetOrWrapEntity(hit)) : ZScriptValue.Null;
-            });
+            }).FastKind = ZScriptNativeMethodFastKind.ActorAimTarget;
         AddMethod(actorCls, "AimLineAttack", ZScriptType.Double, ZScriptScope.Play, ZScriptModifiers.None,
             (_, self, _, res, out rc) =>
             {
@@ -1159,7 +1161,7 @@ public static partial class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromFloat(GetEntity(self)?.Definition.Properties.Gravity ?? 1.0);
             });
         AddMethod(actorCls, "GetBobOffset", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
-            (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromFloat(0.0); });
+            (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromFloat(0.0); }).IsTickQuiescencePure = true;
         AddMethod(actorCls, "GetZAt", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, args, res, out rc) =>
             {
@@ -1352,7 +1354,7 @@ public static partial class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromBool(success);
             });
         AddMethod(actorCls, "CheckPortalTransition", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.None,
-            (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(false); });
+            (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(false); }).FastKind = ZScriptNativeMethodFastKind.ActorReturnFalse;
         AddMethod(actorCls, "DropInventory", ZScriptType.ForClass(invCls), ZScriptScope.Play, ZScriptModifiers.Virtual,
             (_, self, args, res, out rc) =>
             {
@@ -1429,7 +1431,7 @@ public static partial class ZScriptNativeRegistry
                     e.FrameState.SetFrameIndex(e, e.Definition.PainState.Value);
             });
         AddMethod(actorCls, "UpdateWaterLevel", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.None,
-            (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(false); });
+            (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(false); }).FastKind = ZScriptNativeMethodFastKind.ActorReturnFalse;
         AddMethod(actorCls, "UseInventory", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.Virtual,
             (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(false); });
     }

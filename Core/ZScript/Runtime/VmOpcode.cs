@@ -220,6 +220,10 @@ public sealed class VmFunction
     public int NumRegF { get; set; }
     public int NumRegS { get; set; }
     public int NumRegA { get; set; }
+    public int NumLocalD { get; set; }
+    public int NumLocalF { get; set; }
+    public int NumLocalS { get; set; }
+    public int NumLocalA { get; set; }
 
     // Parameter register bindings (which register bank + index each parameter receives)
     public (ZScriptRegKind Kind, byte RegIndex)[] ParamBindings { get; set; } = Array.Empty<(ZScriptRegKind, byte)>();
@@ -228,6 +232,11 @@ public sealed class VmFunction
     public byte InvokerRegA { get; set; } // Register holding `invoker` (distinct from `self` for Weapon/Inventory action methods)
     public bool HasInvoker { get; set; }
     public int ReturnCount { get; set; }
+
+    internal int CallCount;
+    internal int JitQueued;
+    internal ZScriptJitDelegate? JitCode;
+    public bool HasJitCode => System.Threading.Volatile.Read(ref JitCode) != null;
 
     public VmFunction(string fullName, ZScriptSourceLocation location)
     {

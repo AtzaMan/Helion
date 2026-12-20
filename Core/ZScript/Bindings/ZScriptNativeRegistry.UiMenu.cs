@@ -215,7 +215,7 @@ public static partial class ZScriptNativeRegistry
                 rc = 1;
                 string name = args.Length > 0 ? ReadStringOrName(vm, args[0]) : string.Empty;
                 res[0] = ZScriptValue.FromRef(GetRuntime(vm)?.Events.FindHandler(name));
-            }, ("type", ZScriptType.Null, null));
+            }, ("type", ZScriptType.Null, null)).FastKind = ZScriptNativeMethodFastKind.EventHandlerFind;
 
         // Screen UI drawing bindings (GetWidth/GetHeight are clearscope per UZDoom screen.zs!)
         AddMethod(screenCls, "GetWidth", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static,
@@ -437,10 +437,8 @@ public static partial class ZScriptNativeRegistry
             }, ("forceScaled", ZScriptType.Bool, ZScriptValue.FromBool(false)),
                ("resW", ZScriptType.Int, ZScriptValue.FromInt(-1)), ("resH", ZScriptType.Int, ZScriptValue.FromInt(-1)));
 
-        static (double X, double Y) ResolveStatusBarPos(ZScriptWorldRuntime rt, ZScriptVec2 pos, int flags)
+        static (double X, double Y) ResolveStatusBarPosXY(ZScriptWorldRuntime rt, double x, double y, int flags)
         {
-            double x = pos.X;
-            double y = pos.Y;
             double vw = rt.StatusBarVirtualWidthF > 0 ? rt.StatusBarVirtualWidthF : rt.StatusBarVirtualWidth;
             double vh = rt.StatusBarVirtualHeightF > 0 ? rt.StatusBarVirtualHeightF : rt.StatusBarVirtualHeight;
             bool manual = (flags & 0x00080000) != 0;
@@ -459,6 +457,12 @@ public static partial class ZScriptNativeRegistry
             else if (vAlign == 0x0200) y += vh;
             return (x, y);
         }
+
+        static (double X, double Y) ResolveStatusBarPos(ZScriptWorldRuntime rt, ZScriptVec2 pos, int flags) =>
+            ResolveStatusBarPosXY(rt, pos.X, pos.Y, flags);
+
+        var zeroVec2 = new ZScriptVec2(0, 0);
+        var oneVec2 = new ZScriptVec2(1, 1);
 
         static void ApplyStatusBarItemFlags(ref ZScriptDrawOptions opts, int flags, int texOffsetX, int texOffsetY)
         {
@@ -538,11 +542,11 @@ public static partial class ZScriptNativeRegistry
                 if (rt == null || vm.UiContext is not IZScriptScreenDrawer drawer || args.Length < 2) return;
                 string texName = args[0].AsString();
                 int texIdx = rt.ResolveTextureHandle(texName);
-                var pos = args[1].RefVal as ZScriptVec2 ?? new ZScriptVec2();
+                var pos = args[1].RefVal as ZScriptVec2 ?? zeroVec2;
                 int flags = args.Length > 2 ? args[2].AsInt() : 0;
                 double alpha = (args.Length > 3 ? args[3].AsDouble() : 1.0) * rt.StatusBarAlpha;
                 var box = args.Length > 4 ? args[4].RefVal as ZScriptVec2 : null;
-                var scale = args.Length > 5 && args[5].RefVal is ZScriptVec2 sc ? sc : new ZScriptVec2(1, 1);
+                var scale = args.Length > 5 && args[5].RefVal is ZScriptVec2 sc ? sc : oneVec2;
                 int style = args.Length > 6 ? args[6].AsInt() : 1;
                 uint col = args.Length > 7 ? unchecked((uint)args[7].AsInt()) : 0xFFFFFFFFu;
                 DrawStatusBarTextureCore(rt, drawer, texIdx, pos, flags, alpha, box, scale, style, col);
@@ -558,11 +562,11 @@ public static partial class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 if (rt == null || vm.UiContext is not IZScriptScreenDrawer drawer || args.Length < 2) return;
                 int texIdx = GetTextureIndex(args[0]);
-                var pos = args[1].RefVal as ZScriptVec2 ?? new ZScriptVec2();
+                var pos = args[1].RefVal as ZScriptVec2 ?? zeroVec2;
                 int flags = args.Length > 2 ? args[2].AsInt() : 0;
                 double alpha = (args.Length > 3 ? args[3].AsDouble() : 1.0) * rt.StatusBarAlpha;
                 var box = args.Length > 4 ? args[4].RefVal as ZScriptVec2 : null;
-                var scale = args.Length > 5 && args[5].RefVal is ZScriptVec2 sc ? sc : new ZScriptVec2(1, 1);
+                var scale = args.Length > 5 && args[5].RefVal is ZScriptVec2 sc ? sc : oneVec2;
                 int style = args.Length > 6 ? args[6].AsInt() : 1;
                 uint col = args.Length > 7 ? unchecked((uint)args[7].AsInt()) : 0xFFFFFFFFu;
                 DrawStatusBarTextureCore(rt, drawer, texIdx, pos, flags, alpha, box, scale, style, col);
@@ -592,12 +596,12 @@ public static partial class ZScriptNativeRegistry
                 }
                 string str = args[1].AsString();
                 if (string.IsNullOrEmpty(str)) return;
-                var pos = args[2].RefVal as ZScriptVec2 ?? new ZScriptVec2();
+                var pos = args[2].RefVal as ZScriptVec2 ?? zeroVec2;
                 int flags = args.Length > 3 ? args[3].AsInt() : 0;
                 int translation = args.Length > 4 ? args[4].AsInt() : 11;
                 double alpha = (args.Length > 5 ? args[5].AsDouble() : 1.0) * rt.StatusBarAlpha;
                 if (alpha <= 0.0) return;
-                var scale = args.Length > 8 && args[8].RefVal is ZScriptVec2 sc ? sc : new ZScriptVec2(1, 1);
+                var scale = args.Length > 8 && args[8].RefVal is ZScriptVec2 sc ? sc : oneVec2;
                 var (px, py) = ResolveStatusBarPos(rt, pos, flags);
                 double sx = scale.X > 0 ? scale.X : 1.0;
                 double sy = scale.Y > 0 ? scale.Y : 1.0;
@@ -631,7 +635,7 @@ public static partial class ZScriptNativeRegistry
                 double curVal = args[2].AsDouble();
                 double maxVal = args[3].AsDouble();
                 double frac = maxVal > 0.0 ? Math.Clamp(curVal / maxVal, 0.0, 1.0) : 0.0;
-                var pos = args[4].RefVal as ZScriptVec2 ?? new ZScriptVec2();
+                var pos = args[4].RefVal as ZScriptVec2 ?? zeroVec2;
                 int vertical = args.Length > 6 ? args[6].AsInt() : 0;
                 int flags = args.Length > 7 ? args[7].AsInt() : 0;
                 double alpha = (args.Length > 8 ? args[8].AsDouble() : 1.0) * rt.StatusBarAlpha;
@@ -734,7 +738,7 @@ public static partial class ZScriptNativeRegistry
                 uint col = unchecked((uint)args[0].AsInt());
                 double x = args[1].AsDouble(), y = args[2].AsDouble(), w = args[3].AsDouble(), h = args[4].AsDouble();
                 int flags = args.Length > 5 ? args[5].AsInt() : 0;
-                var (px, py) = ResolveStatusBarPos(rt, new ZScriptVec2(x, y), flags);
+                var (px, py) = ResolveStatusBarPosXY(rt, x, y, flags);
                 double vw = Math.Max(1.0, rt.StatusBarVirtualWidthF > 0 ? rt.StatusBarVirtualWidthF : rt.StatusBarVirtualWidth);
                 double vh = Math.Max(1.0, rt.StatusBarVirtualHeightF > 0 ? rt.StatusBarVirtualHeightF : rt.StatusBarVirtualHeight);
                 double sx = drawer.Width / vw;
@@ -1710,7 +1714,7 @@ public static partial class ZScriptNativeRegistry
                 string clsName = args[0].RefVal is ZScriptClass c ? c.Name : ReadStringOrName(vm, args[0]);
                 var found = rt.Events.FindHandler(clsName);
                 res[0] = found != null ? ZScriptValue.FromRef(found) : ZScriptValue.Null;
-            }, ("type", ZScriptType.ForClassRef(staticHandlerCls), null));
+            }, ("type", ZScriptType.ForClassRef(staticHandlerCls), null)).FastKind = ZScriptNativeMethodFastKind.EventHandlerFind;
 
         // StatusScreen / DoomStatusScreen enums, fields, and methods
         statusScreenCls.Constants["StatCount"] = ZScriptValue.FromInt(0);

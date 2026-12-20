@@ -1494,10 +1494,46 @@ public static class ZScriptEntityBridge
                         };
 
                         VmFunction? scriptAction = null;
+                        EntityActionFunctions.ActionFunction? directAction = null;
+                        bool scriptSlowLook = false, scriptSlowChase = false, scriptSlowTracer = false;
                         if (sf.AnonymousBlock != null || sf.ActionCall != null)
                         {
                             if (actionFuncIdx < cls.StateActionFunctions.Count)
                                 scriptAction = cls.StateActionFunctions[actionFuncIdx++];
+
+                            // Bind simple 0-arg ZScript state actions (e.g. A_Look(), A_LookEx(), A_Chase(), A_Tracer())
+                            // directly to native EntityActionFunctions when not overridden by bytecode, avoiding VM overhead
+                            // and enabling FastActionKind + SlowTick throttling automatically.
+                            if (sf.AnonymousBlock == null &&
+                                sf.ActionCall is CallExpr callExpr &&
+                                callExpr.Arguments.Count == 0 &&
+                                callExpr.Callee is IdentifierExpr idExpr)
+                            {
+                                string callName = idExpr.Name;
+                                var resolvedMethod = cls.FindMethod(callName);
+                                if (resolvedMethod == null || resolvedMethod.NativeImpl != null)
+                                {
+                                    if (callName.Equals("A_Look", StringComparison.OrdinalIgnoreCase) ||
+                                        callName.Equals("A_LookEx", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        directAction = EntityActionFunctions.A_Look;
+                                        scriptAction = null;
+                                    }
+                                    else if (callName.Equals("A_Chase", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        directAction = EntityActionFunctions.A_Chase;
+                                        scriptAction = null;
+                                    }
+                                    else if (callName.Equals("A_Tracer", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        directAction = EntityActionFunctions.A_Tracer;
+                                        scriptAction = null;
+                                    }
+                                }
+                            }
+
+                            if (scriptAction != null)
+                                ClassifyZScriptSlowTick(scriptAction, out scriptSlowLook, out scriptSlowChase, out scriptSlowTracer);
                         }
 
                         bool keepSprite = sf.Sprite is "####" or "----";
@@ -1523,7 +1559,7 @@ public static class ZScriptEntityBridge
                             if (frameNum < 0 || frameNum >= 29) frameNum = 0;
 
                             int nextPlaceholder = frameTable.Frames.Count + 1;
-                            var ef = new EntityFrame(frameTable, resolvedSprite, frameNum, tics, props, null, nextPlaceholder, cls.Name)
+                            var ef = new EntityFrame(frameTable, resolvedSprite, frameNum, tics, props, directAction, nextPlaceholder, cls.Name)
                             {
                                 ScriptAction = scriptAction,
                                 RandomTicksMin = randMin,
@@ -1531,6 +1567,9 @@ public static class ZScriptEntityBridge
                                 KeepSprite = keepSprite,
                                 KeepFrame = keepFrame
                             };
+                            if (scriptSlowLook) ef.IsSlowTickLook = true;
+                            if (scriptSlowChase) ef.IsSlowTickChase = true;
+                            if (scriptSlowTracer) ef.IsSlowTickTracer = true;
                             frameTable.AddFrame(ef, mapVanillaFrame: false);
 
                             if (pendingLabels.Count > 0)
@@ -1702,6 +1741,46 @@ public static class ZScriptEntityBridge
             label.StartsWith("XCrash.", StringComparison.OrdinalIgnoreCase))
         {
             def.HasTypedCrashStates = true;
+        }
+    }
+
+    internal static void ClassifyZScriptSlowTick(VmFunction fn, out bool isSlowLook, out bool isSlowChase, out bool isSlowTracer, int depth = 0)
+    {
+        isSlowLook = false;
+        isSlowChase = false;
+        isSlowTracer = false;
+        var refs = fn.RefConsts;
+        for (int i = 0; i < refs.Length; i++)
+        {
+            if (refs[i] is not ZScriptMethodInfo m)
+                continue;
+            string name = m.Name;
+            if (name.Equals("A_Look", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("A_LookEx", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("A_Look2", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("A_TurretLook", StringComparison.OrdinalIgnoreCase))
+            {
+                isSlowLook = true;
+            }
+            else if (name.Equals("A_Chase", StringComparison.OrdinalIgnoreCase) ||
+                     name.Equals("A_VileChase", StringComparison.OrdinalIgnoreCase) ||
+                     name.Equals("A_HealChase", StringComparison.OrdinalIgnoreCase) ||
+                     name.Equals("A_Wander", StringComparison.OrdinalIgnoreCase))
+            {
+                isSlowChase = true;
+            }
+            else if (name.Equals("A_Tracer", StringComparison.OrdinalIgnoreCase) ||
+                     name.Equals("A_SeekTracer", StringComparison.OrdinalIgnoreCase))
+            {
+                isSlowTracer = true;
+            }
+            else if (depth == 0 && m.Bytecode != null)
+            {
+                ClassifyZScriptSlowTick(m.Bytecode, out bool subLook, out bool subChase, out bool subTracer, depth + 1);
+                isSlowLook |= subLook;
+                isSlowChase |= subChase;
+                isSlowTracer |= subTracer;
+            }
         }
     }
 }

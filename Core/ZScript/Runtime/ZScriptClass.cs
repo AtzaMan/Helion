@@ -35,6 +35,28 @@ public enum ZScriptNativeFieldFastKind : byte
     CVarInt,
     CVarBool,
     CVarFloat,
+    ActorPosX,
+    ActorPosY,
+    ActorPosZ,
+    ActorVelX,
+    ActorVelY,
+    ActorVelZ,
+    ActorScaleX,
+    ActorScaleY,
+    ActorAlpha,
+    ActorRoll,
+    ActorTics,
+    ActorSpeed,
+    ActorWaterLevel,
+    ActorRadius,
+    ActorMaster,
+    ActorTracer,
+    ActorCeilingPic,
+    ActorFloorPic,
+    GlobalSkyFlatNum,
+    LevelMapTime,
+    ActorPos,
+    ActorVel,
 }
 
 public sealed class ZScriptFieldInfo
@@ -63,6 +85,7 @@ public sealed class ZScriptFieldInfo
     public ZScriptNativeGetter? NativeGetter { get; set; }
     public ZScriptNativeSetter? NativeSetter { get; set; }
     public ZScriptNativeFieldFastKind FastKind { get; set; }
+    public bool IsTickQuiescencePure { get; set; }
     public int FastFlagMask { get; set; }
     internal ZScriptWorldRuntime? CachedCVarRuntime;
     internal ZScriptCVar? CachedCVar;
@@ -96,6 +119,41 @@ public enum ZScriptNativeMethodFastKind : byte
     ActorSetAngle,
     ActorSetPitch,
     ObjectGetClassName,
+    ActorTick,
+    ActorCheckInventory,
+    ActorCheckSight,
+    ActorDistance3DSquared,
+    ActorDistance3D,
+    ActorDistance2D,
+    ActorIsFriend,
+    ActorResolveState,
+    ActorFindState,
+    ActorSetState,
+    ActorGetAge,
+    ActorCheckNoDelay,
+    ActorFadeOut,
+    ActorSetOriginOffset,
+    LevelIsFrozen,
+    ActorSetScale,
+    ActorSetShade,
+    ActorSetRoll,
+    ActorSetOrigin,
+    ActorVec2Angle,
+    ActorCountInv,
+    ObjectRandom,
+    ObjectFRandom,
+    EventHandlerFind,
+    ActorChase,
+    ActorWander,
+    ActorFaceTarget,
+    ClassMetaGetClassName,
+    ObjectRotateVector,
+    ObjectRandomPick,
+    ActorAimTarget,
+    ActorCopyBloodColor,
+    ActorAddZ,
+    ActorReturnFalse,
+    ActorVec3Offset,
 }
 
 public sealed class ZScriptMethodInfo
@@ -119,6 +177,7 @@ public sealed class ZScriptMethodInfo
     public ZScriptNativeMethodFastKind FastKind { get; set; }
     public bool IsNoOp { get; set; }
     public bool IsTransientSafe { get; set; }
+    public bool IsTickQuiescencePure { get; set; }
     public ZScriptMethodDecl? AstDecl { get; set; }
     public string NativeFrameName { get; }
 
@@ -133,6 +192,12 @@ public sealed class ZScriptMethodInfo
     }
 
     public ZScriptType PrimaryReturnType => ReturnTypes.Count > 0 ? ReturnTypes[0] : ZScriptType.Void;
+}
+
+public sealed class ZScriptPooledStructSpec(ZScriptClass cls, int slotIndex)
+{
+    public readonly ZScriptClass Class = cls;
+    public readonly int SlotIndex = slotIndex;
 }
 
 public sealed class ZScriptClass
@@ -160,6 +225,19 @@ public sealed class ZScriptClass
 
     public List<ZScriptMethodInfo> VTable { get; } = [];
     public Dictionary<string, ZScriptMethodInfo> MethodsByName { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private bool[]? m_overriddenVTableSlots;
+
+    internal void MarkVTableSlotOverridden(int slot)
+    {
+        m_overriddenVTableSlots ??= new bool[VTable.Count];
+        if ((uint)slot < (uint)m_overriddenVTableSlots.Length)
+            m_overriddenVTableSlots[slot] = true;
+    }
+
+    internal bool IsVTableSlotOverridden(int slot) =>
+        m_overriddenVTableSlots != null &&
+        (uint)slot < (uint)m_overriddenVTableSlots.Length &&
+        m_overriddenVTableSlots[slot];
 
     public Dictionary<string, ZScriptValue> Constants { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<ZScriptDefaultItem> DefaultItems { get; } = [];
@@ -183,6 +261,21 @@ public sealed class ZScriptClass
     public bool HasCustomDoEffect { get; set; }
     public ZScriptMethodInfo? CachedTickMethod { get; set; }
     public ZScriptMethodInfo? CachedDoEffectMethod { get; set; }
+    internal int CachedNameId;
+    private ulong m_ancestorNameBloom;
+
+    internal ulong GetAncestorNameBloom()
+    {
+        ulong mask = m_ancestorNameBloom;
+        if (mask != 0)
+            return mask;
+        for (var c = this; c != null; c = c.Parent)
+            mask |= Helion.World.Entities.Entity.ComputeInventoryBloomMask(c.Name);
+        if (mask == 0)
+            mask = 1UL;
+        m_ancestorNameBloom = mask;
+        return mask;
+    }
     private Dictionary<int, bool>? m_entityDefMatchCache;
 
     public bool IsEntityDefMatch(Helion.World.Entities.Definition.EntityDefinition def)
@@ -334,6 +427,78 @@ public sealed class ZScriptClass
         return obj;
     }
 
+    private bool? m_isPoolableLocalStruct;
+
+    public bool IsPoolableLocalStruct()
+    {
+        if (m_isPoolableLocalStruct.HasValue)
+            return m_isPoolableLocalStruct.Value;
+
+        bool ok = IsStruct && !IsThinker && !IsActor && Parent == null && DefaultFieldValues.Count == 0 &&
+                  !Name.Equals("MapIterator", StringComparison.OrdinalIgnoreCase) &&
+                  !Name.Equals("Shape2D", StringComparison.OrdinalIgnoreCase) &&
+                  !Name.Equals("Shape2DTransform", StringComparison.OrdinalIgnoreCase);
+        if (ok)
+        {
+            for (int i = 0; i < AllFields.Count; i++)
+            {
+                var f = AllFields[i];
+                if (f.IsNative || f.IsStatic || f.SlotIndex < 0)
+                    continue;
+                if (f.FixedArrayLength > 0 || f.FixedArrayDimensions != null ||
+                    f.Type.Kind is ZScriptTypeKind.Array or ZScriptTypeKind.Map or ZScriptTypeKind.Struct)
+                {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        m_isPoolableLocalStruct = ok;
+        return ok;
+    }
+
+    public void ResetStructForReuse(ZScriptObject obj)
+    {
+        if (obj.IntFields.Length > 0)
+            Array.Clear(obj.IntFields);
+        if (obj.FloatFields.Length > 0)
+            Array.Clear(obj.FloatFields);
+        for (int i = 0; i < obj.StringFields.Length; i++)
+            obj.StringFields[i] = string.Empty;
+        if (obj.RefFields.Length == 0)
+            return;
+
+        for (int i = 0; i < AllFields.Count; i++)
+        {
+            var f = AllFields[i];
+            if (f.IsNative || f.IsStatic || f.SlotIndex < 0 || f.Type.RegKind != ZScriptRegKind.Ref)
+                continue;
+            int slot = f.SlotIndex;
+            switch (f.Type.Kind)
+            {
+                case ZScriptTypeKind.Vector2:
+                    if (obj.RefFields[slot] is ZScriptVec2 v2) { v2.X = 0; v2.Y = 0; }
+                    else obj.RefFields[slot] = new ZScriptVec2();
+                    break;
+                case ZScriptTypeKind.Vector3:
+                    if (obj.RefFields[slot] is ZScriptVec3 v3) { v3.X = 0; v3.Y = 0; v3.Z = 0; }
+                    else obj.RefFields[slot] = new ZScriptVec3();
+                    break;
+                case ZScriptTypeKind.Vector4:
+                    if (obj.RefFields[slot] is ZScriptVec4 v4) { v4.X = 0; v4.Y = 0; v4.Z = 0; v4.W = 0; }
+                    else obj.RefFields[slot] = new ZScriptVec4();
+                    break;
+                case ZScriptTypeKind.Quat:
+                    if (obj.RefFields[slot] is ZScriptQuat q) { q.X = 0; q.Y = 0; q.Z = 0; q.W = 1; }
+                    else obj.RefFields[slot] = new ZScriptQuat();
+                    break;
+                default:
+                    obj.RefFields[slot] = null;
+                    break;
+            }
+        }
+    }
+
     public void InitializeObjectFields(ZScriptObject obj)
     {
         if (IntFieldCount == 0 && FloatFieldCount == 0 && StringFieldCount == 0 && RefFieldCount == 0)
@@ -348,17 +513,22 @@ public sealed class ZScriptClass
 
             if (field.FixedArrayDimensions is { Length: > 1 })
             {
-                obj.RefFields[field.SlotIndex] = ZScriptArray.CreateFixed(field.Type, field.FixedArrayDimensions);
+                var arr = ZScriptArray.CreateFixed(field.Type, field.FixedArrayDimensions);
+                arr.AssignOwner(obj);
+                obj.RefFields[field.SlotIndex] = arr;
             }
             else if (field.FixedArrayLength > 0)
             {
                 var arr = new ZScriptArray(field.Type);
                 arr.Resize(field.FixedArrayLength);
+                arr.AssignOwner(obj);
                 obj.RefFields[field.SlotIndex] = arr;
             }
             else if (field.Type.Kind == ZScriptTypeKind.Array)
             {
-                obj.RefFields[field.SlotIndex] = new ZScriptArray(field.Type.ElementType ?? ZScriptType.Int);
+                var arr = new ZScriptArray(field.Type.ElementType ?? ZScriptType.Int);
+                arr.AssignOwner(obj);
+                obj.RefFields[field.SlotIndex] = arr;
             }
             else if (field.Type.Kind == ZScriptTypeKind.Map)
             {
@@ -429,6 +599,8 @@ public class ZScriptObject
     public ZScriptClass Class { get; }
     public bool IsDestroyed { get; set; }
     public bool IsDefaultObject { get; set; }
+    internal bool IsTickQuiescent;
+    internal byte TickProbeCooldown;
     public object? NativeHost { get; set; }
     internal ZScriptObject? NextInvChain;
 
@@ -501,6 +673,8 @@ public class ZScriptObject
 
         if (field.FixedArrayLength > 0)
         {
+            if (value.RefVal is ZScriptArray fixedArr)
+                fixedArr.AssignOwner(this);
             RefFields[field.SlotIndex] = value.RefVal;
             return;
         }
@@ -517,6 +691,8 @@ public class ZScriptObject
                 StringFields[field.SlotIndex] = value.AsString();
                 break;
             default:
+                if (value.RefVal is ZScriptArray refArr)
+                    refArr.AssignOwner(this);
                 RefFields[field.SlotIndex] = value.RefVal;
                 break;
         }

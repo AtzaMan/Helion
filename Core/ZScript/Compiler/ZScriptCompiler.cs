@@ -702,6 +702,19 @@ public sealed class ZScriptCompiler
 
             if (!string.IsNullOrEmpty(cls.ReplacesName) && m_program.Classes.TryGetValue(cls.ReplacesName, out var replaced))
                 replaced.ReplacedBy = cls;
+
+            // Closed-world devirtualization: record every vtable slot overridden by any descendant class
+            var parent = cls.Parent;
+            while (parent != null)
+            {
+                int shared = Math.Min(cls.VTable.Count, parent.VTable.Count);
+                for (int s = 0; s < shared; s++)
+                {
+                    if (!ReferenceEquals(cls.VTable[s], parent.VTable[s]))
+                        parent.MarkVTableSlotOverridden(s);
+                }
+                parent = parent.Parent;
+            }
         }
     }
 

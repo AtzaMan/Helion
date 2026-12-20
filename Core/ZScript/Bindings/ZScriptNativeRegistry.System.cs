@@ -47,9 +47,15 @@ public static partial class ZScriptNativeRegistry
                 string name = args.Length > 0 ? ReadStringOrName(vm, args[0]) : string.Empty;
                 var rt = GetRuntime(vm);
                 if (rt != null && rt.TryGetCVar(name, out var cvar))
-                    res[0] = ZScriptValue.FromRef(cvarCls.CreateInstance(0, cvar));
+                {
+                    if (cvar.CachedWrapper == null || cvar.CachedWrapper.IsDestroyed || !ReferenceEquals(cvar.CachedWrapper.Class, cvarCls))
+                        cvar.CachedWrapper = cvarCls.CreateInstance(0, cvar);
+                    res[0] = ZScriptValue.FromRef(cvar.CachedWrapper);
+                }
                 else
+                {
                     res[0] = ZScriptValue.Null;
+                }
             }, ("name", ZScriptType.Null, null));
 
         AddMethod(cvarCls, "GetCVar", ZScriptType.ForClass(cvarCls), ZScriptScope.Data, ZScriptModifiers.Static,
@@ -59,9 +65,15 @@ public static partial class ZScriptNativeRegistry
                 string name = args.Length > 0 ? ReadStringOrName(vm, args[0]) : string.Empty;
                 var rt = GetRuntime(vm);
                 if (rt != null && rt.TryGetCVar(name, out var cvar))
-                    res[0] = ZScriptValue.FromRef(cvarCls.CreateInstance(0, cvar));
+                {
+                    if (cvar.CachedWrapper == null || cvar.CachedWrapper.IsDestroyed || !ReferenceEquals(cvar.CachedWrapper.Class, cvarCls))
+                        cvar.CachedWrapper = cvarCls.CreateInstance(0, cvar);
+                    res[0] = ZScriptValue.FromRef(cvar.CachedWrapper);
+                }
                 else
+                {
                     res[0] = ZScriptValue.Null;
+                }
             }, ("name", ZScriptType.Null, null), ("player", ZScriptType.Null, null));
 
         AddMethod(cvarCls, "GetInt", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.None,

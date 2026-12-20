@@ -454,6 +454,21 @@ public sealed class ZScriptArray(ZScriptType elementType, Action<int, ZScriptVal
     public ZScriptType ElementType { get; } = elementType;
     public List<ZScriptValue> Items { get; } = [];
     private readonly Action<int, ZScriptValue>? m_onSet = onSet;
+    internal ZScriptObject? OwnerObject;
+    internal bool IsShared;
+
+    internal void AssignOwner(ZScriptObject owner)
+    {
+        if (IsShared)
+            return;
+        if (OwnerObject == null)
+            OwnerObject = owner;
+        else if (!ReferenceEquals(OwnerObject, owner))
+        {
+            IsShared = true;
+            OwnerObject = null;
+        }
+    }
 
     public int Size => Items.Count;
     public void Push(ZScriptValue value) => Items.Add(value);
@@ -495,6 +510,30 @@ public sealed class ZScriptArray(ZScriptType elementType, Action<int, ZScriptVal
     }
 
     public ZScriptValue Get(int index) => (uint)index < (uint)Items.Count ? Items[index] : DefaultValueFor(ElementType);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal string GetStringFast(int index)
+    {
+        if ((uint)index < (uint)Items.Count)
+        {
+            var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Items);
+            ref readonly var v = ref span[index];
+            return v.Kind == ZScriptRegKind.String ? (v.StringVal ?? string.Empty) : v.AsString();
+        }
+        return string.Empty;
+    }
+
+    internal void SetVec3InPlace(int index, double x, double y, double z)
+    {
+        if (m_onSet == null && (uint)index < (uint)Items.Count && Items[index].RefVal is ZScriptVec3 existing)
+        {
+            existing.X = x;
+            existing.Y = y;
+            existing.Z = z;
+            return;
+        }
+        Set(index, ZScriptValue.FromRef(new ZScriptVec3(x, y, z)));
+    }
 
     public void Set(int index, ZScriptValue value)
     {
