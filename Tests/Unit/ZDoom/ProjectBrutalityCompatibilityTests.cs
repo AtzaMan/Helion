@@ -3000,7 +3000,9 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
 
         try
         {
-            var composer = world!.EntityManager.DefinitionComposer;
+            // Advance 1 tick so NashGoreHandler.WorldTick() initializes maxgore from nashgore_maxgore (matches GZDoom).
+            world!.Tick();
+            var composer = world.EntityManager.DefinitionComposer;
             var ceilSpotDef = composer.GetByName("PB_BloodSpotCeiling");
             ceilSpotDef.Should().NotBeNull();
             archives!.Models.HasModelForEntityDef(ceilSpotDef!.Id).Should().BeTrue();
@@ -3743,6 +3745,8 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
 
             // 3. Invoking NashGoreBloodBase.SpawnCeilingBlood() outdoors (both mid-air where 32-unit traces hit nothing
             //    and right beneath a sky ceiling where upward traces hit F_SKY1) must spawn ZERO PB_BloodSpotCeiling entities.
+            //    Advance 1 tick first so NashGoreHandler.WorldTick() initializes maxgore from nashgore_maxgore (matches GZDoom).
+            world.Tick();
             var ceilBloodDef = composer.GetByName("PB_BloodSpotCeiling")!;
             var bloodSpawnerDef = composer.GetByName("PB_MuchBlood")!;
             var spawnCeilingBloodMethod = rt.Program.FindClass("NashGoreBloodBase")!.FindMethod("SpawnCeilingBlood")!;
@@ -3846,6 +3850,8 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
             }
             testSec.Should().NotBeNull("MAP07 must have a sector between 64 and 140 units tall");
 
+            // Advance 1 tick so NashGoreHandler.WorldTick() initializes maxgore from nashgore_maxgore (matches GZDoom).
+            world.Tick();
             var gib = world.EntityManager.Create(squishyDef!, new Vec3D(testPt.X, testPt.Y, testSec!.Floor.Z), 0, 0, 0, default)!;
             world.Tick();
             gib.IsDisposed.Should().BeFalse("NashGoreSquishyGibs must remain alive when CeilingZ - FloorZ <= 147");
@@ -5616,5 +5622,78 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
             globalData?.Dispose();
             SharedModTestCache.DisposeIfNotCached(archives);
         }
+    }
+
+    [Fact(DisplayName = "Project Brutality + Cosmogenesis MAP01: player starts cleanly with weapon, HUD, offscreen legs, and working voodoo dolls")]
+    public void ProjectBrutality_CosmogenesisMap01Startup()
+    {
+        string? pbPath = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Project_Brutality-0.4.1.zip"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        string? cosmoPath = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Cosmogenesis.wad"));
+        if (pbPath == null || doom2Path == null || cosmoPath == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        var iwad = new Wad(new EntryPath(doom2Path), new IndexGenerator())
+        {
+            ArchiveType = ArchiveType.IWAD,
+            IWadInfo = IWadInfo.GetIWadInfo(IWadType.Doom2),
+        };
+        archives.Load([pbPath, cosmoPath], iwad: null, iwadOverride: iwad, checkGameConfArchives: false).Should().BeTrue();
+
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+        var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
+            ?? archives.Definitions.MapInfoDefinition.MapInfo.Skills[0];
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
+        using var globalData = new GlobalData();
+        using var world = WorldLayer.CreateWorldGeometry(globalData, config, new MockAudioSystem(), archives,
+            new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(12345), unitTest: true)!;
+        world.Start(null);
+        world.Finalize(false);
+
+        var rt = world.ZScriptRuntime!;
+        var drawer = new RecordingScreenDrawer();
+        var p = world.Player;
+        output.WriteLine($"Initial: Player.Id={p.Id} Def={p.Definition.Name} Disposed={p.IsDisposed} Voodoo={p.IsVooDooDoll} Pos={p.Position} HP={p.Health} Pitch={p.PitchRadians}");
+        output.WriteLine($"Players={world.EntityManager.Players.Count} VoodooDolls={world.EntityManager.VoodooDolls.Count} DisposedVoodoo={world.EntityManager.VoodooDolls.Count(v => v.IsDisposed)}");
+
+        // Real player must remain in EntityManager.Players (destroying PB_PlayerPrawn voodoo dolls in PostBeginPlay must NOT remove real player via Player.Equals).
+        world.EntityManager.Players.Should().HaveCount(1);
+        ReferenceEquals(world.EntityManager.Players[0], p).Should().BeTrue();
+        p.IsDisposed.Should().BeFalse();
+        p.IsVooDooDoll.Should().BeFalse();
+
+        // All 15 voodoo dolls must be promoted to live PB_VoodooDoll Player instances in VoodooDolls.
+        world.EntityManager.VoodooDolls.Should().HaveCount(15);
+        world.EntityManager.VoodooDolls.Should().OnlyContain(v =>
+            !v.IsDisposed && v.IsVooDooDoll && v.Definition.Name.Equals("PB_VoodooDoll", StringComparison.OrdinalIgnoreCase));
+        ReferenceEquals(rt.WrapPlayer(p)?.NativeHost, p).Should().BeTrue();
+
+        // Tick 260 tics so PB's HelmetAnimation intro completes, weapon becomes ready, and PB_Hud_ZS renders.
+        for (int t = 1; t <= 260; t++)
+        {
+            p.TickCommand.Clear();
+            world.Tick();
+
+            var activeWep = p.AnimationWeapon ?? p.Weapon;
+            if (activeWep?.Overlays != null && activeWep.Overlays.ContainsKey(-1000) &&
+                activeWep.OverlayMeta != null && activeWep.OverlayMeta.TryGetValue(-1000, out var legMeta))
+            {
+                // FirstPersonLegsStand must never interpolate from PrevOffset.Y = 0 across the center of the screen at pitch 0.
+                legMeta.Offset.Y.Should().BeGreaterThanOrEqualTo(200, $"tick {t} leg overlay Offset.Y must be below screen at level pitch");
+                legMeta.PrevOffset.Y.Should().BeGreaterThanOrEqualTo(200, $"tick {t} leg overlay PrevOffset.Y must be snapped offscreen on creation");
+            }
+        }
+
+        var finalWep = p.AnimationWeapon ?? p.Weapon;
+        finalWep.Should().NotBeNull();
+        finalWep!.FrameState.Frame.Sprite.Should().NotBe("TNT1", "weapon must advance past initial TNT1 frame into visible ready state");
+        p.Inventory.Amount("sae_extcam").Should().Be(0, "HelmetAnimation intro must finish and drop sae_extcam");
+        ReferenceEquals(rt.WrapPlayer(p)?.NativeHost, p).Should().BeTrue();
+
+        rt.RenderOverlay(drawer, new ZScriptVec3(p.Position.X, p.Position.Y, p.Position.Z + p.ViewZ), 0, 0, 0, 1.0, p, 1);
+        output.WriteLine($"After 260 tics: Wep={finalWep.Definition.Name} Frame={finalWep.FrameState.Frame.Sprite}/{finalWep.FrameState.Frame.Frame} Ready={finalWep.ReadyState} HUD DrawCalls={drawer.DrawCalls} VoodooDolls={world.EntityManager.VoodooDolls.Count}");
+        drawer.DrawCalls.Should().BeGreaterThan(10, "PB_Hud_ZS must render HUD after HelmetAnimation completes");
     }
 }
