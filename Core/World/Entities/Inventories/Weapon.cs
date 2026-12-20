@@ -351,6 +351,14 @@ public class Weapon : InventoryItem, ITickable
         if (!ov.Frame.IsNullFrame)
         {
             Overlays[layer] = ov;
+            // Match GZDoom DPSprite::firsttic: snap PrevOffset to Offset after initial SetState so
+            // tick-0 A_OverlayOffset(..., WOF_INTERPOLATE) (e.g. FirstPersonLegsStand at Y=230)
+            // does not interpolate from (0, 0) across the center of the screen on its first frame.
+            if (OverlayMeta.TryGetValue(layer, out var initMeta))
+            {
+                initMeta.PrevOffset = initMeta.Offset;
+                OverlayMeta[layer] = initMeta;
+            }
         }
         else
         {

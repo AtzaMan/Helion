@@ -88,7 +88,8 @@ public class SinglePlayerWorld : WorldBase
             for (int i = spawns.Count - 2; i >= 0; i--)
             {
                 var player = EntityManager.CreatePlayer(0, spawns[i], CreatePlayerOptions.VooDooDoll);
-                player.SetDefaultInventory();
+                if (!player.IsDisposed)
+                    player.SetDefaultInventory();
             }
 
             if (existingPlayer != null && !existingPlayer.IsDead() && !mapDef.HasOption(MapOptions.ResetInventory) && !config.Game.PistolStart)
