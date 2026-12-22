@@ -800,12 +800,12 @@ public static partial class ZScriptNativeRegistry
                 int minLen = args.Length > 1 ? Math.Max(0, args[1].AsInt()) : 0;
                 int maxLen = args.Length > 2 ? Math.Max(0, args[2].AsInt()) : 0;
                 string prefix = args.Length > 4 ? args[4].AsString() : string.Empty;
-                string s = num.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                string s = ZScriptValuePools.FormatInt(num);
                 if (maxLen > 0 && s.Length > maxLen)
                     s = new string('9', maxLen);
                 if (minLen > 0 && s.Length < minLen)
                     s = s.PadLeft(minLen, '0');
-                res[0] = ZScriptValue.FromString(prefix + s);
+                res[0] = ZScriptValue.FromString(string.IsNullOrEmpty(prefix) ? s : prefix + s);
             }, ("number", ZScriptType.Int, null), ("minlen", ZScriptType.Int, ZScriptValue.Zero),
                ("maxlen", ZScriptType.Int, ZScriptValue.Zero), ("flags", ZScriptType.Int, ZScriptValue.Zero),
                ("prefix", ZScriptType.String, ZScriptValue.FromString(string.Empty)));

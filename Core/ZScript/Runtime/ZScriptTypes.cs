@@ -232,6 +232,12 @@ public sealed class ZScriptNameTable
 
 public sealed class ZScriptVec2(double x = 0, double y = 0)
 {
+    /// <summary>
+    /// Shared copy-on-write zero vector for default-initialized locals and zero-vector expressions.
+    /// Never mutated in-place; VecSetComp clones on write and storage boundaries ensure owned instances.
+    /// </summary>
+    public static readonly ZScriptVec2 SharedZero = new(0, 0);
+
     public double X = x;
     public double Y = y;
 
@@ -240,17 +246,19 @@ public sealed class ZScriptVec2(double x = 0, double y = 0)
     public ZScriptVec2 Unit()
     {
         double len = Length();
-        return len > 1e-12 ? new(X / len, Y / len) : new(0, 0);
+        return len > 1e-12 ? new(X / len, Y / len) : SharedZero;
     }
 
     public Vec2D ToVec2D() => new(X, Y);
-    public static ZScriptVec2 FromVec2D(in Vec2D v) => new(v.X, v.Y);
+    public static ZScriptVec2 FromVec2D(in Vec2D v) => v.X == 0.0 && v.Y == 0.0 ? SharedZero : new(v.X, v.Y);
     public ZScriptVec2 Clone() => new(X, Y);
     public override string ToString() => $"({X.ToString(CultureInfo.InvariantCulture)}, {Y.ToString(CultureInfo.InvariantCulture)})";
 }
 
 public sealed class ZScriptVec3(double x = 0, double y = 0, double z = 0)
 {
+    public static readonly ZScriptVec3 SharedZero = new(0, 0, 0);
+
     public double X = x;
     public double Y = y;
     public double Z = z;
@@ -260,17 +268,19 @@ public sealed class ZScriptVec3(double x = 0, double y = 0, double z = 0)
     public ZScriptVec3 Unit()
     {
         double len = Length();
-        return len > 1e-12 ? new(X / len, Y / len, Z / len) : new(0, 0, 0);
+        return len > 1e-12 ? new(X / len, Y / len, Z / len) : SharedZero;
     }
 
     public Vec3D ToVec3D() => new(X, Y, Z);
-    public static ZScriptVec3 FromVec3D(in Vec3D v) => new(v.X, v.Y, v.Z);
+    public static ZScriptVec3 FromVec3D(in Vec3D v) => v.X == 0.0 && v.Y == 0.0 && v.Z == 0.0 ? SharedZero : new(v.X, v.Y, v.Z);
     public ZScriptVec3 Clone() => new(X, Y, Z);
     public override string ToString() => $"({X.ToString(CultureInfo.InvariantCulture)}, {Y.ToString(CultureInfo.InvariantCulture)}, {Z.ToString(CultureInfo.InvariantCulture)})";
 }
 
 public sealed class ZScriptVec4(double x = 0, double y = 0, double z = 0, double w = 0)
 {
+    public static readonly ZScriptVec4 SharedZero = new(0, 0, 0, 0);
+
     public double X = x;
     public double Y = y;
     public double Z = z;
@@ -281,10 +291,49 @@ public sealed class ZScriptVec4(double x = 0, double y = 0, double z = 0, double
     public ZScriptVec4 Unit()
     {
         double len = Length();
-        return len > 1e-12 ? new(X / len, Y / len, Z / len, W / len) : new(0, 0, 0, 0);
+        return len > 1e-12 ? new(X / len, Y / len, Z / len, W / len) : SharedZero;
     }
     public ZScriptVec4 Clone() => new(X, Y, Z, W);
     public override string ToString() => $"({X.ToString(CultureInfo.InvariantCulture)}, {Y.ToString(CultureInfo.InvariantCulture)}, {Z.ToString(CultureInfo.InvariantCulture)}, {W.ToString(CultureInfo.InvariantCulture)})";
+}
+
+internal static class ZScriptValuePools
+{
+    private static readonly string[] SmallIntStrings = BuildSmallIntStrings(4096);
+
+    private static string[] BuildSmallIntStrings(int count)
+    {
+        var arr = new string[count];
+        for (int i = 0; i < count; i++)
+            arr[i] = i.ToString(CultureInfo.InvariantCulture);
+        return arr;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static string FormatInt(long value)
+    {
+        if ((ulong)value < (ulong)SmallIntStrings.Length)
+            return SmallIntStrings[value];
+        return value.ToString(CultureInfo.InvariantCulture);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? EnsureMutableVec(object? refVal)
+    {
+        if (ReferenceEquals(refVal, ZScriptVec2.SharedZero)) return new ZScriptVec2();
+        if (ReferenceEquals(refVal, ZScriptVec3.SharedZero)) return new ZScriptVec3();
+        if (ReferenceEquals(refVal, ZScriptVec4.SharedZero)) return new ZScriptVec4();
+        return refVal;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ZScriptValue EnsureMutableVecValue(in ZScriptValue val)
+    {
+        if (val.Kind != ZScriptRegKind.Ref || val.RefVal == null)
+            return val;
+        var owned = EnsureMutableVec(val.RefVal);
+        return ReferenceEquals(owned, val.RefVal) ? val : ZScriptValue.FromRef(owned);
+    }
 }
 
 public sealed class ZScriptQuat(double x = 0, double y = 0, double z = 0, double w = 1)
@@ -471,7 +520,7 @@ public sealed class ZScriptArray(ZScriptType elementType, Action<int, ZScriptVal
     }
 
     public int Size => Items.Count;
-    public void Push(ZScriptValue value) => Items.Add(value);
+    public void Push(ZScriptValue value) => Items.Add(ZScriptValuePools.EnsureMutableVecValue(in value));
     public void Pop() { if (Items.Count > 0) Items.RemoveAt(Items.Count - 1); }
     public void Clear() => Items.Clear();
     public void Reserve(int count) { if (Items.Capacity < count) Items.Capacity = count; }
@@ -487,6 +536,7 @@ public sealed class ZScriptArray(ZScriptType elementType, Action<int, ZScriptVal
 
     public void Insert(int index, ZScriptValue value)
     {
+        value = ZScriptValuePools.EnsureMutableVecValue(in value);
         if (index < 0) index = 0;
         if (index >= Items.Count) Items.Add(value);
         else Items.Insert(index, value);
@@ -525,7 +575,8 @@ public sealed class ZScriptArray(ZScriptType elementType, Action<int, ZScriptVal
 
     internal void SetVec3InPlace(int index, double x, double y, double z)
     {
-        if (m_onSet == null && (uint)index < (uint)Items.Count && Items[index].RefVal is ZScriptVec3 existing)
+        if (m_onSet == null && (uint)index < (uint)Items.Count &&
+            Items[index].RefVal is ZScriptVec3 existing && !ReferenceEquals(existing, ZScriptVec3.SharedZero))
         {
             existing.X = x;
             existing.Y = y;
@@ -540,6 +591,7 @@ public sealed class ZScriptArray(ZScriptType elementType, Action<int, ZScriptVal
         if (index < 0) return;
         if (index >= Items.Count)
             Resize(index + 1);
+        value = ZScriptValuePools.EnsureMutableVecValue(in value);
         Items[index] = value;
         m_onSet?.Invoke(index, value);
     }
@@ -653,7 +705,7 @@ public sealed class ZScriptMap(ZScriptType keyType, ZScriptType valueType)
         _ => key.RefVal ?? (object)DBNull.Value
     };
 
-    public void Insert(ZScriptValue key, ZScriptValue val) => m_entries[NormalizeKey(key)] = (key, val);
+    public void Insert(ZScriptValue key, ZScriptValue val) => m_entries[NormalizeKey(key)] = (key, ZScriptValuePools.EnsureMutableVecValue(in val));
     public bool CheckKey(ZScriptValue key) => m_entries.ContainsKey(NormalizeKey(key));
     public void Remove(ZScriptValue key) => m_entries.Remove(NormalizeKey(key));
     public void Clear() => m_entries.Clear();

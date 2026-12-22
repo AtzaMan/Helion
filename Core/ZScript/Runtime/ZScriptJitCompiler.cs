@@ -197,7 +197,7 @@ public sealed partial class ZScriptVm
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static long JitStringToBool(string? s) => !string.IsNullOrEmpty(s) ? 1L : 0L;
 
-    private static string JitIntToString(long v) => v.ToString(CultureInfo.InvariantCulture);
+    private static string JitIntToString(long v) => ZScriptValuePools.FormatInt(v);
     private static string JitFloatToString(double v) => v.ToString("G", CultureInfo.InvariantCulture);
     private static string JitNameToString(ZScriptVm vm, long id) => vm.Program.Names.GetString((int)id);
     private static long JitStringToName(ZScriptVm vm, string? s) => vm.Program.Names.Intern(s);
@@ -214,9 +214,9 @@ public sealed partial class ZScriptVm
 
     private static object? JitVecClone(object? r) => r switch
     {
-        ZScriptVec2 v2 => v2.Clone(),
-        ZScriptVec3 v3 => v3.Clone(),
-        ZScriptVec4 v4 => v4.Clone(),
+        ZScriptVec2 v2 => ReferenceEquals(v2, ZScriptVec2.SharedZero) ? v2 : v2.Clone(),
+        ZScriptVec3 v3 => ReferenceEquals(v3, ZScriptVec3.SharedZero) ? v3 : v3.Clone(),
+        ZScriptVec4 v4 => ReferenceEquals(v4, ZScriptVec4.SharedZero) ? v4 : v4.Clone(),
         ZScriptQuat q => q.Clone(),
         ZScriptObject so when so.Class.IsStruct => so.CloneStruct(),
         var other => other
@@ -298,13 +298,13 @@ public sealed partial class ZScriptVm
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static double JitFlop(int flop, double v) => EvalFlop((VmFlop)flop, v);
 
-    private static object JitMakeVec2(double x, double y) => new ZScriptVec2(x, y);
-    private static object JitMakeVec3(double x, double y, double z) => new ZScriptVec3(x, y, z);
-    private static object JitMakeVec4(double x, double y, double z, double w) => new ZScriptVec4(x, y, z, w);
+    private static object JitMakeVec2(double x, double y) => x == 0.0 && y == 0.0 ? ZScriptVec2.SharedZero : new ZScriptVec2(x, y);
+    private static object JitMakeVec3(double x, double y, double z) => x == 0.0 && y == 0.0 && z == 0.0 ? ZScriptVec3.SharedZero : new ZScriptVec3(x, y, z);
+    private static object JitMakeVec4(double x, double y, double z, double w) => x == 0.0 && y == 0.0 && z == 0.0 && w == 0.0 ? ZScriptVec4.SharedZero : new ZScriptVec4(x, y, z, w);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static double JitVecGetComp(object? v, int c) => GetVectorComponent(v, (byte)c);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void JitVecSetComp(object? v, int c, double val) => SetVectorComponent(v, (byte)c, val);
+    private static object? JitVecSetComp(object? v, int c, double val) => SetVectorComponent(v, (byte)c, val);
     private static object JitVecAdd(object? a, object? b) => AddVectors(a, b);
     private static object JitVecSub(object? a, object? b) => SubVectors(a, b);
     private static object JitVecMulScalar(object? v, double s) => ScaleVector(v, s);
@@ -469,13 +469,22 @@ public sealed partial class ZScriptVm
         var fldObj = vm.RequireObj(obj, self, fn, pc, frameIdx);
         if ((uint)slot >= (uint)fldObj.RefFields.Length)
             throw vm.AbortAt(fn, pc, frameIdx, $"Ref field slot {slot} out of range for '{fldObj.Class.Name}' ({fldObj.RefFields.Length})");
-        bool changed = !ReferenceEquals(fldObj.RefFields[slot], refVal);
-        if (ReferenceEquals(fldObj, vm.TrackedIterationToken) && changed)
+        var existing = fldObj.RefFields[slot];
+        if (ReferenceEquals(existing, refVal))
+            return;
+        if (existing is ZScriptVec3 oldV3 && refVal is ZScriptVec3 newV3 &&
+            oldV3.X == newV3.X && oldV3.Y == newV3.Y && oldV3.Z == newV3.Z)
+            return;
+        if (existing is ZScriptVec2 oldV2 && refVal is ZScriptVec2 newV2 &&
+            oldV2.X == newV2.X && oldV2.Y == newV2.Y)
+            return;
+        refVal = ZScriptValuePools.EnsureMutableVec(refVal);
+        if (ReferenceEquals(fldObj, vm.TrackedIterationToken))
             vm.TrackedIterationMutated = true;
         if (refVal is ZScriptArray assignedArr)
             assignedArr.AssignOwner(fldObj);
         fldObj.RefFields[slot] = refVal;
-        if (changed && fldObj.IsTickQuiescent)
+        if (fldObj.IsTickQuiescent)
             vm.OnWakeTickQuiescent?.Invoke(fldObj);
     }
 
@@ -492,7 +501,7 @@ public sealed partial class ZScriptVm
             var vec = isVel != 0 ? e.Velocity : e.Position;
             vx = vec.X; vy = vec.Y; vz = vec.Z;
         }
-        if (fldObj.RefFields[slot] is ZScriptVec3 existing)
+        if (fldObj.RefFields[slot] is ZScriptVec3 existing && !ReferenceEquals(existing, ZScriptVec3.SharedZero))
         {
             bool changed = existing.X != vx || existing.Y != vy || existing.Z != vz;
             existing.X = vx; existing.Y = vy; existing.Z = vz;
@@ -662,9 +671,9 @@ public sealed partial class ZScriptVm
             case ZScriptNativeFieldFastKind.StateNextState:
                 return rawTarget is EntityFrame fnSt && !fnSt.IsNullFrame ? fnSt.NextFrame : null;
             case ZScriptNativeFieldFastKind.ActorPos:
-                return targetObj is { IsDestroyed: false, NativeHost: Entity epv } && !epv.IsDisposed ? ZScriptVec3.FromVec3D(epv.Position) : new ZScriptVec3();
+                return targetObj is { IsDestroyed: false, NativeHost: Entity epv } && !epv.IsDisposed ? ZScriptVec3.FromVec3D(epv.Position) : ZScriptVec3.SharedZero;
             case ZScriptNativeFieldFastKind.ActorVel:
-                return targetObj is { IsDestroyed: false, NativeHost: Entity evv } && !evv.IsDisposed ? ZScriptVec3.FromVec3D(evv.Velocity) : new ZScriptVec3();
+                return targetObj is { IsDestroyed: false, NativeHost: Entity evv } && !evv.IsDisposed ? ZScriptVec3.FromVec3D(evv.Velocity) : ZScriptVec3.SharedZero;
             case ZScriptNativeFieldFastKind.ActorMaster:
             {
                 Entity? m = targetObj is { IsDestroyed: false, NativeHost: Entity ems } && !ems.IsDisposed ? ems.Master() : null;
@@ -1262,10 +1271,9 @@ public sealed partial class ZScriptVm
         vm.m_returnCount = 0;
         if (recvObj is ZScriptObject { IsDestroyed: false, NativeHost: Entity efo } && !efo.IsDisposed)
         {
-            float step = actualCount > 0 ? (float)vm.m_paramStack[argStart].AsDouble() : 0.1f;
-            efo.Alpha = Math.Max(0.0f, efo.Alpha - step);
-            if (efo.Alpha <= 0.0f)
-                efo.World.EntityManager.Destroy(efo);
+            double step = actualCount > 0 ? vm.m_paramStack[argStart].AsDouble() : 0.1;
+            int flags = actualCount > 1 ? vm.m_paramStack[argStart + 1].AsInt() : 1;
+            EntityActionFunctions.ApplyFadeOut(efo, step, flags);
         }
     }
 
@@ -1582,7 +1590,7 @@ public sealed partial class ZScriptVm
         private static readonly MethodInfo MMakeVec3 = ((Func<double, double, double, object>)JitMakeVec3).Method;
         private static readonly MethodInfo MMakeVec4 = ((Func<double, double, double, double, object>)JitMakeVec4).Method;
         private static readonly MethodInfo MVecGetComp = ((Func<object?, int, double>)JitVecGetComp).Method;
-        private static readonly MethodInfo MVecSetComp = ((Action<object?, int, double>)JitVecSetComp).Method;
+        private static readonly MethodInfo MVecSetComp = ((Func<object?, int, double, object?>)JitVecSetComp).Method;
         private static readonly MethodInfo MVecAdd = ((Func<object?, object?, object>)JitVecAdd).Method;
         private static readonly MethodInfo MVecSub = ((Func<object?, object?, object>)JitVecSub).Method;
         private static readonly MethodInfo MVecMulScalar = ((Func<object?, double, object>)JitVecMulScalar).Method;
@@ -2369,7 +2377,7 @@ public sealed partial class ZScriptVm
                     case VmOpcode.VecGetComp:
                         il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Ldc_I4, (int)ins.C); il.Emit(OpCodes.Call, MVecGetComp); il.Emit(OpCodes.Stloc, locF[ins.A]); break;
                     case VmOpcode.VecSetComp:
-                        il.Emit(OpCodes.Ldloc, locA[ins.A]); il.Emit(OpCodes.Ldc_I4, (int)ins.C); il.Emit(OpCodes.Ldloc, locF[ins.B]); il.Emit(OpCodes.Call, MVecSetComp); break;
+                        il.Emit(OpCodes.Ldloc, locA[ins.A]); il.Emit(OpCodes.Ldc_I4, (int)ins.C); il.Emit(OpCodes.Ldloc, locF[ins.B]); il.Emit(OpCodes.Call, MVecSetComp); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
                     case VmOpcode.VecAdd: il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Ldloc, locA[ins.C]); il.Emit(OpCodes.Call, MVecAdd); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
                     case VmOpcode.VecSub: il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Ldloc, locA[ins.C]); il.Emit(OpCodes.Call, MVecSub); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
                     case VmOpcode.VecMulScalar: il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Ldloc, locF[ins.C]); il.Emit(OpCodes.Call, MVecMulScalar); il.Emit(OpCodes.Stloc, locA[ins.A]); break;

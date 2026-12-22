@@ -590,6 +590,12 @@ public sealed class ZScriptCompiler
                             pVal = ZScriptValue.FromInt(m_program.Names.Intern(raw));
                         }
                     }
+                    else if (targetField != null && targetField.Type.Kind == ZScriptTypeKind.String &&
+                             pVal.Kind == ZScriptRegKind.Int && pVal.IntVal >= ZScriptNameTable.NameIdBase &&
+                             m_program.Names.TryGetName((int)pVal.IntVal, out string resolvedName))
+                    {
+                        pVal = ZScriptValue.FromString(resolvedName);
+                    }
                     cls.DefaultFieldValues[propFields[i]] = pVal;
                 }
                 continue;

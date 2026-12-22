@@ -225,7 +225,7 @@ public sealed partial class ZScriptVm
 
     public void SetStaticField(ZScriptFieldInfo field, ZScriptValue val)
     {
-        m_staticFields[field] = val;
+        m_staticFields[field] = ZScriptValuePools.EnsureMutableVecValue(in val);
     }
 
     public ZScriptObject GetDefaultObject(ZScriptClass cls)
@@ -390,12 +390,17 @@ public sealed partial class ZScriptVm
             if (jit != null)
             {
                 int savedDepth = m_callDepth;
+                int savedInstrCount = m_instructionCounter;
                 var savedInvoker = CurrentInvoker;
                 int savedParamTop = m_paramTop;
                 int savedReturnCount = m_returnCount;
                 int savedRetOffset = Math.Min(savedDepth, MaxCallDepth + 3) * MaxReturnSlots;
                 if (savedReturnCount > 0)
                     Array.Copy(m_returnValues, 0, m_savedReturnsStack, savedRetOffset, savedReturnCount);
+                // Give each independent native-to-ZScript callback (e.g. A_Explode -> victim Death state,
+                // A_SpawnItemEx -> BeginPlay/QueueGore) its own watchdog budget while charging a bounded
+                // cost to the outer caller so runaway outer loops still abort cleanly.
+                m_instructionCounter = 0;
                 try
                 {
                     int jitCount = jit(this, self, args, results, invoker);
@@ -403,6 +408,8 @@ public sealed partial class ZScriptVm
                 }
                 finally
                 {
+                    int childCost = m_instructionCounter;
+                    m_instructionCounter = savedInstrCount + Math.Min(Math.Max(childCost, 1), 64);
                     m_callDepth = savedDepth;
                     CurrentInvoker = savedInvoker;
                     m_paramTop = savedParamTop;
@@ -447,9 +454,11 @@ public sealed partial class ZScriptVm
             }
         }
 
-        // Re-entrant entry from native code (e.g. Spawn -> BeginPlay/WorldThingSpawned, GiveInventory -> AttachToOwner):
-        // allocate frame above the caller's live registers and preserve outer call's param/return staging buffers.
+        // Re-entrant entry from native code (e.g. Spawn -> BeginPlay/WorldThingSpawned, GiveInventory -> AttachToOwner,
+        // A_Explode -> victim Death state): allocate frame above the caller's live registers, preserve outer
+        // param/return staging buffers, and give each independent callback its own watchdog instruction budget.
         int savedDepth = m_callDepth;
+        int savedInstrCount = m_instructionCounter;
         var savedInvoker = CurrentInvoker;
         int savedTopD = m_topD, savedTopF = m_topF, savedTopS = m_topS, savedTopA = m_topA;
         int savedParamTop = m_paramTop;
@@ -458,12 +467,15 @@ public sealed partial class ZScriptVm
         if (savedReturnCount > 0)
             Array.Copy(m_returnValues, 0, m_savedReturnsStack, savedRetOffset, savedReturnCount);
 
+        m_instructionCounter = 0;
         try
         {
             return ExecuteBytecode(fn, self, args, results, m_topD, m_topF, m_topS, m_topA, invoker);
         }
         finally
         {
+            int childCost = m_instructionCounter;
+            m_instructionCounter = savedInstrCount + Math.Min(Math.Max(childCost, 1), 64);
             m_callDepth = savedDepth;
             CurrentInvoker = savedInvoker;
             m_topD = savedTopD;
@@ -653,7 +665,7 @@ public sealed partial class ZScriptVm
                     break;
                 }
                 case VmOpcode.IntToString:
-                    Unsafe.Add(ref rS, ins.A) = Unsafe.Add(ref rD, ins.B).ToString(CultureInfo.InvariantCulture);
+                    Unsafe.Add(ref rS, ins.A) = ZScriptValuePools.FormatInt(Unsafe.Add(ref rD, ins.B));
                     break;
                 case VmOpcode.FloatToString:
                     Unsafe.Add(ref rS, ins.A) = Unsafe.Add(ref rF, ins.B).ToString("G", CultureInfo.InvariantCulture);
@@ -690,9 +702,9 @@ public sealed partial class ZScriptVm
                 case VmOpcode.VecClone:
                     Unsafe.Add(ref rA, ins.A) = Unsafe.Add(ref rA, ins.B) switch
                     {
-                        ZScriptVec2 v2 => v2.Clone(),
-                        ZScriptVec3 v3 => v3.Clone(),
-                        ZScriptVec4 v4 => v4.Clone(),
+                        ZScriptVec2 v2 => ReferenceEquals(v2, ZScriptVec2.SharedZero) ? v2 : v2.Clone(),
+                        ZScriptVec3 v3 => ReferenceEquals(v3, ZScriptVec3.SharedZero) ? v3 : v3.Clone(),
+                        ZScriptVec4 v4 => ReferenceEquals(v4, ZScriptVec4.SharedZero) ? v4 : v4.Clone(),
                         ZScriptQuat q => q.Clone(),
                         ZScriptObject so when so.Class.IsStruct => so.CloneStruct(),
                         var other => other
@@ -809,20 +821,35 @@ public sealed partial class ZScriptVm
 
                 // Vector & Quaternion Math
                 case VmOpcode.MakeVec2:
-                    Unsafe.Add(ref rA, ins.A) = new ZScriptVec2(Unsafe.Add(ref rF, ins.B), Unsafe.Add(ref rF, ins.C));
+                {
+                    double vx = Unsafe.Add(ref rF, ins.B);
+                    double vy = Unsafe.Add(ref rF, ins.C);
+                    Unsafe.Add(ref rA, ins.A) = vx == 0.0 && vy == 0.0 ? ZScriptVec2.SharedZero : new ZScriptVec2(vx, vy);
                     break;
+                }
                 case VmOpcode.MakeVec3:
-                    Unsafe.Add(ref rA, ins.A) = new ZScriptVec3(Unsafe.Add(ref rF, ins.B), Unsafe.Add(ref rF, ins.B + 1), Unsafe.Add(ref rF, ins.C));
+                {
+                    double vx = Unsafe.Add(ref rF, ins.B);
+                    double vy = Unsafe.Add(ref rF, ins.B + 1);
+                    double vz = Unsafe.Add(ref rF, ins.C);
+                    Unsafe.Add(ref rA, ins.A) = vx == 0.0 && vy == 0.0 && vz == 0.0 ? ZScriptVec3.SharedZero : new ZScriptVec3(vx, vy, vz);
                     break;
+                }
                 case VmOpcode.MakeVec4:
-                    Unsafe.Add(ref rA, ins.A) = new ZScriptVec4(Unsafe.Add(ref rF, ins.B), Unsafe.Add(ref rF, ins.B + 1), Unsafe.Add(ref rF, ins.B + 2), Unsafe.Add(ref rF, ins.C));
+                {
+                    double vx = Unsafe.Add(ref rF, ins.B);
+                    double vy = Unsafe.Add(ref rF, ins.B + 1);
+                    double vz = Unsafe.Add(ref rF, ins.B + 2);
+                    double vw = Unsafe.Add(ref rF, ins.C);
+                    Unsafe.Add(ref rA, ins.A) = vx == 0.0 && vy == 0.0 && vz == 0.0 && vw == 0.0 ? ZScriptVec4.SharedZero : new ZScriptVec4(vx, vy, vz, vw);
                     break;
+                }
                 case VmOpcode.VecGetComp:
                     Unsafe.Add(ref rF, ins.A) = GetVectorComponent(Unsafe.Add(ref rA, ins.B), ins.C);
                     break;
                 case VmOpcode.VecSetComp:
                     if (TraceTickPurity) MarkTraceImpure("VecSetComp");
-                    SetVectorComponent(Unsafe.Add(ref rA, ins.A), ins.C, Unsafe.Add(ref rF, ins.B));
+                    Unsafe.Add(ref rA, ins.A) = SetVectorComponent(Unsafe.Add(ref rA, ins.A), ins.C, Unsafe.Add(ref rF, ins.B));
                     break;
                 case VmOpcode.VecAdd:
                     Unsafe.Add(ref rA, ins.A) = AddVectors(Unsafe.Add(ref rA, ins.B), Unsafe.Add(ref rA, ins.C));
@@ -1144,8 +1171,21 @@ public sealed partial class ZScriptVm
                     var fldObj = RequireObj(Unsafe.Add(ref rA, ins.A), self, fn, pc - 1, frameTraceIdx);
                     if ((uint)ins.C >= (uint)fldObj.RefFields.Length)
                         throw AbortAt(fn, pc - 1, frameTraceIdx, $"Ref field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.RefFields.Length})");
+                    var existingRef = fldObj.RefFields[ins.C];
                     var refVal = Unsafe.Add(ref rA, ins.B);
-                    bool changed = !ReferenceEquals(fldObj.RefFields[ins.C], refVal);
+                    bool changed = !ReferenceEquals(existingRef, refVal);
+                    if (changed && existingRef is ZScriptVec3 oldV3 && refVal is ZScriptVec3 newV3 &&
+                        oldV3.X == newV3.X && oldV3.Y == newV3.Y && oldV3.Z == newV3.Z)
+                    {
+                        changed = false;
+                        refVal = oldV3;
+                    }
+                    else if (changed && existingRef is ZScriptVec2 oldV2 && refVal is ZScriptVec2 newV2 &&
+                             oldV2.X == newV2.X && oldV2.Y == newV2.Y)
+                    {
+                        changed = false;
+                        refVal = oldV2;
+                    }
                     if (TraceTickPurity && (changed || !IsTraceOwnedObject(fldObj)))
                     {
                         if (TraceCaptureReason) MarkTraceImpure($"SetFieldA:{fldObj.Class.Name}#{ins.C}");
@@ -1155,11 +1195,15 @@ public sealed partial class ZScriptVm
                         TransientObjectEscaped = true;
                     if (ReferenceEquals(fldObj, TrackedIterationToken) && changed)
                         TrackedIterationMutated = true;
-                    if (refVal is ZScriptArray assignedArr)
-                        assignedArr.AssignOwner(fldObj);
-                    fldObj.RefFields[ins.C] = refVal;
-                    if (changed && fldObj.IsTickQuiescent)
-                        OnWakeTickQuiescent?.Invoke(fldObj);
+                    if (changed)
+                    {
+                        refVal = ZScriptValuePools.EnsureMutableVec(refVal);
+                        if (refVal is ZScriptArray assignedArr)
+                            assignedArr.AssignOwner(fldObj);
+                        fldObj.RefFields[ins.C] = refVal;
+                        if (fldObj.IsTickQuiescent)
+                            OnWakeTickQuiescent?.Invoke(fldObj);
+                    }
                     break;
                 }
 
@@ -1182,6 +1226,14 @@ public sealed partial class ZScriptVm
                                  ZScriptNativeFieldFastKind.ActorFloorPic)
                             TraceReadPosition = true;
                         bool isPureField = field.FastKind != ZScriptNativeFieldFastKind.None || field.IsTickQuiescencePure;
+                        if (field.FastKind == ZScriptNativeFieldFastKind.ActorTarget &&
+                            targetObj is { IsDestroyed: false, NativeHost: Entity tgtCheckEnt } &&
+                            tgtCheckEnt.Target() != null)
+                        {
+                            // A non-null target pointer can become null externally if that target is disposed
+                            // (e.g. NashGoreCorpseBlood polling `if (!target) Destroy()`), so do not quiesce.
+                            isPureField = false;
+                        }
                         if (!isPureField || !IsTraceAllowedTarget(targetObj))
                         {
                             if (TraceCaptureReason) MarkTraceImpure($"GetNativeField:{field.Owner.Name}.{field.Name}@{targetObj?.Class.Name ?? "null"}");
@@ -1382,12 +1434,12 @@ public sealed partial class ZScriptVm
                         case ZScriptNativeFieldFastKind.ActorPos:
                             Unsafe.Add(ref rA, ins.A) = targetObj is { IsDestroyed: false, NativeHost: Entity epv } && !epv.IsDisposed
                                 ? ZScriptVec3.FromVec3D(epv.Position)
-                                : new ZScriptVec3();
+                                : ZScriptVec3.SharedZero;
                             break;
                         case ZScriptNativeFieldFastKind.ActorVel:
                             Unsafe.Add(ref rA, ins.A) = targetObj is { IsDestroyed: false, NativeHost: Entity evv } && !evv.IsDisposed
                                 ? ZScriptVec3.FromVec3D(evv.Velocity)
-                                : new ZScriptVec3();
+                                : ZScriptVec3.SharedZero;
                             break;
                         default:
                         {
@@ -1415,7 +1467,9 @@ public sealed partial class ZScriptVm
                                 ZScriptNativeFieldFastKind.ActorFlags3Bit => ((eth.Flags.Flags3 & field.FastFlagMask) != 0) == (Unsafe.Add(ref rD, ins.B) != 0),
                                 ZScriptNativeFieldFastKind.ActorZDoomFlagBit => (((int)eth.ZDoomFlags & field.FastFlagMask) != 0) == (Unsafe.Add(ref rD, ins.B) != 0),
                                 ZScriptNativeFieldFastKind.ActorRenderFlagBit => ((eth.RenderFlags & field.FastFlagMask) != 0) == (Unsafe.Add(ref rD, ins.B) != 0),
-                                _ => false
+                                _ => field.IsTickQuiescencePure && field.NativeGetter != null &&
+                                     field.Type.RegKind == ZScriptRegKind.Int &&
+                                     field.NativeGetter(this, targetObj).IntVal == Unsafe.Add(ref rD, ins.B)
                             };
                         }
                         if (!idempotent)
@@ -2285,10 +2339,9 @@ public sealed partial class ZScriptVm
                 resultCount = 0;
                 if (receiver is { IsDestroyed: false, NativeHost: Entity efo } && !efo.IsDisposed)
                 {
-                    float step = args.Length > 0 ? (float)args[0].AsDouble() : 0.1f;
-                    efo.Alpha = Math.Max(0.0f, efo.Alpha - step);
-                    if (efo.Alpha <= 0.0f)
-                        efo.World.EntityManager.Destroy(efo);
+                    double step = args.Length > 0 ? args[0].AsDouble() : 0.1;
+                    int flags = args.Length > 1 ? args[1].AsInt() : 1;
+                    EntityActionFunctions.ApplyFadeOut(efo, step, flags);
                 }
                 return true;
             case ZScriptNativeMethodFastKind.ActorSetOriginOffset:
@@ -2376,6 +2429,11 @@ public sealed partial class ZScriptVm
                 {
                     double rad = args[0].AsDouble() * ZScriptMath.DegToRad;
                     int flags = args.Length > 1 ? args[1].AsInt() : 0;
+                    if (TraceTickPurity && (!ReferenceEquals(esrl, TraceSelfEntity) || Math.Abs(esrl.RollRadians - rad) > 1e-6))
+                    {
+                        if (TraceCaptureReason) MarkTraceImpure("ActorSetRoll:changed");
+                        else TraceImpure = true;
+                    }
                     esrl.SetInterpolatedRoll(rad, interpolate: (flags & 1) != 0);
                 }
                 return true;
@@ -3148,49 +3206,106 @@ public sealed partial class ZScriptVm
         _ => 0.0
     };
 
-    private static void SetVectorComponent(object? vec, byte comp, double val)
+    private static object? SetVectorComponent(object? vec, byte comp, double val)
     {
         switch (vec)
         {
             case ZScriptVec2 v2:
+                if (ReferenceEquals(v2, ZScriptVec2.SharedZero))
+                    v2 = new ZScriptVec2();
                 if (comp == 0) v2.X = val; else v2.Y = val;
-                break;
+                return v2;
             case ZScriptVec3 v3:
+                if (ReferenceEquals(v3, ZScriptVec3.SharedZero))
+                    v3 = new ZScriptVec3();
                 if (comp == 0) v3.X = val; else if (comp == 1) v3.Y = val; else v3.Z = val;
-                break;
+                return v3;
             case ZScriptVec4 v4:
+                if (ReferenceEquals(v4, ZScriptVec4.SharedZero))
+                    v4 = new ZScriptVec4();
                 if (comp == 0) v4.X = val; else if (comp == 1) v4.Y = val; else if (comp == 2) v4.Z = val; else v4.W = val;
-                break;
+                return v4;
             case ZScriptQuat q:
                 if (comp == 0) q.X = val; else if (comp == 1) q.Y = val; else if (comp == 2) q.Z = val; else q.W = val;
-                break;
+                return q;
+            default:
+                return vec;
         }
     }
 
-    private static object? AddVectors(object? a, object? b) => (a, b) switch
+    private static object? AddVectors(object? a, object? b)
     {
-        (ZScriptVec2 x, ZScriptVec2 y) => new ZScriptVec2(x.X + y.X, x.Y + y.Y),
-        (ZScriptVec3 x, ZScriptVec3 y) => new ZScriptVec3(x.X + y.X, x.Y + y.Y, x.Z + y.Z),
-        (ZScriptVec4 x, ZScriptVec4 y) => new ZScriptVec4(x.X + y.X, x.Y + y.Y, x.Z + y.Z, x.W + y.W),
-        _ => a
-    };
+        switch (a)
+        {
+            case ZScriptVec2 x when b is ZScriptVec2 y:
+            {
+                double rx = x.X + y.X, ry = x.Y + y.Y;
+                return rx == 0.0 && ry == 0.0 ? ZScriptVec2.SharedZero : new ZScriptVec2(rx, ry);
+            }
+            case ZScriptVec3 x when b is ZScriptVec3 y:
+            {
+                double rx = x.X + y.X, ry = x.Y + y.Y, rz = x.Z + y.Z;
+                return rx == 0.0 && ry == 0.0 && rz == 0.0 ? ZScriptVec3.SharedZero : new ZScriptVec3(rx, ry, rz);
+            }
+            case ZScriptVec4 x when b is ZScriptVec4 y:
+            {
+                double rx = x.X + y.X, ry = x.Y + y.Y, rz = x.Z + y.Z, rw = x.W + y.W;
+                return rx == 0.0 && ry == 0.0 && rz == 0.0 && rw == 0.0 ? ZScriptVec4.SharedZero : new ZScriptVec4(rx, ry, rz, rw);
+            }
+            default:
+                return a;
+        }
+    }
 
-    private static object? SubVectors(object? a, object? b) => (a, b) switch
+    private static object? SubVectors(object? a, object? b)
     {
-        (ZScriptVec2 x, ZScriptVec2 y) => new ZScriptVec2(x.X - y.X, x.Y - y.Y),
-        (ZScriptVec3 x, ZScriptVec3 y) => new ZScriptVec3(x.X - y.X, x.Y - y.Y, x.Z - y.Z),
-        (ZScriptVec4 x, ZScriptVec4 y) => new ZScriptVec4(x.X - y.X, x.Y - y.Y, x.Z - y.Z, x.W - y.W),
-        _ => a
-    };
+        switch (a)
+        {
+            case ZScriptVec2 x when b is ZScriptVec2 y:
+            {
+                double rx = x.X - y.X, ry = x.Y - y.Y;
+                return rx == 0.0 && ry == 0.0 ? ZScriptVec2.SharedZero : new ZScriptVec2(rx, ry);
+            }
+            case ZScriptVec3 x when b is ZScriptVec3 y:
+            {
+                double rx = x.X - y.X, ry = x.Y - y.Y, rz = x.Z - y.Z;
+                return rx == 0.0 && ry == 0.0 && rz == 0.0 ? ZScriptVec3.SharedZero : new ZScriptVec3(rx, ry, rz);
+            }
+            case ZScriptVec4 x when b is ZScriptVec4 y:
+            {
+                double rx = x.X - y.X, ry = x.Y - y.Y, rz = x.Z - y.Z, rw = x.W - y.W;
+                return rx == 0.0 && ry == 0.0 && rz == 0.0 && rw == 0.0 ? ZScriptVec4.SharedZero : new ZScriptVec4(rx, ry, rz, rw);
+            }
+            default:
+                return a;
+        }
+    }
 
-    private static object? ScaleVector(object? a, double s) => a switch
+    private static object? ScaleVector(object? a, double s)
     {
-        ZScriptVec2 x => new ZScriptVec2(x.X * s, x.Y * s),
-        ZScriptVec3 x => new ZScriptVec3(x.X * s, x.Y * s, x.Z * s),
-        ZScriptVec4 x => new ZScriptVec4(x.X * s, x.Y * s, x.Z * s, x.W * s),
-        ZScriptQuat q => new ZScriptQuat(q.X * s, q.Y * s, q.Z * s, q.W * s),
-        _ => a
-    };
+        switch (a)
+        {
+            case ZScriptVec2 x:
+            {
+                double rx = x.X * s, ry = x.Y * s;
+                return rx == 0.0 && ry == 0.0 ? ZScriptVec2.SharedZero : new ZScriptVec2(rx, ry);
+            }
+            case ZScriptVec3 x:
+            {
+                double rx = x.X * s, ry = x.Y * s, rz = x.Z * s;
+                return rx == 0.0 && ry == 0.0 && rz == 0.0 ? ZScriptVec3.SharedZero : new ZScriptVec3(rx, ry, rz);
+            }
+            case ZScriptVec4 x:
+            {
+                double rx = x.X * s, ry = x.Y * s, rz = x.Z * s, rw = x.W * s;
+                return rx == 0.0 && ry == 0.0 && rz == 0.0 && rw == 0.0 ? ZScriptVec4.SharedZero : new ZScriptVec4(rx, ry, rz, rw);
+            }
+            case ZScriptQuat q:
+                return new ZScriptQuat(q.X * s, q.Y * s, q.Z * s, q.W * s);
+            default:
+                return a;
+        }
+    }
 
     private static double DotVectors(object? a, object? b) => (a, b) switch
     {

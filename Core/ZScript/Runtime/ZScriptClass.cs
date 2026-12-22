@@ -693,7 +693,7 @@ public class ZScriptObject
             default:
                 if (value.RefVal is ZScriptArray refArr)
                     refArr.AssignOwner(this);
-                RefFields[field.SlotIndex] = value.RefVal;
+                RefFields[field.SlotIndex] = ZScriptValuePools.EnsureMutableVec(value.RefVal);
                 break;
         }
     }

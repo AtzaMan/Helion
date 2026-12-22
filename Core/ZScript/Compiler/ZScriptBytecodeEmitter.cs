@@ -614,32 +614,14 @@ internal sealed class ZScriptBytecodeEmitter
                 Emit(VmInstruction.WithU16(VmOpcode.NewObj, reg, AddRefConst(type)), line);
                 break;
             case ZScriptTypeKind.Vector2:
-            {
-                byte z = AllocReg(ZScriptRegKind.Float);
-                Emit(VmInstruction.WithU16(VmOpcode.LoadFloatConst, z, AddFloatConst(0.0)), line);
-                Emit(new VmInstruction(VmOpcode.MakeVec2, reg, z, z), line);
+                Emit(VmInstruction.WithU16(VmOpcode.LoadRefConst, reg, AddRefConst(ZScriptVec2.SharedZero)), line);
                 break;
-            }
             case ZScriptTypeKind.Vector3:
-            {
-                byte z0 = AllocReg(ZScriptRegKind.Float);
-                byte z1 = AllocReg(ZScriptRegKind.Float);
-                Emit(VmInstruction.WithU16(VmOpcode.LoadFloatConst, z0, AddFloatConst(0.0)), line);
-                Emit(VmInstruction.WithU16(VmOpcode.LoadFloatConst, z1, AddFloatConst(0.0)), line);
-                Emit(new VmInstruction(VmOpcode.MakeVec3, reg, z0, z0), line);
+                Emit(VmInstruction.WithU16(VmOpcode.LoadRefConst, reg, AddRefConst(ZScriptVec3.SharedZero)), line);
                 break;
-            }
             case ZScriptTypeKind.Vector4:
-            {
-                byte z0 = AllocReg(ZScriptRegKind.Float);
-                byte z1 = AllocReg(ZScriptRegKind.Float);
-                byte z2 = AllocReg(ZScriptRegKind.Float);
-                Emit(VmInstruction.WithU16(VmOpcode.LoadFloatConst, z0, AddFloatConst(0.0)), line);
-                Emit(VmInstruction.WithU16(VmOpcode.LoadFloatConst, z1, AddFloatConst(0.0)), line);
-                Emit(VmInstruction.WithU16(VmOpcode.LoadFloatConst, z2, AddFloatConst(0.0)), line);
-                Emit(new VmInstruction(VmOpcode.MakeVec4, reg, z0, z0), line);
+                Emit(VmInstruction.WithU16(VmOpcode.LoadRefConst, reg, AddRefConst(ZScriptVec4.SharedZero)), line);
                 break;
-            }
             case ZScriptTypeKind.Quat:
                 Emit(VmInstruction.WithU16(VmOpcode.LoadRefConst, reg, AddRefConst(DefaultIdentityQuat)), line);
                 Emit(new VmInstruction(VmOpcode.VecClone, reg, reg), line);
