@@ -470,8 +470,35 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         vertex.Orientation = VertexOptions.EntityPackOrientation(orientMode, flipY, orientAngle, isRollCenter);
         arrayData.Length = length + 1;
 
-        if (m_healthBars && entity.Flags.Shootable() && (m_healthBarLimit <= 0 || m_healthBarLimit <= entity.Properties.Health))
+        bool hasValidSprite = texture != m_textureManager.NullTexture && texture != m_textureManager.TransparentNullTexture;
+        if (m_healthBars && ShouldRenderHealthBar(entity, m_healthBarLimit, hasValidSprite))
             RenderHealthBar(entity, texture, offsetZ, vertex);
+    }
+
+    public static bool ShouldRenderHealthBar(Entity entity, int healthBarLimit, bool hasValidSprite = true)
+    {
+        if (!hasValidSprite || entity.IsDisposed || !entity.Flags.Shootable() || entity.Flags.Corpse() || entity.Flags.Missile() || entity.IsPlayer)
+            return false;
+
+        var def = entity.Definition;
+        if (def == null)
+            return false;
+        string? species = entity.ScriptSpecies ?? def.Properties.Species;
+        if (species != null && species.Equals("Hitbox", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        bool isEligible = entity.Flags.IsMonster() ||
+            def.IsBossBrain ||
+            def.IsExplosiveBarrel ||
+            (entity.Flags.Solid() && def.IsBarrelCandidate);
+
+        if (!isEligible)
+            return false;
+
+        int maxHealth = entity.ScriptSpawnHealthOverride > 0
+            ? entity.ScriptSpawnHealthOverride
+            : entity.Properties.Health;
+        return healthBarLimit <= 0 || healthBarLimit <= maxHealth;
     }
 
     public void RenderTexturedParticle(in Helion.World.Particles.WorldParticle particle, IWorld world, int renderIndex)
@@ -642,8 +669,12 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         else
             offset = entity.Properties.HealthBarOffset;
 
+        int maxHealth = Math.Max(1, entity.ScriptSpawnHealthOverride > 0
+            ? entity.ScriptSpawnHealthOverride
+            : entity.Properties.Health);
+
         if (entity.Properties.HealthBarWidth == -1)
-            entity.Properties.HealthBarWidth = ScaleHealthBarWidth(entity.Properties.Health);
+            entity.Properties.HealthBarWidth = ScaleHealthBarWidth(maxHealth);
 
         var attackFlash = m_attackIndicator && entity.Flags.Attacking() && ((entity.World.GameTicker / 3) & 3) == 0;
         var healthBarData = m_dataManager.GetHealthBarData();
@@ -653,7 +684,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         // Prevent small health values from rendering zero pixels
         float min = 1f / (entity.Properties.HealthBarWidth + MinBarWidth - 5);
         // Normalized health percent (0-255)
-        int health = (int)(MathHelper.Max(min, entity.Health / (float)entity.Properties.Health) * 255f);
+        int health = (int)(Math.Clamp(entity.Health / (float)maxHealth, min, 1f) * 255f);
         vertex.SurfaceOptions = VertexOptions.EntityPackSurface(1, attackFlash ? 1 : 0, 0, entity.Properties.HealthBarWidth, health);
         vertex.Pos = entityVertex.Pos;
         vertex.PrevPos = entityVertex.PrevPos;
@@ -667,8 +698,11 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         array.SetLength(array.Length + 1);
     }
 
-    private static int ScaleHealthBarWidth(int health) =>
-        (int)((MaxBarWidth - MinBarWidth) * (Math.Sqrt(health - MinHealth) / Math.Sqrt(MaxHealth - MinHealth)));
+    private static int ScaleHealthBarWidth(int health)
+    {
+        int clamped = Math.Clamp(health, MinHealth, MaxHealth);
+        return (int)((MaxBarWidth - MinBarWidth) * (Math.Sqrt(clamped - MinHealth) / Math.Sqrt(MaxHealth - MinHealth)));
+    }
 
     private void SetUniforms(EntityProgram program, RenderInfo renderInfo)
     {

@@ -93,6 +93,9 @@ public class EntityDefinition
     public ZScriptFieldInfo[]? ScriptActorRefFields;
     public bool IsSpotlight;
     public bool IsDynamicLight;
+    public bool IsBossBrain;
+    public bool IsExplosiveBarrel;
+    public readonly bool IsBarrelCandidate;
     /// <summary>-1 = unchecked, 0 = no GLDEFS object/frame light, 1 = has GLDEFS object or frame Light().</summary>
     public sbyte HasGldefsLightCache = -1;
     internal GldefsDefinition? CachedGldefsSource;
@@ -188,8 +191,23 @@ public class EntityDefinition
         IsRandomSpawner = IsType("RandomSpawner");
         IsSpotlight = IsType("Spotlight");
         IsDynamicLight = IsSpotlight || IsType("DynamicLight");
+        IsBossBrain = editorId == 88 || IsType("BossBrain") || Name.Equals("PB_BossBrain", StringComparison.OrdinalIgnoreCase);
+        IsExplosiveBarrel = editorId == 2035 || IsType("ExplosiveBarrel");
+        IsBarrelCandidate = ContainsBarrelToken(Name, ParentClassNames);
         if (ClassToType.TryGetValue(Name, out var type))
             Type = type;
+    }
+
+    private static bool ContainsBarrelToken(string name, IList<string> parentClassNames)
+    {
+        if (name.Contains("Barrel", StringComparison.OrdinalIgnoreCase))
+            return true;
+        for (int i = 0; i < parentClassNames.Count; i++)
+        {
+            if (parentClassNames[i].Contains("Barrel", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>

@@ -5,6 +5,7 @@ using FluentAssertions;
 using Helion.Geometry.Vectors;
 using Helion.Graphics;
 using Helion.Render.OpenGL.Renderers.Legacy.World;
+using Helion.Render.OpenGL.Renderers.Legacy.World.Entities;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Shader;
 using Helion.Resources.Definitions.Decorate.Parser;
 using Helion.Resources.Definitions.Decorate.Properties.Enums;
@@ -340,5 +341,61 @@ public class SpriteVfxRenderingTests
         {
             entity.FrameState.Frame.Args = origArgs;
         }
+    }
+
+    [Fact]
+    public void ShouldRenderHealthBar_ShowsEnemiesAndBarrelsOnlyAndExcludesBodyPartsAndHitboxes()
+    {
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(ShouldRenderHealthBar_ShowsEnemiesAndBarrelsOnlyAndExcludesBodyPartsAndHitboxes),
+            _ => { },
+            cacheWorld: false);
+
+        // Enemies (including Lost Soul without COUNTKILL and BossBrain without ISMONSTER) and ExplosiveBarrel must render health bars.
+        var imp = world.EntityManager.Create("DoomImp", new Vec3D(0, 0, 0))!;
+        var lostSoul = world.EntityManager.Create("LostSoul", new Vec3D(64, 0, 0))!;
+        var bossBrain = world.EntityManager.Create("BossBrain", new Vec3D(128, 0, 0))!;
+        var barrel = world.EntityManager.Create("ExplosiveBarrel", new Vec3D(192, 0, 0))!;
+
+        EntityRenderer.ShouldRenderHealthBar(imp, 0).Should().BeTrue();
+        EntityRenderer.ShouldRenderHealthBar(lostSoul, 0).Should().BeTrue();
+        EntityRenderer.ShouldRenderHealthBar(bossBrain, 0).Should().BeTrue();
+        EntityRenderer.ShouldRenderHealthBar(barrel, 0).Should().BeTrue();
+
+        // Missing/null placeholder sprite must never render a health bar.
+        EntityRenderer.ShouldRenderHealthBar(imp, 0, hasValidSprite: false).Should().BeFalse();
+
+        // HealthLimit respects both default Properties.Health and ScriptSpawnHealthOverride.
+        EntityRenderer.ShouldRenderHealthBar(barrel, 50).Should().BeFalse();
+        barrel.ScriptSpawnHealthOverride = 100;
+        EntityRenderer.ShouldRenderHealthBar(barrel, 50).Should().BeTrue();
+        barrel.ScriptSpawnHealthOverride = 0;
+
+        // PlayerPawn must never render an enemy health bar.
+        EntityRenderer.ShouldRenderHealthBar(world.Player, 0).Should().BeFalse();
+
+        // Shootable non-monster body part / gib / severed head must NOT render a health bar.
+        var gib = world.EntityManager.Create("Clip", new Vec3D(256, 0, 0))!;
+        gib.Flags.SetShootable();
+        gib.Properties.Health = 40;
+        EntityRenderer.ShouldRenderHealthBar(gib, 0).Should().BeFalse();
+
+        // Shootable corpse (even if IsMonster were set) must NOT render a health bar.
+        var corpse = world.EntityManager.Create("DoomImp", new Vec3D(320, 0, 0))!;
+        corpse.Flags.SetCorpse();
+        EntityRenderer.ShouldRenderHealthBar(corpse, 0).Should().BeFalse();
+
+        // Shootable Hitbox species actor (even if IsMonster or Solid) must NOT render a health bar.
+        var hitbox = world.EntityManager.Create("DoomImp", new Vec3D(384, 0, 0))!;
+        hitbox.ScriptSpecies = "Hitbox";
+        EntityRenderer.ShouldRenderHealthBar(hitbox, 0).Should().BeFalse();
+
+        // Shootable missile / thrown projectile must NOT render a health bar.
+        var missile = world.EntityManager.Create("ExplosiveBarrel", new Vec3D(448, 0, 0))!;
+        missile.Flags.SetMissile();
+        EntityRenderer.ShouldRenderHealthBar(missile, 0).Should().BeFalse();
     }
 }

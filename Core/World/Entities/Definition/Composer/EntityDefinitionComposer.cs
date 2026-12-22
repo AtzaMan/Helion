@@ -162,8 +162,15 @@ public class EntityDefinitionComposer
             if (definition.IsAmmo)
                 m_ammoReplacementDefinitions[replacesName] = definition;
             var replaced = GetByExactName(replacesName);
-            if (replaced != null && (replaced.EditorId != null || replaced.IsMapPlaceable))
-                definition.IsMapPlaceable = true;
+            if (replaced != null)
+            {
+                if (replaced.EditorId != null || replaced.IsMapPlaceable)
+                    definition.IsMapPlaceable = true;
+                if (replaced.IsBossBrain)
+                    definition.IsBossBrain = true;
+                if (replaced.IsExplosiveBarrel)
+                    definition.IsExplosiveBarrel = true;
+            }
             if (definition.EditorId == null && replaced?.EditorId != null)
                 m_editorNumToDefinition[replaced.EditorId.Value] = definition;
         }
@@ -246,6 +253,10 @@ public class EntityDefinitionComposer
     {
         definition.EditorId = newID;
         definition.IsMapPlaceable = true;
+        if (newID == 88)
+            definition.IsBossBrain = true;
+        else if (newID == 2035)
+            definition.IsExplosiveBarrel = true;
         m_editorNumToDefinition[newID] = definition;
     }
 
@@ -276,8 +287,15 @@ public class EntityDefinitionComposer
         if (!string.IsNullOrEmpty(replacesName))
             replacement.ReplacesName = replacesName;
         var replaced = GetByExactName(replacesName);
-        if (replaced != null && (replaced.EditorId != null || replaced.IsMapPlaceable))
-            replacement.IsMapPlaceable = true;
+        if (replaced != null)
+        {
+            if (replaced.EditorId != null || replaced.IsMapPlaceable)
+                replacement.IsMapPlaceable = true;
+            if (replaced.IsBossBrain)
+                replacement.IsBossBrain = true;
+            if (replaced.IsExplosiveBarrel)
+                replacement.IsExplosiveBarrel = true;
+        }
         m_definitions[replacesName] = replacement;
         if (replacement.IsAmmo)
             m_ammoReplacementDefinitions[replacesName] = replacement;
@@ -327,9 +345,15 @@ public class EntityDefinitionComposer
         DefinitionPropertyApplier.Apply(definition, actorDefinition.Properties);
         DefinitionFlagApplier.Apply(definition, actorDefinition.Flags, actorDefinition.FlagProperties);
         if (!string.IsNullOrEmpty(actorDefinition.Properties.DamageExpression))
+        {
             definition.DamageExpression = actorDefinition.Properties.DamageExpression;
+            definition.ScriptDamageFunction = null;
+        }
         else if (actorDefinition.Properties.Damage.Value != null)
+        {
             definition.DamageExpression = null;
+            definition.ScriptDamageFunction = null;
+        }
         if (actorDefinition.Constants.Count > 0)
         {
             definition.DecorateConstants ??= new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);

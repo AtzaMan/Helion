@@ -73,7 +73,7 @@ public class ConfigRenderFilter : ConfigElement<ConfigRenderFilter>
 
 public class ConfigRenderHealthBar : ConfigElement<ConfigRenderHealthBar>
 {
-    [ConfigInfo("Renders health bars above shootable things.")]
+    [ConfigInfo("Renders health bars above enemies and explosive barrels.")]
     [OptionMenu(OptionSectionType.Render, "Enable")]
     public readonly ConfigValue<bool> Enable = new(false);
 
