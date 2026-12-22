@@ -1766,6 +1766,463 @@ public class ZScriptPerformanceOptimizationTests
         Helion.World.Decals.WorldDecalManager.TryReadDoomPatchHeaderMetrics(pngBytes, out _, out _, out _).Should().BeFalse();
     }
 
+    [Fact(DisplayName = "A_CustomMissile requires target unless CMF_AIMDIRECTION and A_SpawnItemEx propagates missile originator target")]
+    public void CustomMissileWithoutTargetAbortsUnlessAimDirectionAndSpawnItemExPropagatesMissileTarget()
+    {
+        const string script = """
+            version "4.14"
+
+            class TestSwarmMissile : Actor
+            {
+                Default
+                {
+                    +MISSILE;
+                    +NOGRAVITY;
+                    Speed 4;
+                    Radius 2;
+                    Height 2;
+                }
+                States
+                {
+                Spawn:
+                    BAL1 A 2;
+                    TNT1 A 0 A_CustomMissile("TestSwarmMissile", 0, 0, 0, 0);
+                    Stop;
+                }
+            }
+
+            class TestAimDirMissile : Actor
+            {
+                Default
+                {
+                    +MISSILE;
+                    +NOGRAVITY;
+                    Speed 4;
+                    Radius 2;
+                    Height 2;
+                }
+                States
+                {
+                Spawn:
+                    BAL1 A 2;
+                    TNT1 A 0 A_CustomMissile("TestAimDirChild", 0, 0, 0, CMF_AIMDIRECTION);
+                    Stop;
+                }
+            }
+
+            class TestAimDirChild : Actor
+            {
+                Default { +MISSILE; +NOGRAVITY; Speed 2; Radius 2; Height 2; }
+                States { Spawn: BAL1 B 10; Stop; }
+            }
+
+            class TestMissileSpawner : Actor
+            {
+                Actor spawnedDefault;
+                Actor spawnedNoPtr;
+
+                void SpawnBoth()
+                {
+                    bool ok;
+                    [ok, spawnedDefault] = A_SpawnItemEx("TestAimDirChild", 16, 0, 0);
+                    [ok, spawnedNoPtr] = A_SpawnItemEx("TestAimDirChild", 32, 0, 0, 0, 0, 0, 0, SXF_NOPOINTERS);
+                }
+
+                States { Spawn: TROO A -1; Stop; }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(CustomMissileWithoutTargetAbortsUnlessAimDirectionAndSpawnItemExPropagatesMissileTarget),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(script, "missile_target_semantics.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        var pPos = world.Player.Position;
+
+        // 1. Orphan missile with Target == null calling A_CustomMissile without CMF_AIMDIRECTION must terminate instead of spawning forever
+        var orphan = world.EntityManager.Create("TestSwarmMissile", new Vec3D(pPos.X + 96, pPos.Y, pPos.Z + 16))!;
+        orphan.SetTarget(null);
+        for (int i = 0; i < 8; i++)
+            world.Tick();
+
+        int remainingSwarm = 0;
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            if (!e.IsDisposed && e.Definition.Name.Equals("TestSwarmMissile", StringComparison.OrdinalIgnoreCase))
+                remainingSwarm++;
+        remainingSwarm.Should().Be(0, "A_CustomMissile without CMF_AIMDIRECTION must not spawn when target is null");
+
+        // 2. Orphan missile WITH CMF_AIMDIRECTION must still spawn its child
+        var aimDir = world.EntityManager.Create("TestAimDirMissile", new Vec3D(pPos.X + 96, pPos.Y + 32, pPos.Z + 16))!;
+        aimDir.SetTarget(null);
+        for (int i = 0; i < 4; i++)
+            world.Tick();
+
+        int spawnedAimDirChildren = 0;
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            if (!e.IsDisposed && e.Definition.Name.Equals("TestAimDirChild", StringComparison.OrdinalIgnoreCase))
+                spawnedAimDirChildren++;
+        spawnedAimDirChildren.Should().BeGreaterThan(0, "CMF_AIMDIRECTION must allow A_CustomMissile to spawn without a target");
+
+        // 3. A_SpawnItemEx must assign originator as target on spawned +MISSILE unless SXF_NOPOINTERS is set
+        var spawner = world.EntityManager.Create("TestMissileSpawner", new Vec3D(pPos.X + 128, pPos.Y - 32, pPos.Z))!;
+        var spawnerInst = rt.GetOrWrapEntity(spawner);
+        rt.Vm.InvokeMethod(spawnerInst.Class.FindMethod("SpawnBoth")!, spawnerInst, ReadOnlySpan<ZScriptValue>.Empty);
+
+        var defaultChildObj = spawnerInst.GetScriptField(spawnerInst.Class.FindField("spawnedDefault")!).RefVal as ZScriptObject;
+        var noPtrChildObj = spawnerInst.GetScriptField(spawnerInst.Class.FindField("spawnedNoPtr")!).RefVal as ZScriptObject;
+        defaultChildObj.Should().NotBeNull();
+        noPtrChildObj.Should().NotBeNull();
+        ((Helion.World.Entities.Entity)defaultChildObj!.NativeHost!).Target().Should().BeSameAs(spawner, "A_SpawnItemEx should set originator as target on spawned missiles");
+        ((Helion.World.Entities.Entity)noPtrChildObj!.NativeHost!).Target().Should().BeNull("SXF_NOPOINTERS must suppress missile target propagation");
+    }
+
+    [Fact(DisplayName = "Stopped-at-rest SetZ and corpse GetDeathHeight quiescence wake immediately when sector planes move")]
+    public void StoppedAtRestSetZAndCorpseDeathHeightQuiescenceWakeOnSectorMove()
+    {
+        const string script = """
+            version "4.14"
+
+            class QuiescentBloodSpot : Actor
+            {
+                int movedCount;
+                Default
+                {
+                    +NOBLOCKMAP;
+                    +NOINTERACTION;
+                    +NOGRAVITY;
+                }
+                override void Tick()
+                {
+                    if (pos.z != floorz)
+                    {
+                        movedCount++;
+                        SetZ(floorz);
+                    }
+                }
+                States
+                {
+                Spawn:
+                    BLUD A -1;
+                    Stop;
+                }
+            }
+
+            class CorpseCrushWatcher : Inventory
+            {
+                bool squished;
+                override void Tick()
+                {
+                    if (!owner) return;
+                    double crushHeight = (owner.pos.z + owner.height) + owner.GetDeathHeight();
+                    if (owner.ceilingz <= crushHeight && owner.pos.z <= owner.floorz && !squished)
+                        squished = true;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(StoppedAtRestSetZAndCorpseDeathHeightQuiescenceWakeOnSectorMove),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(script, "sector_move_quiescence.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        var pPos = world.Player.Position;
+        var spot = world.EntityManager.Create("QuiescentBloodSpot", new Vec3D(pPos.X + 96, pPos.Y, pPos.Z))!;
+        spot.Position = new Vec3D(spot.Position.X, spot.Position.Y, spot.Sector.Floor.Z);
+
+        var corpse = world.EntityManager.Create("DoomImp", new Vec3D(pPos.X + 128, pPos.Y, pPos.Z))!;
+        world.DamageEntity(corpse, world.Player, 1000, DamageType.Normal);
+        for (int i = 0; i < 40; i++)
+            world.Tick();
+        corpse.Velocity = Vec3D.Zero;
+        corpse.Position = new Vec3D(corpse.Position.X, corpse.Position.Y, corpse.Sector.Floor.Z);
+        rt.GiveScriptInventory(corpse, "CorpseCrushWatcher", 1).Should().BeTrue();
+        var crushWatcher = rt.FindScriptInventory(corpse, "CorpseCrushWatcher")!;
+
+        for (int i = 0; i < 6; i++)
+            world.Tick();
+
+        spot.ScriptTickQuiescent.Should().BeTrue("stopped-at-rest SetZ(floorz) no-op should become quiescent");
+        corpse.HasTickQuiescentInventory.Should().BeTrue("corpse watcher reading GetDeathHeight/floorz/ceilingz should become quiescent");
+        corpse.TickingScriptInventoryCount.Should().Be(0);
+
+        // Moving the sector floor via MoveSector must wake the +NOBLOCKMAP blood spot
+        var spotSector = spot.Sector;
+        double newFloorZ = spotSector.Floor.Z + 16.0;
+        var floorSpec = new Helion.World.Special.Specials.SectorMoveSpecial(
+            world, spotSector, spotSector.Floor.Z, newFloorZ,
+            new Helion.World.Special.SectorMovement.SectorMoveData(Helion.World.Geometry.Sectors.SectorPlaneFace.Floor, Helion.World.Special.SectorMovement.MoveDirection.Up, Helion.World.Special.SectorMovement.MoveRepetition.None, 16.0, 0),
+            default);
+        world.MoveSectorZ(16.0, newFloorZ, floorSpec);
+        world.Tick();
+        spot.Position.Z.Should().BeApproximately(newFloorZ, 1e-4, "MoveSector must wake position-reading +NOBLOCKMAP blood spots");
+
+        // Lowering the sector ceiling onto the corpse's crushHeight (above corpse.Height so it exercises
+        // UpdateCeilingSkippedEntities, below corpse.Height + GetDeathHeight()) must wake CorpseCrushWatcher.
+        world.Player.Height = 4.0;
+        var corpseSector = corpse.Sector;
+        double crushCeilingZ = corpseSector.Floor.Z + 20.0;
+        var ceilSpec = new Helion.World.Special.Specials.SectorMoveSpecial(
+            world, corpseSector, corpseSector.Ceiling.Z, crushCeilingZ,
+            new Helion.World.Special.SectorMovement.SectorMoveData(Helion.World.Geometry.Sectors.SectorPlaneFace.Ceiling, Helion.World.Special.SectorMovement.MoveDirection.Down, Helion.World.Special.SectorMovement.MoveRepetition.None, 256.0, 0),
+            default);
+        world.MoveSectorZ(-256.0, crushCeilingZ, ceilSpec);
+        corpseSector.Ceiling.Z.Should().BeApproximately(crushCeilingZ, 1e-4);
+        world.Tick();
+        crushWatcher.GetScriptField(crushWatcher.Class.FindField("squished")!).AsBool()
+            .Should().BeTrue("lowering the sector ceiling must wake quiescent corpse inventory watchers");
+    }
+
+    [Fact(DisplayName = "IdleLookSleep 3-tier pools, supercover spatial ray mask, inventory wake, and sound wake preserve correctness")]
+    public void IdleLookSleepNearFarRejectAndSupercoverGeometryWake()
+    {
+        const string script = """
+            version "4.14"
+
+            class WakePingToken : Inventory { Default { Inventory.MaxAmount 1; } }
+
+            class IdleInvWakeMonster : Actor
+            {
+                bool sawPing;
+                Default
+                {
+                    Monster;
+                    Health 50;
+                    Radius 20;
+                    Height 56;
+                }
+                States
+                {
+                Spawn:
+                    TNT1 A 0 A_JumpIfInventory("WakePingToken", 1, "Alerted");
+                    TROO A 10 A_Look;
+                    Loop;
+                Alerted:
+                    TROO B 10 { sawPing = true; }
+                    Stop;
+                See:
+                    TROO C 4 A_Chase;
+                    Loop;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(IdleLookSleepNearFarRejectAndSupercoverGeometryWake),
+            w =>
+            {
+                w.Config.SlowTick.Enabled.Set(true);
+                w.Config.SlowTick.Distance.Set(1024);
+            },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(script, "idle_look_wake_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        // Supercover ray mask for a diagonal ray should cover both endpoints and strictly fewer tiles than a full 8x8 AABB
+        var bounds = world.Blockmap.Bounds;
+        double spanX = bounds.Max.X - bounds.Min.X;
+        double spanY = bounds.Max.Y - bounds.Min.Y;
+        var rayMaskMethod = typeof(Helion.World.WorldBase).GetMethod(
+            "ComputeSpatialRayTileMask",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)!;
+        var boxMaskMethod = typeof(Helion.World.WorldBase).GetMethod(
+            "ComputeSpatialTileMask",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public,
+            null,
+            [typeof(double), typeof(double), typeof(double), typeof(double)],
+            null)!;
+        ulong diagRayMask = (ulong)rayMaskMethod.Invoke(world, [
+            bounds.Min.X + spanX * 0.05, bounds.Min.Y + spanY * 0.05,
+            bounds.Min.X + spanX * 0.95, bounds.Min.Y + spanY * 0.95])!;
+        ulong fullBoxMask = (ulong)boxMaskMethod.Invoke(world, [
+            bounds.Min.X + spanX * 0.05, bounds.Min.Y + spanY * 0.05,
+            bounds.Min.X + spanX * 0.95, bounds.Min.Y + spanY * 0.95])!;
+        (diagRayMask & 1UL).Should().NotBe(0UL, "diagonal supercover ray must include start tile (0,0)");
+        (diagRayMask & (1UL << 63)).Should().NotBe(0UL, "diagonal supercover ray must include end tile (7,7)");
+        System.Numerics.BitOperations.PopCount(diagRayMask).Should().BeLessThan(
+            System.Numerics.BitOperations.PopCount(fullBoxMask),
+            "supercover diagonal ray mask must avoid far-corner AABB false positives");
+
+        // Verify IdleLookSleep entity wakes when inventory is granted
+        world.Player.Flags.SetNoTarget();
+        var monster = world.EntityManager.Create("IdleInvWakeMonster", new Vec3D(world.Player.Position.X + 200, world.Player.Position.Y, world.Player.Position.Z))!;
+        monster.SetTarget(null);
+        world.Tick(); // Advance from Spawn 0-tic check onto TROO A 10 A_Look
+        world.EntityManager.AddToIdleLookSleep(monster, isFar: true, rayMask: 1UL << 5);
+        monster.IsInIdleLookSleep.Should().BeTrue();
+        world.EntityManager.IdleLookFarCount.Should().Be(1);
+
+        // Unrelated geometry tile must NOT wake the monster
+        world.EntityManager.WakeIdleLookSleepByGeometryMask(1UL << 12, allowWheel: false);
+        monster.IsInIdleLookSleep.Should().BeTrue();
+
+        // Giving WakePingToken must wake the monster immediately from IdleLookSleep
+        rt.GiveScriptInventory(monster, "WakePingToken", 1);
+        monster.IsInIdleLookSleep.Should().BeFalse("giving inventory must wake IdleLookSleep actors");
+        world.Tick();
+        world.Tick();
+        var monInst = rt.GetOrWrapEntity(monster);
+        monInst.GetScriptField(monInst.Class.FindField("sawPing")!).AsBool()
+            .Should().BeTrue("woken monster must execute A_JumpIfInventory branch");
+
+        // Verify REJECT tier pool wakes only when sector becomes un-rejected
+        var rejMonster = world.EntityManager.Create("DoomImp", new Vec3D(world.Player.Position.X + 200, world.Player.Position.Y + 64, world.Player.Position.Z))!;
+        world.EntityManager.AddToIdleLookSleep(rejMonster, isFar: true, rayMask: 0UL, isReject: true);
+        world.EntityManager.IdleLookRejectCount.Should().Be(1);
+        int secCount = world.Sectors.Count;
+        int rejSec = rejMonster.Sector.Id;
+        int plrSec = world.Player.Sector.Id;
+        byte[] allRejected = new byte[((secCount * secCount) + 7) >> 3];
+        Array.Fill(allRejected, (byte)0xFF);
+        world.EntityManager.WakeRejectIdleLookSleepForSector(allRejected, secCount, plrSec, allowWheel: false, world.Gametick, world.Player.Position, 1024 * 1024);
+        rejMonster.IsInIdleLookSleep.Should().BeTrue("still-rejected sector must remain in IdleLookReject");
+
+        // Clear the single bit (rejSec, plrSec) -> must wake immediately
+        int pnum = rejSec * secCount + plrSec;
+        allRejected[pnum >> 3] &= (byte)~(1 << (pnum & 7));
+        world.EntityManager.WakeRejectIdleLookSleepForSector(allRejected, secCount, plrSec, allowWheel: false, world.Gametick, world.Player.Position, 1024 * 1024);
+        rejMonster.IsInIdleLookSleep.Should().BeFalse("un-rejected sector must wake from IdleLookReject");
+        world.EntityManager.IdleLookRejectCount.Should().Be(0);
+    }
+
+    [Fact(DisplayName = "SharedZero vectors preserve copy-on-write isolation and TryGetTextureName/FormatInt match exact semantics")]
+    public void SharedZeroVectorsCopyOnWriteAndTextureNameFormatIntSemantics()
+    {
+        const string script = """
+            version "4.14"
+
+            class VecCowTester : Actor
+            {
+                Vector2 f2;
+                Vector3 f3;
+                Array<Vector3> arr3;
+
+                double MutateAndVerify(double dx, double dy, double dz)
+                {
+                    Vector2 l2;
+                    Vector3 l3;
+                    Vector4 l4;
+                    double preSum = l2.x + l2.y + l3.x + l3.y + l3.z + l4.x + l4.y + l4.z + l4.w;
+                    l2.x = dx;
+                    l3.y = dy;
+                    l4.z = dz;
+
+                    Vector3 zLit = (0, 0, 0);
+                    zLit.x = 7.0;
+
+                    f2 = (0, 0);
+                    f2.y = dy;
+                    f3 = (0, 0, 0);
+                    f3.z = dz;
+
+                    arr3.Clear();
+                    arr3.Push((0, 0, 0));
+                    arr3[0].x = dx;
+
+                    Vector3 vVel = vel;
+                    vVel.x = 99.0;
+
+                    return preSum + l2.x + l3.y + l4.z + zLit.x + f2.y + f3.z + arr3[0].x + vel.x;
+                }
+
+                string FormatInts()
+                {
+                    return 0 .. "|" .. 42 .. "|" .. 4095 .. "|" .. 4096 .. "|" .. (-7);
+                }
+
+                States { Spawn: TROO A -1; Stop; }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(SharedZeroVectorsCopyOnWriteAndTextureNameFormatIntSemantics),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(script, "shared_zero_cow_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        var ent = world.EntityManager.Create("VecCowTester", world.Player.Position)!;
+        ent.Velocity = Vec3D.Zero;
+        var inst = rt.GetOrWrapEntity(ent);
+        var mutateMethod = inst.Class.FindMethod("MutateAndVerify")!;
+        var formatMethod = inst.Class.FindMethod("FormatInts")!;
+
+        // 1. Interpreter path (run twice to ensure first mutation never leaked into SharedZero!)
+        double expected = 2.0 + 3.0 + 5.0 + 7.0 + 3.0 + 5.0 + 2.0; // 27.0 (preSum=0, vel.x=0)
+        ZScriptValue[] callArgs = [ZScriptValue.FromFloat(2.0), ZScriptValue.FromFloat(3.0), ZScriptValue.FromFloat(5.0)];
+        rt.Vm.InvokeMethod(mutateMethod, inst, callArgs).AsDouble().Should().BeApproximately(expected, 1e-9);
+        rt.Vm.InvokeMethod(mutateMethod, inst, callArgs).AsDouble().Should().BeApproximately(expected, 1e-9);
+        rt.Vm.InvokeMethod(formatMethod, inst, ReadOnlySpan<ZScriptValue>.Empty).AsString().Should().Be("0|42|4095|4096|-7");
+
+        // 2. JIT path (run twice to verify JIT copy-on-write + FormatInt)
+        ZScriptVm.EnsureJitCompiled(mutateMethod.Bytecode!);
+        ZScriptVm.EnsureJitCompiled(formatMethod.Bytecode!);
+        rt.Vm.InvokeMethod(mutateMethod, inst, callArgs).AsDouble().Should().BeApproximately(expected, 1e-9);
+        rt.Vm.InvokeMethod(mutateMethod, inst, callArgs).AsDouble().Should().BeApproximately(expected, 1e-9);
+        rt.Vm.InvokeMethod(formatMethod, inst, ReadOnlySpan<ZScriptValue>.Empty).AsString().Should().Be("0|42|4095|4096|-7");
+
+        // Verify SharedZero singletons are completely untouched
+        ZScriptVec2.SharedZero.X.Should().Be(0.0);
+        ZScriptVec2.SharedZero.Y.Should().Be(0.0);
+        ZScriptVec3.SharedZero.X.Should().Be(0.0);
+        ZScriptVec3.SharedZero.Y.Should().Be(0.0);
+        ZScriptVec3.SharedZero.Z.Should().Be(0.0);
+        ZScriptVec4.SharedZero.X.Should().Be(0.0);
+        ZScriptVec4.SharedZero.Y.Should().Be(0.0);
+        ZScriptVec4.SharedZero.Z.Should().Be(0.0);
+        ZScriptVec4.SharedZero.W.Should().Be(0.0);
+
+        // 3. Verify TryGetTextureName resolves a known texture handle without requiring image decode
+        int texHandle = rt.ResolveTextureHandle("TROOA1");
+        texHandle.Should().BeGreaterThan(0);
+        rt.TryGetTextureName(texHandle, out string texName).Should().BeTrue();
+        texName.Should().BeEquivalentTo("TROOA1");
+        rt.TryGetTextureName(-1, out _).Should().BeFalse();
+    }
+
     private sealed class InlineTextEntry(string path, string content)
         : Helion.Resources.Archives.Entries.Entry(new Helion.Resources.Archives.Entries.EntryPath(path), Helion.Resources.ResourceNamespace.Global, 0)
     {

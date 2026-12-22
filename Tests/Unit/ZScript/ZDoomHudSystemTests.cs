@@ -1609,4 +1609,353 @@ public class ZDoomHudSystemTests
                 "SBARINFO fullscreen 5-digit health must auto-fit cleanly to the right of HEICA0 icon");
         }
     }
+
+    [Fact(DisplayName = "DECORATE-to-ZScript calls coerce omitted default StateLabel, Double, and ClassRef parameters")]
+    public void DecorateToZScriptDefaultParams_CoerceStateLabelDoubleAndClassRef()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class CoerceTestWeaponBase : Weapon
+            {
+                int shotsFired;
+                int reloadJumps;
+                double lastScale;
+                int lastAmmoSeen;
+
+                action state JumpIfOutOfMag(statelabel reloadState = "Reload", double scale = 1, class<Inventory> magType = "Clip")
+                {
+                    invoker.lastScale = scale;
+                    int cnt = magType ? CountInv(magType) : -1;
+                    invoker.lastAmmoSeen = cnt;
+                    if (cnt < 1)
+                        return ResolveState(reloadState);
+                    return ResolveState(null);
+                }
+
+                action void RecordShot(class<Inventory> magType = "Clip")
+                {
+                    invoker.shotsFired++;
+                    A_TakeInventory(magType, 1, TIF_NOTAKEINFINITE);
+                }
+
+                action void RecordReloadJump()
+                {
+                    invoker.reloadJumps++;
+                }
+            }
+            """;
+
+        const string decorate = """
+            ACTOR CoerceTestRifle : CoerceTestWeaponBase
+            {
+                Weapon.SlotNumber 4
+                Weapon.AmmoType1 "Clip"
+                Weapon.AmmoUse1 0
+                +WEAPON.AMMO_OPTIONAL
+                States
+                {
+                Ready:
+                    PISG A 1 A_WeaponReady
+                    Loop
+                Deselect:
+                    PISG A 1 A_Lower
+                    Loop
+                Select:
+                    PISG A 1 A_Raise
+                    Loop
+                Fire:
+                    TNT1 A 0 JumpIfOutOfMag
+                    PISG B 1 RecordShot
+                    PISG C 1
+                    TNT1 A 0 A_ReFire
+                    Goto Ready
+                Reload:
+                    PISG A 2 RecordReloadJump
+                    Goto Ready
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(DecorateToZScriptDefaultParams_CoerceStateLabelDoubleAndClassRef),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(zscript, "coerce_defaults.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+                archives.Definitions.Decorate.AddDecorateDefinitions(new InMemoryTextEntry("DECORATE", decorate));
+            });
+
+        var p = world.Player;
+        var rt = world.ZScriptRuntime!;
+        var def = world.EntityManager.DefinitionComposer.GetByName("CoerceTestRifle")!;
+        p.GiveWeapon(def, giveDefaultAmmo: false, autoSwitch: true);
+        var wep = p.Inventory.Weapons.GetWeapon("CoerceTestRifle")!;
+        p.Weapon = wep;
+        p.AnimationWeapon = wep;
+        p.PendingWeapon = null;
+        wep.FrameState.SetState(p, def, "Ready", warn: false);
+
+        // Give exactly 3 Clip rounds, hold Attack for 40 ticks -> must fire exactly 3 shots and jump to Reload instead of firing infinitely.
+        p.Inventory.Remove("Clip", int.MaxValue);
+        p.GiveItem(world.EntityManager.DefinitionComposer.GetByName("Clip")!, null, amount: 3, pickupFlash: false);
+        for (int t = 0; t < 3; t++)
+            world.Tick();
+
+        for (int t = 0; t < 40; t++)
+        {
+            p.TickCommand.Add(Helion.World.Entities.Players.TickCommands.Attack);
+            world.Tick();
+        }
+        p.TickCommand.Clear();
+
+        var wepObj = rt.WrapWeapon(wep)!;
+        wepObj.GetScriptField(wepObj.Class.FindField("shotsFired")!).AsInt().Should().Be(3,
+            "DECORATE call to JumpIfOutOfMag with omitted default statelabel=\"Reload\" must jump to Reload when empty");
+        wepObj.GetScriptField(wepObj.Class.FindField("reloadJumps")!).AsInt().Should().BeGreaterThan(0,
+            "omitted default statelabel=\"Reload\" must resolve to the Reload state");
+        wepObj.GetScriptField(wepObj.Class.FindField("lastScale")!).AsDouble().Should().BeApproximately(1.0, 1e-6,
+            "omitted default double parameter written as int literal 1 must coerce to 1.0");
+        wepObj.GetScriptField(wepObj.Class.FindField("lastAmmoSeen")!).AsInt().Should().Be(0,
+            "omitted default class<Inventory>=\"Clip\" must resolve to Clip and observe 0 after emptying");
+        p.Inventory.Amount("Clip").Should().Be(0);
+    }
+
+    [Fact(DisplayName = "Solo-Net player respawn rebinds GetCurrentAmmo proxies and StatusBar player references")]
+    public void SoloNetRespawn_RebindsGetCurrentAmmoAndStatusBarPlayerReferences()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class RespawnAmmoHud : BaseStatusBar
+            {
+                PlayerPawn plr;
+                Ammo Primary;
+                Ammo Secondary;
+                int lastPrimaryAmt;
+                int lastPlrClipAmt;
+
+                override void Tick()
+                {
+                    if (!plr && CPlayer)
+                        plr = PlayerPawn(CPlayer.mo);
+                    Super.Tick();
+                    [Primary, Secondary] = GetCurrentAmmo();
+                    lastPrimaryAmt = Primary ? Primary.Amount : -1;
+                    lastPlrClipAmt = plr ? plr.CountInv("Clip") : -1;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(SoloNetRespawn_RebindsGetCurrentAmmoAndStatusBarPlayerReferences),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.GameInfo.StatusBarClass = "RespawnAmmoHud";
+                archives.Definitions.AddZScriptSource(zscript, "respawn_ammo_hud.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+                archives.Definitions.FinalizeZScriptAfterDecorate(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        var sb = rt.StatusBarObject!;
+        var fPrimaryAmt = sb.Class.FindField("lastPrimaryAmt")!;
+        var fPlrClipAmt = sb.Class.FindField("lastPlrClipAmt")!;
+        var fPlr = sb.Class.FindField("plr")!;
+        var clipDef = world.EntityManager.DefinitionComposer.GetByName("Clip")!;
+
+        var oldPlayer = world.Player;
+        oldPlayer.Inventory.SetOrAddExact(clipDef, 42);
+        world.Tick();
+
+        sb.GetScriptField(fPrimaryAmt).AsInt().Should().Be(42);
+        sb.GetScriptField(fPlrClipAmt).AsInt().Should().Be(42);
+
+        // Respawn while keeping oldPlayer corpse alive on the map.
+        var newPlayer = world.RespawnPlayer(oldPlayer)!;
+        newPlayer.Should().NotBeSameAs(oldPlayer);
+        newPlayer.Inventory.SetOrAddExact(clipDef, 17);
+        oldPlayer.Inventory.SetOrAddExact(clipDef, 99);
+        world.Tick();
+
+        (sb.GetScriptField(fPlr).RefVal as ZScriptObject)?.NativeHost.Should().BeSameAs(newPlayer,
+            "StatusBar cached PlayerPawn field must rebind to the respawned player while old corpse still exists");
+        sb.GetScriptField(fPrimaryAmt).AsInt().Should().Be(17,
+            "GetCurrentAmmo() must read live respawned player ammo instead of dead corpse ammo");
+        sb.GetScriptField(fPlrClipAmt).AsInt().Should().Be(17);
+
+        // Dispose the old corpse (simulating corpse-queue eviction) and verify HUD ammo does NOT drop to 0!
+        world.EntityManager.Destroy(oldPlayer);
+        world.Tick();
+
+        sb.GetScriptField(fPrimaryAmt).AsInt().Should().Be(17,
+            "GetCurrentAmmo() must not drop to 0 when the pre-respawn corpse is disposed");
+        sb.GetScriptField(fPlrClipAmt).AsInt().Should().Be(17);
+    }
+
+    [Fact(DisplayName = "Solo-Net Use-respawn does not tick replaced corpse weapon overlays or abort ZScript VM")]
+    public void SoloNetUseRespawn_DoesNotTickReplacedCorpseWeaponOverlaysOrAbort()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class OverlayRespawnWeapon : Weapon
+            {
+                bool activeFlag;
+                int overlayTicks;
+
+                Default
+                {
+                    Weapon.SlotNumber 4;
+                    Inventory.MaxAmount 2;
+                    +WEAPON.AMMO_OPTIONAL;
+                }
+
+                action bool IsFlagSet()
+                {
+                    return invoker.activeFlag;
+                }
+
+                States
+                {
+                Select:
+                    PISG A 0 { A_Overlay(-1000, "LegOverlay"); }
+                    PISG A 1 A_Raise;
+                    Wait;
+                Deselect:
+                    PISG A 1 A_Lower;
+                    Loop;
+                Ready:
+                    PISG A 1 A_WeaponReady;
+                    Loop;
+                Fire:
+                    PISG B 2;
+                    Goto Ready;
+                LegOverlay:
+                    TNT1 A 1
+                    {
+                        if (!IsFlagSet())
+                            invoker.overlayTicks++;
+                    }
+                    Loop;
+                }
+            }
+            """;
+
+        var soloCfg = WorldAllocator.CreateConfig();
+        soloCfg.Game.SoloNet.Set(true);
+
+        var memTarget = new NLog.Targets.MemoryTarget("solonet_overlay_respawn") { Layout = "${level}|${message}" };
+        var rule = new NLog.Config.LoggingRule("*", NLog.LogLevel.Error, memTarget);
+        NLog.LogManager.Configuration ??= new NLog.Config.LoggingConfiguration();
+        NLog.LogManager.Configuration.AddTarget(memTarget);
+        NLog.LogManager.Configuration.LoggingRules.Add(rule);
+        NLog.LogManager.ReconfigExistingLoggers();
+
+        try
+        {
+            var world = WorldAllocator.LoadMap(
+                "Resources/acs-scripts.zip",
+                "acs-scripts.wad",
+                "MAP01",
+                nameof(SoloNetUseRespawn_DoesNotTickReplacedCorpseWeaponOverlaysOrAbort),
+                _ => { },
+                IWadType.Doom2,
+                cacheWorld: false,
+                config: soloCfg,
+                onBeforeInit: archives =>
+                {
+                    archives.Definitions.AddZScriptSource(zscript, "overlay_respawn_weapon.zs");
+                    archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+                    archives.Definitions.FinalizeZScriptAfterDecorate(archives.EntityDefinitionComposer);
+                });
+
+            var rt = world.ZScriptRuntime!;
+            var oldPlayer = world.Player;
+            var wepDef = world.EntityManager.DefinitionComposer.GetByName("OverlayRespawnWeapon")!;
+            rt.GiveScriptInventory(oldPlayer, "OverlayRespawnWeapon", 2);
+            oldPlayer.GiveWeapon(wepDef, giveDefaultAmmo: false, autoSwitch: true, amount: 2);
+            var oldWep = oldPlayer.Inventory.Weapons.GetWeapon("OverlayRespawnWeapon")!;
+            oldPlayer.Weapon = oldWep;
+            oldPlayer.AnimationWeapon = oldWep;
+            oldPlayer.PendingWeapon = null;
+            oldWep.FrameState.SetState(oldPlayer, wepDef, "Select", warn: false);
+
+            for (int t = 0; t < 15; t++)
+                world.Tick();
+
+            var oldWepObj = rt.WrapWeapon(oldWep)!;
+            var fTicks = oldWepObj.Class.FindField("overlayTicks")!;
+            oldWep.Overlays.Should().ContainKey(-1000);
+            oldWepObj.GetScriptField(fTicks).AsInt().Should().BeGreaterThan(0);
+
+            // Verify taking 1 of 2 stacked copies keeps ScriptInstance alive and overlay ticking cleanly.
+            oldWep.Amount = 2;
+            rt.TakeScriptInventory(oldPlayer, "OverlayRespawnWeapon", 1);
+            oldWep.Amount.Should().Be(1);
+            oldWepObj.IsDestroyed.Should().BeFalse("taking 1 of 2 stacked weapons must not destroy the live weapon ScriptInstance");
+            for (int t = 0; t < 3; t++)
+                world.Tick();
+            memTarget.Logs.Should().BeEmpty();
+
+            // Kill player, tick while dead, then press Use inside world.Tick() to trigger Solo-Net respawn.
+            world.DamageEntity(oldPlayer, null, 500, Helion.World.DamageType.AlwaysApply);
+            oldPlayer.IsDead().Should().BeTrue();
+            for (int t = 0; t < 5; t++)
+                world.Tick();
+
+            oldPlayer.TickCommand.Add(Helion.World.Entities.Players.TickCommands.Use);
+            world.Tick();
+
+            var newPlayer = world.Player;
+            newPlayer.Should().NotBeSameAs(oldPlayer, "pressing Use while dead in Solo-Net must respawn the player");
+            oldPlayer.PlayerState.Should().Be(Helion.World.Entities.Players.PlayerState.Ignore);
+            oldPlayer.Weapon.Should().BeNull("replaced corpse must detach its weapon after respawn");
+            oldPlayer.AnimationWeapon.Should().BeNull("replaced corpse must detach its AnimationWeapon after respawn");
+            oldWep.Overlays.Should().BeEmpty("replaced corpse weapon overlays must be cleared on respawn");
+
+            for (int t = 0; t < 15; t++)
+                world.Tick();
+
+            memTarget.Logs.Should().BeEmpty("Solo-Net Use-respawn must not tick replaced corpse overlays on a destroyed weapon ScriptInstance");
+
+            // Taking the last copy of the active weapon cleanly clears overlays and switches away without VM abort.
+            var newWep = newPlayer.Inventory.Weapons.GetWeapon("OverlayRespawnWeapon")!;
+            var newWepObj = rt.WrapWeapon(newWep)!;
+            newWepObj.GetScriptField(fTicks).AsInt().Should().BeGreaterThan(0);
+            rt.TakeScriptInventory(newPlayer, "OverlayRespawnWeapon", 1);
+            for (int t = 0; t < 5; t++)
+                world.Tick();
+            memTarget.Logs.Should().BeEmpty("taking the last copy of an active ZScript weapon with overlays must not abort");
+        }
+        finally
+        {
+            NLog.LogManager.Configuration?.LoggingRules.Remove(rule);
+            NLog.LogManager.Configuration?.RemoveTarget("solonet_overlay_respawn");
+            NLog.LogManager.ReconfigExistingLoggers();
+        }
+    }
+
+    private sealed class InMemoryTextEntry(string path, string content)
+        : Helion.Resources.Archives.Entries.Entry(new Helion.Resources.Archives.Entries.EntryPath(path), Helion.Resources.ResourceNamespace.Global, 0)
+    {
+        private readonly byte[] m_bytes = System.Text.Encoding.UTF8.GetBytes(content);
+        public override Helion.Resources.Archives.Archive Parent => null!;
+        public override byte[] ReadData() => m_bytes;
+        public override byte[] ReadDataAsync() => m_bytes;
+        public override Stream GetStream() => new MemoryStream(m_bytes, writable: false);
+        public override void ExtractToFile(string path) => File.WriteAllBytes(path, m_bytes);
+    }
 }

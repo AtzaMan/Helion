@@ -953,6 +953,14 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
 
             // 12d. Firing PB_DMR live in MAP01 must play both the gunshot (weapons/rifle on CHAN_WEAPON)
             //      and its PB_DynamicTail atmospheric tail (weapons/atmo/... on CHAN_AUTO) with distinct pitches!
+            //      (Earlier Unload test emptied DMRAmmo and set chamberEmpty/magEmpty/magUnloaded, so ensure the rifle is loaded.)
+            world.ZScriptRuntime.GiveScriptInventory(world.Player, "DMRAmmo", 10);
+            if (world.Player.Weapon is { } soundTestDmr && world.ZScriptRuntime.WrapWeapon(soundTestDmr) is { } soundTestDmrObj)
+            {
+                foreach (string flagField in new[] { "chamberEmpty", "magEmpty", "magUnloaded" })
+                    if (soundTestDmrObj.Class.FindField(flagField) is { } ff)
+                        soundTestDmrObj.SetScriptField(ff, ZScriptValue.FromBool(false));
+            }
             world.SoundManager.ClearSounds();
             var dmrCreatedSounds = new List<(string Name, int ChannelId, float Volume, float Pitch)>();
             EventHandler<Helion.Audio.Sounds.SoundCreatedEventArgs> soundCapture = (_, e) =>
@@ -5695,5 +5703,867 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         rt.RenderOverlay(drawer, new ZScriptVec3(p.Position.X, p.Position.Y, p.Position.Z + p.ViewZ), 0, 0, 0, 1.0, p, 1);
         output.WriteLine($"After 260 tics: Wep={finalWep.Definition.Name} Frame={finalWep.FrameState.Frame.Sprite}/{finalWep.FrameState.Frame.Frame} Ready={finalWep.ReadyState} HUD DrawCalls={drawer.DrawCalls} VoodooDolls={world.EntityManager.VoodooDolls.Count}");
         drawer.DrawCalls.Should().BeGreaterThan(10, "PB_Hud_ZS must render HUD after HelmetAnimation completes");
+    }
+
+    [Fact(DisplayName = "Project Brutality: overhead health bars render on enemies and barrels, not body parts, corpses, or hitboxes")]
+    public void ProjectBrutality_HealthBarsShowOnEnemiesAndBarrelsNotBodyParts()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out var globalData, out var world))
+            return;
+
+        try
+        {
+            // Advance 1 tick so NashGoreHandler initializes maxgore before spawning PB_GibBase/PB_LimbBase actors.
+            world!.Tick();
+            var em = world.EntityManager;
+            var pos = new Vec3D(0, 0, 0);
+
+            // Real enemies (including Lost Soul, BossBrain, and dying thrashing enemies) + explosive barrels MUST show health bars.
+            string[] expectedShown =
+            [
+                "PB_Zombieman",
+                "PB_LostSoul",
+                "PB_BossBrain",
+                "ExplosiveBarrel",
+                "PB_NukageBarrel",
+                "PB_FlameBarrel",
+                "PB_IceBarrel",
+                "KickedBarrelResting",
+                "DyingZombieman",
+                "DyingSergeant",
+            ];
+
+            foreach (string name in expectedShown)
+            {
+                var def = em.DefinitionComposer.GetByName(name);
+                def.Should().NotBeNull($"expected PB actor '{name}' to exist");
+                var ent = em.Create(def!, pos, 0, 0, 0, default)!;
+                ent.IsDisposed.Should().BeFalse($"expected '{name}' to remain alive after spawn");
+                Helion.Render.OpenGL.Renderers.Legacy.World.Entities.EntityRenderer.ShouldRenderHealthBar(ent, 0)
+                    .Should().BeTrue($"health bar must render on enemy/barrel '{name}' (resolved '{ent.Definition.Name}')");
+                ent.Dispose();
+            }
+
+            // Severed heads, limbs, gibs, shootable corpses, hitboxes, barrel remains, and thrown barrels must NOT show health bars.
+            string[] expectedHidden =
+            [
+                "ZombiemanHead",
+                "HellKnightHead",
+                "XDeathBaronHead",
+                "PB_GibBase",
+                "PB_LimbBase",
+                "CurbstompedMarine",
+                "DeadKnight",
+                "DeadFat",
+                "PB_HeadshotHitbox",
+                "PB_LegHitbox",
+                "HeadshotTargetBase",
+                "LegTargetBase",
+                "MasterMindHitBox",
+                "BaronHoldingBarrel",
+                "BarrelRemains",
+                "ThrownBarrel",
+            ];
+
+            foreach (string name in expectedHidden)
+            {
+                var def = em.DefinitionComposer.GetByName(name);
+                def.Should().NotBeNull($"expected PB body-part/hitbox actor '{name}' to exist");
+                var ent = em.Create(def!, pos, 0, 0, 0, default)!;
+                ent.IsDisposed.Should().BeFalse($"expected '{name}' to remain alive after spawn");
+                Helion.Render.OpenGL.Renderers.Legacy.World.Entities.EntityRenderer.ShouldRenderHealthBar(ent, 0)
+                    .Should().BeFalse($"health bar must NOT render on body part/corpse/hitbox '{name}' (resolved '{ent.Definition.Name}')");
+                ent.Dispose();
+            }
+
+            Helion.Render.OpenGL.Renderers.Legacy.World.Entities.EntityRenderer.ShouldRenderHealthBar(world.Player, 0)
+                .Should().BeFalse("health bar must NOT render on player");
+        }
+        finally
+        {
+            world?.Dispose();
+            globalData?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: Cyberdemon and all other enemy variants deal accurate direct, splash, piercing, and action damage")]
+    public void ProjectBrutality_EnemyVariantsDealAccurateDamageAndImpact()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP07", out var archives, out var globalData, out var world))
+            return;
+
+        try
+        {
+            // Clear starting entities and advance 2 tics so PB startup scripts finish
+            for (var e = world!.EntityManager.Head; e != null; )
+            {
+                var nxt = e.Next;
+                if (!e.IsPlayer)
+                    world.EntityManager.Destroy(e);
+                e = nxt;
+            }
+            world.Tick();
+            world.Tick();
+
+            var player = world.Player;
+            const double shooterX = -320, shooterY = -256;
+            const double playerX = -128, playerY = -256;
+
+            void ResetPlayer(double x = playerX, double y = playerY)
+            {
+                player.Flags.ClearInvulnerable();
+                player.ScriptCheatsMask = 0;
+                player.Inventory.Powerups.Clear();
+                player.Armor = 0;
+                player.Health = 1000;
+                player.Velocity = Vec3D.Zero;
+                player.UnlinkFromWorld();
+                player.Position = new Vec3D(x, y, 0);
+                world.Link(player);
+                player.Position.Z = player.HighestFloorZ;
+                player.Flags.SetShootable();
+                player.Flags.SetSolid();
+            }
+
+            void CleanupNonPlayers()
+            {
+                for (var e = world.EntityManager.Head; e != null; )
+                {
+                    var nxt = e.Next;
+                    if (!e.IsPlayer)
+                        world.EntityManager.Destroy(e);
+                    e = nxt;
+                }
+            }
+
+            Helion.World.Entities.Entity SpawnDormantShooter(string name, double x = shooterX, double y = shooterY)
+            {
+                var def = world.EntityManager.DefinitionComposer.GetByName(name)!;
+                var ent = world.EntityManager.Create(def, new Vec3D(x, y, 0), 0, 0, 0, default)!;
+                ent.Position.Z = ent.HighestFloorZ;
+                ent.SetTarget(player);
+                return ent;
+            }
+
+            int FireAndMeasure(string shooterName, string projName, int ticks = 45)
+            {
+                ResetPlayer();
+                var shooter = SpawnDormantShooter(shooterName);
+                int before = player.Health;
+                Helion.World.Entities.Definition.States.EntityActionFunctions.SpawnCustomMissile(shooter, projName, 32, 0, 0, 0, 0);
+                shooter.Flags.SetDormant();
+                for (int t = 0; t < ticks; t++)
+                    world.Tick();
+                int dealt = before - player.Health;
+                CleanupNonPlayers();
+                return dealt;
+            }
+
+            // 1. Cyberdemon & variants: CyberBalls (24 direct + splash >= 40), CyberDemonLaserCannon (>= 48), CyberKnightMissile (>= 36), CyberKnightCryoRifle (DECORATE Damage 5 clears ZScript DamageFunction + splash)
+            FireAndMeasure("PB_Cyberdemon1", "CyberBalls").Should().BeGreaterThanOrEqualTo(40, "CyberBalls must deal 24 direct + near-full CyberDRocketExplosion splash");
+            FireAndMeasure("PB_Cyberdemon1", "CyberDemonLaserCannon").Should().BeGreaterThanOrEqualTo(48, "CyberDemonLaserCannon FastProjectile must deal proper A_Explode(64, 80) splash");
+            FireAndMeasure("PB_CyberKnight", "CyberKnightMissile").Should().BeGreaterThanOrEqualTo(36, "CyberKnightMissile must deal near-full A_Explode(40, 120) splash");
+            var cryoDef = world.EntityManager.DefinitionComposer.GetByName("CyberKnightCryoRifle")!;
+            cryoDef.ScriptDamageFunction.Should().BeNull("DECORATE Damage 5 on CyberKnightCryoRifle must clear inherited ZScript DamageFunction");
+            FireAndMeasure("PB_CyberKnight", "CyberKnightCryoRifle").Should().BeGreaterThanOrEqualTo(20, "CyberKnightCryoRifle must deal DECORATE Damage 5 + A_Explode(15, 16) splash");
+
+            // 2. Baron of Hell variants: BaronMeteor & BaronMeteorStraight must explode on MHIT_DESTROY (32 splash instead of 0!)
+            FireAndMeasure("PB_Baron1", "BaronMeteor").Should().Be(32, "BaronMeteor MHIT_DESTROY must enter Death and deal full 32 A_Explode splash");
+            FireAndMeasure("PB_Baron1", "BaronMeteorStraight").Should().Be(32, "BaronMeteorStraight MHIT_DESTROY must enter Death and deal full 32 A_Explode splash");
+
+            // 3. Arachnotron & variants: ArachnoRailGun pierces through targets without getting stuck; PurplePlasmaBall, RedPlasmaBall, AracnorbBall deal proper splash
+            {
+                ResetPlayer(playerX, playerY);
+                var shooter = SpawnDormantShooter("PB_Arachnotron1", shooterX, shooterY);
+                var blockerDef = world.EntityManager.DefinitionComposer.GetByName("PB_Imp")!;
+                var blocker = world.EntityManager.Create(blockerDef, new Vec3D(-224, shooterY, 0), 0, 0, 0, default)!;
+                blocker.Position.Z = blocker.HighestFloorZ;
+                blocker.Health = 500;
+                int pBefore = player.Health;
+                int bBefore = blocker.Health;
+                Helion.World.Entities.Definition.States.EntityActionFunctions.SpawnCustomMissile(shooter, "ArachnoRailGun", 32, 0, 0, 0, 0);
+                shooter.Flags.SetDormant();
+                for (int t = 0; t < 6; t++)
+                    world.Tick();
+                (bBefore - blocker.Health).Should().BeInRange(24, 37, "ArachnoRailGun must deal 24..37 to monster target");
+                (pBefore - player.Health).Should().BeInRange(13, 19, "ArachnoRailGun (MHIT_PASS) must pierce first target and hit player behind it");
+                CleanupNonPlayers();
+            }
+            FireAndMeasure("PB_EliteArachnotron", "PurplePlasmaBall").Should().BeGreaterThanOrEqualTo(18, "PurplePlasmaBall must deal proper A_Explode(24, 40) splash");
+            FireAndMeasure("PB_Arachnophyte", "RedPlasmaBall").Should().BeGreaterThanOrEqualTo(12, "RedPlasmaBall must deal proper A_Explode(20, 30) splash");
+            FireAndMeasure("Aracnorb", "AracnorbBall").Should().BeGreaterThanOrEqualTo(13, "AracnorbBall must deal proper A_Explode(15, 50) splash");
+
+            // 4. BeamRevenant: RevanentBeam (Speed 120, Radius 2, Damage 1 + A_Explode(random(10,13), 8)) must deal splash damage too
+            FireAndMeasure("PB_BeamRev", "RevanentBeam").Should().BeGreaterThanOrEqualTo(10, "RevanentBeam must deal direct + A_Explode(10..13, 8) splash");
+
+            // 5. Spider Mastermind: PB_MasterMindTracer deals 11 direct + 2 splash = 13
+            FireAndMeasure("PB_Mastermind", "PB_MasterMindTracer").Should().Be(13, "PB_MasterMindTracer must deal 11 BaseDamage + 2 A_Explode(2, 36) splash");
+
+            // 6. DarkImpNami, DarkImpST, Infernus: A_ComboAttack at range fires MissileType
+            foreach (string comboMonster in new[] { "PB_DarkImpNami", "PB_DarkImpST", "PB_Infernus" })
+            {
+                ResetPlayer();
+                var m = SpawnDormantShooter(comboMonster);
+                int before = player.Health;
+                Helion.World.Entities.Definition.States.EntityActionFunctions.Find("A_ComboAttack")!(m);
+                m.Flags.SetDormant();
+                for (int t = 0; t < 35; t++)
+                    world.Tick();
+                (before - player.Health).Should().BeGreaterThan(0, $"{comboMonster} A_ComboAttack at range must fire MissileType and damage player");
+                CleanupNonPlayers();
+            }
+
+            // 7. PB_Watcher A_MeleeAttack with MeleeDamage=0 must not deal bogus fallback damage
+            {
+                ResetPlayer();
+                var watcher = SpawnDormantShooter("PB_Watcher", playerX - 48, playerY);
+                int before = player.Health;
+                Helion.World.Entities.Definition.States.EntityActionFunctions.Find("A_MeleeAttack")!(watcher);
+                (before - player.Health).Should().Be(0, "PB_Watcher A_MeleeAttack with MeleeDamage=0 must deal 0");
+                CleanupNonPlayers();
+            }
+
+            // 8. PB_LostSoul Skullfly must evaluate Damage (random(10, 15)) directly (10..15, never 12 * 1..8)
+            {
+                for (int trial = 0; trial < 4; trial++)
+                {
+                    ResetPlayer();
+                    var soul = SpawnDormantShooter("PB_LostSoul", playerX - 96, playerY);
+                    int before = player.Health;
+                    Helion.World.Entities.Definition.States.EntityActionFunctions.A_SkullAttack(soul);
+                    for (int t = 0; t < 15; t++)
+                        world.Tick();
+                    (before - player.Health).Should().BeInRange(10, 15, "PB_LostSoul Skullfly must deal Damage (random(10, 15))");
+                    CleanupNonPlayers();
+                }
+            }
+
+            // 9. PB_Hellion A_VileAttack("vile/stop", 15, 50) must apply ZDoom falloff (59, not 65)
+            {
+                ResetPlayer();
+                var hellion = SpawnDormantShooter("PB_Hellion");
+                var fireDef = world.EntityManager.DefinitionComposer.GetByName("ArchvileFire")!;
+                var fire = world.EntityManager.Create(fireDef, player.Position, 0, 0, 0, default)!;
+                hellion.SetTracer(fire);
+                int vileFrameIdx = -1;
+                var frames = world.ArchiveCollection.EntityFrameTable.Frames;
+                var vileFn = Helion.World.Entities.Definition.States.EntityActionFunctions.Find("A_VileAttack");
+                for (int i = 0; i < frames.Count; i++)
+                {
+                    if (frames[i].ActionFunction == vileFn && frames[i].Args.Count >= 3)
+                    {
+                        vileFrameIdx = i;
+                        break;
+                    }
+                }
+                vileFrameIdx.Should().BeGreaterThanOrEqualTo(0);
+                int before = player.Health;
+                hellion.FrameState.SetFrameIndex(hellion, vileFrameIdx);
+                (before - player.Health).Should().Be(59, "PB_Hellion A_VileAttack(\"vile/stop\", 15, 50) must deal 15 + 44 = 59");
+                CleanupNonPlayers();
+            }
+        }
+        finally
+        {
+            world?.Dispose();
+            globalData?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: ITYTD (0.5x HP, 0.25x dmg, TotalInfighting) and Nightmare (1.5x HP, 1.5x dmg, InstantReaction, Aggressiveness) apply correctly including infighting")]
+    public void ProjectBrutality_SkillHealthDamageTotalInfightingAndNightmareAggression()
+    {
+        string? pbPath = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "Project_Brutality-0.4.1.zip"));
+        string? doom2Path = DoomExpLanguageAndDecorateTests.FindRepoFile(Path.Combine("Wads", "doom2.wad"));
+        if (pbPath == null || doom2Path == null)
+            return;
+
+        var config = WorldAllocator.CreateConfig();
+        var archives = SharedModTestCache.GetOrLoadArchive(doom2Path, pbPath);
+        var mapDef = archives.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP07");
+        var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP07");
+
+        // 1. Skill baby (ITYTD): MonsterHealth=0.5, DamageFactor=0.25, TotalInfighting=true
+        var babySkill = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.VeryEasy)!;
+        babySkill.MonsterHealthFactor.Should().BeApproximately(0.5, 1e-6);
+        babySkill.DamageFator.Should().BeApproximately(0.25, 1e-6);
+        babySkill.TotalInfighting.Should().BeTrue();
+
+        using (var gd = new GlobalData())
+        using (var world = WorldLayer.CreateWorldGeometry(gd, config, new MockAudioSystem(), archives,
+            new Profiler(), mapDef, babySkill, outputMap, null, null, new DoomRandom(12345), unitTest: true)!)
+        {
+            world.Start(null);
+            world.Finalize(false);
+            world.Tick();
+            world.Tick();
+
+            world.IsTotalInfighting.Should().BeTrue("PB Skill baby sets TotalInfighting");
+            var impDef = world.EntityManager.DefinitionComposer.GetByName("PB_Imp")!;
+            int baseImpHp = impDef.Properties.Health;
+            var impA = world.EntityManager.Create(impDef, new Vec3D(-320, -256, 0), 0, 0, 0, default)!;
+            var impB = world.EntityManager.Create(impDef, new Vec3D(-192, -256, 0), 0, 0, 0, default)!;
+            impA.Position.Z = impA.HighestFloorZ;
+            impB.Position.Z = impB.HighestFloorZ;
+
+            impA.Health.Should().Be(Math.Max(1, (int)(baseImpHp * 0.5)), "PB_Imp on ITYTD must spawn at 0.5x HP");
+            impA.GetSpawnHealth().Should().Be(impA.Health);
+
+            // Same-species infighting works on Skill baby due to TotalInfighting, with UNSCALED (1.0x) monster damage
+            impB.Health = 500;
+            impB.SetTarget(null);
+            var fireballDef = world.EntityManager.DefinitionComposer.GetByName("FireBall_")!;
+            var fb = world.EntityManager.Create(fireballDef, impB.Position, 0, 0, 0, default)!;
+            fb.SetOwner(impA);
+            world.DamageEntity(impB, fb, 20, DamageType.Normal).Should().BeTrue("same-species PB_Imp projectile must damage PB_Imp under Skill baby TotalInfighting");
+            (500 - impB.Health).Should().Be(20, "monster-vs-monster infighting must NOT apply player's 0.25x skill DamageFactor");
+            impB.Target().Should().BeSameAs(impA, "same-species PB_Imp must retaliate under Skill baby TotalInfighting");
+
+            // Player takes min-1 damage from 2-dmg hit under 0.25x DamageFactor (never truncated to 0)
+            var p = world.Player;
+            p.Flags.ClearInvulnerable();
+            p.ScriptCheatsMask = 0;
+            p.Inventory.Powerups.Clear();
+            p.Armor = 0;
+            p.Health = 100;
+            world.DamageEntity(p, impA, 2, DamageType.AlwaysApply);
+            (100 - p.Health).Should().Be(1, "2-dmg hit on player at 0.25x ITYTD DamageFactor must clamp to 1");
+        }
+
+        // 2. Skill HELL (Nightmare): MonsterHealth=1.5, DamageFactor=1.5, Aggressiveness=0.5, InstantReaction=true
+        var hellSkill = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Nightmare)!;
+        hellSkill.MonsterHealthFactor.Should().BeApproximately(1.5, 1e-6);
+        hellSkill.DamageFator.Should().BeApproximately(1.5, 1e-6);
+        hellSkill.MonsterAggressiveness.Should().BeApproximately(0.5, 1e-6);
+        hellSkill.InstantReaction.Should().BeTrue();
+
+        using (var gd = new GlobalData())
+        using (var world = WorldLayer.CreateWorldGeometry(gd, config, new MockAudioSystem(), archives,
+            new Profiler(), mapDef, hellSkill, outputMap, null, null, new DoomRandom(12345), unitTest: true)!)
+        {
+            world.Start(null);
+            world.Finalize(false);
+            world.Tick();
+            world.Tick();
+
+            var impDef = world.EntityManager.DefinitionComposer.GetByName("PB_Imp")!;
+            int baseImpHp = impDef.Properties.Health;
+            var imp = world.EntityManager.Create(impDef, new Vec3D(-320, -256, 0), 0, 0, 0, default)!;
+            var hkDef = world.EntityManager.DefinitionComposer.GetByName("PB_HellKnight")!;
+            var hk = world.EntityManager.Create(hkDef, new Vec3D(-192, -256, 0), 0, 0, 0, default)!;
+
+            imp.Health.Should().Be((int)(baseImpHp * 1.5), "PB_Imp on Nightmare must spawn at 1.5x HP");
+            imp.GetSpawnHealth().Should().Be(imp.Health);
+            imp.ReactionTime.Should().Be(0, "PB Nightmare InstantReaction must initialize ReactionTime to 0");
+
+            // Player takes 1.5x damage (20 -> 30), while monster-vs-monster infighting stays 1.0x (20 -> 20)
+            var p = world.Player;
+            p.Flags.ClearInvulnerable();
+            p.ScriptCheatsMask = 0;
+            p.Inventory.Powerups.Clear();
+            p.Armor = 0;
+            p.Health = 100;
+            world.DamageEntity(p, imp, 20, DamageType.AlwaysApply);
+            (100 - p.Health).Should().Be(30, "player on PB Nightmare must take 1.5x skill DamageFactor (20 -> 30)");
+
+            int hkBefore = hk.Health;
+            world.DamageEntity(hk, imp, 20, DamageType.AlwaysApply);
+            (hkBefore - hk.Health).Should().Be(20, "monster-vs-monster infighting on PB Nightmare must deal unscaled 1.0x damage (20)");
+        }
+    }
+
+    [Fact]
+    public void ProjectBrutality_DmrConsumesFiniteAmmoAndHudTracksAmmoAfterRespawn()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var rt = world!.ZScriptRuntime!;
+            var player = world.Player;
+            player.Inventory.Remove("sae_extcam", 99);
+            player.Health = 500;
+            var composer = world.EntityManager.DefinitionComposer;
+
+            void Give(string name, int amount) => rt.GiveScriptInventory(player, name, amount);
+            void TakeAll(string name) => rt.TakeScriptInventory(player, name, 9999);
+
+            Give("IntroductionSequence", 1);
+            Give("RespectDMR", 1);
+            Give("PB_DMR", 2);
+
+            var dmrDef = composer.GetByName("PB_DMR")!;
+            var dmr = player.Inventory.Weapons.GetWeapon("PB_DMR")!;
+            player.Weapon = dmr;
+            player.AnimationWeapon = dmr;
+            player.PendingWeapon = null;
+            dmr.FrameState.SetState(player, dmrDef, "Ready3", warn: false);
+            for (int t = 0; t < 5; t++) { player.Health = 500; world.Tick(); }
+
+            var dmrObj = rt.WrapWeapon(dmr)!;
+            var fChamber = dmrObj.Class.FindField("chamberEmpty")!;
+            var fLeftChamber = dmrObj.Class.FindField("leftChamberEmpty")!;
+            var fMagEmpty = dmrObj.Class.FindField("magEmpty")!;
+            var fLeftMagEmpty = dmrObj.Class.FindField("leftMagEmpty")!;
+            var fAkimbo = dmrObj.Class.FindField("akimboMode")!;
+
+            // 1. Single-wield PB_DMR with 5 rounds in mag and 0 reserve MUST fire exactly 5 shots and stop (not infinite ammo).
+            TakeAll("PB_HighCalMag");
+            TakeAll("DMRAmmo");
+            Give("DMRAmmo", 5);
+            dmrObj.SetScriptField(fChamber, ZScriptValue.FromBool(false));
+            dmrObj.SetScriptField(fMagEmpty, ZScriptValue.FromBool(false));
+
+            int singleShots = 0;
+            for (int t = 0; t < 80; t++)
+            {
+                player.Health = 500;
+                player.TickCommand.Add(TickCommands.Attack);
+                world.Tick();
+                if (dmr.FrameState.Frame.Sprite == "R0F8" && dmr.FrameState.Frame.Frame == 0)
+                    singleShots++;
+            }
+            player.TickCommand.Clear();
+
+            singleShots.Should().Be(5, "single-wield PB_DMR with 5 DMRAmmo and 0 reserve must fire exactly 5 shots and stop via PB_JumpIfNoAmmo");
+            player.Inventory.Amount("DMRAmmo").Should().Be(0);
+            player.Inventory.Amount("PB_HighCalMag").Should().Be(0);
+            dmrObj.GetScriptField(fChamber).AsBool().Should().BeTrue();
+
+            // 2. Single-wield reload from 10 reserve loads 10 rounds, consumes reserve to 0, then fires exactly 10 shots and stops.
+            Give("PB_HighCalMag", 10);
+            dmr.FrameState.SetState(player, dmrDef, "Reload", warn: false);
+            for (int t = 0; t < 120; t++) { player.Health = 500; world.Tick(); }
+            player.Inventory.Amount("DMRAmmo").Should().Be(10);
+            player.Inventory.Amount("PB_HighCalMag").Should().Be(0);
+            dmrObj.GetScriptField(fChamber).AsBool().Should().BeFalse();
+
+            int reloadShots = 0;
+            for (int t = 0; t < 90; t++)
+            {
+                player.Health = 500;
+                player.TickCommand.Add(TickCommands.Attack);
+                world.Tick();
+                if (dmr.FrameState.Frame.Sprite == "R0F8" && dmr.FrameState.Frame.Frame == 0)
+                    reloadShots++;
+            }
+            player.TickCommand.Clear();
+            // Tick once with Attack released so ScriptButtons clears before entering dual-wield ready loop.
+            player.Health = 500;
+            world.Tick();
+            reloadShots.Should().Be(10, "single-wield PB_DMR after reloading 10 rounds must fire exactly 10 shots and stop");
+            player.Inventory.Amount("DMRAmmo").Should().Be(0);
+
+            // 3. Dual-wield PB_DMR with 3/3/0 fires both rifles down to 0/0 and stops.
+            TakeAll("PB_HighCalMag");
+            TakeAll("DMRAmmo");
+            TakeAll("LeftDMRAmmo");
+            Give("DMRAmmo", 3);
+            Give("LeftDMRAmmo", 3);
+            Give("DualWieldingDMRs", 1);
+            dmrObj.SetScriptField(fChamber, ZScriptValue.FromBool(false));
+            dmrObj.SetScriptField(fLeftChamber, ZScriptValue.FromBool(false));
+            dmrObj.SetScriptField(fMagEmpty, ZScriptValue.FromBool(false));
+            dmrObj.SetScriptField(fLeftMagEmpty, ZScriptValue.FromBool(false));
+            dmrObj.SetScriptField(fAkimbo, ZScriptValue.FromBool(true));
+            dmr.FrameState.SetState(player, dmrDef, "ReadyDualWield", warn: false);
+            for (int t = 0; t < 3; t++) { player.Health = 500; world.Tick(); }
+
+            int dualLeftShots = 0;
+            int dualRightShots = 0;
+            for (int t = 0; t < 60; t++)
+            {
+                player.Health = 500;
+                player.TickCommand.Add(TickCommands.Attack);
+                world.Tick();
+                if (dmr.Overlays != null && dmr.Overlays.TryGetValue(10, out var o10) && o10.Frame.Sprite == "R2F4" && o10.Frame.Frame == 0)
+                    dualLeftShots++;
+                if (dmr.Overlays != null && dmr.Overlays.TryGetValue(11, out var o11) && o11.Frame.Sprite == "R2F5" && o11.Frame.Frame == 0)
+                    dualRightShots++;
+            }
+            player.TickCommand.Clear();
+            dualLeftShots.Should().Be(3);
+            dualRightShots.Should().Be(3);
+            player.Inventory.Amount("DMRAmmo").Should().Be(0);
+            player.Inventory.Amount("LeftDMRAmmo").Should().Be(0);
+            dmrObj.GetScriptField(fChamber).AsBool().Should().BeTrue();
+            dmrObj.GetScriptField(fLeftChamber).AsBool().Should().BeTrue();
+
+            // 4. Solo-Net respawn: PB_Hud Primary (PB_HighCalMag), Secondary (DMRAmmo), Left (LeftDMRAmmo), and plr
+            //    must immediately rebind to the respawned player while old corpse exists AND after corpse disposal,
+            //    and a refilled starting magazine must clear stale empty-chamber flags so the rifle fires normally.
+            Give("PB_HighCalMag", 90);
+            rt.TickUi();
+
+            var sb = rt.StatusBarObject!;
+            var fPrimary = sb.Class.FindField("Primary")!;
+            var fSecondary = sb.Class.FindField("Secondary")!;
+            var fLeft = sb.Class.FindField("Left")!;
+            var fPlr = sb.Class.FindField("plr")!;
+
+            var oldPlayer = world.Player;
+            var newPlayer = world.RespawnPlayer(oldPlayer)!;
+            newPlayer.Health = 500;
+            for (int t = 0; t < 15; t++) { newPlayer.Health = 500; world.Tick(); }
+
+            (sb.GetScriptField(fPlr).RefVal as ZScriptObject)?.NativeHost.Should().BeSameAs(newPlayer,
+                "PB_Hud.plr must rebind to respawned player immediately");
+            var newDmr = newPlayer.Inventory.Weapons.GetWeapon("PB_DMR")!;
+            var newDmrObj = rt.WrapWeapon(newDmr)!;
+            newDmrObj.GetScriptField(fChamber).AsBool().Should().BeFalse(
+                "respawned PB_DMR with refilled DMRAmmo=31 must clear stale chamberEmpty from dead player");
+            newDmrObj.GetScriptField(fLeftChamber).AsBool().Should().BeFalse(
+                "respawned PB_DMR with refilled LeftDMRAmmo=31 must clear stale leftChamberEmpty from dead player");
+
+            // Dispose the old corpse (corpse-queue eviction) and verify PB_Hud still reports live 90 / 31 / 31 (never 0 / 0 / 31).
+            world.EntityManager.Destroy(oldPlayer);
+            newPlayer.Health = 500;
+            world.Tick();
+
+            ((sb.GetScriptField(fPrimary).RefVal as ZScriptObject)?.NativeHost as ZScriptPlayerAmmoProxy)?.Amount.Should().Be(90,
+                "PB_Hud Primary (PB_HighCalMag) must not drop to 0 after pre-respawn corpse is disposed");
+            ((sb.GetScriptField(fSecondary).RefVal as ZScriptObject)?.NativeHost as ZScriptPlayerAmmoProxy)?.Amount.Should().Be(31,
+                "PB_Hud Secondary (DMRAmmo) must not drop to 0 after pre-respawn corpse is disposed");
+            var leftHost = (sb.GetScriptField(fLeft).RefVal as ZScriptObject)?.NativeHost;
+            int leftAmt = leftHost is ZScriptAttachedInventory att ? att.Amount : (leftHost as ZScriptPlayerAmmoProxy)?.Amount ?? -1;
+            leftAmt.Should().Be(31);
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality player death and Solo-Net Use-respawn with active overlays produces zero ZScript aborts")]
+    public void ProjectBrutality_PlayerDeathAndRespawnWithActiveOverlaysHasZeroZScriptAborts()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out _, out var world))
+            return;
+
+        var memTarget = new MemoryTarget("pb_death_diag") { Layout = "${level}|${message}" };
+        var rule = new LoggingRule("*", LogLevel.Error, memTarget);
+        LogManager.Configuration ??= new LoggingConfiguration();
+        LogManager.Configuration.AddTarget(memTarget);
+        LogManager.Configuration.LoggingRules.Add(rule);
+        LogManager.ReconfigExistingLoggers();
+
+        try
+        {
+            world!.Config.Game.SoloNet.Set(true);
+            // Rebuild world with SoloNet = true using the cached archives so m_worldType == Cooperative
+            var mapDef = archives!.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
+                ?? archives.Definitions.MapInfoDefinition.MapInfo.Skills[0];
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
+            var soloConfig = WorldAllocator.CreateConfig();
+            soloConfig.Game.SoloNet.Set(true);
+            world.Dispose();
+            world = null;
+            using var gd = new GlobalData();
+            using var soloWorld = WorldLayer.CreateWorldGeometry(gd, soloConfig, new MockAudioSystem(), archives, new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(12345), unitTest: true)!;
+            soloWorld.Start(null);
+            soloWorld.Finalize(true);
+
+            var rt = soloWorld.ZScriptRuntime!;
+            var player = soloWorld.Player;
+            var dmrDef = soloWorld.EntityManager.DefinitionComposer.GetByName("PB_DMR")!;
+            rt.GiveScriptInventory(player, "PB_DMR", 1);
+            player.GiveWeapon(dmrDef, giveDefaultAmmo: true, autoSwitch: true);
+            for (int t = 0; t < 40; t++)
+            {
+                player.Health = 100;
+                soloWorld.Tick();
+            }
+
+            // Kill player with Revenant melee punch and let FirstPersonLegs enter FirstPersonLegsCrouch (__state_115)
+            rt.TakeScriptInventory(player, "PB_NoEffectInvul", 99);
+            player.Inventory.Remove("PB_NoEffectInvul", 99);
+            var revDef = soloWorld.EntityManager.DefinitionComposer.GetByName("PB_Revenant")!;
+            var rev = soloWorld.EntityManager.Create(revDef, player.Position + new Vec3D(32, 0, 0), 0, 0, 0, default, initSpawn: true)!;
+            player.Armor = 0;
+            player.Health = 10;
+            soloWorld.DamageEntity(player, rev, 15, DamageType.Normal, customDamageType: "RVFT");
+            player.IsDead().Should().BeTrue();
+
+            for (int t = 0; t < 15; t++)
+                soloWorld.Tick();
+
+            // Press Use while dead in Solo-Net to respawn inside TickPlayers()
+            player.TickCommand.Add(TickCommands.Use);
+            soloWorld.Tick();
+            var newPlayer = soloWorld.Player;
+            newPlayer.Should().NotBeSameAs(player, "pressing Use while dead in Solo-Net must respawn the player");
+            player.Weapon.Should().BeNull("replaced corpse must detach Weapon on Solo-Net respawn");
+            player.AnimationWeapon.Should().BeNull("replaced corpse must detach AnimationWeapon on Solo-Net respawn");
+
+            for (int t = 0; t < 20; t++)
+            {
+                newPlayer.Health = 100;
+                soloWorld.Tick();
+            }
+
+            newPlayer.AnimationWeapon.Should().NotBeNull("respawned player must bring up their active PB weapon");
+            newPlayer.AnimationWeapon!.Overlays.Should().ContainKey(-1000, "respawned PB weapon must keep FirstPersonLegs overlay active");
+
+            memTarget.Logs.Should().BeEmpty("dying and pressing Use to respawn in Solo-Net must not trigger ZScript VM aborts");
+        }
+        finally
+        {
+            LogManager.Configuration?.LoggingRules.Remove(rule);
+            LogManager.Configuration?.RemoveTarget("pb_death_diag");
+            LogManager.ReconfigExistingLoggers();
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality EnemyNail expires, PB_Afrit plasma corpse falls, Possessed imps unfreeze sprite, and PB_EmptyBrass resolves CAS3")]
+    public void ProjectBrutality_EnemyNailAfritPossessionAndCasingSpritesWorkCorrectly()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var origin = world!.Player.Position;
+            world.Player.Health = 99999;
+
+            // 1. EnemyNail embedded in a wall/blocked spot must decrement USER_LIFETIME and fade out cleanly
+            var nailDef = world.EntityManager.DefinitionComposer.GetByName("EnemyNail")!;
+            var nail = world.EntityManager.Create(nailDef, new Vec3D(origin.X + 32, origin.Y, origin.Z + 32), 0, 0, 0, default, initSpawn: true)!;
+            nail.FrameState.SetState(nail, nailDef, "Death");
+            nail.GetUserVar("USER_LIFETIME").Should().Be(10.0);
+            for (int t = 0; t < 240; t++)
+            {
+                world.Player.Health = 99999;
+                world.Tick();
+                if (nail.IsDisposed)
+                    break;
+            }
+            nail.IsDisposed.Should().BeTrue("EnemyNail must decrement USER_LIFETIME and fade out instead of hanging mid-air forever");
+
+            // 2. PB_Afrit (+DONTFALL +NOGRAVITY +FLOAT) killed by Plasma damage must run bNoGravity = False and fall to the floor
+            var afritDef = world.EntityManager.DefinitionComposer.GetByName("PB_Afrit")!;
+            var afrit = world.EntityManager.Create(afritDef, new Vec3D(origin.X + 80, origin.Y, origin.Z + 72), 0, 0, 0, default, initSpawn: true)!;
+            afrit.Flags.NoGravity().Should().BeTrue();
+            world.DamageEntity(afrit, world.Player, 5000, DamageType.Normal, customDamageType: "Plasma");
+            afrit.IsDead().Should().BeTrue();
+            afrit.Flags.NoGravity().Should().BeFalse("PB_Afrit Death.Plasma bNoGravity = False must clear NoGravity");
+            afrit.Flags.Float().Should().BeFalse("PB_Afrit Death.Plasma bFloat = False must clear Float");
+            for (int t = 0; t < 50; t++)
+            {
+                world.Player.Health = 99999;
+                world.Tick();
+            }
+            afrit.OnGround.Should().BeTrue("PB_Afrit killed by Plasma must fall to the ground instead of hovering mid-air");
+            afrit.Position.Z.Should().BeApproximately(afrit.Sector.Floor.Z, 0.5);
+
+            // 3. DNImpVariant1 and PB_Imp1 entering Possession ("####" "#" 35) must clear ScriptSpriteIndex/ScriptFrame upon leaving
+            foreach (string impName in new[] { "DNImpVariant1", "PB_Imp1" })
+            {
+                var impDef = world.EntityManager.DefinitionComposer.GetByName(impName)!;
+                var imp = world.EntityManager.Create(impDef, new Vec3D(origin.X + 128, origin.Y, origin.Z), 0, 0, 0, default, initSpawn: true)!;
+                imp.FrameState.SetState(imp, impDef, "Possession");
+                for (int t = 0; t < 48; t++)
+                {
+                    world.Player.Health = 99999;
+                    world.Tick();
+                }
+                imp.ScriptSpriteIndex.Should().Be(-1, $"{impName} must clear ScriptSpriteIndex after leaving Possession \"####\" \"#\"");
+                imp.ScriptFrame.Should().Be(-1, $"{impName} must clear ScriptFrame after leaving Possession \"####\" \"#\"");
+            }
+
+            // 4. PB_EmptyBrass must resolve PB_CasingBase.CasingSprite 'CAS3' to sprite name "CAS3" (not numeric Name ID)
+            var brassDef = world.EntityManager.DefinitionComposer.GetByName("PB_EmptyBrass")!;
+            var brass = world.EntityManager.Create(brassDef, new Vec3D(origin.X + 64, origin.Y, origin.Z + 16), 0, 0, 0, default, initSpawn: true)!;
+            brass.ScriptSpriteIndex.Should().BeGreaterThanOrEqualTo(0);
+            world.ArchiveCollection.EntityFrameTable.GetSpriteName(brass.ScriptSpriteIndex)
+                .Should().Be("CAS3", "PB_EmptyBrass must coerce Name literal 'CAS3' property default to string \"CAS3\"");
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality PB_BarrelHeatSmoke terminates cleanly, savegame serializes without Infinity errors, and dropped miniguns pick up for ammo in Solo-Net")]
+    public void ProjectBrutality_BarrelHeatSmokeTerminatesSaveGameSerializesAndDroppedMinigunsGiveAmmoInSoloNet()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var mapDef = archives!.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
+                ?? archives.Definitions.MapInfoDefinition.MapInfo.Skills[0];
+            var outputMap = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
+            var soloConfig = WorldAllocator.CreateConfig();
+            soloConfig.Game.SoloNet.Set(true);
+            world!.Dispose();
+            world = null;
+
+            using var gd = new GlobalData();
+            using var soloWorld = WorldLayer.CreateWorldGeometry(gd, soloConfig, new MockAudioSystem(), archives, new Profiler(), mapDef, skillDef, outputMap, null, null, new DoomRandom(12345), unitTest: true)!;
+            soloWorld.Start(null);
+            soloWorld.Finalize(true);
+            soloWorld.WorldType.Should().Be(WorldType.Cooperative);
+
+            var player = soloWorld.Player;
+            var origin = player.Position;
+
+            // 1. PB_BarrelHeatSmoke must terminate via A_FadeOut instead of stalling at subnormal alpha (~3e-45) and growing scale to +Infinity
+            var smokeDef = soloWorld.EntityManager.DefinitionComposer.GetByName("PB_BarrelHeatSmoke")!;
+            var smoke = soloWorld.EntityManager.Create(smokeDef, origin + new Vec3D(32, 0, 32), 0, 0, 0, default, initSpawn: false)!;
+            if (smoke.ScriptInstance != null && smoke.ScriptInstance.Class.FindField("fadeSpeed") is { } fsField)
+                smoke.ScriptInstance.SetScriptField(fsField, ZScriptValue.FromFloat(0.4));
+            for (int t = 0; t < 140 && !smoke.IsDisposed; t++)
+            {
+                player.Health = 99999;
+                soloWorld.Tick();
+            }
+            smoke.IsDisposed.Should().BeTrue("PB_BarrelHeatSmoke must fade out and dispose rather than leaking forever and overflowing Scale to Infinity");
+
+            // Simulate a legacy save entity already stuck at subnormal Alpha = 3e-45 and huge Scale = 1e67
+            var stuckSmoke = soloWorld.EntityManager.Create(smokeDef, origin + new Vec3D(40, 0, 32), 0, 0, 0, default, initSpawn: false)!;
+            stuckSmoke.Alpha = 3e-45f;
+            stuckSmoke.Scale = new Vec2D(1e67, 1e67);
+            soloWorld.Tick();
+            stuckSmoke.IsDisposed.Should().BeTrue("legacy subnormal-alpha PB_BarrelHeatSmoke loaded from a save must self-clean on the next tick");
+
+            // Savegame WorldModel JSON serialization must succeed cleanly
+            byte[] savedBytes = Helion.World.Save.SaveGame.SerializeWorldModel(soloWorld.ToWorldModel());
+            savedBytes.Length.Should().BeGreaterThan(0);
+
+            // 2. Player already owns PB_Minigun + MinigunUpgraded and has 0 PB_HighCalMag in Solo-Net (Cooperative)
+            var minigunDef = soloWorld.EntityManager.DefinitionComposer.GetByName("PB_Minigun")!;
+            player.GiveWeapon(minigunDef, giveDefaultAmmo: false, autoSwitch: false);
+            soloWorld.GiveInventory(player, "MinigunUpgraded", 1);
+            player.Inventory.Remove("PB_HighCalMag", 999);
+            player.Inventory.Amount("PB_HighCalMag").Should().Be(0);
+
+            // 2a. Commando drop (PB_ChaingunGuyDrop1 -> ZScript Spawn("PB_Minigun") + wpdp.ammogive1 = 15)
+            var beforeDrop1Ids = new HashSet<int>();
+            for (var e = soloWorld.EntityManager.Head; e != null; e = e.Next)
+                if (!e.IsDisposed) beforeDrop1Ids.Add(e.Id);
+            var drop1Def = soloWorld.EntityManager.DefinitionComposer.GetByName("PB_ChaingunGuyDrop1")!;
+            soloWorld.EntityManager.Create(drop1Def, origin + new Vec3D(64, 0, 0), 0, 0, 0, default, initSpawn: false, beforeInit: e => e.Flags.SetDropped());
+            Helion.World.Entities.Entity? floorMinigun1 = null;
+            for (var e = soloWorld.EntityManager.Head; e != null; e = e.Next)
+                if (!e.IsDisposed && !beforeDrop1Ids.Contains(e.Id) && e.Definition == minigunDef)
+                    floorMinigun1 = e;
+            floorMinigun1.Should().NotBeNull("PB_ChaingunGuyDrop1 must spawn a floor PB_Minigun");
+            floorMinigun1!.Flags.Dropped().Should().BeTrue("PB_Minigun spawned by PB_ChaingunGuyDrop1 must be marked Dropped so Solo-Net picks it up");
+            floorMinigun1.ScriptWeaponAmmoGive1.Should().Be(15, "PB_ChaingunGuyDrop1 must scale dropped PB_Minigun AmmoGive1 to 15");
+            soloWorld.ShouldItemStay(floorMinigun1).Should().BeFalse();
+            soloWorld.PerformItemPickup(player, floorMinigun1);
+            floorMinigun1.IsDisposed.Should().BeTrue("dropped PB_Minigun must be consumed on pickup in Solo-Net");
+            player.Inventory.Amount("PB_HighCalMag").Should().Be(15, "picking up PB_ChaingunGuyDrop1 PB_Minigun must add 15 High Caliber Rounds");
+
+            // 2b. NailgunMajor / HelmetCommando drop (DropedMinigun -> DECORATE A_SpawnItemEx("PB_Minigun", ...))
+            var beforeDrop2Ids = new HashSet<int>();
+            for (var e = soloWorld.EntityManager.Head; e != null; e = e.Next)
+                if (!e.IsDisposed) beforeDrop2Ids.Add(e.Id);
+            var dropedMgDef = soloWorld.EntityManager.DefinitionComposer.GetByName("DropedMinigun")!;
+            soloWorld.EntityManager.Create(dropedMgDef, origin + new Vec3D(80, 0, 0), 0, 0, 0, default, initSpawn: false, beforeInit: e => e.Flags.SetDropped());
+            for (int t = 0; t < 6; t++)
+            {
+                player.Health = 99999;
+                soloWorld.Tick();
+            }
+            Helion.World.Entities.Entity? floorMinigun2 = null;
+            for (var e = soloWorld.EntityManager.Head; e != null; e = e.Next)
+                if (!e.IsDisposed && !beforeDrop2Ids.Contains(e.Id) && e.Definition == minigunDef)
+                    floorMinigun2 = e;
+            floorMinigun2.Should().NotBeNull("DropedMinigun must spawn a floor PB_Minigun");
+            floorMinigun2!.Flags.Dropped().Should().BeTrue("PB_Minigun spawned by DropedMinigun must be marked Dropped so Solo-Net picks it up");
+            soloWorld.ShouldItemStay(floorMinigun2).Should().BeFalse();
+            soloWorld.PerformItemPickup(player, floorMinigun2);
+            floorMinigun2.IsDisposed.Should().BeTrue("DropedMinigun PB_Minigun must be consumed on pickup in Solo-Net");
+            player.Inventory.Amount("PB_HighCalMag").Should().Be(45, "picking up DropedMinigun PB_Minigun must add 30 High Caliber Rounds");
+
+            // 2c. PB_MinigunUpgrade on the floor must also pick up and grant 30 High Caliber Rounds when already upgraded
+            var upgradeDef = soloWorld.EntityManager.DefinitionComposer.GetByName("PB_MinigunUpgrade")!;
+            var floorUpgrade = soloWorld.EntityManager.Create(upgradeDef, origin + new Vec3D(96, 0, 0), 0, 0, 0, default, initSpawn: false)!;
+            soloWorld.PerformItemPickup(player, floorUpgrade);
+            floorUpgrade.IsDisposed.Should().BeTrue("PB_MinigunUpgrade must pick up when ammo is below capacity");
+            player.Inventory.Amount("PB_HighCalMag").Should().Be(75, "picking up PB_MinigunUpgrade must add 30 High Caliber Rounds");
+
+            // 2d. Map-placed PBChaingunSpawner (initSpawn: true) must keep bDropped = false on the spawned map weapon
+            var spawnerDef = soloWorld.EntityManager.DefinitionComposer.GetByName("PBChaingunSpawner")!;
+            var existingIds = new HashSet<int>();
+            for (var e = soloWorld.EntityManager.Head; e != null; e = e.Next)
+                if (!e.IsDisposed) existingIds.Add(e.Id);
+            soloWorld.EntityManager.Create(spawnerDef, origin + new Vec3D(128, 0, 0), 0, 0, 0, default, initSpawn: true);
+            for (int t = 0; t < 4; t++)
+            {
+                player.Health = 99999;
+                soloWorld.Tick();
+            }
+            Helion.World.Entities.Entity? mapSpawnedPickup = null;
+            for (var e = soloWorld.EntityManager.Head; e != null; e = e.Next)
+                if (!e.IsDisposed && !existingIds.Contains(e.Id) && e.Definition.IsInventory)
+                    mapSpawnedPickup = e;
+            mapSpawnedPickup.Should().NotBeNull("map-placed PBChaingunSpawner must spawn a weapon/upgrade pickup");
+            mapSpawnedPickup!.Flags.Dropped().Should().BeFalse("map-placed PBChaingunSpawner must preserve bDropped = false via PB_SpawnerBase");
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality CyberStomp exploding many DeadDarkImp_NoArm corpses with a full 1024-gib NashGore queue produces zero VM aborts")]
+    public void ProjectBrutality_CyberStompOverManyCorpsesWithFullGoreQueueProducesZeroVmAborts()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out _, out var world))
+            return;
+
+        var memTarget = new MemoryTarget("pb_cyberstomp_diag") { Layout = "${level}|${message}" };
+        var rule = new LoggingRule("*", LogLevel.Error, memTarget);
+        LogManager.Configuration ??= new LoggingConfiguration();
+        LogManager.Configuration.AddTarget(memTarget);
+        LogManager.Configuration.LoggingRules.Add(rule);
+        LogManager.ReconfigExistingLoggers();
+
+        try
+        {
+            var origin = world!.Player.Position;
+            world.Player.Health = 99999;
+
+            // Fill STAT_NashGore_Gore up to the default nashgore_maxgore (1024) cap
+            var gibDef = world.EntityManager.DefinitionComposer.GetByName("PB_XDeath1")!;
+            for (int i = 0; i < 1024; i++)
+                world.EntityManager.Create(gibDef, origin + new Vec3D(256, 0, 0), 0, 0, 0, default, initSpawn: false);
+
+            // Spawn 15 DeadDarkImp_NoArm corpses clustered together and detonate a CyberStomp on top of them
+            var corpseDef = world.EntityManager.DefinitionComposer.GetByName("DeadDarkImp_NoArm")!;
+            for (int i = 0; i < 15; i++)
+                world.EntityManager.Create(corpseDef, origin + new Vec3D(64 + (i % 5) * 4, (i / 5) * 4, 0), 0, 0, 0, default, initSpawn: false);
+
+            var stompDef = world.EntityManager.DefinitionComposer.GetByName("CyberStomp")!;
+            world.EntityManager.Create(stompDef, origin + new Vec3D(68, 4, 8), 0, 0, 0, default, initSpawn: false);
+            for (int t = 0; t < 10; t++)
+            {
+                world.Player.Health = 99999;
+                world.Tick();
+            }
+
+            memTarget.Logs.Should().BeEmpty("CyberStomp A_Explode gibbing 15 DeadDarkImp_NoArm corpses with a full 1024-gib QueueGore must produce zero VM aborts");
+        }
+        finally
+        {
+            LogManager.Configuration?.LoggingRules.Remove(rule);
+            LogManager.Configuration?.RemoveTarget("pb_cyberstomp_diag");
+            LogManager.ReconfigExistingLoggers();
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
     }
 }
