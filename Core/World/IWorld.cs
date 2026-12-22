@@ -115,6 +115,8 @@ public interface IWorld : IDisposable
     DataCache DataCache { get; }
     Player Player { get; }
     bool IsFastMonsters { get; }
+    bool IsTotalInfighting => !MapInfo.HasOption(MapOptions.NoInfighting) && (MapInfo.HasOption(MapOptions.TotalInfighting) || SkillDefinition.TotalInfighting);
+    bool IsNoInfighting => !MapInfo.HasOption(MapOptions.TotalInfighting) && (MapInfo.HasOption(MapOptions.NoInfighting) || SkillDefinition.NoInfighting);
     bool IsFreeCamMode { get; }
     bool DrawHud { get; }
     bool AnyLayerObscuring { get; set; }
@@ -194,6 +196,11 @@ public interface IWorld : IDisposable
     // Checks if the entity will be blocked by another entity at the given position. Will use the entity definition's height and solid values.
     bool IsPositionBlockedByEntity(Entity entity, in Vec3D position);
     bool IsPositionBlocked(Entity entity, Vec3D position);
+    bool IsPositionBlocked(Entity entity, Vec3D position, bool checkActors, bool checkLines, bool checkDropoff, out Entity? blockingEntity)
+    {
+        blockingEntity = null;
+        return IsPositionBlocked(entity, position);
+    }
     bool IsPositionBlocked(Entity entity) => IsPositionBlocked(entity, entity.Position);
     void CreateTeleportFog(in Vec3D pos);
     void CreateTeleportFog(Entity entity);

@@ -434,15 +434,19 @@ public class Player : Entity
                 AnimationWeapon = null;
             if (ReferenceEquals(PendingWeapon, removeWeapon))
                 PendingWeapon = null;
+            removeWeapon.ClearOverlays();
             return;
         }
 
         bool wasCurrent = ReferenceEquals(Weapon, removeWeapon) || ReferenceEquals(AnimationWeapon, removeWeapon);
         bool wasPending = ReferenceEquals(PendingWeapon, removeWeapon);
-        bool wasStopped = removeWeapon.FrameState.Frame.BranchType == ActorStateBranch.Stop;
+        bool wasStopped = removeWeapon.FrameState.Frame.BranchType == ActorStateBranch.Stop ||
+            removeWeapon.ScriptInstance is { IsDestroyed: true };
 
         if (wasCurrent)
         {
+            if (wasStopped)
+                removeWeapon.ClearOverlays();
             if (ReferenceEquals(PendingWeapon, removeWeapon))
                 PendingWeapon = null;
             if (PendingWeapon != null && Inventory.Weapons.OwnsWeapon(PendingWeapon.Definition))
@@ -457,8 +461,18 @@ public class Player : Entity
                 if (!wasStopped)
                     ForceLowerWeapon(setTop: false);
                 ForceSwitchWeapon();
-                if (wasStopped && PendingWeapon != null)
-                    BringupWeapon();
+                if (wasStopped)
+                {
+                    if (PendingWeapon != null)
+                        BringupWeapon();
+                    else
+                    {
+                        if (ReferenceEquals(Weapon, removeWeapon))
+                            Weapon = null;
+                        if (ReferenceEquals(AnimationWeapon, removeWeapon))
+                            AnimationWeapon = null;
+                    }
+                }
             }
         }
         else if (wasPending)
@@ -505,26 +519,26 @@ public class Player : Entity
     public PlayerModel ToPlayerModel(PlayerModel playerModel)
     {
         playerModel.Number = PlayerNumber;
-        playerModel.PitchRadians = PitchRadians;
+        playerModel.PitchRadians = SanitizeFinite(PitchRadians);
         playerModel.DamageCount = DamageCount;
         playerModel.BonusCount = BonusCount;
         playerModel.ExtraLight = ExtraLight;
         playerModel.IsJumping = m_isJumping;
         playerModel.JumpTics = m_jumpTics;
         playerModel.DeathTics = m_deathTics;
-        playerModel.ViewHeight = ViewHeight;
-        playerModel.ViewZ = ViewZ;
-        playerModel.DeltaViewHeight = DeltaViewHeight;
-        playerModel.Bob = m_viewBob;
-        playerModel.WeaponBobX = WeaponBobOffset.X;
-        playerModel.WeaponBobY = WeaponBobOffset.Y;
+        playerModel.ViewHeight = SanitizeFinite(ViewHeight, Properties.Player.ViewHeight);
+        playerModel.ViewZ = SanitizeFinite(ViewZ);
+        playerModel.DeltaViewHeight = SanitizeFinite(DeltaViewHeight);
+        playerModel.Bob = SanitizeFinite(m_viewBob);
+        playerModel.WeaponBobX = SanitizeFinite(WeaponBobOffset.X);
+        playerModel.WeaponBobY = SanitizeFinite(WeaponBobOffset.Y);
         playerModel.Killer = m_killer.Get()?.Id;
         playerModel.Attacker = Attacker.Get()?.Id;
         playerModel.Weapon = Weapon?.Definition.Name;
         playerModel.PendingWeapon = PendingWeapon?.Definition.Name;
         playerModel.AnimationWeapon = AnimationWeapon?.Definition.Name;
-        playerModel.WeaponOffsetX = WeaponOffset.X;
-        playerModel.WeaponOffsetY = WeaponOffset.Y;
+        playerModel.WeaponOffsetX = SanitizeFinite(WeaponOffset.X);
+        playerModel.WeaponOffsetY = SanitizeFinite(WeaponOffset.Y);
         playerModel.WeaponSlot = WeaponSlot;
         playerModel.WeaponSubSlot = WeaponSubSlot;
         playerModel.AnimationWeaponFrame = AnimationWeapon?.FrameState.ToFrameStateModel();
@@ -540,8 +554,9 @@ public class Player : Entity
             ? new Dictionary<string, int>(ScriptAmmoCapacities, StringComparer.OrdinalIgnoreCase)
             : null;
         playerModel.ScriptCrosshair = ScriptCrosshair != 0 ? ScriptCrosshair : null;
-        playerModel.ScriptSpeedMultiplier = ScriptSpeedMultiplier != 1.0 ? ScriptSpeedMultiplier : null;
-        playerModel.ScriptJumpZ = ScriptJumpZ;
+        double speedMult = SanitizeFinite(ScriptSpeedMultiplier, 1.0);
+        playerModel.ScriptSpeedMultiplier = speedMult != 1.0 ? speedMult : null;
+        playerModel.ScriptJumpZ = ScriptJumpZ.HasValue ? SanitizeFinite(ScriptJumpZ.Value) : null;
         playerModel.ScriptSpawnHealthOverride = ScriptSpawnHealthOverride > 0 ? ScriptSpawnHealthOverride : null;
         playerModel.ScriptCheatsMask = ScriptCheatsMask;
         playerModel.UnmorphedPlayerClass = UnmorphedDefinition?.Name;
@@ -1945,7 +1960,8 @@ public class Player : Entity
         return Inventory.Weapons.OwnsWeapon(definition);
     }
 
-    public bool GiveItem(EntityDefinition definition, EntityFlags? flags, bool pickupFlash = true, int amount = -1, bool allowWhenDead = false)
+    public bool GiveItem(EntityDefinition definition, EntityFlags? flags, bool pickupFlash = true, int amount = -1, bool allowWhenDead = false,
+        int? weaponAmmoGive1 = null, int? weaponAmmoGive2 = null)
     {
         bool dead = IsDead();
         if (dead)
@@ -1966,9 +1982,9 @@ public class Player : Entity
 
         bool success = definition.Properties.Inventory.NoItem || definition.Properties.Inventory.MessageOnly;
         if (!success)
-            success = GiveWeapon(definition, flags, autoSwitch: !dead, amount: amount);
+            success = GiveWeapon(definition, flags, autoSwitch: !dead, amount: amount, weaponAmmoGive1: weaponAmmoGive1, weaponAmmoGive2: weaponAmmoGive2);
         if (!success)
-            success = GiveItemBase(definition, flags, autoSwitchWeapon: !dead, amount: amount);
+            success = GiveItemBase(definition, flags, autoSwitchWeapon: !dead, amount: amount, weaponAmmoGive1: weaponAmmoGive1, weaponAmmoGive2: weaponAmmoGive2);
 
         if (success && pickupFlash && !dead)
             BonusCount = definition.Properties.Inventory.PickupBonusCount;
@@ -1976,7 +1992,8 @@ public class Player : Entity
         return success;
     }
 
-    private bool GiveItemBase(EntityDefinition definition, EntityFlags? flags, bool autoSwitchWeapon = true, int amount = -1)
+    private bool GiveItemBase(EntityDefinition definition, EntityFlags? flags, bool autoSwitchWeapon = true, int amount = -1,
+        int? weaponAmmoGive1 = null, int? weaponAmmoGive2 = null)
     {
         var invData = definition.Properties.Inventory;
         bool isHealth = definition.IsType(Inventory.HealthClassName);
@@ -2015,37 +2032,7 @@ public class Player : Entity
         }
 
         if (IsWeapon(definition))
-        {
-            var ammoDef = WorldStatic.EntityManager.DefinitionComposer.GetAmmoDefinition(definition.Properties.Weapons.AmmoType);
-            if (ammoDef == null)
-                return false;
-
-            int ammoGive = definition.Properties.Weapons.AmmoGive;
-            if (flags.HasValue && (flags.Value.Dropped() || definition.Properties.Inventory.AmountModifier == AmountModifier.Dropped) && definition.Properties.Weapons.DroppedAmmoGive.HasValue)
-            {
-                ammoGive = definition.Properties.Weapons.DroppedAmmoGive.Value;
-                flags = null;
-            }
-
-            if (definition.Properties.Weapons.DeathmatchAmmoGive.HasValue && definition.Properties.Inventory.AmountModifier == AmountModifier.Deathmatch)
-            {
-                ammoGive = definition.Properties.Weapons.DeathmatchAmmoGive.Value;
-                flags = null;
-            }
-
-            bool gavePrimary = ammoGive > 0 && AddAmmo(ammoDef, definition, ammoGive, flags, autoSwitchWeapon);
-            bool gaveSecondary = false;
-            if (!string.IsNullOrEmpty(definition.Properties.Weapons.AmmoType2) &&
-                definition.Properties.Weapons.AmmoGive2 > 0 &&
-                !definition.Properties.Weapons.AmmoType2.Equals(definition.Properties.Weapons.AmmoType, StringComparison.OrdinalIgnoreCase))
-            {
-                var ammoDef2 = WorldStatic.EntityManager.DefinitionComposer.GetAmmoDefinition(definition.Properties.Weapons.AmmoType2);
-                if (ammoDef2 != null)
-                    gaveSecondary = AddAmmo(ammoDef2, definition, definition.Properties.Weapons.AmmoGive2, flags, autoSwitchWeapon: false);
-            }
-            return gavePrimary || gaveSecondary;
-
-        }
+            return GiveWeaponAmmo(definition, flags, autoSwitchWeapon, weaponAmmoGive1, weaponAmmoGive2);
 
         if (definition.IsType(Inventory.BackPackBaseClassName))
         {
@@ -2062,6 +2049,43 @@ public class Player : Entity
             return AddAmmo(definition, null, amount, flags, autoSwitchWeapon);
 
         return Inventory.Add(definition, amount, flags);
+    }
+
+    public bool GiveWeaponAmmo(EntityDefinition definition, EntityFlags? flags = null, bool autoSwitchWeapon = false,
+        int? weaponAmmoGive1 = null, int? weaponAmmoGive2 = null)
+    {
+        if (!IsWeapon(definition))
+            return false;
+
+        var ammoDef = WorldStatic.EntityManager.DefinitionComposer.GetAmmoDefinition(definition.Properties.Weapons.AmmoType);
+        if (ammoDef == null)
+            return false;
+
+        int ammoGive = weaponAmmoGive1 ?? definition.Properties.Weapons.AmmoGive;
+        if (!weaponAmmoGive1.HasValue && flags.HasValue && (flags.Value.Dropped() || definition.Properties.Inventory.AmountModifier == AmountModifier.Dropped) && definition.Properties.Weapons.DroppedAmmoGive.HasValue)
+        {
+            ammoGive = definition.Properties.Weapons.DroppedAmmoGive.Value;
+            flags = null;
+        }
+
+        if (!weaponAmmoGive1.HasValue && definition.Properties.Weapons.DeathmatchAmmoGive.HasValue && definition.Properties.Inventory.AmountModifier == AmountModifier.Deathmatch)
+        {
+            ammoGive = definition.Properties.Weapons.DeathmatchAmmoGive.Value;
+            flags = null;
+        }
+
+        bool gavePrimary = ammoGive > 0 && AddAmmo(ammoDef, definition, ammoGive, flags, autoSwitchWeapon);
+        bool gaveSecondary = false;
+        int ammoGive2 = weaponAmmoGive2 ?? definition.Properties.Weapons.AmmoGive2;
+        if (!string.IsNullOrEmpty(definition.Properties.Weapons.AmmoType2) &&
+            ammoGive2 > 0 &&
+            !definition.Properties.Weapons.AmmoType2.Equals(definition.Properties.Weapons.AmmoType, StringComparison.OrdinalIgnoreCase))
+        {
+            var ammoDef2 = WorldStatic.EntityManager.DefinitionComposer.GetAmmoDefinition(definition.Properties.Weapons.AmmoType2);
+            if (ammoDef2 != null)
+                gaveSecondary = AddAmmo(ammoDef2, definition, ammoGive2, flags, autoSwitchWeapon: false);
+        }
+        return gavePrimary || gaveSecondary;
     }
 
     private bool AddAmmo(EntityDefinition ammoDef, EntityDefinition? weaponDef, int amount, EntityFlags? flags, bool autoSwitchWeapon)
@@ -2573,7 +2597,8 @@ public class Player : Entity
         return true;
     }
 
-    public bool GiveWeapon(EntityDefinition definition, EntityFlags? flags = null, bool giveDefaultAmmo = true, bool autoSwitch = true, int amount = -1)
+    public bool GiveWeapon(EntityDefinition definition, EntityFlags? flags = null, bool giveDefaultAmmo = true, bool autoSwitch = true, int amount = -1,
+        int? weaponAmmoGive1 = null, int? weaponAmmoGive2 = null)
     {
         if (!IsWeapon(definition))
             return false;
@@ -2585,7 +2610,7 @@ public class Player : Entity
         {
             Weapon? addedWeapon = Inventory.Weapons.Add(definition, this);
             if (giveDefaultAmmo)
-                GiveItemBase(definition, flags, autoSwitch);
+                GiveItemBase(definition, flags, autoSwitch, weaponAmmoGive1: weaponAmmoGive1, weaponAmmoGive2: weaponAmmoGive2);
 
             if (addedWeapon != null)
             {
@@ -2603,7 +2628,7 @@ public class Player : Entity
             {
                 existing.Amount = Math.Min(existing.Amount + giveAmount, maxAmount);
                 if (giveDefaultAmmo)
-                    GiveItemBase(definition, flags, autoSwitchWeapon: false);
+                    GiveItemBase(definition, flags, autoSwitchWeapon: false, weaponAmmoGive1: weaponAmmoGive1, weaponAmmoGive2: weaponAmmoGive2);
                 return true;
             }
         }
@@ -2907,9 +2932,10 @@ public class Player : Entity
 
     public override bool Damage(Entity? source, int damage, bool setPainState, DamageType damageType, DamageEntityOptions options = DamageEntityOptions.Default, string? customDamageType = null)
     {
-        bool foilInvul = source != null && (source.ZDoomFlags & ZDoomEntityFlags.FoilInvul) != 0;
+        bool forced = (options & DamageEntityOptions.Forced) != 0;
+        bool foilInvul = forced || (source != null && (source.ZDoomFlags & ZDoomEntityFlags.FoilInvul) != 0);
         bool godMode2 = (ScriptCheatsMask & 131072) != 0;
-        if (godMode2 || (!foilInvul && (Inventory.IsPowerupActive(PowerupType.Invulnerable) || (ScriptCheatsMask & 2) != 0) && damage < KillDamage))
+        if ((!forced && godMode2) || (!foilInvul && (Inventory.IsPowerupActive(PowerupType.Invulnerable) || (ScriptCheatsMask & 2) != 0) && damage < KillDamage))
             return false;
 
         if (Sector.SectorSpecialType == ZDoomSectorSpecialType.DamageEnd && damage >= Health)
@@ -2917,12 +2943,13 @@ public class Player : Entity
 
         if (damage < KillDamage)
         {
-            damage = WorldStatic.World.SkillDefinition.GetDamage(damage);
-            if (damageType != DamageType.Drowning)
+            if (!forced)
+                damage = WorldStatic.World.SkillDefinition.GetDamage(damage);
+            if (damageType != DamageType.Drowning && (options & DamageEntityOptions.NoArmor) == 0 && !forced)
                 damage = ApplyArmorDamage(damage);
         }
 
-        bool foilBuddha = source != null && (source.ZDoomFlags & ZDoomEntityFlags.FoilBuddha) != 0;
+        bool foilBuddha = forced || (source != null && (source.ZDoomFlags & ZDoomEntityFlags.FoilBuddha) != 0);
         bool buddha = !foilBuddha && ((ScriptCheatsMask & 262144) != 0 || (((ScriptCheatsMask & 32768) != 0 || Inventory.IsPowerupActive(PowerupType.Buddha)) && damage < KillDamage));
         if (buddha && damage >= Health && Health > 0)
         {

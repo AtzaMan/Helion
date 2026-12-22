@@ -183,7 +183,7 @@ public static partial class ZScriptNativeRegistry
                 rc = 1;
                 int idx = args.Length > 0 ? GetTextureIndex(args[0]) : 0;
                 var rt = GetRuntime(vm);
-                res[0] = ZScriptValue.FromString(rt != null && rt.TryGetTextureInfo(idx, out string name, out int _, out int _) ? name : string.Empty);
+                res[0] = ZScriptValue.FromString(rt != null && rt.TryGetTextureName(idx, out string name) ? name : string.Empty);
             }, ("tex", ZScriptType.Null, null));
 
         AddMultiReturnMethod(texManCls, "GetSize", [ZScriptType.Int, ZScriptType.Int], ZScriptScope.Data, ZScriptModifiers.Static,

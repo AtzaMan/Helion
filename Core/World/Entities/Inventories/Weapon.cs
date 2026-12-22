@@ -585,6 +585,9 @@ public class Weapon : InventoryItem, ITickable
 
     public void Tick()
     {
+        if (Owner.IsDisposed || Owner.PlayerState == PlayerState.Ignore || !ReferenceEquals(Owner.AnimationWeapon, this))
+            return;
+
         ReadyState = false;
         ReadyToFire = false;
         ReadyToAltFire = false;
@@ -599,6 +602,9 @@ public class Weapon : InventoryItem, ITickable
         TickOverlays(doubleSpeed, belowWeapon: true);
         Owner.WeaponFlashState = false;
 
+        if (Owner.IsDisposed || Owner.PlayerState == PlayerState.Ignore || !ReferenceEquals(Owner.AnimationWeapon, this))
+            return;
+
         if (FrameState.CurrentTick == 1 || (doubleSpeed && FrameState.CurrentTick == 2))
             ClearOverlaySpriteOverrides(1);
         int prevLayer = FrameState.ActivePlayerSpriteLayer;
@@ -611,6 +617,9 @@ public class Weapon : InventoryItem, ITickable
         {
             FrameState.ActivePlayerSpriteLayer = prevLayer;
         }
+
+        if (Owner.IsDisposed || Owner.PlayerState == PlayerState.Ignore || !ReferenceEquals(Owner.AnimationWeapon, this))
+            return;
 
         Owner.WeaponFlashState = true;
         if (OverlayMeta != null && OverlayMeta.TryGetValue(1000, out var flashMeta))
@@ -632,8 +641,18 @@ public class Weapon : InventoryItem, ITickable
         {
             FrameState.ActivePlayerSpriteLayer = prevLayer;
         }
+
+        if (Owner.IsDisposed || Owner.PlayerState == PlayerState.Ignore || !ReferenceEquals(Owner.AnimationWeapon, this))
+        {
+            Owner.WeaponFlashState = false;
+            return;
+        }
+
         TickOverlays(doubleSpeed, belowWeapon: false);
         Owner.WeaponFlashState = false;
+
+        if (Owner.IsDisposed || Owner.PlayerState == PlayerState.Ignore || !ReferenceEquals(Owner.AnimationWeapon, this))
+            return;
 
         if (m_pendingActionStateFrame >= 0)
         {
@@ -694,6 +713,9 @@ public class Weapon : InventoryItem, ITickable
         int prevLayer = FrameState.ActivePlayerSpriteLayer;
         for (int i = 0; i < m_overlayKeysBuffer.Count; i++)
         {
+            if (Owner.IsDisposed || Owner.PlayerState == PlayerState.Ignore || !ReferenceEquals(Owner.AnimationWeapon, this))
+                break;
+
             int key = m_overlayKeysBuffer[i];
             if (!Overlays.TryGetValue(key, out var ov))
                 continue;
@@ -778,14 +800,14 @@ public class Weapon : InventoryItem, ITickable
             {
                 Layer = kv.Key,
                 Frame = kv.Value.ToFrameStateModel(),
-                OffsetX = meta.Offset.X,
-                OffsetY = meta.Offset.Y,
-                ScaleX = meta.Scale.X,
-                ScaleY = meta.Scale.Y,
-                PivotX = meta.Pivot.X,
-                PivotY = meta.Pivot.Y,
-                Rotation = meta.Rotation,
-                Alpha = meta.Alpha,
+                OffsetX = Entity.SanitizeFinite(meta.Offset.X),
+                OffsetY = Entity.SanitizeFinite(meta.Offset.Y),
+                ScaleX = Entity.SanitizeFinite(meta.Scale.X, 1.0),
+                ScaleY = Entity.SanitizeFinite(meta.Scale.Y, 1.0),
+                PivotX = Entity.SanitizeFinite(meta.Pivot.X),
+                PivotY = Entity.SanitizeFinite(meta.Pivot.Y),
+                Rotation = Entity.SanitizeFinite(meta.Rotation),
+                Alpha = Entity.SanitizeFiniteFloat(meta.Alpha, 1.0f),
                 Flags = meta.Flags,
                 RenderStyle = (int)meta.RenderStyle,
                 SpriteIndexOverride = meta.SpriteIndexOverride >= 0 ? meta.SpriteIndexOverride : null,

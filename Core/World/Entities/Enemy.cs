@@ -586,6 +586,9 @@ public partial class Entity
             distance /= SlowTickMultiplier;
 
         distance = Math.Min(distance, MinMissileChance);
+        double aggressiveness = Math.Clamp(WorldStatic.World.SkillDefinition.MonsterAggressiveness, 0.0, 1.0);
+        if (aggressiveness > 0.0)
+            distance *= 1.0 - aggressiveness;
         return WorldStatic.Random.NextByte() >= distance;
     }
 

@@ -14,6 +14,8 @@ public class TryMoveData
     public bool HasTouchy;
     public bool HasDropOff3D;
     public bool RipperStoppedBySpecialMissileHit;
+    public bool SpecialMissileHitHandled;
+    public bool SkipDefaultMissileDamage;
     public double LowestCeilingZ;
     public double HighestFloorZ;
     // The highest valid floor the entity can step up to. Required to correctly validate 3D block checks so blocking lines are correct. (used for impact lines and player wall sliding)
@@ -41,6 +43,8 @@ public class TryMoveData
         HasTouchy = false;
         HasDropOff3D = false;
         RipperStoppedBySpecialMissileHit = false;
+        SpecialMissileHitHandled = false;
+        SkipDefaultMissileDamage = false;
         IntersectEntities2D.Clear();
         IntersectSpecialLines.Clear();
         ImpactSpecialLines.Clear();

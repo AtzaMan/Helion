@@ -265,11 +265,19 @@ public static partial class ZScriptNativeRegistry
         AddField(actorCls, "tid", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(GetEntity(self)?.ThingId ?? 0), readOnly: true);
         AddField(actorCls, "floorz", ZScriptType.Double, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromFloat(GetEntity(self)?.HighestFloorZ ?? 0),
-            (_, self, val) => { if (GetEntity(self) is Entity e) e.HighestFloorZ = val.AsDouble(); });
+            (vm, self) =>
+            {
+                if (vm.TraceTickPurity) vm.TraceReadPosition = true;
+                return ZScriptValue.FromFloat(GetEntity(self)?.HighestFloorZ ?? 0);
+            },
+            (_, self, val) => { if (GetEntity(self) is Entity e) e.HighestFloorZ = val.AsDouble(); }).IsTickQuiescencePure = true;
         AddField(actorCls, "ceilingz", ZScriptType.Double, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromFloat(GetEntity(self)?.LowestCeilingZ ?? 0),
-            (_, self, val) => { if (GetEntity(self) is Entity e) e.LowestCeilingZ = val.AsDouble(); });
+            (vm, self) =>
+            {
+                if (vm.TraceTickPurity) vm.TraceReadPosition = true;
+                return ZScriptValue.FromFloat(GetEntity(self)?.LowestCeilingZ ?? 0);
+            },
+            (_, self, val) => { if (GetEntity(self) is Entity e) e.LowestCeilingZ = val.AsDouble(); }).IsTickQuiescencePure = true;
 
         // Special args[5] array on Actor (used by DynamicLight / Spotlight / special actors)
         AddField(actorCls, "args", ZScriptType.ForArray(ZScriptType.Int), ZScriptScope.Play,
@@ -372,8 +380,8 @@ public static partial class ZScriptNativeRegistry
         AddActorFlagBit(actorCls, "bBRIGHT", ZScriptNativeFieldFastKind.ActorFlags3Bit, FlagValue.Flag4, (e, v) => e.Flags.SetBright(v));
         AddActorFlagBit(actorCls, "bINVULNERABLE", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag12, (e, v) => e.Flags.SetInvulnerable(v));
         AddActorFlag(actorCls, "bNODAMAGE", e => e.ScriptNoDamage, (e, v) => e.ScriptNoDamage = v);
-        AddActorFlag(actorCls, "bNOPAIN", e => e.ScriptNoPain, (e, v) => e.ScriptNoPain = v);
-        AddActorFlag(actorCls, "bFRIGHTENED", e => e.ScriptFrightened, (e, v) => e.ScriptFrightened = v);
+        AddActorFlag(actorCls, "bNOPAIN", e => e.ScriptNoPain, (e, v) => e.ScriptNoPain = v).IsTickQuiescencePure = true;
+        AddActorFlag(actorCls, "bFRIGHTENED", e => e.ScriptFrightened, (e, v) => e.ScriptFrightened = v).IsTickQuiescencePure = true;
         AddActorFlagBit(actorCls, "bMISSILEMORE", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag28, (e, v) => e.Flags.SetMissileMore(v));
         AddActorFlagBit(actorCls, "bMISSILEEVENMORE", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag29, (e, v) => e.Flags.SetMissileEvenMore(v));
         AddActorFlagBit(actorCls, "bNORADIUSDMG", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag26, (e, v) => e.Flags.SetNoRadiusDmg(v));
@@ -482,7 +490,14 @@ public static partial class ZScriptNativeRegistry
                     return;
                 var pos = args.Length > 1 && args[1].RefVal is ZScriptVec3 v ? v.ToVec3D() : Vec3D.Zero;
                 bool skipReplacement = args.Length <= 2 || args[2].AsInt() == 0; // NO_REPLACE = 0, ALLOW_REPLACE = 1
-                var entity = rt.World.EntityManager.Create(clsName, pos, skipReplacement: skipReplacement);
+                var entity = rt.World.EntityManager.Create(clsName, pos, skipReplacement: skipReplacement,
+                    beforeInit: e =>
+                    {
+                        // Match GZDoom Inventory::BeginPlay(): dynamically spawned Inventory items
+                        // start with bDropped = true unless a spawner explicitly clears it.
+                        if (e.Definition.IsInventory)
+                            e.Flags.SetDropped();
+                    });
                 if (entity != null)
                     res[0] = ZScriptValue.FromRef(rt.GetOrWrapEntity(entity));
             },
@@ -1290,9 +1305,9 @@ public static partial class ZScriptNativeRegistry
         return null;
     }
 
-    private static void AddActorFlag(ZScriptClass actorCls, string name, Func<Entity, bool> getter, Action<Entity, bool> setter, bool wakeOnChange = true)
+    private static ZScriptFieldInfo AddActorFlag(ZScriptClass actorCls, string name, Func<Entity, bool> getter, Action<Entity, bool> setter, bool wakeOnChange = true)
     {
-        AddField(actorCls, name, ZScriptType.Bool, ZScriptScope.Play,
+        return AddField(actorCls, name, ZScriptType.Bool, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromBool(GetEntity(self) is Entity e && getter(e)),
             (_, self, val) =>
             {

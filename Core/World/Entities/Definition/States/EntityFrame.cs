@@ -16,7 +16,31 @@ public enum FastActionKind : byte
     ClosetLook = 2,
     JumpIf = 3,
     JumpIfInventory = 4,
-    CheckSight = 5
+    CheckSight = 5,
+    Jump = 6
+}
+
+public sealed class IdleLookCycleInfo
+{
+    public static readonly IdleLookCycleInfo NotIdle = new(false, false, null, null);
+    public static readonly IdleLookCycleInfo Pure = new(true, false, null, null);
+
+    public readonly bool IsIdleLookCycle;
+    public readonly bool NeedsDryWater;
+    public readonly (string ItemName, int MinAmount)[]? RequiredAbsentInventory;
+    public readonly EntityFrame[]? IdempotentScriptFrames;
+
+    public bool IsUnconditionallyPure =>
+        IsIdleLookCycle && !NeedsDryWater && RequiredAbsentInventory == null && IdempotentScriptFrames == null;
+
+    public IdleLookCycleInfo(bool isIdleLookCycle, bool needsDryWater,
+        (string ItemName, int MinAmount)[]? requiredAbsentInventory, EntityFrame[]? idempotentScriptFrames)
+    {
+        IsIdleLookCycle = isIdleLookCycle;
+        NeedsDryWater = needsDryWater;
+        RequiredAbsentInventory = requiredAbsentInventory;
+        IdempotentScriptFrames = idempotentScriptFrames;
+    }
 }
 
 public class EntityFrame
@@ -71,41 +95,58 @@ public class EntityFrame
     internal ZScriptCompiledProgram? CachedDecorateArgsProgram;
     internal ZScriptValue[]? CachedDecorateScriptArgs;
     internal bool CachedDecorateArgsDynamic;
-    private sbyte m_pureIdleLookCycleCache;
-    private int m_pureIdleLookDefId = -1;
-    private sbyte m_pureIdleLookDefCache;
+    private IdleLookCycleInfo? m_idleLookCycleCache;
+    private int m_idleLookDefId = -1;
+    private IdleLookCycleInfo? m_idleLookDefCache;
     private sbyte m_pureVisualCycleCache;
     internal GldefsDefinition? CachedFrameLightGldefs;
 
-    public bool IsPureIdleLookCycle() => IsPureIdleLookCycle(null);
+    public bool IsPureIdleLookCycle() => GetIdleLookCycleInfo(null).IsUnconditionallyPure;
 
-    public bool IsPureIdleLookCycle(EntityDefinition? def)
+    public bool IsPureIdleLookCycle(EntityDefinition? def) => GetIdleLookCycleInfo(def).IsUnconditionallyPure;
+
+    public IdleLookCycleInfo GetIdleLookCycleInfo(EntityDefinition? def)
     {
-        sbyte cached = m_pureIdleLookCycleCache;
-        if (cached != 0)
-            return cached > 0;
+        if (m_idleLookCycleCache != null)
+            return m_idleLookCycleCache;
 
-        if (def != null && m_pureIdleLookDefId == def.Id && m_pureIdleLookDefCache != 0)
-            return m_pureIdleLookDefCache > 0;
+        if (def != null && m_idleLookDefId == def.Id && m_idleLookDefCache != null)
+            return m_idleLookDefCache;
 
-        bool result = ComputePureIdleLookCycle(def, out bool usedDef);
+        var info = ComputeIdleLookCycleInfo(def, out bool usedDef);
         if (!usedDef)
         {
-            m_pureIdleLookCycleCache = result ? (sbyte)1 : (sbyte)-1;
+            m_idleLookCycleCache = info;
         }
         else if (def != null)
         {
-            m_pureIdleLookDefId = def.Id;
-            m_pureIdleLookDefCache = result ? (sbyte)1 : (sbyte)-1;
+            m_idleLookDefId = def.Id;
+            m_idleLookDefCache = info;
         }
-        return result;
+        return info;
     }
 
-    private bool ComputePureIdleLookCycle(EntityDefinition? def, out bool usedDef)
+    private static bool IsShortLoopFreeScript(VmFunction? fn)
+    {
+        if (fn == null || fn.Code.Length == 0 || fn.Code.Length > 24)
+            return false;
+        var code = fn.Code;
+        for (int i = 0; i < code.Length; i++)
+        {
+            var op = code[i].Op;
+            if (op == VmOpcode.Jmp && code[i].S24 <= 0)
+                return false;
+            if ((op == VmOpcode.JmpIfFalse || op == VmOpcode.JmpIfTrue) && code[i].S16 <= 0)
+                return false;
+        }
+        return true;
+    }
+
+    private IdleLookCycleInfo ComputeIdleLookCycleInfo(EntityDefinition? def, out bool usedDef)
     {
         usedDef = false;
         if (Ticks <= 0 || IsNullFrame)
-            return false;
+            return IdleLookCycleInfo.NotIdle;
 
         var frames = m_table.Frames;
         Span<int> visited = stackalloc int[64];
@@ -114,6 +155,9 @@ public class EntityFrame
 
         visited[visitedCount++] = MasterFrameIndex;
         bool hasPositiveLook = false;
+        bool needsDryWater = false;
+        List<(string ItemName, int MinAmount)>? requiredAbsentInv = null;
+        List<EntityFrame>? scriptFrames = null;
 
         while (qHead < visitedCount)
         {
@@ -121,14 +165,24 @@ public class EntityFrame
             var cur = frames[curIdx];
 
             if (cur.IsNullFrame || cur.Ticks < 0 || cur.RandomTicksMin >= 0 ||
-                cur.ScriptAction != null || cur.ScriptActionMethod != null ||
                 cur.BranchType is ActorStateBranch.Stop or ActorStateBranch.Fail or ActorStateBranch.Wait)
-                return false;
+                return IdleLookCycleInfo.NotIdle;
 
             if (cur.Ticks == 0 && cur.NextFrameIndex == curIdx)
-                return false;
+                return IdleLookCycleInfo.NotIdle;
 
-            if (cur.ActionFunction != null)
+            if (cur.ScriptAction != null || cur.ScriptActionMethod != null)
+            {
+                if (cur.Ticks != 0 || cur.ActionFunction != null)
+                    return IdleLookCycleInfo.NotIdle;
+                var fn = cur.ScriptAction ?? cur.ScriptActionMethod?.Bytecode;
+                if (!IsShortLoopFreeScript(fn))
+                    return IdleLookCycleInfo.NotIdle;
+                scriptFrames ??= new List<EntityFrame>(2);
+                if (!scriptFrames.Contains(cur))
+                    scriptFrames.Add(cur);
+            }
+            else if (cur.ActionFunction != null)
             {
                 if (cur.FastAction == FastActionKind.Look)
                 {
@@ -138,31 +192,99 @@ public class EntityFrame
                 else if (cur.FastAction == FastActionKind.CheckSight)
                 {
                     usedDef = true;
-                    if (def == null || !EntityActionFunctions.TryResolveStaticJumpTarget(cur, def, 0, out int jumpIdx) ||
-                        (uint)jumpIdx >= (uint)frames.Count || (cur.Ticks == 0 && jumpIdx == curIdx))
-                        return false;
+                    if (def == null)
+                        return IdleLookCycleInfo.NotIdle;
 
-                    bool seenJump = false;
-                    for (int i = 0; i < visitedCount; i++)
+                    // If the target label does not exist on this actor (e.g. typoed state label),
+                    // A_CheckSight safely falls through to NextFrameIndex.
+                    if (EntityActionFunctions.TryResolveStaticJumpTarget(cur, def, 0, out int jumpIdx))
                     {
-                        if (visited[i] == jumpIdx) { seenJump = true; break; }
+                        if ((uint)jumpIdx >= (uint)frames.Count || (cur.Ticks == 0 && jumpIdx == curIdx))
+                            return IdleLookCycleInfo.NotIdle;
+
+                        bool seenJump = false;
+                        for (int i = 0; i < visitedCount; i++)
+                        {
+                            if (visited[i] == jumpIdx) { seenJump = true; break; }
+                        }
+                        if (!seenJump)
+                        {
+                            if (visitedCount >= 64)
+                                return IdleLookCycleInfo.NotIdle;
+                            visited[visitedCount++] = jumpIdx;
+                        }
                     }
-                    if (!seenJump)
+                }
+                else if (cur.FastAction == FastActionKind.Jump)
+                {
+                    usedDef = true;
+                    if (def == null || cur.Args.Count < 2)
+                        return IdleLookCycleInfo.NotIdle;
+
+                    for (int a = 1; a < cur.Args.Count; a++)
                     {
-                        if (visitedCount >= 64)
-                            return false;
-                        visited[visitedCount++] = jumpIdx;
+                        if (!EntityActionFunctions.TryResolveStaticJumpTarget(cur, def, a, out int jumpIdx) ||
+                            (uint)jumpIdx >= (uint)frames.Count || (cur.Ticks == 0 && jumpIdx == curIdx))
+                            return IdleLookCycleInfo.NotIdle;
+
+                        bool seenJump = false;
+                        for (int i = 0; i < visitedCount; i++)
+                        {
+                            if (visited[i] == jumpIdx) { seenJump = true; break; }
+                        }
+                        if (!seenJump)
+                        {
+                            if (visitedCount >= 64)
+                                return IdleLookCycleInfo.NotIdle;
+                            visited[visitedCount++] = jumpIdx;
+                        }
+                    }
+                }
+                else if (cur.FastAction == FastActionKind.JumpIfInventory && EntityActionFunctions.IsClosetSafeConditionalJump(cur))
+                {
+                    string itemName = cur.Args.GetString(0);
+                    int reqAmt = cur.Args.Values[1] is int ri ? ri : (int)(double)cur.Args.Values[1];
+                    if (string.IsNullOrEmpty(itemName) || reqAmt <= 0)
+                        return IdleLookCycleInfo.NotIdle;
+                    requiredAbsentInv ??= new List<(string, int)>(2);
+                    bool dup = false;
+                    for (int i = 0; i < requiredAbsentInv.Count; i++)
+                    {
+                        if (requiredAbsentInv[i].ItemName.Equals(itemName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (reqAmt < requiredAbsentInv[i].MinAmount)
+                                requiredAbsentInv[i] = (itemName, reqAmt);
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup)
+                        requiredAbsentInv.Add((itemName, reqAmt));
+                }
+                else if (cur.FastAction == FastActionKind.JumpIf)
+                {
+                    if (EntityActionFunctions.IsClosetSafeConditionalJump(cur))
+                    {
+                        // Constant false or zero-args-only expression: always falls through when Args == 0.
+                    }
+                    else if (EntityActionFunctions.IsDryWaterOnlyJumpIf(cur))
+                    {
+                        needsDryWater = true;
+                    }
+                    else
+                    {
+                        return IdleLookCycleInfo.NotIdle;
                     }
                 }
                 else
                 {
-                    return false;
+                    return IdleLookCycleInfo.NotIdle;
                 }
             }
 
             int nextIdx = cur.NextFrameIndex;
             if ((uint)nextIdx >= (uint)frames.Count)
-                return false;
+                return IdleLookCycleInfo.NotIdle;
 
             bool seenNext = false;
             for (int i = 0; i < visitedCount; i++)
@@ -172,13 +294,13 @@ public class EntityFrame
             if (!seenNext)
             {
                 if (visitedCount >= 64)
-                    return false;
+                    return IdleLookCycleInfo.NotIdle;
                 visited[visitedCount++] = nextIdx;
             }
         }
 
         if (!hasPositiveLook)
-            return false;
+            return IdleLookCycleInfo.NotIdle;
 
         // Verify no zero-tick cycle exists along NextFrame edges
         for (int i = 0; i < visitedCount; i++)
@@ -191,12 +313,19 @@ public class EntityFrame
             while (walk.Ticks == 0)
             {
                 if (++step > 16)
-                    return false;
+                    return IdleLookCycleInfo.NotIdle;
                 walk = walk.NextFrame;
             }
         }
 
-        return true;
+        if (!needsDryWater && requiredAbsentInv == null && scriptFrames == null)
+            return IdleLookCycleInfo.Pure;
+
+        return new IdleLookCycleInfo(
+            true,
+            needsDryWater,
+            requiredAbsentInv?.ToArray(),
+            scriptFrames?.ToArray());
     }
 
     public bool IsPureVisualCycle()

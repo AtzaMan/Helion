@@ -760,14 +760,52 @@ public static partial class EntityActionFunctions
         if (check == null || check.IsDisposed)
             return;
 
-        bool absPos = (flags & 1) != 0;
-        double ca = Math.Cos(check.AngleRadians), sa = Math.Sin(check.AngleRadians);
-        Vec3D pos = absPos
-            ? new Vec3D(xofs, yofs, zofs)
-            : new Vec3D(check.Position.X + ca * xofs + sa * yofs, check.Position.Y + sa * xofs - ca * yofs, check.Position.Z + zofs);
+        const int CbfNoLines = 1;
+        const int CbfSetTarget = 2;
+        const int CbfSetMaster = 4;
+        const int CbfSetTracer = 8;
+        const int CbfSetOnPtr = 16;
+        const int CbfDropoff = 32;
+        const int CbfNoActors = 64;
+        const int CbfAbsoluteAngle = 128;
+        const int CbfAbsolutePos = 256;
+        const int CbfReplaceTarget = 512;
+        const int CbfReplaceMaster = 1024;
+        const int CbfReplaceTracer = 2048;
 
-        if (WorldStatic.World.IsPositionBlocked(check, pos))
+        Vec3D pos;
+        if ((flags & CbfAbsolutePos) != 0)
+        {
+            pos = new Vec3D(xofs, yofs, zofs);
+        }
+        else if ((flags & CbfAbsoluteAngle) != 0)
+        {
+            pos = new Vec3D(check.Position.X + xofs, check.Position.Y + yofs, check.Position.Z + zofs);
+        }
+        else
+        {
+            double ca = Math.Cos(check.AngleRadians), sa = Math.Sin(check.AngleRadians);
+            pos = new Vec3D(check.Position.X + ca * xofs + sa * yofs, check.Position.Y + sa * xofs - ca * yofs, check.Position.Z + zofs);
+        }
+
+        bool checkActors = (flags & CbfNoActors) == 0;
+        bool checkLines = (flags & CbfNoLines) == 0;
+        bool checkDropoff = (flags & CbfDropoff) != 0;
+
+        if (WorldStatic.World.IsPositionBlocked(check, pos, checkActors, checkLines, checkDropoff, out Entity? blockingEntity))
+        {
+            if (blockingEntity != null)
+            {
+                Entity receiver = (flags & CbfSetOnPtr) != 0 ? check : entity;
+                if ((flags & CbfSetTarget) != 0 && ((flags & CbfReplaceTarget) != 0 || receiver.Target() == null))
+                    receiver.SetTarget(blockingEntity);
+                if ((flags & CbfSetMaster) != 0 && ((flags & CbfReplaceMaster) != 0 || receiver.Master() == null))
+                    receiver.SetMaster(blockingEntity);
+                if ((flags & CbfSetTracer) != 0 && ((flags & CbfReplaceTracer) != 0 || receiver.Tracer() == null))
+                    receiver.SetTracer(blockingEntity);
+            }
             RequestStateJump(entity, args, 0);
+        }
     }
 
     private static void ZD_CheckForReload(Entity entity)

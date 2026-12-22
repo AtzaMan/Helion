@@ -67,7 +67,12 @@ public class SkillDef
         return (int)(amount * AmmoFactor * multiplier);
     }
 
-    public int GetDamage(int damage) => (int)(damage * DamageFator);
+    public int GetDamage(int damage)
+    {
+        if (damage <= 0 || DamageFator <= 0.0)
+            return 0;
+        return Math.Max(1, (int)(damage * DamageFator));
+    }
 
     public bool IsFastMonsters(IConfig config) => config.Game.FastMonsters || FastMonsters;
 }

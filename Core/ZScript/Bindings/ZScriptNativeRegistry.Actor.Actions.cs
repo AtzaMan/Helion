@@ -162,15 +162,22 @@ public static partial class ZScriptNativeRegistry
                 }
             }, ("pitch", ZScriptType.Double, null), ("flags", ZScriptType.Int, ZScriptValue.FromInt(0))).FastKind = ZScriptNativeMethodFastKind.ActorSetPitch;
 
-        AddMethod(actorCls, "A_SetRoll", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
-            (_, self, args, _, out rc) =>
+        var setRollMethod = AddMethod(actorCls, "A_SetRoll", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
+            (vm, self, args, _, out rc) =>
             {
                 rc = 0;
                 if (GetEntity(self) is not Entity e || args.Length == 0) return;
                 double rad = args[0].AsDouble() * ZScriptMath.DegToRad;
                 int flags = args.Length > 1 ? args[1].AsInt() : 0;
+                if (vm.TraceTickPurity && (!ReferenceEquals(e, vm.TraceSelfEntity) || Math.Abs(e.RollRadians - rad) > 1e-6))
+                {
+                    if (vm.TraceCaptureReason) vm.MarkTraceImpure("A_SetRoll:changed");
+                    else vm.TraceImpure = true;
+                }
                 e.SetInterpolatedRoll(rad, interpolate: (flags & 1) != 0);
-            }, ("roll", ZScriptType.Double, null), ("flags", ZScriptType.Int, ZScriptValue.FromInt(0))).FastKind = ZScriptNativeMethodFastKind.ActorSetRoll;
+            }, ("roll", ZScriptType.Double, null), ("flags", ZScriptType.Int, ZScriptValue.FromInt(0)));
+        setRollMethod.FastKind = ZScriptNativeMethodFastKind.ActorSetRoll;
+        setRollMethod.IsTickQuiescencePure = true;
 
         var setScaleMethod = AddMethod(actorCls, "A_SetScale", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action,
             (vm, self, args, _, out rc) =>
@@ -318,8 +325,9 @@ public static partial class ZScriptNativeRegistry
                 rc = 0;
                 if (GetEntity(self) is Entity e)
                 {
-                    float step = args.Length > 0 ? (float)args[0].AsDouble() : 0.1f;
-                    e.Alpha = Math.Min(1.0f, e.Alpha + step);
+                    double step = args.Length > 0 ? args[0].AsDouble() : 0.1;
+                    if (double.IsFinite(step))
+                        e.Alpha = (float)Math.Clamp(e.Alpha + step, 0.0, 1.0);
                 }
             }, ("reduce", ZScriptType.Double, ZScriptValue.FromFloat(0.1)), ("flags", ZScriptType.Int, ZScriptValue.FromInt(0)));
 
@@ -329,10 +337,9 @@ public static partial class ZScriptNativeRegistry
                 rc = 0;
                 if (GetEntity(self) is Entity e)
                 {
-                    float step = args.Length > 0 ? (float)args[0].AsDouble() : 0.1f;
-                    e.Alpha = Math.Max(0.0f, e.Alpha - step);
-                    if (e.Alpha <= 0.0f)
-                        e.World.EntityManager.Destroy(e);
+                    double step = args.Length > 0 ? args[0].AsDouble() : 0.1;
+                    int flags = args.Length > 1 ? args[1].AsInt() : 1;
+                    EntityActionFunctions.ApplyFadeOut(e, step, flags);
                 }
             }, ("reduce", ZScriptType.Double, ZScriptValue.FromFloat(0.1)), ("flags", ZScriptType.Int, ZScriptValue.FromInt(1))).FastKind = ZScriptNativeMethodFastKind.ActorFadeOut;
 
@@ -820,9 +827,12 @@ public static partial class ZScriptNativeRegistry
                             s.SetMaster(e.Master());
                             s.SetTracer(e.Tracer());
                         }
-                        else if ((flags & (16 | 1048576 | 2097152)) == 0)
+                        else
                         {
-                            s.SetMaster(e);
+                            if (s.Flags.Missile())
+                                s.SetTarget(owner);
+                            if ((flags & (16 | 1048576 | 2097152)) == 0)
+                                s.SetMaster(e);
                         }
                         // Explicit SXF_SET* flags override transferred pointers (matching GZDoom A_SpawnItemEx)
                         if ((flags & 16) != 0) // SXF_SETMASTER
@@ -1109,15 +1119,19 @@ public static partial class ZScriptNativeRegistry
             (vm, self, args, _, out rc) =>
             {
                 rc = 0;
-                if (GetEntity(self) is not Entity e) return;
-                var target = e.Target();
-                if (target == null || e.Position.XY.Distance(target.Position.XY) > e.Radius + target.Radius + 44.0) return;
-                int dmg = args.Length > 0 ? args[0].AsInt() : 10;
+                if (GetEntity(self) is not Entity e || e.IsDisposed) return;
+                int dmg = args.Length > 0 ? args[0].AsInt() : 0;
                 string meleeSnd = args.Length > 1 ? ReadStringOrName(vm, args[1]) : string.Empty;
-                if (!string.IsNullOrEmpty(meleeSnd))
-                    e.World.SoundManager.CreateSoundOn(e, meleeSnd, new(e));
-                e.World.DamageEntity(target, e, dmg, DamageType.Normal);
-            });
+                string missSnd = args.Length > 2 ? ReadStringOrName(vm, args[2]) : string.Empty;
+                string? dmgType = args.Length > 3 ? ReadStringOrName(vm, args[3]) : null;
+                bool bleed = args.Length <= 4 || args[4].AsBool();
+                EntityActionFunctions.ExecuteCustomMeleeAttack(e, dmg, meleeSnd, missSnd, dmgType, bleed);
+            },
+            ("damage", ZScriptType.Int, ZScriptValue.Zero),
+            ("meleesound", ZScriptType.Null, ZScriptValue.FromString("")),
+            ("misssound", ZScriptType.Null, ZScriptValue.FromString("")),
+            ("damagetype", ZScriptType.Null, ZScriptValue.FromString("none")),
+            ("bleed", ZScriptType.Bool, ZScriptValue.FromBool(true)));
 
         AddMethod(actorCls, "A_Quake", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Action | ZScriptModifiers.VarArg,
             (vm, self, args, _, out rc) =>
@@ -1438,16 +1452,33 @@ public static partial class ZScriptNativeRegistry
                 if (rt == null || GetEntity(self) is not Entity e || args.Length < 3) return;
                 Entity? checkTarget = args.Length > 3 ? ResolveActorPointer(e, args[3].AsInt()) : e;
                 if (checkTarget == null) return;
+                if (vm.TraceTickPurity)
+                {
+                    if (!ReferenceEquals(checkTarget, vm.TraceSelfEntity))
+                    {
+                        if (vm.TraceCaptureReason) vm.MarkTraceImpure("A_JumpIfInventory:other");
+                        else vm.TraceImpure = true;
+                    }
+                    else
+                    {
+                        vm.TraceReadInventory = true;
+                    }
+                }
                 string item = ReadStringOrName(vm, args[0]);
                 int minAmt = Math.Max(1, args[1].AsInt());
                 if (ZScriptWorldRuntime.CountScriptInventory(checkTarget, item) < minAmt) return;
+                if (vm.TraceTickPurity)
+                {
+                    if (vm.TraceCaptureReason) vm.MarkTraceImpure("A_JumpIfInventory:jumped");
+                    else vm.TraceImpure = true;
+                }
                 var frame = ResolveJumpTarget(vm, self, args[2]);
                 if (frame != null)
                 {
                     vm.PendingStateJump = frame;
                     res[0] = ZScriptValue.FromRef(frame);
                 }
-            }, ("type", ZScriptType.Null, null), ("amount", ZScriptType.Int, ZScriptValue.FromInt(1)), ("state", ZScriptType.Null, null), ("owner", ZScriptType.Int, ZScriptValue.Zero));
+            }, ("type", ZScriptType.Null, null), ("amount", ZScriptType.Int, ZScriptValue.FromInt(1)), ("state", ZScriptType.Null, null), ("owner", ZScriptType.Int, ZScriptValue.Zero)).IsTickQuiescencePure = true;
 
         AddMethod(actorCls, "A_JumpIfInTargetInventory", ZScriptType.State, ZScriptScope.Play, ZScriptModifiers.Action,
             (vm, self, args, res, out rc) =>
@@ -1564,7 +1595,26 @@ public static partial class ZScriptNativeRegistry
                 string mod = args.Length > 3 ? ReadStringOrName(vm, args[3]) : string.Empty;
                 if (mod.Equals("None", StringComparison.OrdinalIgnoreCase))
                     mod = string.Empty;
-                if (target.World.DamageEntity(target, dmgSource, dmg, DamageType.Normal, customDamageType: mod))
+                int dmgFlags = args.Length > 4 ? args[4].AsInt() : 0;
+
+                DamageType dmgType = DamageType.Normal;
+                Thrust thrust = Thrust.HorizontalAndVertical;
+                DamageEntityOptions options = DamageEntityOptions.Default;
+                if (target.World is WorldBase wb && wb.TryGetDamageMobjReentryContext(target, out var reentryType, out var reentryThrust, out var reentryOptions))
+                {
+                    dmgType = reentryType;
+                    thrust = reentryThrust;
+                    options = reentryOptions;
+                }
+
+                if ((dmgFlags & 1) != 0) options |= DamageEntityOptions.NoArmor;     // DMG_NO_ARMOR
+                if ((dmgFlags & 2) != 0) options |= DamageEntityOptions.NoProtect;   // DMG_NO_PROTECT
+                if ((dmgFlags & 4) != 0) options |= DamageEntityOptions.NoFactor;    // DMG_NO_FACTOR
+                if ((dmgFlags & 8) != 0) { options |= DamageEntityOptions.Forced; dmgType = DamageType.AlwaysApply; } // DMG_FORCED
+                if ((dmgFlags & 32) != 0) thrust = Thrust.None;                      // DMG_THRUSTLESS
+                if ((dmgFlags & 64) != 0) options |= DamageEntityOptions.NoPain;     // DMG_NO_PAIN
+
+                if (target.World.DamageEntity(target, dmgSource, dmg, dmgType, thrust, options: options, customDamageType: mod))
                     res[0] = ZScriptValue.FromInt(dmg);
             }, ("inflictor", ZScriptType.ForClass(actorCls), null), ("source", ZScriptType.ForClass(actorCls), null),
                ("damage", ZScriptType.Int, null), ("mod", ZScriptType.Null, ZScriptValue.FromInt(0)),
@@ -1668,6 +1718,12 @@ public static partial class ZScriptNativeRegistry
                 if (takeTarget == null) { res[0] = ZScriptValue.FromBool(false); return; }
                 string type = ReadStringOrName(vm, args[0]);
                 int amt = args.Length > 1 ? args[1].AsInt() : 1;
+                int flags = args.Length > 2 ? args[2].AsInt() : 0;
+                if ((flags & 1) != 0 && takeTarget.PlayerObj is { } takePlr && takePlr.HasInfiniteAmmo())
+                {
+                    res[0] = ZScriptValue.FromBool(false);
+                    return;
+                }
                 res[0] = ZScriptValue.FromBool(rt.TakeScriptInventory(takeTarget, type, amt));
             }, ("type", ZScriptType.Null, null), ("amount", ZScriptType.Int, ZScriptValue.FromInt(1)), ("flags", ZScriptType.Int, ZScriptValue.Zero), ("giveto", ZScriptType.Int, ZScriptValue.Zero));
 

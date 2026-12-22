@@ -21,6 +21,7 @@ public class EntityModel
     public int? RenderFlags;
     public string? ScriptSprite;
     public int? ScriptFrame;
+    public Dictionary<string, double>? ScriptUserVars;
     public EntityBoxModel Box;
     public double SpawnPointX;
     public double SpawnPointY;
@@ -67,5 +68,8 @@ public class EntityModel
     public double? SpotInnerAngle;
     public double? SpotOuterAngle;
     public bool? HasCrashed;
+    public int? ScriptDropAmount;
+    public int? ScriptWeaponAmmoGive1;
+    public int? ScriptWeaponAmmoGive2;
     public List<InventoryItemModel>? ActorInventory;
 }

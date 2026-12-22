@@ -253,7 +253,7 @@ public static partial class ZScriptNativeRegistry
                 if (texVal.RefVal is ZScriptObject)
                 {
                     int texIdx = GetTextureIndex(texVal);
-                    if (texIdx > 0 && rt.TryGetTextureInfo(texIdx, out string resolvedName, out int _, out int _) && !string.IsNullOrEmpty(resolvedName))
+                    if (texIdx > 0 && rt.TryGetTextureName(texIdx, out string resolvedName) && !string.IsNullOrEmpty(resolvedName))
                         texName = resolvedName;
                 }
 

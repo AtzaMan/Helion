@@ -7,7 +7,8 @@ namespace Helion.Util.SerializationContexts;
 [JsonSourceGenerationOptions(
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull | JsonIgnoreCondition.WhenWritingDefault,
     PropertyNameCaseInsensitive = true,
-    IncludeFields = true
+    IncludeFields = true,
+    NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
 )]
 [JsonSerializable(typeof(WorldModel), TypeInfoPropertyName = "WorldModel")]
 [JsonSerializable(typeof(ISpecialModel), TypeInfoPropertyName = "ISpecialModel")]

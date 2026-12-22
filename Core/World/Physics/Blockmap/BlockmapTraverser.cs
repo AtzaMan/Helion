@@ -403,8 +403,12 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
         return SolidBlockTraverse(m_traverseEntity, position, checkZ);
     }
 
-    public bool SolidBlockTraverse(Entity sourceEntity, Vec3D position, bool checkZ)
+    public bool SolidBlockTraverse(Entity sourceEntity, Vec3D position, bool checkZ) =>
+        SolidBlockTraverse(sourceEntity, position, checkZ, out _);
+
+    public bool SolidBlockTraverse(Entity sourceEntity, Vec3D position, bool checkZ, out Entity? blockingEntity)
     {
+        blockingEntity = null;
         int checkCounter = ++WorldStatic.CheckCounter;
         Box3D box3D = new(position, sourceEntity.Radius, sourceEntity.Height);
         Box2D box2D = new(position.X, position.Y, sourceEntity.Radius);
@@ -427,6 +431,7 @@ public class BlockmapTraverser(IWorld world, BlockMap blockmap)
                     if (!EntityOverlap(sourceEntity, entity, box3D, box2D, checkZ))
                         continue;
 
+                    blockingEntity = entity;
                     return false;
                 }
             }

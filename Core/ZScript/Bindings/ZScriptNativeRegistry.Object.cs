@@ -288,11 +288,12 @@ public static partial class ZScriptNativeRegistry
                 if (self is ZScriptThinker t && args.Length > 0)
                 {
                     int newStat = args[0].AsInt();
-                    if (t.StatNum != newStat)
+                    int oldStat = t.StatNum;
+                    if (oldStat != newStat)
                     {
                         t.StatNum = newStat;
                         if (t.NativeHost is Entity)
-                            GetRuntime(vm)?.OnEntityStatNumChanged(t, newStat);
+                            GetRuntime(vm)?.OnEntityStatNumChanged(t, oldStat, newStat);
                         else
                             vm.Thinkers.MarkStatOrderDirty();
                     }

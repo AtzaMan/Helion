@@ -59,8 +59,18 @@ public class EntityManager : IDisposable
     public int WheelTick => m_wheelTick;
     public int TickWheelCount { get; private set; }
 
-    internal Entity? IdleLookHead;
-    public int IdleLookSleepCount { get; private set; }
+    private Entity[] m_idleLookNearEntities = new Entity[256];
+    private ulong[] m_idleLookNearMasks = new ulong[256];
+    private ulong m_idleLookNearUnionMask;
+    private Entity[] m_idleLookFarEntities = new Entity[1024];
+    private ulong[] m_idleLookFarMasks = new ulong[1024];
+    private ulong m_idleLookFarUnionMask;
+    private Entity[] m_idleLookRejectEntities = new Entity[1024];
+    private int[] m_idleLookRejectSectorIds = new int[1024];
+    public int IdleLookNearCount { get; private set; }
+    public int IdleLookFarCount { get; private set; }
+    public int IdleLookRejectCount { get; private set; }
+    public int IdleLookSleepCount => IdleLookNearCount + IdleLookFarCount + IdleLookRejectCount;
 
     internal Entity? TickNextEntity;
     public Entity? ActiveTickHead;
@@ -282,7 +292,7 @@ public class EntityManager : IDisposable
         return m_tickWheelHeads[wheelTick & TickWheelMask];
     }
 
-    public void AddToIdleLookSleep(Entity entity)
+    public void AddToIdleLookSleep(Entity entity, bool isFar = false, ulong rayMask = ulong.MaxValue, bool isReject = false)
     {
         if (entity.IsDisposed || entity.IsInIdleLookSleep)
             return;
@@ -292,38 +302,117 @@ public class EntityManager : IDisposable
         if (entity.IsTickActive)
             RemoveFromActiveTickList(entity);
 
-        entity.IsInIdleLookSleep = true;
-        entity.IdleLookPrevious = null;
-        entity.IdleLookNext = IdleLookHead;
-        if (IdleLookHead != null)
-            IdleLookHead.IdleLookPrevious = entity;
-        IdleLookHead = entity;
-        IdleLookSleepCount++;
+        if (isReject)
+        {
+            int idx = IdleLookRejectCount;
+            if (idx >= m_idleLookRejectEntities.Length)
+            {
+                int nextCap = m_idleLookRejectEntities.Length * 2;
+                Array.Resize(ref m_idleLookRejectEntities, nextCap);
+                Array.Resize(ref m_idleLookRejectSectorIds, nextCap);
+            }
+            m_idleLookRejectEntities[idx] = entity;
+            m_idleLookRejectSectorIds[idx] = entity.Sector.Id;
+            entity.IdleLookIndex = idx;
+            entity.IdleLookTier = 3;
+            IdleLookRejectCount = idx + 1;
+        }
+        else if (isFar)
+        {
+            int idx = IdleLookFarCount;
+            if (idx >= m_idleLookFarEntities.Length)
+            {
+                int nextCap = m_idleLookFarEntities.Length * 2;
+                Array.Resize(ref m_idleLookFarEntities, nextCap);
+                Array.Resize(ref m_idleLookFarMasks, nextCap);
+            }
+            m_idleLookFarEntities[idx] = entity;
+            m_idleLookFarMasks[idx] = rayMask;
+            m_idleLookFarUnionMask |= rayMask;
+            entity.IdleLookIndex = idx;
+            entity.IdleLookTier = 2;
+            IdleLookFarCount = idx + 1;
+        }
+        else
+        {
+            int idx = IdleLookNearCount;
+            if (idx >= m_idleLookNearEntities.Length)
+            {
+                int nextCap = m_idleLookNearEntities.Length * 2;
+                Array.Resize(ref m_idleLookNearEntities, nextCap);
+                Array.Resize(ref m_idleLookNearMasks, nextCap);
+            }
+            m_idleLookNearEntities[idx] = entity;
+            m_idleLookNearMasks[idx] = rayMask;
+            m_idleLookNearUnionMask |= rayMask;
+            entity.IdleLookIndex = idx;
+            entity.IdleLookTier = 1;
+            IdleLookNearCount = idx + 1;
+        }
     }
 
     public void RemoveFromIdleLookSleep(Entity entity)
     {
-        if (!entity.IsInIdleLookSleep)
+        byte tier = entity.IdleLookTier;
+        if (tier == 0)
             return;
 
-        if (ReferenceEquals(IdleLookHead, entity))
+        int idx = entity.IdleLookIndex;
+        if (tier == 3)
         {
-            IdleLookHead = entity.IdleLookNext;
-            if (IdleLookHead != null)
-                IdleLookHead.IdleLookPrevious = null;
+            int last = IdleLookRejectCount - 1;
+            if ((uint)idx <= (uint)last && ReferenceEquals(m_idleLookRejectEntities[idx], entity))
+            {
+                if (idx != last)
+                {
+                    var moved = m_idleLookRejectEntities[last];
+                    m_idleLookRejectEntities[idx] = moved;
+                    m_idleLookRejectSectorIds[idx] = m_idleLookRejectSectorIds[last];
+                    moved.IdleLookIndex = idx;
+                }
+                m_idleLookRejectEntities[last] = null!;
+                IdleLookRejectCount = last;
+            }
+        }
+        else if (tier == 2)
+        {
+            int last = IdleLookFarCount - 1;
+            if ((uint)idx <= (uint)last && ReferenceEquals(m_idleLookFarEntities[idx], entity))
+            {
+                if (idx != last)
+                {
+                    var moved = m_idleLookFarEntities[last];
+                    m_idleLookFarEntities[idx] = moved;
+                    m_idleLookFarMasks[idx] = m_idleLookFarMasks[last];
+                    moved.IdleLookIndex = idx;
+                }
+                m_idleLookFarEntities[last] = null!;
+                IdleLookFarCount = last;
+                if (last == 0)
+                    m_idleLookFarUnionMask = 0;
+            }
         }
         else
         {
-            if (entity.IdleLookPrevious != null)
-                entity.IdleLookPrevious.IdleLookNext = entity.IdleLookNext;
-            if (entity.IdleLookNext != null)
-                entity.IdleLookNext.IdleLookPrevious = entity.IdleLookPrevious;
+            int last = IdleLookNearCount - 1;
+            if ((uint)idx <= (uint)last && ReferenceEquals(m_idleLookNearEntities[idx], entity))
+            {
+                if (idx != last)
+                {
+                    var moved = m_idleLookNearEntities[last];
+                    m_idleLookNearEntities[idx] = moved;
+                    m_idleLookNearMasks[idx] = m_idleLookNearMasks[last];
+                    moved.IdleLookIndex = idx;
+                }
+                m_idleLookNearEntities[last] = null!;
+                IdleLookNearCount = last;
+                if (last == 0)
+                    m_idleLookNearUnionMask = 0;
+            }
         }
 
-        entity.IdleLookNext = null;
-        entity.IdleLookPrevious = null;
-        entity.IsInIdleLookSleep = false;
-        IdleLookSleepCount--;
+        entity.IdleLookIndex = -1;
+        entity.IdleLookTier = 0;
     }
 
     public void WakeFromIdleLookSleep(Entity entity)
@@ -341,59 +430,220 @@ public class EntityManager : IDisposable
 
     public void WakeAllIdleLookSleep()
     {
-        var entity = IdleLookHead;
-        IdleLookHead = null;
-        IdleLookSleepCount = 0;
-        while (entity != null)
+        WakeIdleLookPoolImmediate(m_idleLookNearEntities, IdleLookNearCount);
+        IdleLookNearCount = 0;
+        m_idleLookNearUnionMask = 0;
+        WakeIdleLookPoolImmediate(m_idleLookFarEntities, IdleLookFarCount);
+        IdleLookFarCount = 0;
+        m_idleLookFarUnionMask = 0;
+        WakeIdleLookPoolImmediate(m_idleLookRejectEntities, IdleLookRejectCount);
+        IdleLookRejectCount = 0;
+    }
+
+    private void WakeIdleLookPoolImmediate(Entity[] entities, int count)
+    {
+        for (int i = 0; i < count; i++)
         {
-            var next = entity.IdleLookNext;
-            entity.IdleLookNext = null;
-            entity.IdleLookPrevious = null;
-            entity.IsInIdleLookSleep = false;
+            var entity = entities[i];
+            entities[i] = null!;
+            entity.IdleLookIndex = -1;
+            entity.IdleLookTier = 0;
             if (!entity.IsDisposed)
             {
                 entity.FrameState.CurrentTick = 1;
                 AddToActiveTickList(entity);
             }
-            entity = next;
         }
+    }
+
+    public void WakeNearIdleLookSleep()
+    {
+        int count = IdleLookNearCount;
+        if (count == 0)
+            return;
+        IdleLookNearCount = 0;
+        m_idleLookNearUnionMask = 0;
+        WakeIdleLookPoolImmediate(m_idleLookNearEntities, count);
     }
 
     public void WakeAllIdleLookSleepStaggered(bool allowWheel, int gametick, in Vec3D playerPos, double nearDistSq)
     {
-        if (!allowWheel || IdleLookSleepCount < 64)
+        WakeNearIdleLookSleep();
+        WakeFarIdleLookSleepStaggered(allowWheel, gametick, playerPos, nearDistSq);
+        WakeRejectIdleLookSleepStaggered(allowWheel, gametick, playerPos, nearDistSq);
+    }
+
+    public void WakeRejectIdleLookSleepStaggered(bool allowWheel, int gametick, in Vec3D playerPos, double nearDistSq)
+    {
+        int count = IdleLookRejectCount;
+        if (count == 0)
+            return;
+        IdleLookRejectCount = 0;
+        WakeIdleLookPoolStaggered(m_idleLookRejectEntities, count, allowWheel, gametick, playerPos, nearDistSq);
+    }
+
+    public void WakeFarIdleLookSleepStaggered(bool allowWheel, int gametick, in Vec3D playerPos, double nearDistSq)
+    {
+        int count = IdleLookFarCount;
+        if (count == 0)
+            return;
+        IdleLookFarCount = 0;
+        m_idleLookFarUnionMask = 0;
+        WakeIdleLookPoolStaggered(m_idleLookFarEntities, count, allowWheel, gametick, playerPos, nearDistSq);
+    }
+
+    private void WakeIdleLookPoolStaggered(Entity[] entities, int count, bool allowWheel, int gametick, in Vec3D playerPos, double nearDistSq)
+    {
+        if (!allowWheel || count < 64)
         {
-            WakeAllIdleLookSleep();
+            WakeIdleLookPoolImmediate(entities, count);
             return;
         }
 
-        var entity = IdleLookHead;
-        IdleLookHead = null;
-        IdleLookSleepCount = 0;
-        uint stagger = 0;
-        while (entity != null)
+        double ultraFarDistSq = nearDistSq * 4.0;
+        uint midStagger = 0;
+        uint farStagger = 0;
+        for (int i = 0; i < count; i++)
         {
-            var next = entity.IdleLookNext;
-            entity.IdleLookNext = null;
-            entity.IdleLookPrevious = null;
-            entity.IsInIdleLookSleep = false;
+            var entity = entities[i];
+            entities[i] = null!;
+            entity.IdleLookIndex = -1;
+            entity.IdleLookTier = 0;
             if (!entity.IsDisposed)
             {
                 double dx = entity.Position.X - playerPos.X;
                 double dy = entity.Position.Y - playerPos.Y;
-                if (entity.LastRenderGametick >= gametick - 2 || (dx * dx + dy * dy) <= nearDistSq)
+                double distSq = dx * dx + dy * dy;
+                if (entity.LastRenderGametick >= gametick - 2 || distSq <= nearDistSq)
+                {
+                    entity.FrameState.CurrentTick = 1;
+                    AddToActiveTickList(entity);
+                }
+                else if (distSq <= ultraFarDistSq)
+                {
+                    int delay = 4 + (int)(midStagger++ % 31u);
+                    entity.FrameState.CurrentTick = delay;
+                    ScheduleInTickWheel(entity, delay);
+                }
+                else
+                {
+                    int delay = 16 + (int)(farStagger++ % 63u);
+                    entity.FrameState.CurrentTick = delay;
+                    ScheduleInTickWheel(entity, delay);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Scans the contiguous SOA sector-id array of REJECT-occluded idle monsters when the player
+    /// enters a different sector, waking ONLY monsters whose sector is no longer rejected.
+    /// </summary>
+    public void WakeRejectIdleLookSleepForSector(
+        byte[] rejectTable, int sectorCount, int playerSectorId,
+        bool allowWheel, int gametick, in Vec3D playerPos, double nearDistSq)
+    {
+        int count = IdleLookRejectCount;
+        if (count == 0)
+            return;
+
+        if (rejectTable.Length == 0 || sectorCount <= 0)
+        {
+            WakeRejectIdleLookSleepStaggered(allowWheel, gametick, playerPos, nearDistSq);
+            return;
+        }
+
+        var sectorIds = m_idleLookRejectSectorIds;
+        var entities = m_idleLookRejectEntities;
+        int rejectLen = rejectTable.Length;
+        int wokenFar = 0;
+        uint farStagger = 0;
+
+        for (int i = count - 1; i >= 0; i--)
+        {
+            int pnum = sectorIds[i] * sectorCount + playerSectorId;
+            int bytenum = pnum >> 3;
+            if ((uint)bytenum < (uint)rejectLen && (rejectTable[bytenum] & (1 << (pnum & 7))) != 0)
+                continue;
+
+            var entity = entities[i];
+            RemoveFromIdleLookSleep(entity);
+            if (entity.IsDisposed)
+                continue;
+
+            if (!allowWheel || wokenFar < 16 || entity.LastRenderGametick >= gametick - 2)
+            {
+                entity.FrameState.CurrentTick = 1;
+                AddToActiveTickList(entity);
+            }
+            else
+            {
+                double dx = entity.Position.X - playerPos.X;
+                double dy = entity.Position.Y - playerPos.Y;
+                if (dx * dx + dy * dy <= nearDistSq)
                 {
                     entity.FrameState.CurrentTick = 1;
                     AddToActiveTickList(entity);
                 }
                 else
                 {
-                    int delay = 2 + (int)(stagger++ % 23u);
+                    int delay = 2 + (int)(farStagger++ & 15u);
                     entity.FrameState.CurrentTick = delay;
                     ScheduleInTickWheel(entity, delay);
                 }
             }
-            entity = next;
+            wokenFar++;
+        }
+    }
+
+    /// <summary>
+    /// Linearly scans the contiguous SOA ray-mask arrays (never touching Entity heap objects
+    /// unless a sight ray actually intersects a moved spatial tile).
+    /// </summary>
+    public void WakeIdleLookSleepByGeometryMask(ulong changedMask, bool allowWheel = false)
+    {
+        if (changedMask == 0)
+            return;
+
+        if (IdleLookNearCount > 0 && (m_idleLookNearUnionMask & changedMask) != 0)
+        {
+            var masks = m_idleLookNearMasks;
+            var entities = m_idleLookNearEntities;
+            for (int i = IdleLookNearCount - 1; i >= 0; i--)
+            {
+                if ((masks[i] & changedMask) != 0)
+                    WakeFromIdleLookSleep(entities[i]);
+            }
+        }
+
+        if (IdleLookFarCount > 0 && (m_idleLookFarUnionMask & changedMask) != 0)
+        {
+            var masks = m_idleLookFarMasks;
+            var entities = m_idleLookFarEntities;
+            int wokenFar = 0;
+            uint farStagger = 0;
+            for (int i = IdleLookFarCount - 1; i >= 0; i--)
+            {
+                if ((masks[i] & changedMask) != 0)
+                {
+                    var entity = entities[i];
+                    if (allowWheel && wokenFar >= 16)
+                    {
+                        RemoveFromIdleLookSleep(entity);
+                        if (!entity.IsDisposed)
+                        {
+                            int delay = 2 + (int)(farStagger++ & 7u);
+                            entity.FrameState.CurrentTick = delay;
+                            ScheduleInTickWheel(entity, delay);
+                        }
+                    }
+                    else
+                    {
+                        WakeFromIdleLookSleep(entity);
+                    }
+                    wokenFar++;
+                }
+            }
         }
     }
 
@@ -407,6 +657,7 @@ public class EntityManager : IDisposable
 
     public Entity Create(EntityDefinition definition, Vec3D position, double zHeight, double angle, int tid, in SpecialArgs args, bool initSpawn = false, int editorId = -1, Action<Entity>? beforeInit = null, bool skipNoDelay = false, bool skipReplacement = false)
     {
+        var originalDefinition = definition;
         if (!skipReplacement)
         {
             if (World.SkillDefinition.ReplaceActors.Count > 0 &&
@@ -431,6 +682,14 @@ public class EntityManager : IDisposable
 
         if (definition.IsRandomSpawner && !definition.HasScriptRandomSpawnerLogic)
             definition = ResolveRandomSpawnerDefinition(definition) ?? definition;
+
+        if (!ReferenceEquals(definition, originalDefinition))
+        {
+            if (originalDefinition.IsBossBrain)
+                definition.IsBossBrain = true;
+            if (originalDefinition.IsExplosiveBarrel)
+                definition.IsExplosiveBarrel = true;
+        }
 
         EntityCount++;
         var sector = World.ToSubsector(position.X, position.Y).Sector;
@@ -796,7 +1055,15 @@ public class EntityManager : IDisposable
             if (mapThing.Flags.Ambush)
                 entity.Flags.SetAmbush(mapThing.Flags.Ambush);
             if (mapThing.Flags.Friendly)
+            {
                 entity.Flags.SetFriendly(mapThing.Flags.Friendly);
+                if (!mapThing.Health.HasValue && (entity.Flags.CountKill() || entity.Flags.IsMonster() || entity.Definition.Flags.CountKill() || entity.Definition.Flags.IsMonster()))
+                {
+                    int scaledFriendlyHp = entity.GetSkillScaledSpawnHealth();
+                    entity.Health = scaledFriendlyHp;
+                    entity.ScriptSpawnHealthOverride = scaledFriendlyHp != entity.Definition.Properties.Health ? scaledFriendlyHp : 0;
+                }
+            }
             if (mapThing.Flags.Invisible)
                 entity.Flags.SetInvisible(mapThing.Flags.Invisible);
             if (mapThing.Flags.CountKill)
@@ -806,7 +1073,11 @@ public class EntityManager : IDisposable
             if (mapThing.Flags.Dormant)
                 entity.Flags.SetDormant(mapThing.Flags.Dormant);
             if (mapThing.Health.HasValue)
+            {
                 entity.Health = mapThing.Health.Value;
+                if (mapThing.Health.Value > 0)
+                    entity.ScriptSpawnHealthOverride = mapThing.Health.Value;
+            }
 
             if (entity.Flags.CountKill() && !entity.Flags.Friendly())
                 levelStats.TotalMonsters++;
@@ -1163,12 +1434,6 @@ public class EntityManager : IDisposable
                 
         entity.SpawnPoint = entity.Position;
 
-        if (entity.Definition.Flags.CountKill() || entity.Definition.Flags.IsMonster())
-        {
-            entity.Health = Math.Max((int)(entity.Health * World.SkillDefinition.MonsterHealthFactor), 1);
-            entity.ScriptSpawnHealthOverride = entity.Health;
-        }
-
         if (WorldStatic.MirrorCorpse && !entity.Flags.DontMirrorCorpse() &&
             (entity.Definition.Type == EntityType.BulletPuff || entity.Definition.Type == EntityType.Blood || entity.Flags.Corpse())
             && (World.SecondaryRandom.NextByte() & 1) != 0)
@@ -1178,9 +1443,10 @@ public class EntityManager : IDisposable
 
         // Match GZDoom spawn lifecycle:
         // 1. Place actor on SpawnState without executing actions yet.
-        // 2. Apply caller pre-initialization (Target/Master/Tracer/Owner/Angle/Velocity/etc. from SpawnBlood/A_SpawnItemEx).
-        // 3. Run PostProcessEntity and ZScript BeginPlay/PostBeginPlay/WorldThingSpawned.
-        // 4. Execute ZDoom's NoDelay Spawn action only after pointers and BeginPlay/PostBeginPlay have run.
+        // 2. Apply caller pre-initialization (Target/Master/Tracer/Owner/Angle/Velocity/Friendly/etc. from SpawnBlood/A_SpawnItemEx).
+        // 3. Apply skill MonsterHealth / FriendlyHealth scaling so PostBeginPlay and SpawnHealth() observe final scaled HP.
+        // 4. Run PostProcessEntity and ZScript BeginPlay/PostBeginPlay/WorldThingSpawned.
+        // 5. Execute ZDoom's NoDelay Spawn action only after pointers and BeginPlay/PostBeginPlay have run.
         int spawnIdx = entity.Definition.SpawnState ?? -1;
         bool hasNoDelay = !skipNoDelay && spawnIdx >= 0 && spawnIdx < WorldStatic.Frames.Count && WorldStatic.Frames[spawnIdx].Properties.NoDelay;
         if (spawnIdx >= 0)
@@ -1189,6 +1455,14 @@ public class EntityManager : IDisposable
         beforeInit?.Invoke(entity);
         if (entity.IsDisposed)
             return;
+
+        if (entity.Health == entity.Definition.Properties.Health &&
+            (entity.Flags.CountKill() || entity.Flags.IsMonster() || entity.Definition.Flags.CountKill() || entity.Definition.Flags.IsMonster()))
+        {
+            int scaledHealth = entity.GetSkillScaledSpawnHealth();
+            entity.Health = scaledHealth;
+            entity.ScriptSpawnHealthOverride = scaledHealth != entity.Definition.Properties.Health ? scaledHealth : 0;
+        }
 
         if (entity.Definition.Type == EntityType.MusicChanger)
             MusicChangers.Add(entity);
@@ -1706,8 +1980,17 @@ public class EntityManager : IDisposable
         CurrentTickingWheelEntity = null;
         TickWheelCount = 0;
         m_wheelTick = 0;
-        IdleLookHead = null;
-        IdleLookSleepCount = 0;
+        if (IdleLookNearCount > 0)
+            Array.Clear(m_idleLookNearEntities, 0, IdleLookNearCount);
+        if (IdleLookFarCount > 0)
+            Array.Clear(m_idleLookFarEntities, 0, IdleLookFarCount);
+        if (IdleLookRejectCount > 0)
+            Array.Clear(m_idleLookRejectEntities, 0, IdleLookRejectCount);
+        IdleLookNearCount = 0;
+        IdleLookFarCount = 0;
+        IdleLookRejectCount = 0;
+        m_idleLookNearUnionMask = 0;
+        m_idleLookFarUnionMask = 0;
         var entity = Head;
         Entity? nextEntity;
         while (entity != null)

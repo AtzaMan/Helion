@@ -70,6 +70,7 @@ public sealed partial class PhysicsManager
     private readonly DynamicArray<Entity> m_sectorMoveEntities = new();
     private readonly DynamicArray<Entity> m_sectorMoveEntitiesNoBlockMap = new();
     private readonly DynamicArray<Entity> m_sectorMoveCeilingSkippedEntities = new();
+    private readonly DynamicArray<Entity> m_sectorMoveNoBlockMapScriptEntities = new();
     private readonly DynamicArray<SectorMoveEntityData> m_sectorMoveEntitiesData = new();
     private readonly DynamicArray<Entity> m_onEntities = new();
     private readonly Comparison<Entity> m_sectorMoveOrderComparer = new(SectorEntityMoveOrderCompare);
@@ -125,6 +126,7 @@ public sealed partial class PhysicsManager
         m_sectorMoveEntities.ClearReferences();
         m_sectorMoveEntitiesNoBlockMap.ClearReferences();
         m_sectorMoveCeilingSkippedEntities.ClearReferences();
+        m_sectorMoveNoBlockMapScriptEntities.ClearReferences();
         m_sectorMoveEntitiesData.ClearReferences();
         m_onEntities.ClearReferences();
         m_stackCrush.ClearReferences();
@@ -202,9 +204,10 @@ public sealed partial class PhysicsManager
         if (maxComp <= 0.0)
             return;
 
-        // ZDoom FastProjectile sub-stepping: bypasses MaxMoveXY=30 and prevents tunneling through thin targets/walls.
-        double stepLimit = Math.Max(8.0, Math.Max(entity.Radius * 2.0, 1.0));
-        int steps = Math.Clamp((int)Math.Ceiling(maxComp / stepLimit), 1, 32);
+        // ZDoom FastProjectile sub-stepping: step by projectile radius (min 2u, up to 64 steps)
+        // so high-speed small-radius projectiles never detonate far before contact or tunnel through targets.
+        double stepLimit = Math.Max(entity.Radius, 2.0);
+        int steps = Math.Clamp((int)Math.Ceiling(maxComp / stepLimit), 1, 64);
         double dx = vx / steps;
         double dy = vy / steps;
         double dz = vz / steps;
@@ -304,6 +307,7 @@ public sealed partial class PhysicsManager
         m_sectorMoveEntities.Clear();
         m_sectorMoveEntitiesNoBlockMap.Clear();
         m_sectorMoveCeilingSkippedEntities.Clear();
+        m_sectorMoveNoBlockMapScriptEntities.Clear();
         m_sectorMoveEntitiesData.Clear();
 
         bool canFastFilterCeiling = solid &&
@@ -319,9 +323,19 @@ public sealed partial class PhysicsManager
             canFastFilterCeiling ? m_sectorMoveCeilingSkippedEntities : null,
             sectorEntities, minCeilingPlaneZ);
         for (int i = 0; i < m_sectorMoveEntities.Length; i++)
-            m_sectorMoveEntities[i].WakeForTick();
+        {
+            var e = m_sectorMoveEntities[i];
+            e.WakeForTick();
+            if ((e.ScriptTickQuiescent && e.ScriptTickReadsPosition) || (e.HasTickQuiescentInventory && e.InvTickReadsPosition))
+                m_world.ZScriptRuntime?.WakeEntityTickQuiescence(e, wakeForTick: false, wakeScript: e.ScriptTickReadsPosition, wakeInv: e.InvTickReadsPosition);
+        }
         for (int i = 0; i < m_sectorMoveEntitiesNoBlockMap.Length; i++)
-            m_sectorMoveEntitiesNoBlockMap[i].WakeForTick();
+        {
+            var e = m_sectorMoveEntitiesNoBlockMap[i];
+            e.WakeForTick();
+            if ((e.ScriptTickQuiescent && e.ScriptTickReadsPosition) || (e.HasTickQuiescentInventory && e.InvTickReadsPosition))
+                m_world.ZScriptRuntime?.WakeEntityTickQuiescence(e, wakeForTick: false, wakeScript: e.ScriptTickReadsPosition, wakeInv: e.InvTickReadsPosition);
+        }
 
         // Save the Z value because we are only checking if the dest is valid
         // If the move is invalid because of a blocking entity then it will not be set to destZ
@@ -525,6 +539,22 @@ public sealed partial class PhysicsManager
                 }
             }
 
+            if (m_sectorMoveNoBlockMapScriptEntities.Length > 0)
+            {
+                for (int i = 0; i < m_sectorMoveNoBlockMapScriptEntities.Length; i++)
+                {
+                    var e = m_sectorMoveNoBlockMapScriptEntities.Data[i];
+                    if (e.IsDisposed)
+                        continue;
+                    e.HighestFloorZ = e.HighestFloorSector.Floor.Z;
+                    e.LowestCeilingZ = e.LowestCeilingSector.Ceiling.Z;
+                    if ((e.ScriptTickQuiescent && e.ScriptTickReadsPosition) || (e.HasTickQuiescentInventory && e.InvTickReadsPosition))
+                        m_world.ZScriptRuntime?.WakeEntityTickQuiescence(e, wakeForTick: true,
+                            wakeScript: e.ScriptTickReadsPosition, wakeInv: e.InvTickReadsPosition);
+                }
+                m_sectorMoveNoBlockMapScriptEntities.Clear();
+            }
+
             if (m_sectorMoveCeilingSkippedEntities.Length > 0)
             {
                 UpdateCeilingSkippedEntities(m_sectorMoveCeilingSkippedEntities, sector, startZ, sectorPlane.Z);
@@ -546,6 +576,7 @@ public sealed partial class PhysicsManager
             m_sectorMoveEntities.Clear();
             m_sectorMoveEntitiesNoBlockMap.Clear();
             m_sectorMoveCeilingSkippedEntities.Clear();
+            m_sectorMoveNoBlockMapScriptEntities.Clear();
         }
 
         // If an entity is blocking this and the destination is blocked then we need to stop to match vanilla behavior.
@@ -740,8 +771,13 @@ public sealed partial class PhysicsManager
             if (entity.Flags.NoBlockmap() && (entity.ZDoomFlags & ZDoomEntityFlags.MoveWithSector) == 0)
             {
                 // MoveSectorZ only checks NoBlockmap entities for missile plane clipping.
-                if (entity.Flags.Missile() && EntityHasMovementSector(entity, sectorEntities))
-                    noBlockMapEntities.Add(entity);
+                if (EntityHasMovementSector(entity, sectorEntities))
+                {
+                    if (entity.Flags.Missile())
+                        noBlockMapEntities.Add(entity);
+                    else if (entity.Definition.HasScriptTickOverride || entity.HasTickQuiescentInventory || entity.TickingScriptInventoryCount > 0)
+                        m_sectorMoveNoBlockMapScriptEntities.Add(entity);
+                }
                 node = node.Next;
                 continue;
             }
@@ -813,7 +849,7 @@ public sealed partial class PhysicsManager
         return true;
     }
 
-    private static void UpdateCeilingSkippedEntities(DynamicArray<Entity> skippedEntities, Sector sector, double startZ, double finalZ)
+    private void UpdateCeilingSkippedEntities(DynamicArray<Entity> skippedEntities, Sector sector, double startZ, double finalZ)
     {
         if (finalZ == startZ)
             return;
@@ -850,6 +886,13 @@ public sealed partial class PhysicsManager
                 entity.LowestCeilingZ = lowestCeilZ;
                 entity.LowestCeilingSector = lowestCeiling;
                 entity.LowestCeilingObject = lowestCeiling;
+            }
+
+            if ((entity.ScriptTickQuiescent && entity.ScriptTickReadsPosition) ||
+                (entity.HasTickQuiescentInventory && entity.InvTickReadsPosition))
+            {
+                m_world.ZScriptRuntime?.WakeEntityTickQuiescence(entity, wakeForTick: true,
+                    wakeScript: entity.ScriptTickReadsPosition, wakeInv: entity.InvTickReadsPosition);
             }
         }
     }
@@ -1971,6 +2014,8 @@ doneLinkToSectors:
     public TryMoveData TryMoveXY(Entity entity, double x, double y, Action<Entity, TryMoveData>? onMoveTo = null, bool handleHit = true)
     {
         TryMoveData.Clear();
+        entity.SpecialMissileHitHandled = false;
+        entity.SkipNextScriptMissileDamage = false;
         if (entity.Flags.NoClip())
         {
             if ((entity.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0 &&
@@ -2033,7 +2078,7 @@ doneLinkToSectors:
 
             double nextX = entity.Position.X + stepDelta.X;
             double nextY = entity.Position.Y + stepDelta.Y;
-            if (IsPositionValid(entity, nextX, nextY, TryMoveData) && entity.CheckDropOff(TryMoveData))
+            if (IsPositionValid(entity, nextX, nextY, TryMoveData, invokeSpecialMissileHit: true) && entity.CheckDropOff(TryMoveData))
             {
                 TryMoveData.SubMoveSuccess = true;
                 entity.MoveLinked = true;
@@ -2119,7 +2164,7 @@ doneLinkToSectors:
         return IsPositionValid(entity, x, y, TryMoveData);
     }
 
-    private bool IsPositionValid(Entity entity, double x, double y, TryMoveData tryMove)
+    private bool IsPositionValid(Entity entity, double x, double y, TryMoveData tryMove, bool invokeSpecialMissileHit = false)
     {
         if (!WorldStatic.InfinitelyTallThings && (entity.Flags.Flags1 & EntityFlags.FloatFlag) == 0 && !entity.IsPlayer)
         {
@@ -2269,6 +2314,27 @@ doneLinkToSectors:
                                     !m_world.ZScriptRuntime.InvokeCanCollideWith(entity, nextEntity))
                                 {
                                     continue;
+                                }
+                                if (invokeSpecialMissileHit &&
+                                    isMissile &&
+                                    !entity.Flags.Ripper() &&
+                                    entity.Definition.HasScriptSpecialMissileHit &&
+                                    m_world.ZScriptRuntime != null)
+                                {
+                                    int smh = m_world.ZScriptRuntime.InvokeSpecialMissileHit(entity, nextEntity);
+                                    if (entity.IsDisposed)
+                                    {
+                                        tryMove.Success = false;
+                                        goto doneIsPositionValid;
+                                    }
+                                    if (smh == 1)
+                                        continue;
+
+                                    bool skipDefaultDamage = smh == 0;
+                                    tryMove.SpecialMissileHitHandled = true;
+                                    tryMove.SkipDefaultMissileDamage = skipDefaultDamage;
+                                    entity.SpecialMissileHitHandled = true;
+                                    entity.SkipNextScriptMissileDamage = skipDefaultDamage;
                                 }
                                 tryMove.Success = false;
                                 entity.BlockingEntity = nextEntity;
@@ -3307,6 +3373,21 @@ doneLinkToSectors:
                         m_world.ZScriptRuntime != null &&
                         !m_world.ZScriptRuntime.InvokeCanCollideWith(entity, nextEntity))
                         continue;
+
+                    if (!entity.Flags.Ripper() &&
+                        entity.Definition.HasScriptSpecialMissileHit &&
+                        m_world.ZScriptRuntime != null)
+                    {
+                        int smh = m_world.ZScriptRuntime.InvokeSpecialMissileHit(entity, nextEntity);
+                        if (entity.IsDisposed)
+                            return null;
+                        if (smh == 1)
+                            continue;
+
+                        bool skipDefaultDamage = smh == 0;
+                        entity.SpecialMissileHitHandled = true;
+                        entity.SkipNextScriptMissileDamage = skipDefaultDamage;
+                    }
 
                     return nextEntity;
                 }

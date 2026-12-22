@@ -112,7 +112,7 @@ public static partial class EntityActionFunctions
         ["A_CLEARSOUNDTARGET"] = ZD_ClearSoundTarget,
         ["A_CLEARTARGET"] = ZD_ClearTarget,
         ["A_CLOSESHOTGUN2"] = A_CloseShotgun2,
-        ["A_COMBOATTACK"] = ZD_CustomComboAttack,
+        ["A_COMBOATTACK"] = ZD_ComboAttack,
         ["A_COPYFRIENDLINESS"] = ZD_CopyFriendliness,
         ["A_COPYSPRITEFRAME"] = ZD_CopySpriteFrame,
         ["A_COUNTDOWN"] = ZD_Countdown,
@@ -220,9 +220,9 @@ public static partial class EntityActionFunctions
         ["A_LOWGRAVITY"] = ZD_LowGravity,
         ["A_LOWER"] = A_Lower,
         ["A_M_SAW"] = ZD_M_Saw,
-        ["A_MELEEATTACK"] = ZD_CustomMeleeAttack,
+        ["A_MELEEATTACK"] = ZD_MeleeAttack,
         ["A_METAL"] = A_Metal,
-        ["A_MISSILEATTACK"] = ZD_CustomMissile,
+        ["A_MISSILEATTACK"] = ZD_MissileAttack,
         ["A_MONSTERRAIL"] = ZD_CustomRailgun,
         ["A_MONSTERREFIRE"] = ZD_MonsterRefire,
         ["A_MORPH"] = ZD_Morph,
@@ -958,7 +958,7 @@ public static partial class EntityActionFunctions
 
         if (target != null &&
             !target.IsPlayer &&
-            !WorldStatic.World.MapInfo.HasOption(MapOptions.TotalInfighting) &&
+            !WorldStatic.World.IsTotalInfighting &&
             entity.CannotHarmSameSpecies() &&
             !target.Flags.DoHarmSpecies())
         {
@@ -1517,17 +1517,32 @@ public static partial class EntityActionFunctions
     private static void FatAttack(Entity entity, double fireSpread1, double fireSpread2)
     {
         var target = entity.Target();
-        if (target == null || WorldStatic.FatShot == null)
+        if (target == null)
+            return;
+
+        var args = GetActionArgs(entity);
+        EntityDefinition? projDef = WorldStatic.FatShot;
+        if (args.Count > 0)
+        {
+            string spawnType = args.GetString(0);
+            if (!string.IsNullOrEmpty(spawnType) && !spawnType.Equals("none", StringComparison.OrdinalIgnoreCase))
+            {
+                projDef = WorldStatic.EntityManager.DefinitionComposer.GetByName(spawnType);
+                if (projDef == null)
+                    return;
+            }
+        }
+        if (projDef == null)
             return;
 
         A_FaceTarget(entity);
         double baseAngle = entity.AngleRadians;
 
         entity.AngleRadians = baseAngle + fireSpread1;
-        FireEnemyProjectile(entity, target, WorldStatic.FatShot);
+        FireEnemyProjectile(entity, target, projDef);
 
         entity.AngleRadians = baseAngle + fireSpread2;
-        FireEnemyProjectile(entity, target, WorldStatic.FatShot);
+        FireEnemyProjectile(entity, target, projDef);
 
         entity.AngleRadians = baseAngle;
     }
@@ -3075,9 +3090,14 @@ public static partial class EntityActionFunctions
         entity.PlayAttackSound();
         A_FaceTarget(entity);
 
+        var args = GetActionArgs(entity);
+        double speed = args.Count > 0 ? args.EvalDouble(0, entity, 20.0) : 20.0;
+        if (speed <= 0.0)
+            speed = 20.0;
+
         var targetCenter = target.CenterPoint;
         entity.Velocity = Vec3D.UnitSphere(entity.AngleRadians,
-            entity.Position.Pitch(targetCenter, targetCenter.XY.Distance(entity.Position.XY))) * 20;
+            entity.Position.Pitch(targetCenter, targetCenter.XY.Distance(entity.Position.XY))) * speed;
         entity.Flags.SetSkullfly();
     }
 
@@ -3360,9 +3380,14 @@ public static partial class EntityActionFunctions
         int blastRadius = args.Count > 3 ? args.EvalInt(3, entity, 70) : 70;
         double thrust = args.Count > 4 ? args.EvalDouble(4, entity, 1.0) : 1.0;
         string? dmgType = args.Count > 5 && !string.IsNullOrEmpty(args.GetString(5)) ? args.GetString(5) : null;
+        if (dmgType != null && dmgType.Equals("none", StringComparison.OrdinalIgnoreCase))
+            dmgType = null;
+        int flags = args.Count > 6 ? args.EvalInt(6, entity, 0) : 0;
+        string? directDmgType = (flags & 1) != 0 ? dmgType : null; // VAF_DMGTYPEAPPLYTODIRECT
 
         WorldStatic.SoundManager.CreateSoundOn(entity, sound, new SoundParams(entity));
-        WorldStatic.World.DamageEntity(target, entity, initialDmg, DamageType.Normal, Thrust.Horizontal, customDamageType: dmgType);
+        if (initialDmg > 0)
+            WorldStatic.World.DamageEntity(target, entity, initialDmg, DamageType.Normal, Thrust.Horizontal, customDamageType: directDmgType);
         target.Velocity.Z = (1000.0 * thrust) / Math.Max(1, target.EffectiveMass);
 
         var fire = entity.Tracer();
@@ -3371,7 +3396,8 @@ public static partial class EntityActionFunctions
 
         Vec2D newPos = target.Position.XY - (Vec2D.UnitCircle(entity.AngleRadians) * 24);
         fire.Position = newPos.To3D(target.Position.Z);
-        WorldStatic.World.RadiusExplosion(fire, entity, blastRadius, blastDmg, customDamageType: dmgType);
+        bool useZDoomFalloff = args.Count > 0 && blastDmg != blastRadius;
+        WorldStatic.World.RadiusExplosion(fire, entity, blastRadius, blastDmg, zdoomFalloff: useZDoomFalloff, customDamageType: dmgType);
     }
 
     public static void A_VileChase(Entity entity)

@@ -63,9 +63,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     internal int TickWheelSlot = -1;
     internal int ScheduledWakeTick;
     public bool IsInTickWheel => TickWheelSlot >= 0;
-    internal Entity? IdleLookNext;
-    internal Entity? IdleLookPrevious;
-    public bool IsInIdleLookSleep;
+    internal int IdleLookIndex = -1;
+    internal byte IdleLookTier; // 0 = none, 1 = near, 2 = far
+    public bool IsInIdleLookSleep => IdleLookTier != 0;
     public bool ScriptTickQuiescent;
     public bool HasTickQuiescentInventory;
     internal bool ScriptTickReadsCurState;
@@ -127,6 +127,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public double? ScriptFloatSpeedOverride;
     public double? ScriptFrictionOverride;
     public int ScriptDropAmount;
+    public int? ScriptWeaponAmmoGive1;
+    public int? ScriptWeaponAmmoGive2;
     public int ScriptDamageOverride = -1;
     public string? ScriptDamageType;
     public int ScriptPainThresholdOverride = -1;
@@ -168,6 +170,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public bool ScriptNoDamage;
     public bool ScriptNoPain;
     public bool ScriptFrightened;
+    internal bool SpecialMissileHitHandled;
+    internal bool SkipNextScriptMissileDamage;
     public ZDoomEntityFlags ZDoomFlags;
     public string? ScriptSpecies;
     public double? ScriptSpeedOverride;
@@ -634,9 +638,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         TickWheelPrevious = null;
         TickWheelSlot = -1;
         ScheduledWakeTick = 0;
-        IdleLookNext = null;
-        IdleLookPrevious = null;
-        IsInIdleLookSleep = false;
+        IdleLookIndex = -1;
+        IdleLookTier = 0;
         ScriptTickQuiescent = false;
         HasTickQuiescentInventory = false;
         ScriptTickReadsCurState = false;
@@ -662,7 +665,9 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         Definition = definition;
         Flags = definition.Flags;
         Properties = definition.Properties;
-        ReactionTime = Properties.ReactionTime;
+        ReactionTime = world.SkillDefinition.InstantReaction && (definition.Flags.IsMonster() || definition.Flags.CountKill())
+            ? 0
+            : Properties.ReactionTime;
 
         AngleRadians = angleRadians;
         PrevAngleRadians = angleRadians;
@@ -706,6 +711,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         ScriptFloatSpeedOverride = null;
         ScriptFrictionOverride = null;
         ScriptDropAmount = 0;
+        ScriptWeaponAmmoGive1 = null;
+        ScriptWeaponAmmoGive2 = null;
         ScriptDamageOverride = -1;
         ScriptDamageType = null;
         ScriptPainThresholdOverride = -1;
@@ -726,6 +733,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         ScriptNoDamage = (definition.ZDoomFlags & ZDoomEntityFlags.NoDamage) != 0;
         ScriptNoPain = (definition.ZDoomFlags & ZDoomEntityFlags.NoPain) != 0;
         ScriptFrightened = (definition.ZDoomFlags & ZDoomEntityFlags.Frightened) != 0;
+        SpecialMissileHitHandled = false;
+        SkipNextScriptMissileDamage = false;
         ZDoomFlags = definition.ZDoomFlags;
         ScriptSpecies = null;
         ScriptAge = 0;
@@ -817,9 +826,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         TickWheelPrevious = null;
         TickWheelSlot = -1;
         ScheduledWakeTick = 0;
-        IdleLookNext = null;
-        IdleLookPrevious = null;
-        IsInIdleLookSleep = false;
+        IdleLookIndex = -1;
+        IdleLookTier = 0;
         ScriptTickQuiescent = false;
         HasTickQuiescentInventory = false;
         ScriptTickReadsCurState = false;
@@ -843,18 +851,20 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
         Health = entityModel.Health;
 
-        AngleRadians = entityModel.AngleRadians;
+        AngleRadians = SanitizeFinite(entityModel.AngleRadians, 0.0);
         PrevAngleRadians = AngleRadians;
-        PitchRadians = entityModel.PitchRadians ?? 0;
+        PitchRadians = SanitizeFinite(entityModel.PitchRadians ?? 0.0, 0.0);
         PrevPitchRadians = PitchRadians;
-        RollRadians = entityModel.RollRadians ?? 0;
+        RollRadians = SanitizeFinite(entityModel.RollRadians ?? 0.0, 0.0);
         PrevRollRadians = RollRadians;
         LastInterpolationTick = -1;
-        SpriteAngleRadians = entityModel.SpriteAngleRadians ?? 0;
-        SpriteRotationRadians = entityModel.SpriteRotationRadians ?? 0;
+        SpriteAngleRadians = SanitizeFinite(entityModel.SpriteAngleRadians ?? 0.0, 0.0);
+        SpriteRotationRadians = SanitizeFinite(entityModel.SpriteRotationRadians ?? 0.0, 0.0);
+        double defaultScaleX = definition.Properties.ScaleX ?? definition.Properties.Scale;
+        double defaultScaleY = definition.Properties.ScaleY ?? definition.Properties.Scale;
         Scale = new Vec2D(
-            entityModel.ScaleX ?? definition.Properties.ScaleX ?? definition.Properties.Scale,
-            entityModel.ScaleY ?? definition.Properties.ScaleY ?? definition.Properties.Scale);
+            SanitizeFinite(entityModel.ScaleX ?? defaultScaleX, defaultScaleX),
+            SanitizeFinite(entityModel.ScaleY ?? defaultScaleY, defaultScaleY));
         SpriteOffset = Vec2D.Zero;
         WorldOffset = Vec3D.Zero;
         RenderFlags = entityModel.RenderFlags ?? definition.RenderFlags;
@@ -884,11 +894,19 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             foreach (var kv in definition.DefaultUserVariables)
                 ScriptUserVars[kv.Key] = kv.Value;
         }
+        if (entityModel.ScriptUserVars != null && entityModel.ScriptUserVars.Count > 0)
+        {
+            ScriptUserVars ??= new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in entityModel.ScriptUserVars)
+                ScriptUserVars[kv.Key] = SanitizeFinite(kv.Value);
+        }
         IsSwitchableActive = false;
         ScriptMassOverride = 0;
         ScriptFloatSpeedOverride = null;
         ScriptFrictionOverride = null;
-        ScriptDropAmount = 0;
+        ScriptDropAmount = entityModel.ScriptDropAmount ?? 0;
+        ScriptWeaponAmmoGive1 = entityModel.ScriptWeaponAmmoGive1;
+        ScriptWeaponAmmoGive2 = entityModel.ScriptWeaponAmmoGive2;
         ScriptDamageOverride = -1;
         ScriptDamageType = null;
         ScriptPainThresholdOverride = -1;
@@ -909,12 +927,15 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         ScriptNoDamage = (definition.ZDoomFlags & ZDoomEntityFlags.NoDamage) != 0;
         ScriptNoPain = (definition.ZDoomFlags & ZDoomEntityFlags.NoPain) != 0;
         ScriptFrightened = (definition.ZDoomFlags & ZDoomEntityFlags.Frightened) != 0;
+        SpecialMissileHitHandled = false;
+        SkipNextScriptMissileDamage = false;
         ZDoomFlags = definition.ZDoomFlags;
         ScriptSpecies = null;
         ScriptAge = 0;
         ScriptBounceCount = 0;
         ScriptSpeedOverride = null;
-        ScriptSpawnHealthOverride = 0;
+        int scaledSpawnHealth = GetSkillScaledSpawnHealth(world);
+        ScriptSpawnHealthOverride = scaledSpawnHealth != definition.Properties.Health ? scaledSpawnHealth : 0;
         SpotInnerAngle = entityModel.SpotInnerAngle ?? 0;
         SpotOuterAngle = entityModel.SpotOuterAngle ?? 0;
         AllowOverlapEscape = false;
@@ -1006,36 +1027,61 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     private bool GetBoomSentient() => Definition.Properties.Health > 0 && Definition.SeeState.HasValue;
 
+    internal static double SanitizeFinite(double value, double fallback = 0.0) =>
+        double.IsFinite(value) ? value : fallback;
+
+    internal static float SanitizeFiniteFloat(float value, float fallback = 0.0f) =>
+        float.IsFinite(value) ? value : fallback;
+
     public EntityModel ToEntityModel(EntityModel entityModel)
     {
         entityModel.Name = Definition.Name;
         entityModel.Id = Id;
         entityModel.ThingId = ThingId;
-        entityModel.AngleRadians = AngleRadians;
-        entityModel.PitchRadians = PitchRadians != 0 ? PitchRadians : null;
-        entityModel.RollRadians = RollRadians != 0 ? RollRadians : null;
-        entityModel.SpriteAngleRadians = SpriteAngleRadians != 0 ? SpriteAngleRadians : null;
-        entityModel.SpriteRotationRadians = SpriteRotationRadians != 0 ? SpriteRotationRadians : null;
-        entityModel.ScaleX = Scale.X != (Definition.Properties.ScaleX ?? Definition.Properties.Scale) ? Scale.X : null;
-        entityModel.ScaleY = Scale.Y != (Definition.Properties.ScaleY ?? Definition.Properties.Scale) ? Scale.Y : null;
+        entityModel.AngleRadians = SanitizeFinite(AngleRadians);
+        double pitch = SanitizeFinite(PitchRadians);
+        entityModel.PitchRadians = pitch != 0 ? pitch : null;
+        double roll = SanitizeFinite(RollRadians);
+        entityModel.RollRadians = roll != 0 ? roll : null;
+        double spriteAngle = SanitizeFinite(SpriteAngleRadians);
+        entityModel.SpriteAngleRadians = spriteAngle != 0 ? spriteAngle : null;
+        double spriteRot = SanitizeFinite(SpriteRotationRadians);
+        entityModel.SpriteRotationRadians = spriteRot != 0 ? spriteRot : null;
+        double defaultScaleX = Definition.Properties.ScaleX ?? Definition.Properties.Scale;
+        double defaultScaleY = Definition.Properties.ScaleY ?? Definition.Properties.Scale;
+        double scaleX = SanitizeFinite(Scale.X, defaultScaleX);
+        double scaleY = SanitizeFinite(Scale.Y, defaultScaleY);
+        entityModel.ScaleX = scaleX != defaultScaleX ? scaleX : null;
+        entityModel.ScaleY = scaleY != defaultScaleY ? scaleY : null;
         entityModel.RenderFlags = RenderFlags != 0 ? RenderFlags : null;
         entityModel.ScriptSprite = ScriptSpriteIndex >= 0
             ? World.ArchiveCollection.EntityFrameTable.GetSpriteName(ScriptSpriteIndex)
             : null;
         entityModel.ScriptFrame = ScriptFrame >= 0 ? ScriptFrame : null;
-        entityModel.SpawnPointX = SpawnPoint.X;
-        entityModel.SpawnPointY = SpawnPoint.Y;
-        entityModel.SpawnPointZ = SpawnPoint.Z;
+        if (ScriptUserVars is { Count: > 0 })
+        {
+            var sanitizedUserVars = new Dictionary<string, double>(ScriptUserVars.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in ScriptUserVars)
+                sanitizedUserVars[kv.Key] = SanitizeFinite(kv.Value);
+            entityModel.ScriptUserVars = sanitizedUserVars;
+        }
+        else
+        {
+            entityModel.ScriptUserVars = null;
+        }
+        entityModel.SpawnPointX = SanitizeFinite(SpawnPoint.X);
+        entityModel.SpawnPointY = SanitizeFinite(SpawnPoint.Y);
+        entityModel.SpawnPointZ = SanitizeFinite(SpawnPoint.Z);
 
-        entityModel.Box.CenterX = Position.X;
-        entityModel.Box.CenterY = Position.Y;
-        entityModel.Box.CenterZ = Position.Z;
-        entityModel.Box.Radius = Radius;
-        entityModel.Box.Height = Height;
+        entityModel.Box.CenterX = SanitizeFinite(Position.X);
+        entityModel.Box.CenterY = SanitizeFinite(Position.Y);
+        entityModel.Box.CenterZ = SanitizeFinite(Position.Z);
+        entityModel.Box.Radius = SanitizeFinite(Radius);
+        entityModel.Box.Height = SanitizeFinite(Height);
 
-        entityModel.VelocityX = Velocity.X;
-        entityModel.VelocityY = Velocity.Y;
-        entityModel.VelocityZ = Velocity.Z;
+        entityModel.VelocityX = SanitizeFinite(Velocity.X);
+        entityModel.VelocityY = SanitizeFinite(Velocity.Y);
+        entityModel.VelocityZ = SanitizeFinite(Velocity.Z);
         entityModel.Health = Health;
         entityModel.FrozenTics = FrozenTics;
         entityModel.MoveCount = MoveCount;
@@ -1066,17 +1112,22 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         entityModel.HighEntity = GetBoundingEntityForModel(HighestFloorObject, m_highFloorEntityId);
         entityModel.LowEntity = GetBoundingEntityForModel(LowestCeilingObject, m_lowCeilEntityId);
         entityModel.OnGround = OnGround;
-        entityModel.Gravity = Gravity;
-        entityModel.Alpha = Alpha;
+        entityModel.Gravity = SanitizeFinite(Gravity, 1.0);
+        entityModel.Alpha = SanitizeFiniteFloat(Alpha, (float)Properties.Alpha);
         entityModel.RenderStyle = (int)RenderStyle;
         entityModel.MaxTargetRange = MaxTargetRange;
         entityModel.MinMissileChance = MinMissileChance;
         entityModel.MeleeThreshold = MeleeThreshold;
         entityModel.IsBlood = Definition.Type == EntityType.Blood;
         entityModel.Args = Args;
-        entityModel.SpotInnerAngle = SpotInnerAngle != 0 ? SpotInnerAngle : null;
-        entityModel.SpotOuterAngle = SpotOuterAngle != 0 ? SpotOuterAngle : null;
+        double innerAngle = SanitizeFinite(SpotInnerAngle);
+        double outerAngle = SanitizeFinite(SpotOuterAngle);
+        entityModel.SpotInnerAngle = innerAngle != 0 ? innerAngle : null;
+        entityModel.SpotOuterAngle = outerAngle != 0 ? outerAngle : null;
         entityModel.HasCrashed = HasCrashed ? true : null;
+        entityModel.ScriptDropAmount = ScriptDropAmount > 0 ? ScriptDropAmount : null;
+        entityModel.ScriptWeaponAmmoGive1 = ScriptWeaponAmmoGive1;
+        entityModel.ScriptWeaponAmmoGive2 = ScriptWeaponAmmoGive2;
         if (ActorInventory != null && ActorInventory.Count > 0)
         {
             var list = new List<InventoryItemModel>(ActorInventory.Count);
@@ -1706,7 +1757,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (Health > 0)
             Health = 0;
 
-        bool gib = Health < -(Properties.GibHealth > 0 ? Properties.GibHealth : Properties.Health);
+        bool gib = Health < -(Properties.GibHealth > 0 ? Properties.GibHealth : GetSpawnHealth());
         if (source != null)
         {
             if ((source.ZDoomFlags & ZDoomEntityFlags.ExtremeDeath) != 0)
@@ -1922,7 +1973,12 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (IsDisposed)
             return;
 
-        Health = Definition.Properties.Health;
+        int raiseHealth = GetSkillScaledSpawnHealth();
+        Health = raiseHealth > 0 ? raiseHealth : Definition.Properties.Health;
+        ScriptSpawnHealthOverride = raiseHealth != Definition.Properties.Health ? raiseHealth : 0;
+        ReactionTime = World.SkillDefinition.InstantReaction && (Flags.IsMonster() || Flags.CountKill())
+            ? 0
+            : Properties.ReactionTime;
         Height = Definition.Properties.Height;
         HasCrashed = false;
         IsIceCorpse = false;
@@ -2184,10 +2240,8 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         if (IsDisposed || damageSource.IsDisposed)
             return true;
 
-        if (WorldStatic.World.MapInfo.HasOption(MapOptions.TotalInfighting))
+        if (WorldStatic.World.IsTotalInfighting)
             return true;
-        if (WorldStatic.World.MapInfo.HasOption(MapOptions.NoInfighting))
-            return false;
 
         if (damageType == DamageType.AlwaysApply)
             return true;
@@ -2223,10 +2277,11 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
     public virtual bool Damage(Entity? source, int damage, bool setPainState, DamageType damageType, DamageEntityOptions options = DamageEntityOptions.Default, string? customDamageType = null)
     {
-        if (IsDisposed || damage <= 0 || Flags.Invulnerable() || ScriptNoDamage)
+        bool forced = (options & DamageEntityOptions.Forced) != 0;
+        if (IsDisposed || damage <= 0 || (!forced && (Flags.Invulnerable() || ScriptNoDamage)))
             return false;
         int painThreshold = ScriptPainThresholdOverride >= 0 ? ScriptPainThresholdOverride : Properties.PainThreshold;
-        if (ScriptNoPain || (painThreshold > 0 && damage < painThreshold))
+        if (ScriptNoPain || (options & DamageEntityOptions.NoPain) != 0 || (painThreshold > 0 && damage < painThreshold))
             setPainState = false;
 
         Entity? damageSource = source;
@@ -2238,7 +2293,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
             if (damageSource == null && (options & DamageEntityOptions.IgnoreNullDamageSource) == 0)
                 damageSource = source;
 
-            if (!CanDamage(source, damageType))
+            if (!forced && !CanDamage(source, damageType))
                 return false;
 
             if (damageSource != null)
@@ -2538,7 +2593,7 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
 
             if (BlockingEntity != null)
             {
-                int damage = Properties.Damage.Get(WorldStatic.Random);
+                int damage = WorldStatic.World is WorldBase wb ? wb.GetProjectileDamage(this) : Properties.Damage.Get(WorldStatic.Random);
                 WorldStatic.World.DamageEntity(BlockingEntity, this, damage, DamageType.AlwaysApply, Thrust.Horizontal);
                 // The charging monster may have died during the target's damage/death actions (e.g. barrel/explosion/script).
                 if (IsDead() || IsDisposed)
@@ -3132,9 +3187,13 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
         FloatBobPhase = 0;
         ScriptShadeColor = 0;
         HasStencilColor = false;
+        ScriptWeaponAmmoGive1 = null;
+        ScriptWeaponAmmoGive2 = null;
         ScriptNoDamage = false;
         ScriptNoPain = false;
         ScriptFrightened = false;
+        SpecialMissileHitHandled = false;
+        SkipNextScriptMissileDamage = false;
         ZDoomFlags = ZDoomEntityFlags.None;
         ScriptSpecies = null;
         ScriptAge = 0;
@@ -3340,16 +3399,46 @@ public partial class Entity : IDisposable, ITickable, ISoundSource, IFloorCeilin
     public float GetSoundRadius() => (float)Radius + 16;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int GetSpawnHealth() =>
+        ScriptSpawnHealthOverride > 0 ? ScriptSpawnHealthOverride : Definition.Properties.Health;
+
+    public int GetSkillScaledSpawnHealth(IWorld? worldOverride = null)
+    {
+        int baseHealth = Definition.Properties.Health;
+        if (baseHealth <= 0)
+            return baseHealth;
+        if (!Flags.CountKill() && !Flags.IsMonster() && !Definition.Flags.CountKill() && !Definition.Flags.IsMonster())
+            return baseHealth;
+
+        var skill = (worldOverride ?? World)?.SkillDefinition;
+        if (skill == null)
+            return baseHealth;
+
+        double factor = Flags.Friendly() ? skill.FriendlyHealthFactor : skill.MonsterHealthFactor;
+        if (Math.Abs(factor - 1.0) <= 1e-6)
+            return baseHealth;
+        return Math.Max(1, (int)(baseHealth * factor));
+    }
+
     private bool CanRetaliateFrom(Entity source, Entity? damageSource)
     {
         damageSource ??= source;
-        if (!damageSource.IsPlayer &&
-            !WorldStatic.World.MapInfo.HasOption(MapOptions.TotalInfighting) &&
-            !damageSource.Flags.DoHarmSpecies() &&
-            CannotHarmSameSpecies() &&
-            string.Equals(GetSpeciesName(), damageSource.GetSpeciesName(), StringComparison.OrdinalIgnoreCase))
+        if (!damageSource.IsPlayer)
         {
-            return false;
+            if (WorldStatic.World.IsNoInfighting)
+                return false;
+
+            bool totalInfighting = WorldStatic.World.IsTotalInfighting;
+            if (!totalInfighting && ((ZDoomFlags | damageSource.ZDoomFlags) & ZDoomEntityFlags.NoInfighting) != 0)
+                return false;
+
+            if (!totalInfighting &&
+                !damageSource.Flags.DoHarmSpecies() &&
+                CannotHarmSameSpecies() &&
+                string.Equals(GetSpeciesName(), damageSource.GetSpeciesName(), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
         }
         return (damageSource.IsPlayer || !Properties.InfightingGroup.NullableEquals(damageSource.Properties.InfightingGroup)) && Threshold <= 0 && !damageSource.IsDead() && damageSource != this;
     }

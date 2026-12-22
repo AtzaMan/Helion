@@ -81,7 +81,9 @@ public static partial class ZScriptNativeRegistry
             (_, self, val) =>
             {
                 int v = Math.Max(0, val.AsInt());
-                if (self?.NativeHost is ZScriptAttachedInventory attached)
+                if (self?.NativeHost is ZScriptPlayerAmmoProxy ammoProxy)
+                    ammoProxy.SetAmount(v);
+                else if (self?.NativeHost is ZScriptAttachedInventory attached)
                     attached.Amount = v;
                 else if (self?.NativeHost is Weapon w)
                     w.Amount = v;

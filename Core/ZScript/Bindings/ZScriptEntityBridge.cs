@@ -471,7 +471,8 @@ public static class ZScriptEntityBridge
             var existing = composer.GetByExactName(cls.Name);
             if (existing != null)
             {
-                if (existing.ScriptClass == null)
+                if (existing.ScriptClass == null ||
+                    !ReferenceEquals(program.FindClass(existing.ScriptClass.Name), existing.ScriptClass))
                     existing.ScriptClass = cls;
                 if (cls.IsDescendantOf("Spotlight"))
                     existing.IsSpotlight = true;

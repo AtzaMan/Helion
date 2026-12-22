@@ -223,15 +223,31 @@ public static partial class ZScriptNativeRegistry
             }, ("speed", ZScriptType.Double, null), ("angle", ZScriptType.Double, null), ("pitch", ZScriptType.Double, null));
 
         AddMethod(actorCls, "SetZ", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
-            (_, self, args, _, out rc) =>
+            (vm, self, args, _, out rc) =>
             {
                 rc = 0;
                 if (GetEntity(self) is Entity e && args.Length > 0)
                 {
-                    e.Position.Z = args[0].AsDouble();
-                    e.WakeForTick();
+                    double z = args[0].AsDouble();
+                    if (vm.TraceTickPurity)
+                    {
+                        if (!ReferenceEquals(e, vm.TraceSelfEntity) || e.Position.Z != z)
+                        {
+                            if (vm.TraceCaptureReason) vm.MarkTraceImpure("SetZ:changed");
+                            else vm.TraceImpure = true;
+                        }
+                        else
+                        {
+                            vm.TraceReadPosition = true;
+                        }
+                    }
+                    if (e.Position.Z != z)
+                    {
+                        e.Position.Z = z;
+                        e.WakeForTick();
+                    }
                 }
-            }, ("z", ZScriptType.Double, null));
+            }, ("z", ZScriptType.Double, null)).IsTickQuiescencePure = true;
 
         AddMethod(actorCls, "Thrust", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None,
             (_, self, args, _, out rc) =>
@@ -615,11 +631,15 @@ public static partial class ZScriptNativeRegistry
             (_, self) => ZScriptValue.FromInt(self?.NativeHost is Weapon w ? w.Definition.Properties.Weapons.AmmoUse2 : (GetEntity(self)?.Definition.Properties.Weapons.AmmoUse2 ?? 0)),
             (_, _, _) => { });
         AddField(weaponCls, "AmmoGive1", ZScriptType.Int, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Weapon w ? w.Definition.Properties.Weapons.AmmoGive : (GetEntity(self)?.Definition.Properties.Weapons.AmmoGive ?? 0)),
-            (_, _, _) => { });
+            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Weapon w
+                ? w.Definition.Properties.Weapons.AmmoGive
+                : (GetEntity(self) is Entity e ? (e.ScriptWeaponAmmoGive1 ?? e.Definition.Properties.Weapons.AmmoGive) : 0)),
+            (_, self, val) => { if (GetEntity(self) is Entity e) e.ScriptWeaponAmmoGive1 = Math.Max(0, val.AsInt()); });
         AddField(weaponCls, "AmmoGive2", ZScriptType.Int, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Weapon w ? w.Definition.Properties.Weapons.AmmoGive2 : (GetEntity(self)?.Definition.Properties.Weapons.AmmoGive2 ?? 0)),
-            (_, _, _) => { });
+            (_, self) => ZScriptValue.FromInt(self?.NativeHost is Weapon w
+                ? w.Definition.Properties.Weapons.AmmoGive2
+                : (GetEntity(self) is Entity e ? (e.ScriptWeaponAmmoGive2 ?? e.Definition.Properties.Weapons.AmmoGive2) : 0)),
+            (_, self, val) => { if (GetEntity(self) is Entity e) e.ScriptWeaponAmmoGive2 = Math.Max(0, val.AsInt()); });
 
         AddField(weaponCls, "SlotNumber", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(self?.NativeHost is Weapon w ? w.Definition.Properties.Weapons.SlotNumber : (GetEntity(self)?.Definition.Properties.Weapons.SlotNumber ?? -1)),
@@ -1153,13 +1173,13 @@ public static partial class ZScriptNativeRegistry
                 rc = 1;
                 var e = GetEntity(self);
                 res[0] = ZScriptValue.FromFloat(e?.Definition.Properties.DeathHeight ?? 14.0);
-            });
+            }).IsTickQuiescencePure = true;
         AddMethod(actorCls, "GetGravity", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, _, res, out rc) =>
             {
                 rc = 1;
                 res[0] = ZScriptValue.FromFloat(GetEntity(self)?.Definition.Properties.Gravity ?? 1.0);
-            });
+            }).IsTickQuiescencePure = true;
         AddMethod(actorCls, "GetBobOffset", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
             (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromFloat(0.0); }).IsTickQuiescencePure = true;
         AddMethod(actorCls, "GetZAt", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
@@ -1371,7 +1391,7 @@ public static partial class ZScriptNativeRegistry
         AddMethod(actorCls, "HitFloor", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.Virtual,
             (_, _, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(false); });
         AddMethod(actorCls, "IsZeroDamage", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
-            (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool((GetEntity(self)?.Definition.Properties.Damage.Value ?? 0) == 0); });
+            (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(GetEntity(self)?.IsZeroDamage() ?? true); });
         AddMethod(actorCls, "LookForPlayers", ZScriptType.Bool, ZScriptScope.Play, ZScriptModifiers.None,
             (_, self, _, res, out rc) =>
             {

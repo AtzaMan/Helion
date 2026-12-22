@@ -520,9 +520,9 @@ public static partial class ZScriptNativeRegistry
         g["CHANF_NOPAUSE"] = ZScriptValue.FromInt(64);
         g["CHANF_TRANSIENT"] = ZScriptValue.FromInt(128);
 
-        // FaceTarget / FireProjectile / FireBullets / JumpIfTargetInLOS / Warp / TakeInventory / Damage / Trace flags
-        g["FTF_CLAMP"] = ZScriptValue.FromInt(1);
-        g["FTF_REMOVE"] = ZScriptValue.FromInt(2);
+        // FadeTo / FadeOut / FaceTarget / FireProjectile / FireBullets / JumpIfTargetInLOS / Warp / TakeInventory / Damage / Trace flags
+        g["FTF_REMOVE"] = ZScriptValue.FromInt(1);
+        g["FTF_CLAMP"] = ZScriptValue.FromInt(2);
         g["FPF_AIMATANGLE"] = ZScriptValue.FromInt(1);
         g["FPF_TRANSFERTRANSLATION"] = ZScriptValue.FromInt(2);
         g["FPF_NOAUTOAIM"] = ZScriptValue.FromInt(4);
@@ -813,6 +813,18 @@ public static partial class ZScriptNativeRegistry
         g["RGF_INCLUSIVE"] = ZScriptValue.FromInt(4096);
         g["RGF_EXFILTER"] = ZScriptValue.FromInt(8192);
         g["RGF_EXSPECIES"] = ZScriptValue.FromInt(16384);
+        g["CBF_NOLINES"] = ZScriptValue.FromInt(1);
+        g["CBF_SETTARGET"] = ZScriptValue.FromInt(2);
+        g["CBF_SETMASTER"] = ZScriptValue.FromInt(4);
+        g["CBF_SETTRACER"] = ZScriptValue.FromInt(8);
+        g["CBF_SETONPTR"] = ZScriptValue.FromInt(16);
+        g["CBF_DROPOFF"] = ZScriptValue.FromInt(32);
+        g["CBF_NOACTORS"] = ZScriptValue.FromInt(64);
+        g["CBF_ABSOLUTEANGLE"] = ZScriptValue.FromInt(128);
+        g["CBF_ABSOLUTEPOS"] = ZScriptValue.FromInt(256);
+        g["CBF_REPLACETARGET"] = ZScriptValue.FromInt(512);
+        g["CBF_REPLACEMASTER"] = ZScriptValue.FromInt(1024);
+        g["CBF_REPLACETRACER"] = ZScriptValue.FromInt(2048);
         g["RGF_KILLED"] = ZScriptValue.FromInt(32768);
         g["RGF_NOPIERCE"] = ZScriptValue.FromInt(65536);
         g["TELEFRAG_DAMAGE"] = ZScriptValue.FromInt(1000000);

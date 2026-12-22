@@ -220,14 +220,28 @@ public struct FrameState
             SetFrameIndexMember(entity, index);
             var curFrame = Frame;
 
-            if (curFrame.KeepSprite && entity.ScriptSpriteIndex < 0 && !prevFrame.IsNullFrame && !prevFrame.KeepSprite)
-                entity.ScriptSpriteIndex = prevFrame.SpriteIndex;
-            else if (!curFrame.KeepSprite && entity.ScriptSpriteIndex >= 0 && entity.Definition.ScriptClass == null)
-                entity.ScriptSpriteIndex = -1;
-            if (curFrame.KeepFrame && entity.ScriptFrame < 0 && !prevFrame.IsNullFrame && !prevFrame.KeepFrame)
-                entity.ScriptFrame = prevFrame.Frame;
-            else if (!curFrame.KeepFrame && entity.ScriptFrame >= 0 && entity.Definition.ScriptClass == null)
-                entity.ScriptFrame = -1;
+            if ((Options & FrameStateOptions.PlayerSprite) == 0)
+            {
+                if (curFrame.KeepSprite)
+                {
+                    if (entity.ScriptSpriteIndex < 0 && !prevFrame.IsNullFrame && !prevFrame.KeepSprite)
+                        entity.ScriptSpriteIndex = prevFrame.SpriteIndex;
+                }
+                else if (entity.ScriptSpriteIndex >= 0)
+                {
+                    entity.ScriptSpriteIndex = -1;
+                }
+
+                if (curFrame.KeepFrame)
+                {
+                    if (entity.ScriptFrame < 0 && !prevFrame.IsNullFrame && !prevFrame.KeepFrame)
+                        entity.ScriptFrame = prevFrame.Frame;
+                }
+                else if (entity.ScriptFrame >= 0)
+                {
+                    entity.ScriptFrame = -1;
+                }
+            }
 
             if (curFrame.RandomTicksMin >= 0 && curFrame.RandomTicksMax >= curFrame.RandomTicksMin)
             {
@@ -471,7 +485,11 @@ public struct FrameState
         {
             var w = plr.AnimationWeapon ?? plr.Weapon;
             if (w != null)
+            {
                 invoker = WorldStatic.World.ZScriptRuntime?.WrapWeapon(w);
+                if (invoker is { IsDestroyed: true })
+                    return 0;
+            }
         }
 
         EntityFrame? jumpTarget;

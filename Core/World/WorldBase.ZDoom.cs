@@ -173,7 +173,16 @@ public abstract partial class WorldBase
             if (ent.IsDisposed)
                 continue;
 
-            if (ent.ScriptSpriteIndex < 0 && ent.FrameState.Frame.KeepSprite)
+            var curFrame = ent.FrameState.Frame;
+            if ((ent.IsDead() || ent.Flags.Corpse()) && curFrame.ActionFunction == null && curFrame.ScriptAction == null)
+            {
+                if (!curFrame.KeepSprite && ent.ScriptSpriteIndex >= 0)
+                    ent.ScriptSpriteIndex = -1;
+                if (!curFrame.KeepFrame && ent.ScriptFrame >= 0)
+                    ent.ScriptFrame = -1;
+            }
+
+            if (ent.ScriptSpriteIndex < 0 && curFrame.KeepSprite)
             {
                 // 1. Legacy saves created before EntityModel.ScriptSprite was serialized may have
                 // ZScript entities (e.g. PB_Ammo subclasses on `#### A -1`) whose dynamic sprite name

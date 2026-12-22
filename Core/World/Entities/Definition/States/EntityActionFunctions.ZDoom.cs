@@ -196,7 +196,7 @@ public static partial class EntityActionFunctions
         return entity.World.GetPickupPlayer(entity, out var pickupPlayer) ? pickupPlayer : null;
     }
 
-    private static int CountActorInventory(Entity entity, string itemName)
+    internal static int CountActorInventory(Entity entity, string itemName)
     {
         if (string.IsNullOrEmpty(itemName))
             return 0;
@@ -264,6 +264,8 @@ public static partial class EntityActionFunctions
                 if (def.IsType(Inventory.WeaponClassName))
                 {
                     gave = player.GiveWeapon(def, null, giveDefaultAmmo: true, autoSwitch: false, amount: amount);
+                    if (!gave)
+                        gave = player.GiveWeaponAmmo(def, null, autoSwitchWeapon: false);
                 }
                 else if (def.IsType(Inventory.HealthClassName) || def.IsType(Inventory.ArmorClassName) || Inventory.IsPowerup(def))
                 {
@@ -1096,6 +1098,8 @@ public static partial class EntityActionFunctions
         bool badPitch = (flags & CmfBadPitch) != 0; // CMF_BADPITCH (legacy A_CustomMissile: +pitch aims up)
 
         var target = entity.Target();
+        if (target == null && !aimDirection)
+            return null;
         if (checkTargetDead && (target == null || target.IsDead()))
             return null;
 
@@ -1179,26 +1183,30 @@ public static partial class EntityActionFunctions
         return proj;
     }
 
-    private static void ZD_CustomMeleeAttack(Entity entity)
+    public static void ExecuteCustomMeleeAttack(Entity entity, int damage, string? meleeSound, string? missSound, string? damageType, bool bleed = true)
     {
         var target = entity.Target();
-        if (target == null)
+        if (target == null || target.IsDisposed)
             return;
 
         A_FaceTarget(entity);
-        var args = GetActionArgs(entity);
-        int dmg = args.Count > 0 ? args.EvalInt(0, entity, 0) : 0;
-        if (dmg <= 0)
-            dmg = entity.Properties.MeleeDamage > 0 ? entity.Properties.MeleeDamage : ((WorldStatic.Random.NextByte() % 8) + 1) * 3;
 
-        string meleeSound = args.Count > 1 ? args.GetString(1) : entity.Properties.MeleeSound;
-        string missSound = args.Count > 2 ? args.GetString(2) : string.Empty;
+        if (damageType != null && (string.IsNullOrWhiteSpace(damageType) || damageType.Equals("none", StringComparison.OrdinalIgnoreCase)))
+            damageType = null;
 
         if (entity.InMeleeRange(target))
         {
             if (!string.IsNullOrEmpty(meleeSound))
                 PlaySoundByName(entity, meleeSound);
-            WorldStatic.World.DamageEntity(target, entity, dmg, DamageType.AlwaysApply, Thrust.Horizontal);
+            if (damage > 0)
+            {
+                bool dealt = WorldStatic.World.DamageEntity(target, entity, damage, DamageType.AlwaysApply, Thrust.Horizontal, customDamageType: damageType);
+                if (dealt && bleed && !target.IsDisposed && !target.Flags.NoBlood() && WorldStatic.World is WorldBase wb)
+                {
+                    Vec3D hitPos = target.CenterPoint;
+                    wb.CreateBloodOrPulletPuff(target, hitPos, entity.AngleRadians, 0, damage, true, shooter: entity);
+                }
+            }
         }
         else if (!string.IsNullOrEmpty(missSound))
         {
@@ -1206,30 +1214,115 @@ public static partial class EntityActionFunctions
         }
     }
 
-    private static void ZD_CustomComboAttack(Entity entity)
+    private static void ZD_MeleeAttack(Entity entity)
     {
         var target = entity.Target();
-        if (target == null)
+        if (target == null || target.IsDisposed)
             return;
 
         A_FaceTarget(entity);
-        var args = GetActionArgs(entity);
+        if (!entity.InMeleeRange(target))
+            return;
+
+        int baseDmg = entity.Properties.MeleeDamage;
+        if (baseDmg <= 0)
+            return;
+
+        int dmg = baseDmg * ((WorldStatic.Random.NextByte() % 8) + 1);
+        if (!string.IsNullOrEmpty(entity.Properties.MeleeSound))
+            PlaySoundByName(entity, entity.Properties.MeleeSound);
+        WorldStatic.World.DamageEntity(target, entity, dmg, DamageType.AlwaysApply, Thrust.Horizontal,
+            customDamageType: entity.Definition.Properties.DamageType);
+    }
+
+    private static void ZD_MissileAttack(Entity entity)
+    {
+        var target = entity.Target();
+        if (target == null || target.IsDisposed)
+            return;
+
+        A_FaceTarget(entity);
+        string? missileType = entity.Definition.Properties.MissileType;
+        if (string.IsNullOrEmpty(missileType))
+            return;
+
+        double missileHeight = entity.Definition.Properties.MissileHeight > 0 ? entity.Definition.Properties.MissileHeight : 32.0;
+        SpawnCustomMissile(entity, missileType, missileHeight, 0.0, 0.0, 0, 0.0);
+    }
+
+    private static void ZD_ComboAttack(Entity entity)
+    {
+        var target = entity.Target();
+        if (target == null || target.IsDisposed)
+            return;
+
+        A_FaceTarget(entity);
         if (entity.InMeleeRange(target))
         {
-            int dmg = args.Count > 2 ? args.EvalInt(2, entity, 10) : 10;
-            string meleeSound = args.Count > 3 ? args.GetString(3) : entity.Properties.MeleeSound;
-            if (!string.IsNullOrEmpty(meleeSound))
-                PlaySoundByName(entity, meleeSound);
-            WorldStatic.World.DamageEntity(target, entity, Math.Max(1, dmg), DamageType.AlwaysApply, Thrust.Horizontal);
+            int baseDmg = entity.Properties.MeleeDamage;
+            if (baseDmg <= 0)
+                return;
+
+            int dmg = baseDmg * ((WorldStatic.Random.NextByte() % 8) + 1);
+            if (!string.IsNullOrEmpty(entity.Properties.MeleeSound))
+                PlaySoundByName(entity, entity.Properties.MeleeSound);
+            WorldStatic.World.DamageEntity(target, entity, dmg, DamageType.AlwaysApply, Thrust.Horizontal,
+                customDamageType: entity.Definition.Properties.DamageType);
             return;
         }
 
-        if (args.Count > 0)
+        string? missileType = entity.Definition.Properties.MissileType;
+        if (!string.IsNullOrEmpty(missileType))
         {
-            double defaultMissileHeight = entity.Definition.Properties.MissileHeight > 0 ? entity.Definition.Properties.MissileHeight : 32.0;
-            double spawnHeight = args.Count > 1 ? args.EvalDouble(1, entity, defaultMissileHeight) : defaultMissileHeight;
-            SpawnCustomMissile(entity, args.GetString(0), spawnHeight, 0.0, 0.0, 0, 0.0);
+            double missileHeight = entity.Definition.Properties.MissileHeight > 0 ? entity.Definition.Properties.MissileHeight : 32.0;
+            SpawnCustomMissile(entity, missileType, missileHeight, 0.0, 0.0, 0, 0.0);
         }
+    }
+
+    private static void ZD_CustomMeleeAttack(Entity entity)
+    {
+        var args = GetActionArgs(entity);
+        if (args.Count == 0)
+        {
+            ZD_MeleeAttack(entity);
+            return;
+        }
+
+        int dmg = args.EvalInt(0, entity, 0);
+        string meleeSound = args.Count > 1 ? args.GetString(1) : string.Empty;
+        string missSound = args.Count > 2 ? args.GetString(2) : string.Empty;
+        string? dmgType = args.Count > 3 ? args.GetString(3) : null;
+        bool bleed = args.Count <= 4 || args.EvalBool(4, entity, true);
+        ExecuteCustomMeleeAttack(entity, dmg, meleeSound, missSound, dmgType, bleed);
+    }
+
+    private static void ZD_CustomComboAttack(Entity entity)
+    {
+        var args = GetActionArgs(entity);
+        if (args.Count == 0)
+        {
+            ZD_ComboAttack(entity);
+            return;
+        }
+
+        var target = entity.Target();
+        if (target == null || target.IsDisposed)
+            return;
+
+        A_FaceTarget(entity);
+        if (entity.InMeleeRange(target))
+        {
+            int dmg = args.Count > 2 ? args.EvalInt(2, entity, 0) : 0;
+            string meleeSound = args.Count > 3 ? args.GetString(3) : string.Empty;
+            string? dmgType = args.Count > 4 ? args.GetString(4) : null;
+            bool bleed = args.Count <= 5 || args.EvalBool(5, entity, true);
+            ExecuteCustomMeleeAttack(entity, dmg, meleeSound, null, dmgType, bleed);
+            return;
+        }
+
+        double defaultMissileHeight = entity.Definition.Properties.MissileHeight > 0 ? entity.Definition.Properties.MissileHeight : 32.0;
+        double spawnHeight = args.Count > 1 ? args.EvalDouble(1, entity, defaultMissileHeight) : defaultMissileHeight;
+        SpawnCustomMissile(entity, args.GetString(0), spawnHeight, 0.0, 0.0, 0, 0.0);
     }
 
     private static void ZD_CustomRailgun(Entity entity)
@@ -1375,6 +1468,19 @@ public static partial class EntityActionFunctions
         return false;
     }
 
+    internal static bool IsDryWaterOnlyJumpIf(EntityFrame frame)
+    {
+        if (frame.ActionFunction != ZD_JumpIf || frame.Args.Count < 2)
+            return false;
+        if (frame.Args.Values[0] is not string expr || string.IsNullOrWhiteSpace(expr))
+            return false;
+        string s = expr.Replace(" ", "", StringComparison.Ordinal).ToLowerInvariant();
+        return s is "waterlevel==1" or "waterlevel==2" or "waterlevel==3"
+            or "waterlevel>=1" or "waterlevel>=2" or "waterlevel>=3"
+            or "waterlevel>0" or "waterlevel>1" or "waterlevel>2"
+            or "waterlevel!=0";
+    }
+
     private static bool IsArgsOnlyZeroFalseExpression(string expr, FrameArgs args)
     {
         if (string.IsNullOrWhiteSpace(expr))
@@ -1429,6 +1535,8 @@ public static partial class EntityActionFunctions
             return FastActionKind.JumpIfInventory;
         if (func == ZD_CheckSight)
             return FastActionKind.CheckSight;
+        if (func == ZD_Jump)
+            return FastActionKind.Jump;
         return FastActionKind.General;
     }
 
@@ -1713,19 +1821,19 @@ public static partial class EntityActionFunctions
             entity.Position.X + Math.Cos(entity.AngleRadians) * dist,
             entity.Position.Y + Math.Sin(entity.AngleRadians) * dist,
             entity.Position.Z + zheight);
-        var spawned = WorldStatic.EntityManager.Create(def, pos, 0, entity.AngleRadians, 0, default);
-        if (spawned != null && !spawned.IsDisposed)
+        bool shouldSetDropped = !def.Flags.IsMonster() &&
+            (entity.Flags.IsMonster() || entity.Flags.Corpse() || entity.IsDead() || entity.Flags.Dropped() ||
+             (def.IsInventory && !def.IsMapPlaceable));
+        var spawned = WorldStatic.EntityManager.Create(def, pos, 0, entity.AngleRadians, 0, default, beforeInit: s =>
         {
-            ClampZDoomSpawnZ(spawned);
-            if (def.IsInventory &&
-                (entity.Flags.IsMonster() || entity.Flags.Corpse() || entity.IsDead() || entity.Flags.Dropped() || !def.IsMapPlaceable))
-            {
-                spawned.Flags.SetDropped();
-            }
+            ClampZDoomSpawnZ(s);
+            if (shouldSetDropped)
+                s.Flags.SetDropped();
             if (!owner.IsDisposed)
-                spawned.SetOwner(owner);
+                s.SetOwner(owner);
+        });
+        if (spawned != null && !spawned.IsDisposed)
             WorldStatic.EntityManager.QueueFreshSpawn(spawned);
-        }
     }
 
     private static void ZD_SpawnItemEx(Entity entity)
@@ -1795,16 +1903,28 @@ public static partial class EntityActionFunctions
 
             if (!entity.IsDisposed)
             {
+                if (!def.Flags.IsMonster() &&
+                    (entity.Flags.IsMonster() || entity.Flags.Corpse() || entity.IsDead() || entity.Flags.Dropped()))
+                {
+                    s.Flags.SetDropped();
+                }
+
                 if (!noPointers)
                 {
                     // In ZDoom A_SpawnItemEx, missiles/sub-actors inherit their shooter (originator) as Owner
                     // by default; SXF_ORIGINATOR forces the caller itself to be treated as the originator.
-                    s.SetOwner(originator ? entity : (ResolveOriginator(entity.Owner()) ?? entity));
+                    Entity resolvedOwner = originator ? entity : (ResolveOriginator(entity.Owner()) ?? entity);
+                    s.SetOwner(resolvedOwner);
                     if (transferPointers)
                     {
                         s.SetTarget(entity.Target());
                         s.SetMaster(entity.Master());
                         s.SetTracer(entity.Tracer());
+                    }
+                    else if (s.Flags.Missile())
+                    {
+                        // In GZDoom, a missile's Target pointer holds its originator when spawned via A_SpawnItemEx.
+                        s.SetTarget(resolvedOwner);
                     }
                     if (setMaster) s.SetMaster(entity);
                     if (setTarget) s.SetTarget(entity);
@@ -2006,117 +2126,151 @@ public static partial class EntityActionFunctions
 
         string flag = args.GetString(0).ToUpperInvariant();
         bool set = args.EvalBool(1, entity, false);
-        switch (flag)
+        ApplyEntityFlag(entity, flag, set);
+    }
+
+    internal static bool IsKnownEntityFlag(string flagUpper) => flagUpper switch
+    {
+        "SOLID" or "SHOOTABLE" or "NONSHOOTABLE" or "NOGRAVITY" or "NOBLOCKMAP" or "NOCLIP" or
+        "INVULNERABLE" or "NODAMAGE" or "NOPAIN" or "FRIGHTENED" or "MISSILEMORE" or "MISSILEEVENMORE" or
+        "FLOAT" or "INVISIBLE" or "SHADOW" or "CORPSE" or "DONTCORPSE" or "NOEXPLODEFLOOR" or
+        "CEILINGHUGGER" or "FLOORHUGGER" or "DROPOFF" or "COUNTKILL" or "COUNTITEM" or "ISMONSTER" or
+        "BOSS" or "FRIENDLY" or "DORMANT" or "MISSILE" or "THRUACTORS" or "NORADIUSDMG" or
+        "NOTELEPORT" or "NOTARGET" or "AMBUSH" or "JUSTHIT" or "JUSTATTACKED" or "PICKUP" or
+        "DROPPED" or "SPECIAL" or "TOUCHY" or "NOBLOOD" or "DONTFALL" or "RANDOMIZE" or "RIPPER" or
+        "FULLVOLSEE" or "FULLVOLDEATH" or "FLOATBOB" or "ACTLIKEBRIDGE" or "SPAWNCEILING" or
+        "DONTGIB" or "QUICKTORETALIATE" or "NOINFIGHTING" or "NODROPOFF" or "SLIDESONWALLS" or
+        "WINDTHRUST" or "STEPMISSILE" or "SKULLFLY" or "BRIGHT" or "NOSECTOR" or "NOTONAUTOMAP" or
+        "ALLOWTHRUFLAGS" or "DONTTHRUST" or "NODAMAGETHRUST" or "FLOORCLIP" or "ICEDAMAGE" or
+        "NOTIMEFREEZE" or "FLATSPRITE" or "WALLSPRITE" or "ROLLSPRITE" or "ROLLCENTER" or
+        "FORCEXYBILLBOARD" or "FORCEYBILLBOARD" or "INTERPOLATEANGLES" or "SPRITEFLIP" or
+        "XFLIP" or "YFLIP" or "SEEKERMISSILE" or "LOWGRAVITY" or "QUARTERGRAVITY" or
+        "REFLECTIVE" or "MIRRORREFLECT" or "AIMREFLECT" or "EXTREMEDEATH" or "NOEXTREMEDEATH" or
+        "DONTHARMCLASS" or "DONTHARMSPECIES" or "THRUSPECIES" or "MTHRUSPECIES" or "GHOST" or
+        "THRUGHOST" or "SKYEXPLODE" or "BLOODLESSIMPACT" or "FORCEPAIN" or "PAINLESS" or
+        "LOOKALLAROUND" or "NOINTERACTION" or "CANNOTPUSH" or "HITTRACER" or "HITMASTER" or
+        "HITTARGET" or "BOUNCEONWALLS" or "BOUNCEONFLOORS" or "BOUNCEONCEILINGS" or
+        "BOUNCEONACTORS" or "FOILINVUL" or "FOILBUDDHA" or "NOICEDEATH" or "MOVEWITHSECTOR" or
+        "NOBLOCKMONST" or "FORCERADIUSDMG" or "USEBOUNCESTATE" or "NOHATEPLAYERS" => true,
+        _ => false
+    };
+
+    internal static bool ApplyEntityFlag(Entity entity, string flagUpper, bool set)
+    {
+        switch (flagUpper)
         {
-            case "SOLID": entity.World.PhysicsManager.SetSolidDynamic(entity, set); break;
-            case "SHOOTABLE": entity.Flags.SetShootable(set); entity.SyncBlockmapPhysicsState(); break;
-            case "NONSHOOTABLE": entity.Flags.SetShootable(!set); entity.SyncBlockmapPhysicsState(); break;
-            case "NOGRAVITY": entity.Flags.SetNoGravity(set); break;
-            case "NOBLOCKMAP": entity.Flags.SetNoBlockmap(set); break;
-            case "NOCLIP": entity.Flags.SetNoClip(set); break;
-            case "INVULNERABLE": entity.Flags.SetInvulnerable(set); break;
-            case "NODAMAGE": entity.ScriptNoDamage = set; SetZDFlag(entity, ZDoomEntityFlags.NoDamage, set); break;
-            case "NOPAIN": entity.ScriptNoPain = set; SetZDFlag(entity, ZDoomEntityFlags.NoPain, set); break;
-            case "FRIGHTENED": entity.ScriptFrightened = set; SetZDFlag(entity, ZDoomEntityFlags.Frightened, set); break;
-            case "MISSILEMORE": entity.Flags.SetMissileMore(set); break;
-            case "MISSILEEVENMORE": entity.Flags.SetMissileEvenMore(set); break;
-            case "FLOAT": entity.Flags.SetFloat(set); break;
-            case "INVISIBLE": entity.Flags.SetInvisible(set); break;
-            case "SHADOW": entity.Flags.SetShadow(set); break;
-            case "CORPSE": entity.Flags.SetCorpse(set); break;
-            case "DONTCORPSE": entity.DontCorpse = set; break;
-            case "NOEXPLODEFLOOR": entity.NoExplodeFloor = set; break;
-            case "CEILINGHUGGER": entity.CeilingHugger = set; break;
-            case "FLOORHUGGER": entity.FloorHugger = set; break;
-            case "DROPOFF": entity.Flags.SetDropoff(set); break;
-            case "COUNTKILL": entity.SetCountKillFlag(set); break;
-            case "COUNTITEM": entity.SetCountItemFlag(set); break;
-            case "ISMONSTER": entity.Flags.SetIsMonster(set); break;
-            case "BOSS": entity.Flags.SetBoss(set); break;
-            case "FRIENDLY": entity.SetFriendlyFlag(set); break;
-            case "DORMANT": entity.Flags.SetDormant(set); break;
-            case "MISSILE": entity.Flags.SetMissile(set); break;
-            case "THRUACTORS": entity.Flags.SetThruActors(set); break;
-            case "NORADIUSDMG": entity.Flags.SetNoRadiusDmg(set); break;
-            case "NOTELEPORT": entity.Flags.SetNoTeleport(set); break;
-            case "NOTARGET": entity.Flags.SetNoTarget(set); break;
-            case "AMBUSH": entity.Flags.SetAmbush(set); break;
-            case "JUSTHIT": entity.Flags.SetJustHit(set); break;
-            case "JUSTATTACKED": entity.Flags.SetJustAttacked(set); break;
-            case "PICKUP": entity.Flags.SetPickup(set); break;
-            case "DROPPED": entity.Flags.SetDropped(set); break;
-            case "SPECIAL": entity.Flags.SetSpecial(set); entity.SyncBlockmapPhysicsState(); break;
-            case "TOUCHY": entity.Flags.SetTouchy(set); entity.SyncBlockmapPhysicsState(); break;
-            case "NOBLOOD": entity.Flags.SetNoBlood(set); break;
-            case "DONTFALL": entity.Flags.SetDontFall(set); break;
-            case "RANDOMIZE": entity.Flags.SetRandomizeProjectile(set); break;
-            case "RIPPER": entity.Flags.SetRipper(set); break;
-            case "FULLVOLSEE": entity.Flags.SetFullVolSee(set); break;
-            case "FULLVOLDEATH": entity.Flags.SetFullVolDeath(set); break;
-            case "FLOATBOB": SetZDFlag(entity, ZDoomEntityFlags.FloatBob, set); break;
-            case "ACTLIKEBRIDGE": entity.Flags.SetActLikeBridge(set); break;
-            case "SPAWNCEILING": entity.Flags.SetSpawnCeiling(set); break;
-            case "DONTGIB": entity.Flags.SetDontGib(set); break;
-            case "QUICKTORETALIATE": entity.Flags.SetQuickToRetaliate(set); break;
-            case "NOINFIGHTING": SetZDFlag(entity, ZDoomEntityFlags.NoInfighting, set); break;
-            case "NODROPOFF": SetZDFlag(entity, ZDoomEntityFlags.NoDropoff, set); break;
-            case "SLIDESONWALLS": entity.Flags.SetSlidesOnWalls(set); break;
-            case "WINDTHRUST": entity.Flags.SetWindThrust(set); break;
-            case "STEPMISSILE": entity.Flags.SetStepMissile(set); break;
-            case "SKULLFLY": entity.Flags.SetSkullfly(set); break;
-            case "BRIGHT": entity.Flags.SetBright(set); break;
-            case "NOSECTOR": entity.Flags.SetNoSector(set); break;
-            case "NOTONAUTOMAP": SetZDFlag(entity, ZDoomEntityFlags.NoAutomap, set); break;
-            case "ALLOWTHRUFLAGS": SetZDFlag(entity, ZDoomEntityFlags.AllowThruFlags, set); break;
-            case "DONTTHRUST": SetZDFlag(entity, ZDoomEntityFlags.DontThrust, set); break;
-            case "NODAMAGETHRUST": SetZDFlag(entity, ZDoomEntityFlags.NoDamageThrust, set); break;
-            case "FLOORCLIP": SetZDFlag(entity, ZDoomEntityFlags.FloorClip, set); break;
-            case "ICEDAMAGE": SetZDFlag(entity, ZDoomEntityFlags.IceDamage, set); break;
-            case "NOTIMEFREEZE": SetZDFlag(entity, ZDoomEntityFlags.NoTimeFreeze, set); break;
-            case "FLATSPRITE": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.FlatSprite, set); break;
-            case "WALLSPRITE": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.WallSprite, set); break;
-            case "ROLLSPRITE": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.RollSprite, set); break;
-            case "ROLLCENTER": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.RollCenter, set); break;
-            case "FORCEXYBILLBOARD": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.ForceXyBillboard, set); break;
-            case "FORCEYBILLBOARD": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.ForceYBillboard, set); break;
-            case "INTERPOLATEANGLES": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.InterpolateAngles, set); break;
+            case "SOLID": entity.World.PhysicsManager.SetSolidDynamic(entity, set); return true;
+            case "SHOOTABLE": entity.Flags.SetShootable(set); entity.SyncBlockmapPhysicsState(); return true;
+            case "NONSHOOTABLE": entity.Flags.SetShootable(!set); entity.SyncBlockmapPhysicsState(); return true;
+            case "NOGRAVITY": entity.Flags.SetNoGravity(set); if (!set) entity.WakeForTick(); return true;
+            case "NOBLOCKMAP": entity.Flags.SetNoBlockmap(set); return true;
+            case "NOCLIP": entity.Flags.SetNoClip(set); return true;
+            case "INVULNERABLE": entity.Flags.SetInvulnerable(set); return true;
+            case "NODAMAGE": entity.ScriptNoDamage = set; SetZDFlag(entity, ZDoomEntityFlags.NoDamage, set); return true;
+            case "NOPAIN": entity.ScriptNoPain = set; SetZDFlag(entity, ZDoomEntityFlags.NoPain, set); return true;
+            case "FRIGHTENED": entity.ScriptFrightened = set; SetZDFlag(entity, ZDoomEntityFlags.Frightened, set); return true;
+            case "MISSILEMORE": entity.Flags.SetMissileMore(set); return true;
+            case "MISSILEEVENMORE": entity.Flags.SetMissileEvenMore(set); return true;
+            case "FLOAT": entity.Flags.SetFloat(set); entity.WakeForTick(); return true;
+            case "INVISIBLE": entity.Flags.SetInvisible(set); return true;
+            case "SHADOW": entity.Flags.SetShadow(set); return true;
+            case "CORPSE": entity.Flags.SetCorpse(set); return true;
+            case "DONTCORPSE": entity.DontCorpse = set; return true;
+            case "NOEXPLODEFLOOR": entity.NoExplodeFloor = set; return true;
+            case "CEILINGHUGGER": entity.CeilingHugger = set; return true;
+            case "FLOORHUGGER": entity.FloorHugger = set; return true;
+            case "DROPOFF": entity.Flags.SetDropoff(set); return true;
+            case "COUNTKILL": entity.SetCountKillFlag(set); return true;
+            case "COUNTITEM": entity.SetCountItemFlag(set); return true;
+            case "ISMONSTER": entity.Flags.SetIsMonster(set); return true;
+            case "BOSS": entity.Flags.SetBoss(set); return true;
+            case "FRIENDLY": entity.SetFriendlyFlag(set); return true;
+            case "DORMANT": entity.Flags.SetDormant(set); return true;
+            case "MISSILE": entity.Flags.SetMissile(set); return true;
+            case "THRUACTORS": entity.Flags.SetThruActors(set); return true;
+            case "NORADIUSDMG": entity.Flags.SetNoRadiusDmg(set); return true;
+            case "NOTELEPORT": entity.Flags.SetNoTeleport(set); return true;
+            case "NOTARGET": entity.Flags.SetNoTarget(set); return true;
+            case "AMBUSH": entity.Flags.SetAmbush(set); return true;
+            case "JUSTHIT": entity.Flags.SetJustHit(set); return true;
+            case "JUSTATTACKED": entity.Flags.SetJustAttacked(set); return true;
+            case "PICKUP": entity.Flags.SetPickup(set); return true;
+            case "DROPPED": entity.Flags.SetDropped(set); return true;
+            case "SPECIAL": entity.Flags.SetSpecial(set); entity.SyncBlockmapPhysicsState(); return true;
+            case "TOUCHY": entity.Flags.SetTouchy(set); entity.SyncBlockmapPhysicsState(); return true;
+            case "NOBLOOD": entity.Flags.SetNoBlood(set); return true;
+            case "DONTFALL": entity.Flags.SetDontFall(set); return true;
+            case "RANDOMIZE": entity.Flags.SetRandomizeProjectile(set); return true;
+            case "RIPPER": entity.Flags.SetRipper(set); return true;
+            case "FULLVOLSEE": entity.Flags.SetFullVolSee(set); return true;
+            case "FULLVOLDEATH": entity.Flags.SetFullVolDeath(set); return true;
+            case "FLOATBOB": SetZDFlag(entity, ZDoomEntityFlags.FloatBob, set); return true;
+            case "ACTLIKEBRIDGE": entity.Flags.SetActLikeBridge(set); return true;
+            case "SPAWNCEILING": entity.Flags.SetSpawnCeiling(set); return true;
+            case "DONTGIB": entity.Flags.SetDontGib(set); return true;
+            case "QUICKTORETALIATE": entity.Flags.SetQuickToRetaliate(set); return true;
+            case "NOINFIGHTING": SetZDFlag(entity, ZDoomEntityFlags.NoInfighting, set); return true;
+            case "NODROPOFF": SetZDFlag(entity, ZDoomEntityFlags.NoDropoff, set); return true;
+            case "SLIDESONWALLS": entity.Flags.SetSlidesOnWalls(set); return true;
+            case "WINDTHRUST": entity.Flags.SetWindThrust(set); return true;
+            case "STEPMISSILE": entity.Flags.SetStepMissile(set); return true;
+            case "SKULLFLY": entity.Flags.SetSkullfly(set); return true;
+            case "BRIGHT": entity.Flags.SetBright(set); return true;
+            case "NOSECTOR": entity.Flags.SetNoSector(set); return true;
+            case "NOTONAUTOMAP": SetZDFlag(entity, ZDoomEntityFlags.NoAutomap, set); return true;
+            case "ALLOWTHRUFLAGS": SetZDFlag(entity, ZDoomEntityFlags.AllowThruFlags, set); return true;
+            case "DONTTHRUST": SetZDFlag(entity, ZDoomEntityFlags.DontThrust, set); return true;
+            case "NODAMAGETHRUST": SetZDFlag(entity, ZDoomEntityFlags.NoDamageThrust, set); return true;
+            case "FLOORCLIP": SetZDFlag(entity, ZDoomEntityFlags.FloorClip, set); return true;
+            case "ICEDAMAGE": SetZDFlag(entity, ZDoomEntityFlags.IceDamage, set); return true;
+            case "NOTIMEFREEZE": SetZDFlag(entity, ZDoomEntityFlags.NoTimeFreeze, set); return true;
+            case "FLATSPRITE": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.FlatSprite, set); return true;
+            case "WALLSPRITE": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.WallSprite, set); return true;
+            case "ROLLSPRITE": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.RollSprite, set); return true;
+            case "ROLLCENTER": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.RollCenter, set); return true;
+            case "FORCEXYBILLBOARD": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.ForceXyBillboard, set); return true;
+            case "FORCEYBILLBOARD": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.ForceYBillboard, set); return true;
+            case "INTERPOLATEANGLES": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.InterpolateAngles, set); return true;
             case "SPRITEFLIP":
-            case "XFLIP": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.XFlip, set); break;
-            case "YFLIP": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.YFlip, set); break;
-            case "SEEKERMISSILE": SetZDFlag(entity, ZDoomEntityFlags.SeekerMissile, set); break;
-            case "LOWGRAVITY": SetZDFlag(entity, ZDoomEntityFlags.LowGravity, set); entity.Gravity = set ? 0.125 : 1.0; break;
-            case "QUARTERGRAVITY": SetZDFlag(entity, ZDoomEntityFlags.QuarterGravity, set); entity.Gravity = set ? 0.25 : 1.0; break;
-            case "REFLECTIVE": SetZDFlag(entity, ZDoomEntityFlags.Reflective, set); break;
-            case "MIRRORREFLECT": SetZDFlag(entity, ZDoomEntityFlags.MirrorReflect, set); break;
-            case "AIMREFLECT": SetZDFlag(entity, ZDoomEntityFlags.AimReflect, set); break;
-            case "EXTREMEDEATH": SetZDFlag(entity, ZDoomEntityFlags.ExtremeDeath, set); break;
-            case "NOEXTREMEDEATH": SetZDFlag(entity, ZDoomEntityFlags.NoExtremeDeath, set); break;
-            case "DONTHARMCLASS": SetZDFlag(entity, ZDoomEntityFlags.DontHarmClass, set); break;
-            case "DONTHARMSPECIES": SetZDFlag(entity, ZDoomEntityFlags.DontHarmSpecies, set); break;
-            case "THRUSPECIES": SetZDFlag(entity, ZDoomEntityFlags.ThruSpecies, set); break;
-            case "MTHRUSPECIES": SetZDFlag(entity, ZDoomEntityFlags.MThruSpecies, set); break;
-            case "GHOST": SetZDFlag(entity, ZDoomEntityFlags.Ghost, set); break;
-            case "THRUGHOST": SetZDFlag(entity, ZDoomEntityFlags.ThruGhost, set); break;
-            case "SKYEXPLODE": SetZDFlag(entity, ZDoomEntityFlags.SkyExplode, set); break;
-            case "BLOODLESSIMPACT": SetZDFlag(entity, ZDoomEntityFlags.BloodlessImpact, set); break;
-            case "FORCEPAIN": SetZDFlag(entity, ZDoomEntityFlags.ForcePain, set); break;
-            case "PAINLESS": SetZDFlag(entity, ZDoomEntityFlags.Painless, set); break;
-            case "LOOKALLAROUND": SetZDFlag(entity, ZDoomEntityFlags.LookAllAround, set); break;
-            case "NOINTERACTION": SetZDFlag(entity, ZDoomEntityFlags.NoInteraction, set); if (set) { entity.Flags.SetNoClip(true); entity.Flags.SetNoGravity(true); } break;
-            case "CANNOTPUSH": SetZDFlag(entity, ZDoomEntityFlags.CannotPush, set); break;
-            case "HITTRACER": SetZDFlag(entity, ZDoomEntityFlags.HitTracer, set); break;
-            case "HITMASTER": SetZDFlag(entity, ZDoomEntityFlags.HitMaster, set); break;
-            case "HITTARGET": SetZDFlag(entity, ZDoomEntityFlags.HitTarget, set); break;
-            case "BOUNCEONWALLS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnWalls, set); break;
-            case "BOUNCEONFLOORS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnFloors, set); break;
-            case "BOUNCEONCEILINGS": entity.BounceOnCeilings = set; break;
-            case "BOUNCEONACTORS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnActors, set); break;
-            case "FOILINVUL": SetZDFlag(entity, ZDoomEntityFlags.FoilInvul, set); break;
-            case "FOILBUDDHA": SetZDFlag(entity, ZDoomEntityFlags.FoilBuddha, set); break;
-            case "NOICEDEATH": SetZDFlag(entity, ZDoomEntityFlags.NoIceDeath, set); break;
-            case "MOVEWITHSECTOR": SetZDFlag(entity, ZDoomEntityFlags.MoveWithSector, set); break;
-            case "NOBLOCKMONST": SetZDFlag(entity, ZDoomEntityFlags.NoBlockMonst, set); break;
-            case "FORCERADIUSDMG": entity.Flags.SetForceRadiusDmg(set); SetZDFlag(entity, ZDoomEntityFlags.ForceRadiusDmg, set); break;
+            case "XFLIP": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.XFlip, set); return true;
+            case "YFLIP": SetRenderFlag(entity, Helion.ZScript.Runtime.ZScriptRenderFlags.YFlip, set); return true;
+            case "SEEKERMISSILE": SetZDFlag(entity, ZDoomEntityFlags.SeekerMissile, set); return true;
+            case "LOWGRAVITY": SetZDFlag(entity, ZDoomEntityFlags.LowGravity, set); entity.Gravity = set ? 0.125 : 1.0; return true;
+            case "QUARTERGRAVITY": SetZDFlag(entity, ZDoomEntityFlags.QuarterGravity, set); entity.Gravity = set ? 0.25 : 1.0; return true;
+            case "REFLECTIVE": SetZDFlag(entity, ZDoomEntityFlags.Reflective, set); return true;
+            case "MIRRORREFLECT": SetZDFlag(entity, ZDoomEntityFlags.MirrorReflect, set); return true;
+            case "AIMREFLECT": SetZDFlag(entity, ZDoomEntityFlags.AimReflect, set); return true;
+            case "EXTREMEDEATH": SetZDFlag(entity, ZDoomEntityFlags.ExtremeDeath, set); return true;
+            case "NOEXTREMEDEATH": SetZDFlag(entity, ZDoomEntityFlags.NoExtremeDeath, set); return true;
+            case "DONTHARMCLASS": SetZDFlag(entity, ZDoomEntityFlags.DontHarmClass, set); return true;
+            case "DONTHARMSPECIES": SetZDFlag(entity, ZDoomEntityFlags.DontHarmSpecies, set); return true;
+            case "THRUSPECIES": SetZDFlag(entity, ZDoomEntityFlags.ThruSpecies, set); return true;
+            case "MTHRUSPECIES": SetZDFlag(entity, ZDoomEntityFlags.MThruSpecies, set); return true;
+            case "GHOST": SetZDFlag(entity, ZDoomEntityFlags.Ghost, set); return true;
+            case "THRUGHOST": SetZDFlag(entity, ZDoomEntityFlags.ThruGhost, set); return true;
+            case "SKYEXPLODE": SetZDFlag(entity, ZDoomEntityFlags.SkyExplode, set); return true;
+            case "BLOODLESSIMPACT": SetZDFlag(entity, ZDoomEntityFlags.BloodlessImpact, set); return true;
+            case "FORCEPAIN": SetZDFlag(entity, ZDoomEntityFlags.ForcePain, set); return true;
+            case "PAINLESS": SetZDFlag(entity, ZDoomEntityFlags.Painless, set); return true;
+            case "LOOKALLAROUND": SetZDFlag(entity, ZDoomEntityFlags.LookAllAround, set); return true;
+            case "NOINTERACTION": SetZDFlag(entity, ZDoomEntityFlags.NoInteraction, set); if (set) { entity.Flags.SetNoClip(true); entity.Flags.SetNoGravity(true); } return true;
+            case "CANNOTPUSH": SetZDFlag(entity, ZDoomEntityFlags.CannotPush, set); return true;
+            case "HITTRACER": SetZDFlag(entity, ZDoomEntityFlags.HitTracer, set); return true;
+            case "HITMASTER": SetZDFlag(entity, ZDoomEntityFlags.HitMaster, set); return true;
+            case "HITTARGET": SetZDFlag(entity, ZDoomEntityFlags.HitTarget, set); return true;
+            case "BOUNCEONWALLS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnWalls, set); return true;
+            case "BOUNCEONFLOORS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnFloors, set); return true;
+            case "BOUNCEONCEILINGS": entity.BounceOnCeilings = set; return true;
+            case "BOUNCEONACTORS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnActors, set); return true;
+            case "FOILINVUL": SetZDFlag(entity, ZDoomEntityFlags.FoilInvul, set); return true;
+            case "FOILBUDDHA": SetZDFlag(entity, ZDoomEntityFlags.FoilBuddha, set); return true;
+            case "NOICEDEATH": SetZDFlag(entity, ZDoomEntityFlags.NoIceDeath, set); return true;
+            case "MOVEWITHSECTOR": SetZDFlag(entity, ZDoomEntityFlags.MoveWithSector, set); return true;
+            case "NOBLOCKMONST": SetZDFlag(entity, ZDoomEntityFlags.NoBlockMonst, set); return true;
+            case "FORCERADIUSDMG": entity.Flags.SetForceRadiusDmg(set); SetZDFlag(entity, ZDoomEntityFlags.ForceRadiusDmg, set); return true;
+            case "USEBOUNCESTATE": entity.UseBounceState = set; return true;
+            case "NOHATEPLAYERS": return true;
+            default: return false;
         }
     }
 
@@ -2136,17 +2290,48 @@ public static partial class EntityActionFunctions
             entity.RenderFlags &= ~(int)flag;
     }
 
+    internal static void ApplyFadeOut(Entity entity, double reduce, int flags)
+    {
+        const int FtfRemove = 1;
+        const int FtfClamp = 2;
+        const double MinRepresentableAlpha = 1.0 / 65536.0;
+
+        if (!double.IsFinite(reduce) || entity.IsDisposed)
+            return;
+
+        if (reduce > 0.0)
+        {
+            double next = entity.Alpha - reduce;
+            // Flush sub-16-bit-fixed alpha (< 1/65536) to 0 when fading down so exponential
+            // decay like A_FadeOut(alpha * k, FTF_REMOVE) terminates instead of stalling forever
+            // at float subnormal (~3e-45) and leaking immortal scaling particles (e.g. PB_BarrelHeatSmoke).
+            if (next < MinRepresentableAlpha)
+                next = 0.0;
+            entity.Alpha = (flags & FtfClamp) != 0
+                ? (float)Math.Clamp(next, 0.0, 1.0)
+                : (float)Math.Max(0.0, next);
+        }
+        else if (reduce < 0.0)
+        {
+            double next = entity.Alpha - reduce;
+            entity.Alpha = (flags & FtfClamp) != 0
+                ? (float)Math.Clamp(next, 0.0, 1.0)
+                : (float)next;
+        }
+
+        if (entity.RenderStyle == Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Normal && entity.Alpha < 1f)
+            entity.RenderStyle = Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Translucent;
+
+        if (entity.Alpha <= 0f && (flags & FtfRemove) != 0)
+            entity.World.EntityManager.Destroy(entity);
+    }
+
     private static void ZD_FadeOut(Entity entity)
     {
         var args = GetActionArgs(entity);
-        float step = args.Count > 0 ? (float)args.EvalDouble(0, entity, 0.1) : 0.1f;
+        double step = args.Count > 0 ? args.EvalDouble(0, entity, 0.1) : 0.1;
         int flags = args.Count > 1 ? args.EvalInt(1, entity, 1) : 1; // FTF_REMOVE default
-        if (step > 0f)
-            entity.Alpha = Math.Max(0f, entity.Alpha - step);
-        if (entity.RenderStyle == Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Normal && entity.Alpha < 1f)
-            entity.RenderStyle = Resources.Definitions.Decorate.Properties.Enums.RenderStyle.Translucent;
-        if (entity.Alpha <= 0f && (flags & 1) != 0)
-            WorldStatic.EntityManager.Destroy(entity);
+        ApplyFadeOut(entity, step, flags);
     }
 
     private static void ZD_SetScale(Entity entity)
@@ -3378,7 +3563,8 @@ public static partial class EntityActionFunctions
         Pitch,
         Alpha,
         Health,
-        UserArray
+        UserArray,
+        ActorFlag
     }
 
     private abstract class DecorateAnonNode;
@@ -3421,6 +3607,14 @@ public static partial class EntityActionFunctions
         public readonly DecorateAnonNode[] Body = body;
     }
 
+    private sealed class DecorateForNode(DecorateAnonNode? init, string? cond, DecorateAnonNode? step, DecorateAnonNode[] body) : DecorateAnonNode
+    {
+        public readonly DecorateAnonNode? Init = init;
+        public readonly string? Cond = cond;
+        public readonly DecorateAnonNode? Step = step;
+        public readonly DecorateAnonNode[] Body = body;
+    }
+
     private static void ExecuteDecorateAnonymousBlock(Entity entity)
     {
         var origFrame = GetActionFrame(entity);
@@ -3459,6 +3653,11 @@ public static partial class EntityActionFunctions
             {
                 case DecorateCallNode call:
                     ExecuteCompiledDecorateCall(entity, call);
+                    if (FrameState.PendingJumpFrameIndex >= 0)
+                    {
+                        didReturn = true;
+                        return;
+                    }
                     break;
                 case DecorateAssignNode assign:
                     ExecuteCompiledDecorateAssign(entity, assign);
@@ -3482,6 +3681,20 @@ public static partial class EntityActionFunctions
                     int guard = 0;
                     while (guard++ < 256 && !entity.IsDisposed && !didReturn && FrameArgs.EvaluateExpression(whileNode.Cond, entity) != 0.0)
                         ExecuteDecorateNodes(entity, whileNode.Body, ref didReturn);
+                    break;
+                }
+                case DecorateForNode forNode:
+                {
+                    if (forNode.Init != null)
+                        ExecuteDecorateNodes(entity, [forNode.Init], ref didReturn);
+                    int guard = 0;
+                    while (guard++ < 256 && !entity.IsDisposed && !didReturn &&
+                           (string.IsNullOrEmpty(forNode.Cond) || FrameArgs.EvaluateExpression(forNode.Cond, entity) != 0.0))
+                    {
+                        ExecuteDecorateNodes(entity, forNode.Body, ref didReturn);
+                        if (!entity.IsDisposed && !didReturn && forNode.Step != null)
+                            ExecuteDecorateNodes(entity, [forNode.Step], ref didReturn);
+                    }
                     break;
                 }
                 case DecorateReturnNode ret:
@@ -3571,6 +3784,7 @@ public static partial class EntityActionFunctions
             case DecorateAssignTarget.Pitch: entity.PitchRadians = -Combine(-entity.PitchRadians * 180.0 / Math.PI, assign.Op, rhsVal) * DegToRad; break;
             case DecorateAssignTarget.Alpha: entity.Alpha = (float)Math.Clamp(Combine(entity.Alpha, assign.Op, rhsVal), 0.0, 1.0); break;
             case DecorateAssignTarget.Health: entity.Health = (int)Combine(entity.Health, assign.Op, rhsVal); break;
+            case DecorateAssignTarget.ActorFlag: ApplyEntityFlag(entity, assign.Lhs, rhsVal != 0.0); break;
             default:
                 entity.SetUserVar(assign.Lhs, Combine(entity.GetUserVar(assign.Lhs), assign.Op, rhsVal));
                 break;
@@ -3607,6 +3821,25 @@ public static partial class EntityActionFunctions
                 int bPos = bodyStart;
                 var body = ParseDecorateBlockRange(origFrame, table, code, ref bPos, bodyEnd);
                 nodes.Add(new DecorateWhileNode(cond, body));
+                continue;
+            }
+
+            if (MatchKeywordAt(code, pos, end, "for"))
+            {
+                pos += 3;
+                string header = ExtractParenContent(code, ref pos, end);
+                var (bodyStart, bodyEnd) = ExtractStatementOrBlock(code, ref pos, end);
+                int bPos = bodyStart;
+                var body = ParseDecorateBlockRange(origFrame, table, code, ref bPos, bodyEnd);
+                var parts = SplitTopLevelSemicolons(header);
+                DecorateAnonNode? initNode = parts.Count > 0 && !string.IsNullOrWhiteSpace(parts[0])
+                    ? ParseDecorateStatement(origFrame, table, parts[0])
+                    : null;
+                string? condExpr = parts.Count > 1 && !string.IsNullOrWhiteSpace(parts[1]) ? parts[1].Trim() : null;
+                DecorateAnonNode? stepNode = parts.Count > 2 && !string.IsNullOrWhiteSpace(parts[2])
+                    ? ParseDecorateStatement(origFrame, table, parts[2])
+                    : null;
+                nodes.Add(new DecorateForNode(initNode, condExpr, stepNode, body));
                 continue;
             }
 
@@ -3711,22 +3944,20 @@ public static partial class EntityActionFunctions
         {
             string lhs = work[..eqIdx].Trim();
             string rhs = work[(eqIdx + assignOp.Length)..].Trim();
-            int bracket = lhs.IndexOf('[');
-            if (bracket > 0 && lhs.EndsWith(']'))
-                return new DecorateAssignNode(DecorateAssignTarget.UserArray, lhs, assignOp, rhs, lhs[..bracket].Trim(), lhs[(bracket + 1)..^1]);
+            return CreateDecorateAssignNode(lhs, assignOp, rhs);
+        }
 
-            DecorateAssignTarget target = lhs.ToUpperInvariant() switch
-            {
-                "VELX" or "MOMX" => DecorateAssignTarget.VelX,
-                "VELY" or "MOMY" => DecorateAssignTarget.VelY,
-                "VELZ" or "MOMZ" => DecorateAssignTarget.VelZ,
-                "ANGLE" => DecorateAssignTarget.Angle,
-                "PITCH" => DecorateAssignTarget.Pitch,
-                "ALPHA" => DecorateAssignTarget.Alpha,
-                "HEALTH" => DecorateAssignTarget.Health,
-                _ => DecorateAssignTarget.UserVar
-            };
-            return new DecorateAssignNode(target, lhs, assignOp, rhs, null, null);
+        if (work.Length > 2 && (work.EndsWith("++", StringComparison.Ordinal) || work.EndsWith("--", StringComparison.Ordinal)))
+        {
+            string lhs = work[..^2].Trim();
+            if (lhs.Length > 0)
+                return CreateDecorateAssignNode(lhs, work[^1] == '+' ? "+=" : "-=", "1");
+        }
+        else if (work.Length > 2 && (work.StartsWith("++", StringComparison.Ordinal) || work.StartsWith("--", StringComparison.Ordinal)))
+        {
+            string lhs = work[2..].Trim();
+            if (lhs.Length > 0)
+                return CreateDecorateAssignNode(lhs, work[0] == '+' ? "+=" : "-=", "1");
         }
 
         int openParen = work.IndexOf('(');
@@ -3767,6 +3998,60 @@ public static partial class EntityActionFunctions
         }
 
         return new DecorateCallNode(fnName, null, null, parsedArgs.Count > 0 ? new FrameArgs(parsedArgs) : FrameArgs.Default);
+    }
+
+    private static DecorateAssignNode CreateDecorateAssignNode(string lhs, string assignOp, string rhs)
+    {
+        int bracket = lhs.IndexOf('[');
+        if (bracket > 0 && lhs.EndsWith(']'))
+            return new DecorateAssignNode(DecorateAssignTarget.UserArray, lhs, assignOp, rhs, lhs[..bracket].Trim(), lhs[(bracket + 1)..^1]);
+
+        string upper = lhs.ToUpperInvariant();
+        if (upper.Length > 1 && upper[0] == 'B' && !upper.StartsWith("USER_", StringComparison.Ordinal))
+        {
+            string flagUpper = upper[1..];
+            if (IsKnownEntityFlag(flagUpper))
+                return new DecorateAssignNode(DecorateAssignTarget.ActorFlag, flagUpper, assignOp, rhs, null, null);
+        }
+
+        DecorateAssignTarget target = upper switch
+        {
+            "VELX" or "MOMX" => DecorateAssignTarget.VelX,
+            "VELY" or "MOMY" => DecorateAssignTarget.VelY,
+            "VELZ" or "MOMZ" => DecorateAssignTarget.VelZ,
+            "ANGLE" => DecorateAssignTarget.Angle,
+            "PITCH" => DecorateAssignTarget.Pitch,
+            "ALPHA" => DecorateAssignTarget.Alpha,
+            "HEALTH" => DecorateAssignTarget.Health,
+            _ => DecorateAssignTarget.UserVar
+        };
+        return new DecorateAssignNode(target, lhs, assignOp, rhs, null, null);
+    }
+
+    private static List<string> SplitTopLevelSemicolons(string s)
+    {
+        var parts = new List<string>(3);
+        int depth = 0;
+        bool inStr = false;
+        int start = 0;
+        for (int i = 0; i <= s.Length; i++)
+        {
+            bool atEnd = i == s.Length;
+            char c = atEnd ? ';' : s[i];
+            if (!atEnd && c == '"')
+                inStr = !inStr;
+            else if (!inStr)
+            {
+                if (c == '(' || c == '[') depth++;
+                else if ((c == ')' || c == ']') && depth > 0) depth--;
+                else if (depth == 0 && (atEnd || c == ';'))
+                {
+                    parts.Add(s[start..i]);
+                    start = i + 1;
+                }
+            }
+        }
+        return parts;
     }
 
     private static int FindTopLevelAssignment(string s, out string op)
