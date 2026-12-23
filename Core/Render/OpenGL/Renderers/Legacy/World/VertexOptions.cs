@@ -114,4 +114,15 @@ public static class VertexOptions
         int packed = (1 << 24) | (angle16 << 8) | ((rollCenter ? 1 : 0) << 3) | ((flipV ? 1 : 0) << 2) | (orientMode & 0x3);
         return *(float*)&packed;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe float EntityPackShadowOptions(float alpha, int flipU, int flipV, int lightLevel)
+    {
+        int alphaByte = Math.Clamp((int)(alpha * 255.0f), 0, 255);
+        int lightByte = Math.Clamp(lightLevel, 0, 255);
+        // Bit 24 sentinel guarantees a normal finite IEEE-754 float (never denormal/NaN/Inf).
+        // Bits 0..7: alpha byte, bit 8: flipU, bit 9: flipV, bits 10..17: sector light level.
+        int packed = (1 << 24) | (lightByte << 10) | ((flipV & 1) << 9) | ((flipU & 1) << 8) | alphaByte;
+        return *(float*)&packed;
+    }
 }

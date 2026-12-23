@@ -30,6 +30,7 @@ public sealed class WorldRenderPrograms
 
     internal RenderProgramHandle<EntityProgram> EntityProgram = new(new EntityProgram("Main"));
     internal RenderProgramHandle<EntityHealthBarProgram> EntityHealthBarProgram = new(new EntityHealthBarProgram());
+    internal RenderProgramHandle<EntityShadowProgram> EntityShadowProgram = new(new EntityShadowProgram());
     internal RenderProgramHandle<EntityTransparentProgram> EntityTransparentProgram = new(new EntityTransparentProgram());
     internal RenderProgramHandle<EntityCompositeProgram> EntityCompositeProgram = new(new EntityCompositeProgram());
     internal RenderProgramHandle<EntityFuzzRefractionProgram> EntityFuzzRefractionProgram = new(new EntityFuzzRefractionProgram());
@@ -69,6 +70,7 @@ public sealed class WorldRenderPrograms
         StaticCompositeProgram.Dispose();
         EntityProgram.Dispose();
         EntityHealthBarProgram.Dispose();
+        EntityShadowProgram.Dispose();
         EntityTransparentProgram.Dispose();
         EntityCompositeProgram.Dispose();
         EntityFuzzRefractionProgram.Dispose();
@@ -106,6 +108,7 @@ public sealed class WorldRenderPrograms
 
         EntityProgram.Recreate();
         EntityHealthBarProgram.Recreate();
+        EntityShadowProgram.Recreate();
         EntityTransparentProgram.Recreate();
         EntityCompositeProgram.Recreate();
         EntityFuzzRefractionProgram.Recreate();

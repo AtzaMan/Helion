@@ -443,6 +443,7 @@ public partial class WorldLayer
         DrawDebugLine(hud, $"GeometryDynamic:   {counts.GeometryDynamic:N0}");
         DrawDebugLine(hud, $"GeometryStatic:    {counts.GeometryStatic:N0}");
         DrawDebugLine(hud, $"Sprites:           {counts.Sprites:N0}");
+        DrawDebugLine(hud, $"SpriteShadows:     {counts.SpriteShadows:N0}");
         DrawDebugLine(hud, $"Voxels:            {counts.Voxels:N0}");
         DrawDebugLine(hud, $"{title}: {counts.Total():N0} (Level: {counts.LevelTotal():N0})");
         m_renderTextPad++;

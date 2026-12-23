@@ -59,6 +59,15 @@ public enum AdaptiveRenderMode
     Adaptive
 }
 
+public enum SpriteShadowMode
+{
+    Off,
+    [Description("Monsters and players")]
+    MonstersAndPlayers,
+    [Description("All")]
+    All
+}
+
 public class ConfigRenderFilter : ConfigElement<ConfigRenderFilter>
 {
     [ConfigInfo("Filter applied to fonts.")]
@@ -174,6 +183,16 @@ public class ConfigRender : ConfigElement<ConfigRender>
     [ConfigInfo("Enable sprite transparency.")]
     [OptionMenu(OptionSectionType.Render, "Sprite Transparency")]
     public readonly ConfigValue<bool> SpriteTransparency = new(true);
+
+    [ConfigInfo("Projects sprite silhouette shadows onto floors beneath entities.")]
+    [OptionMenu(OptionSectionType.Render, "Sprite Shadows")]
+    public readonly ConfigValue<SpriteShadowMode> SpriteShadows = new(SpriteShadowMode.Off);
+
+    [ConfigInfo("Maximum render distance for projected sprite silhouette shadows.")]
+    public readonly ConfigValue<int> SpriteShadowMaxDistance = new(1536, Clamp(128, 16384));
+
+    [ConfigInfo("Base opacity of projected sprite silhouette shadows.")]
+    public readonly ConfigValue<double> SpriteShadowAlpha = new(0.45, Clamp(0.05, 0.9));
 
     [ConfigInfo("Enable 3D KVX voxel model rendering when voxel packs are loaded.")]
     [OptionMenu(OptionSectionType.Render, "Voxel Models")]

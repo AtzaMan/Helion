@@ -1,6 +1,7 @@
 using Helion.Geometry.Vectors;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Data;
 using Helion.Render.OpenGL.Renderers.Legacy.World.Geometry.Static;
+using Helion.Render.OpenGL.Renderers.Legacy.World.Shader;
 using Helion.Render.OpenGL.Shared;
 using Helion.Render.OpenGL.Shared.World.ViewClipping;
 using Helion.Render.OpenGL.Texture.Legacy;
@@ -9,6 +10,7 @@ using Helion.Resources.Archives.Collection;
 using Helion.Resources.Definitions.Decorate.Properties.Enums;
 using Helion.Util;
 using Helion.Util.Configs;
+using Helion.Util.Configs.Components;
 using Helion.Util.Container;
 using Helion.Util.Profiling.Timers;
 using Helion.World;
@@ -49,6 +51,20 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
     private int m_healthBarLimit;
     private int m_spriteClipMin;
     private float m_spriteClipFactorMax;
+    private SpriteShadowMode m_spriteShadowMode;
+    private double m_spriteShadowMaxDistSq;
+    private float m_spriteShadowAlpha;
+    private RenderDataPool<EntityShadowVertex>? m_shadowPoolArray;
+    private RenderDataPool<EntityShadowVertex>? m_shadowPoolOverflow;
+    private RenderDataCollection<EntityShadowVertex>? m_shadowCollectionArray;
+    private RenderDataCollection<EntityShadowVertex>? m_shadowCollectionOverflow;
+    private bool m_stencilProbed;
+    private bool m_hasStencilBuffer;
+    private int[]? m_shadowGpuQueries;
+    private bool[]? m_shadowQueryPending;
+    private int m_shadowQueryCursor;
+    private int m_shadowDrawCount;
+    private int m_shadowInstanceCount;
     private bool m_disposed;
 
     internal EntityRenderer(IConfig config, LegacyGLTextureManager textureManager, ArchiveCollection archiveCollection, RenderProfiler renderProfiler, WorldRenderPrograms programs)
@@ -77,6 +93,25 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
     {
         m_renderProfiler.DrawCounts.Sprites++;
         m_renderProfiler.VertexCounts.Sprites += vertexCount;
+    }
+
+    private void OnShadowDraw(int vertexCount)
+    {
+        m_shadowDrawCount++;
+        m_shadowInstanceCount += vertexCount;
+        m_renderProfiler.DrawCounts.SpriteShadows++;
+        m_renderProfiler.VertexCounts.SpriteShadows += vertexCount;
+    }
+
+    private void EnsureShadowResources()
+    {
+        if (m_shadowCollectionArray != null)
+            return;
+
+        m_shadowPoolArray = new(m_programs.EntityShadowProgram, 16, 2048);
+        m_shadowPoolOverflow = new(m_programs.EntityShadowProgram, 64, 64);
+        m_shadowCollectionArray = new(m_shadowPoolArray, RenderDataCollectionMode.Pinned, OnShadowDraw);
+        m_shadowCollectionOverflow = new(m_shadowPoolOverflow, RenderDataCollectionMode.Recycle, OnShadowDraw);
     }
 
     ~EntityRenderer()
@@ -108,11 +143,14 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
     public void UpdateTo(IWorld world)
     {
         m_renderDataPoolOverflow.RefillPool(RenderPoolSize / 4);
+        m_shadowPoolOverflow?.RefillPool(16);
     }
     
     public void Clear(IWorld world)
     {
         m_dataManager.Clear();
+        m_shadowCollectionArray?.Clear();
+        m_shadowCollectionOverflow?.Clear();
         m_spriteAlpha = m_config.Render.SpriteTransparency;
         m_spriteClip = m_config.Render.SpriteClip;
         m_spriteClipMin = m_config.Render.SpriteClipMin;
@@ -121,6 +159,10 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         m_attackIndicator = m_config.Render.HealthBar.AttackIndicator;
         m_healthBarLimit = m_config.Render.HealthBar.HealthLimit;
         m_vanillaRender = m_config.Render.VanillaRender;
+        m_spriteShadowMode = m_config.Render.SpriteShadows;
+        double maxShadowDist = m_config.Render.SpriteShadowMaxDistance;
+        m_spriteShadowMaxDistSq = maxShadowDist * maxShadowDist;
+        m_spriteShadowAlpha = (float)m_config.Render.SpriteShadowAlpha;
     }
 
     private static uint CalculateRotation(uint viewAngle, uint entityAngle)
@@ -231,31 +273,34 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         return m_textureManager.GetSpriteRotation(spriteDefinition, frame, rotation, colorMapIndex);
     }
 
+    private SpriteDefinition? ResolveSpriteDefinition(int spriteIndex)
+    {
+        if (spriteIndex < 0)
+            return null;
+
+        if (spriteIndex >= m_spriteDefs.Capacity)
+        {
+            m_spriteDefs.EnsureCapacity(spriteIndex + 1);
+            var def = m_textureManager.GetSpriteDefinition(spriteIndex);
+            m_spriteDefs.Data[spriteIndex] = def;
+            return def;
+        }
+
+        var spriteDef = m_spriteDefs.Data[spriteIndex];
+        if (spriteDef == null)
+        {
+            spriteDef = m_textureManager.GetSpriteDefinition(spriteIndex);
+            m_spriteDefs.Data[spriteIndex] = spriteDef;
+        }
+        return spriteDef;
+    }
+
     public void RenderEntity(Entity entity, in Vec2D position, int renderIndex)
     {
         Vec3D centerBottom = entity.Position;
 
-        SpriteDefinition? spriteDef;
         int spriteIndex = entity.ScriptSpriteIndex >= 0 ? entity.ScriptSpriteIndex : entity.FrameState.Frame.SpriteIndex;
-        if (spriteIndex < 0)
-        {
-            spriteDef = null;
-        }
-        else if (spriteIndex >= m_spriteDefs.Capacity)
-        {
-            m_spriteDefs.EnsureCapacity(spriteIndex + 1);
-            spriteDef = m_textureManager.GetSpriteDefinition(spriteIndex);
-            m_spriteDefs.Data[spriteIndex] = spriteDef;
-        }
-        else
-        {
-            spriteDef = m_spriteDefs.Data[spriteIndex];
-            if (spriteDef == null)
-            {
-                spriteDef = m_textureManager.GetSpriteDefinition(spriteIndex);
-                m_spriteDefs.Data[spriteIndex] = spriteDef;
-            }
-        }
+        SpriteDefinition? spriteDef = ResolveSpriteDefinition(spriteIndex);
 
         uint rotation = 0;
         if (spriteDef != null && spriteDef.HasRotations)
@@ -471,9 +516,209 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         arrayData.Length = length + 1;
 
         bool hasValidSprite = texture != m_textureManager.NullTexture && texture != m_textureManager.TransparentNullTexture;
+        if (m_spriteShadowMode != SpriteShadowMode.Off)
+        {
+            float shadowBaseAlpha = shadow
+                ? 0.35f
+                : (renderStyle is RenderStyle.Translucent or RenderStyle.Shaded or RenderStyle.Stencil ? entityAlpha : 1.0f);
+            TryEmitSpriteShadow(entity, spriteDef, spriteFrame, rotation, colorMapIndex, texture,
+                flipU, flipY ? 1 : 0, offsetX, offsetZ, scaleX, scaleY, lightLevel,
+                shadowBaseAlpha, renderStyle, isFlatSprite || isWallSprite, hasValidSprite);
+        }
+
         if (m_healthBars && ShouldRenderHealthBar(entity, m_healthBarLimit, hasValidSprite))
             RenderHealthBar(entity, texture, offsetZ, vertex);
     }
+
+    public void TryRenderShadowOnly(Entity entity, in Vec2D position)
+    {
+        if (m_spriteShadowMode == SpriteShadowMode.Off)
+            return;
+
+        int spriteIndex = entity.ScriptSpriteIndex >= 0 ? entity.ScriptSpriteIndex : entity.FrameState.Frame.SpriteIndex;
+        SpriteDefinition? spriteDef = ResolveSpriteDefinition(spriteIndex);
+        if (spriteDef == null)
+            return;
+
+        int renderFlags = entity.RenderFlags;
+        bool isFlatOrWall = (renderFlags & ((int)ZScriptRenderFlags.FlatSprite | (int)ZScriptRenderFlags.WallSprite)) != 0;
+        if (isFlatOrWall)
+            return;
+
+        uint rotation = 0;
+        if (spriteDef.HasRotations)
+        {
+            uint viewAngle = ViewClipper.ToDiamondAngle(position.X, position.Y, entity.Position.X, entity.Position.Y);
+            uint entityAngle = ViewClipper.DiamondAngleFromRadians(entity.AngleRadians);
+            rotation = CalculateRotation(viewAngle, entityAngle);
+        }
+
+        bool mirrorRotation = entity.Flags.Mirror();
+        if (mirrorRotation)
+            rotation = SpriteDefinition.MaxRotationIndex - rotation;
+
+        int spriteFrame = entity.ScriptFrame >= 0 ? entity.ScriptFrame : entity.FrameState.Frame.Frame;
+        var spriteRotation = GetSpriteRotation(spriteDef, spriteFrame, rotation, 0);
+        var texture = (spriteRotation.RenderStore as GLLegacyTexture) ?? m_textureManager.NullTexture;
+        bool hasValidSprite = texture != m_textureManager.NullTexture && texture != m_textureManager.TransparentNullTexture;
+        if (!hasValidSprite)
+            return;
+
+        bool shadow = entity.Flags.Shadow() || entity.RenderStyle == RenderStyle.Fuzzy;
+        RenderStyle style = shadow ? RenderStyle.Fuzzy : entity.RenderStyle;
+        bool flipX = (renderFlags & (int)ZScriptRenderFlags.XFlip) != 0;
+        bool flipY = (renderFlags & (int)ZScriptRenderFlags.YFlip) != 0;
+        bool isRollSprite = (renderFlags & (int)ZScriptRenderFlags.RollSprite) != 0;
+
+        int offsetX = texture.Offset.X;
+        int flipU;
+        if (mirrorRotation ^ flipX)
+        {
+            flipU = spriteRotation.FlipU ^ 1;
+            offsetX = texture.Width - offsetX;
+        }
+        else
+        {
+            flipU = spriteRotation.FlipU;
+        }
+
+        double texScaleX = texture.TextureScale.X > 0 ? texture.TextureScale.X : 1.0;
+        double texScaleY = texture.TextureScale.Y > 0 ? texture.TextureScale.Y : 1.0;
+        int offsetZ = GetOffsetZ(entity, texture, isFlatSprite: false, isRollSprite);
+        if (entity.SpriteOffset.X != 0 || entity.SpriteOffset.Y != 0)
+        {
+            offsetX -= (int)Math.Round(entity.SpriteOffset.X / texScaleX);
+            offsetZ -= (int)Math.Round(entity.SpriteOffset.Y / texScaleY);
+        }
+
+        var sector = entity.LightSector3D ?? entity.Sector.GetRenderSector(m_transferHeightView);
+        int lightLevel = (sector.TransferFloorLightSector.LightLevel + sector.TransferCeilingLightSector.LightLevel) / 2;
+        float shadowBaseAlpha = shadow
+            ? 0.35f
+            : (style is RenderStyle.Translucent or RenderStyle.Shaded or RenderStyle.Stencil ? entity.Alpha : 1.0f);
+
+        TryEmitSpriteShadow(entity, spriteDef, spriteFrame, rotation, 0, texture,
+            flipU, flipY ? 1 : 0, offsetX, offsetZ,
+            (float)(entity.Scale.X * texScaleX), (float)(entity.Scale.Y * texScaleY),
+            lightLevel, shadowBaseAlpha, style, isFlatOrWallSprite: false, hasValidTexture: true);
+    }
+
+    private void TryEmitSpriteShadow(
+        Entity entity,
+        SpriteDefinition? spriteDef,
+        int spriteFrame,
+        uint rotation,
+        int colorMapIndex,
+        GLLegacyTexture texture,
+        int flipU,
+        int flipV,
+        int offsetX,
+        int offsetZ,
+        float scaleX,
+        float scaleY,
+        int lightLevel,
+        float baseAlpha,
+        RenderStyle effectiveRenderStyle,
+        bool isFlatOrWallSprite,
+        bool hasValidTexture)
+    {
+        var floorSector = entity.HighestFloorSector;
+        bool isSkyOrNoRender = floorSector.Floor.NoRender ||
+            m_archiveCollection.TextureManager.IsSkyTexture(floorSector.Floor.TextureHandle);
+        if (!ShouldRenderSpriteShadow(entity, m_spriteShadowMode, m_spriteShadowMaxDistSq,
+                isFlatOrWallSprite, isSkyOrNoRender, hasValidTexture, effectiveRenderStyle))
+        {
+            return;
+        }
+
+        // Reuse the un-colormapped base texture when dimensions match so translated mod monsters
+        // stay batched inside the pinned GL_TEXTURE_2D_ARRAY buckets instead of spilling to overflow.
+        GLLegacyTexture shadowTexture = texture;
+        if (colorMapIndex > 0 && spriteDef != null &&
+            (uint)spriteFrame < SpriteDefinition.MaxFrames && rotation < SpriteDefinition.MaxRotations)
+        {
+            var baseRot = spriteDef.Rotations[spriteFrame, rotation];
+            if (baseRot?.RenderStore is GLLegacyTexture baseTex &&
+                baseTex != m_textureManager.NullTexture &&
+                baseTex != m_textureManager.TransparentNullTexture &&
+                baseTex.Width == texture.Width && baseTex.Height == texture.Height)
+            {
+                shadowTexture = baseTex;
+            }
+        }
+
+        EnsureShadowResources();
+        var arrayTexture = shadowTexture.ParentArrayTexture ?? shadowTexture;
+        var collection = arrayTexture.IsParentArray ? m_shadowCollectionArray! : m_shadowCollectionOverflow!;
+        var renderData = collection.Get(arrayTexture);
+        var arrayData = renderData.ArrayData;
+        int len = arrayData.Length;
+        if (arrayData.Capacity < len + 1)
+            arrayData.EnsureCapacity(len + 1);
+
+        double curFloorZ = entity.HighestFloorZ;
+        double prevFloorZ = Math.Abs(curFloorZ - floorSector.Floor.Z) < 0.01 ? floorSector.Floor.PrevZ : curFloorZ;
+
+        ref var sv = ref arrayData.Data[len];
+        sv.Pos.X = (float)(entity.Position.X + entity.WorldOffset.X);
+        sv.Pos.Y = (float)(entity.Position.Y + entity.WorldOffset.Y);
+        sv.Pos.Z = (float)(entity.Position.Z + entity.WorldOffset.Z);
+        sv.PrevPos.X = (float)(entity.PrevPosition.X + entity.WorldOffset.X);
+        sv.PrevPos.Y = (float)(entity.PrevPosition.Y + entity.WorldOffset.Y);
+        sv.PrevPos.Z = (float)(entity.PrevPosition.Z + entity.WorldOffset.Z);
+        sv.FloorZ = new Vec2F((float)curFloorZ, (float)prevFloorZ);
+        sv.OffsetXYZ = VertexOptions.EntityPackXYZ(offsetX, offsetZ);
+        sv.TextureInfo = VertexOptions.EntityPackTextureInfo(shadowTexture.Width, shadowTexture.Height);
+        sv.ArrayIndex = shadowTexture.ArrayIndex;
+        sv.Scale = new Vec2F(scaleX, scaleY);
+        sv.ShadowOptions = VertexOptions.EntityPackShadowOptions(baseAlpha, flipU, flipV, lightLevel);
+        arrayData.Length = len + 1;
+    }
+
+    public static bool ShouldRenderSpriteShadow(
+        Entity entity,
+        SpriteShadowMode mode,
+        double maxDistSq,
+        bool isFlatOrWallSprite,
+        bool isSkyOrNoRenderFloor,
+        bool hasValidTexture,
+        RenderStyle effectiveRenderStyle)
+    {
+        if (mode == SpriteShadowMode.Off || !hasValidTexture || isFlatOrWallSprite || isSkyOrNoRenderFloor)
+            return false;
+
+        if (entity.IsDisposed || entity.Flags.Invisible() || entity.Flags.NoSector() ||
+            entity.Flags.Corpse() || entity.Flags.Missile())
+            return false;
+
+        if (entity.RenderDistanceSquared > maxDistSq)
+            return false;
+
+        if (entity.Position.Z - entity.HighestFloorZ > EntityShadowProgram.MaxFlightHeight)
+            return false;
+
+        if (effectiveRenderStyle is RenderStyle.Add or RenderStyle.ColorAdd or RenderStyle.ColorAddFullBright or
+            RenderStyle.ColorAddExplosion or RenderStyle.AddStencil or RenderStyle.AddShaded or RenderStyle.Subtract)
+            return false;
+
+        var def = entity.Definition;
+        if (def == null || def.Type == EntityType.Blood)
+            return false;
+
+        string? species = entity.ScriptSpecies ?? def.Properties.Species;
+        if (species != null && species.Equals("Hitbox", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (mode == SpriteShadowMode.MonstersAndPlayers)
+            return entity.Flags.IsMonster() || entity.IsPlayer;
+
+        return entity.Flags.IsMonster() || entity.IsPlayer || entity.Flags.Solid() || def.IsInventory;
+    }
+
+    public bool HasShadowsToRender() =>
+        m_spriteShadowMode != SpriteShadowMode.Off &&
+        ((m_shadowCollectionArray != null && m_shadowCollectionArray.HasDataToRender()) ||
+         (m_shadowCollectionOverflow != null && m_shadowCollectionOverflow.HasDataToRender()));
 
     public static bool ShouldRenderHealthBar(Entity entity, int healthBarLimit, bool hasValidSprite = true)
     {
@@ -773,6 +1018,113 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         program.LineHeightsTexture(BindTextures.LineHeights);
     }
 
+    public void RenderShadows(RenderInfo renderInfo)
+    {
+        if (!HasShadowsToRender())
+            return;
+
+        m_renderProfiler.WorldShadows.Start();
+
+        if (!m_stencilProbed)
+        {
+            m_stencilProbed = true;
+            GL.GetInteger(GetPName.DrawFramebufferBinding, out int fboBinding);
+            var attachment = fboBinding != 0 ? FramebufferAttachment.StencilAttachment : FramebufferAttachment.Stencil;
+            GL.GetFramebufferAttachmentParameter(FramebufferTarget.DrawFramebuffer, attachment,
+                FramebufferParameterName.FramebufferAttachmentStencilSize, out int stencilBits);
+            m_hasStencilBuffer = stencilBits > 0;
+        }
+
+        if (m_shadowGpuQueries == null)
+        {
+            m_shadowGpuQueries = new int[4];
+            m_shadowQueryPending = new bool[4];
+            GL.GenQueries(4, m_shadowGpuQueries);
+        }
+
+        double measuredGpuMs = -1.0;
+        for (int i = 0; i < 4; i++)
+        {
+            int slot = (m_shadowQueryCursor + i) & 3;
+            if (!m_shadowQueryPending![slot])
+                continue;
+            GL.GetQueryObject(m_shadowGpuQueries[slot], GetQueryObjectParam.QueryResultAvailable, out int available);
+            if (available != 0)
+            {
+                GL.GetQueryObject(m_shadowGpuQueries[slot], GetQueryObjectParam.QueryResult, out long elapsedNs);
+                measuredGpuMs = elapsedNs / 1_000_000.0;
+                m_shadowQueryPending[slot] = false;
+                break;
+            }
+        }
+
+        var program = m_programs.EntityShadowProgram.Program;
+        program.Bind();
+        GL.ActiveTexture(BindTextures.BoundTexture);
+        program.BoundTexture(BindTextures.BoundTexture);
+        program.Mvp(renderInfo.Uniforms.Mvp);
+        program.ViewPos(renderInfo.Camera.Position);
+        program.TimeFrac(renderInfo.TickFraction);
+        if (!m_config.Developer.Render.Lock.Value)
+            program.ViewRightNormal(renderInfo.Camera.Direction.XY.RotateRight90().Unit());
+        float maxShadowDistSq = (float)m_spriteShadowMaxDistSq;
+        program.MaxDistanceSquared(maxShadowDistSq);
+        program.FadeDistance(maxShadowDistSq * EntityShadowProgram.DistanceFadeFactor);
+        program.ShadowAlpha(m_spriteShadowAlpha);
+
+        GL.Disable(EnableCap.CullFace);
+        GL.DepthMask(false);
+        GL.Enable(EnableCap.Blend);
+        GL.BlendEquation(BlendEquationMode.FuncAdd);
+        GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        GL.Enable(EnableCap.PolygonOffsetFill);
+        if (ShaderVars.ReversedZ)
+            GL.PolygonOffset(0.002f, 0.002f);
+        else
+            GL.PolygonOffset(-1f, -1f);
+
+        if (m_hasStencilBuffer)
+        {
+            GL.ClearStencil(0);
+            GL.Clear(ClearBufferMask.StencilBufferBit);
+            GL.Enable(EnableCap.StencilTest);
+            GL.StencilMask(0xFF);
+            GL.StencilFunc(StencilFunction.Notequal, 1, 0xFF);
+            GL.StencilOp(StencilOp.Keep, StencilOp.Keep, StencilOp.Replace);
+        }
+
+        bool startedQuery = false;
+        int querySlot = m_shadowQueryCursor;
+        if (!m_shadowQueryPending![querySlot])
+        {
+            GL.BeginQuery(QueryTarget.TimeElapsed, m_shadowGpuQueries![querySlot]);
+            startedQuery = true;
+        }
+
+        m_shadowDrawCount = 0;
+        m_shadowInstanceCount = 0;
+        m_shadowCollectionOverflow?.Render();
+        m_shadowCollectionArray?.Render();
+
+        if (startedQuery)
+        {
+            GL.EndQuery(QueryTarget.TimeElapsed);
+            m_shadowQueryPending[querySlot] = true;
+            m_shadowQueryCursor = (querySlot + 1) & 3;
+        }
+
+        m_renderProfiler.RecordShadowPass(measuredGpuMs, m_shadowDrawCount, m_shadowInstanceCount);
+
+        if (m_hasStencilBuffer)
+            GL.Disable(EnableCap.StencilTest);
+        GL.Disable(EnableCap.PolygonOffsetFill);
+        GL.DepthMask(true);
+        GL.Enable(EnableCap.CullFace);
+        program.Unbind();
+
+        m_renderProfiler.WorldShadows.Stop();
+    }
+
     public void RenderOpaque(RenderInfo renderInfo)
     {
         m_programs.EntityProgram.Program.Bind();
@@ -880,6 +1232,15 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         m_dataManager.Dispose();
         m_renderDataPoolArray.Dispose();
         m_renderDataPoolOverflow.Dispose();
+        m_shadowCollectionArray?.Dispose();
+        m_shadowCollectionOverflow?.Dispose();
+        m_shadowPoolArray?.Dispose();
+        m_shadowPoolOverflow?.Dispose();
+        if (m_shadowGpuQueries != null)
+        {
+            GL.DeleteQueries(m_shadowGpuQueries.Length, m_shadowGpuQueries);
+            m_shadowGpuQueries = null;
+        }
 
         m_disposed = true;
     }

@@ -321,6 +321,8 @@ public partial class LegacyWorldRenderer : WorldRenderer
         if (!m_modelRenderer.TryRenderEntity(entity, m_lastTransferHeightsView) &&
             !m_voxelRenderer.TryRenderEntity(entity, m_lastTransferHeightsView))
             m_entityRenderer.RenderEntity(entity, m_renderData.ViewPosInterpolated, renderIndex);
+        else if (m_config.Render.SpriteShadows.Value != SpriteShadowMode.Off)
+            m_entityRenderer.TryRenderShadowOnly(entity, m_renderData.ViewPosInterpolated);
     }
 
     protected override void PerformRender(IWorld world, RenderInfo renderInfo, GLFramebuffer framebuffer)
@@ -441,6 +443,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
 
             RenderTwoSidedMiddleWalls(renderInfo);
             m_decalRenderer.Render(world, renderInfo);
+            m_entityRenderer.RenderShadows(renderInfo);
             m_entityRenderer.RenderOpaque(renderInfo);
             m_voxelRenderer.RenderOpaque(renderInfo);
             m_modelRenderer.RenderOpaquePass(renderInfo);
@@ -484,6 +487,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
         if (m_wallClipFrameBuffer != null || m_planeClipFrameBuffer != null)
             WriteSpriteClipBuffers(renderInfo, framebuffer);
 
+        m_entityRenderer.RenderShadows(renderInfo);
         m_voxelRenderer.RenderOpaque(renderInfo);
         m_modelRenderer.RenderOpaquePass(renderInfo);
         m_decalRenderer.Render(world, renderInfo);

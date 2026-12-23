@@ -80,5 +80,12 @@ public sealed class Profiler : ProfileComponent<Profiler>
     {
         ProfilerLog.Info($"Frame count: {FrameCount}");
         RecursivelyLogStats(ProfilerLog);
+        if (Render.ShadowFrames > 0)
+        {
+            double avgDraws = (double)Render.ShadowDrawCallsTotal / Render.ShadowFrames;
+            double avgInstances = (double)Render.ShadowInstancesTotal / Render.ShadowFrames;
+            double avgGpuMs = Render.ShadowGpuSamples > 0 ? Render.ShadowGpuTotalMilliseconds / Render.ShadowGpuSamples : 0.0;
+            ProfilerLog.Info($"Render.ShadowStats: frames={Render.ShadowFrames} avgDraws={avgDraws:F2} avgInstances={avgInstances:F1} avgGpuMs={avgGpuMs:F4} gpuSamples={Render.ShadowGpuSamples}");
+        }
     }
 }

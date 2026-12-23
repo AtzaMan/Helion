@@ -53,6 +53,7 @@ namespace Helion.Util.Configs
             { typeof(CompatSetting), Enum.GetValues<CompatSetting>() },
             { typeof(Id24TrackInfoType), Enum.GetValues<Id24TrackInfoType>() },
             { typeof(AdaptiveRenderMode), Enum.GetValues<AdaptiveRenderMode>() },
+            { typeof(SpriteShadowMode), Enum.GetValues<SpriteShadowMode>() },
             { typeof(HudFont), Enum.GetValues<HudFont>() },
             { typeof(RenderHdrMode), Enum.GetValues<RenderHdrMode>() },
         };
@@ -85,6 +86,7 @@ namespace Helion.Util.Configs
             { typeof(CompatSetting), GetDescriptions<CompatSetting>() },
             { typeof(Id24TrackInfoType), GetDescriptions<Id24TrackInfoType>() },
             { typeof(AdaptiveRenderMode), GetDescriptions<AdaptiveRenderMode>() },
+            { typeof(SpriteShadowMode), GetDescriptions<SpriteShadowMode>() },
             { typeof(HudFont), GetDescriptions<HudFont>() },
             { typeof(RenderHdrMode), GetDescriptions<RenderHdrMode>() },
         };

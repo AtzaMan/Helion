@@ -11,9 +11,10 @@ public struct DrawCounts
     public int FloodFillStatic;
     public int FloodFillDynamic;
     public int Skies;
+    public int SpriteShadows;
     public int HudElements;
 
-    public readonly long Total() => (long)GeometryStatic + GeometryDynamic + FloodFillStatic + FloodFillDynamic + Skies + Sprites + Voxels + HudElements;
+    public readonly long Total() => (long)GeometryStatic + GeometryDynamic + FloodFillStatic + FloodFillDynamic + Skies + Sprites + SpriteShadows + Voxels + HudElements;
     public readonly long LevelTotal() => Total() - HudElements;
 }
 
@@ -28,9 +29,17 @@ public class RenderProfiler : ProfileComponent<RenderProfiler>
     public readonly ProfilerStopwatch WorldGeometry = new();
     // BSP / Blockmap traversal
     public readonly ProfilerStopwatch WorldTraversal = new();
+    public readonly ProfilerStopwatch WorldShadows = new();
     public readonly ProfilerStopwatch WorldTransparent = new();
     public readonly ProfilerStopwatch WorldFloodFill = new();
     public readonly ProfilerStopwatch Automap = new();
+
+    public double ShadowGpuMilliseconds;
+    public double ShadowGpuTotalMilliseconds;
+    public long ShadowGpuSamples;
+    public long ShadowDrawCallsTotal;
+    public long ShadowInstancesTotal;
+    public long ShadowFrames;
 
     public DrawCounts DrawCounts;
     public DrawCounts VertexCounts;
@@ -51,6 +60,7 @@ public class RenderProfiler : ProfileComponent<RenderProfiler>
         Profilers.Add(new(this, "Render.World", World));
         Profilers.Add(new(this, "Render.WorldGeometry", WorldGeometry));
         Profilers.Add(new(this, "Render.WorldTraversal", WorldTraversal));
+        Profilers.Add(new(this, "Render.WorldShadows", WorldShadows));
         Profilers.Add(new(this, "Render.WorldTransparent", WorldTransparent));
         Profilers.Add(new(this, "Render.WorldFloodFill", WorldFloodFill));
         Profilers.Add(new(this, "Render.Automap", Automap));
@@ -66,6 +76,7 @@ public class RenderProfiler : ProfileComponent<RenderProfiler>
         World.Reset();
         WorldGeometry.Reset();
         WorldTraversal.Reset();
+        WorldShadows.Reset();
         WorldTransparent.Reset();
         WorldFloodFill.Reset();
         Automap.Reset();
@@ -79,5 +90,18 @@ public class RenderProfiler : ProfileComponent<RenderProfiler>
 
         DrawCounts = default;
         VertexCounts = default;
+    }
+
+    public void RecordShadowPass(double gpuMs, int draws, int instances)
+    {
+        ShadowFrames++;
+        ShadowDrawCallsTotal += draws;
+        ShadowInstancesTotal += instances;
+        if (gpuMs >= 0.0)
+        {
+            ShadowGpuMilliseconds = gpuMs;
+            ShadowGpuTotalMilliseconds += gpuMs;
+            ShadowGpuSamples++;
+        }
     }
 }
