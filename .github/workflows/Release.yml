@@ -31,9 +31,6 @@ jobs:
           - os: windows-2025-vs2026
             rid: win-x64
             prereqs: echo "Hi"
-          - os: macos-latest
-            rid: osx-arm64
-            prereqs: brew install libsndfile mpg123
             
     runs-on: ${{ matrix.os }}
     steps:
@@ -81,10 +78,47 @@ jobs:
         with:
           name: ${{matrix.rid}}
           path: output
+
+  buildMacRelease:
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Install Prerequisites
+        run: brew install libsndfile mpg123
+
+      - name: Make Output Directory
+        run: mkdir -p output
+
+      - name: Publish Self-Contained
+        run: dotnet publish -c Release -r osx-arm64 -p:SelfContainedRelease=true
+        working-directory: Client
+
+      - name: Publish AOT
+        run: dotnet publish -c Release -r osx-arm64 -p:AOT=true
+        working-directory: Client
+
+      - name: Zip Build Artifacts
+        run: |
+          cd Publish/osx-arm64_SelfContained
+          zip -r ../../output/Helion-${{ github.ref_name }}-osx-arm64_SelfContained.zip *
+          cd ../osx-arm64_AOT
+          zip -r ../../output/Helion-${{ github.ref_name }}-osx-arm64_AOT.zip *
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: osx-arm64
+          path: output
           
   PublishRelease:
     runs-on: ubuntu-22.04
-    needs: buildRelease
+    needs: [buildRelease, buildMacRelease]
+    if: ${{ !cancelled() && needs.buildRelease.result == 'success' }}
     permissions:
       contents: write
     steps:
