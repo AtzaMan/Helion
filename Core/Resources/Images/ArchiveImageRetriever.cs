@@ -23,7 +23,17 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
 
     private readonly ArchiveCollection m_archiveCollection = archiveCollection;
     private readonly ResourceTracker<Image> m_compiledImages = new();
+    private readonly Dictionary<(string Path, ResourceNamespace Namespace), Image> m_fullPathImages = new(FullPathKeyComparer.Instance);
     private bool m_findNearestPaletteIndex = findNearestPaletteIndex;
+
+    private sealed class FullPathKeyComparer : IEqualityComparer<(string Path, ResourceNamespace Namespace)>
+    {
+        public static readonly FullPathKeyComparer Instance = new();
+        public bool Equals((string Path, ResourceNamespace Namespace) x, (string Path, ResourceNamespace Namespace) y) =>
+            x.Namespace == y.Namespace && StringComparer.OrdinalIgnoreCase.Equals(x.Path, y.Path);
+        public int GetHashCode((string Path, ResourceNamespace Namespace) obj) =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Path), (int)obj.Namespace);
+    }
 
     public void UpdateToPaletteColor()
     {
@@ -34,6 +44,8 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
         // Need to check for images that may have only loaded true-color like PNGs.
         // These need to be converted to their nearest palette index if not set.
         foreach (var image in m_compiledImages.GetValues())
+            image.UpdateToPaletteColor(paletteTranslationColorLookup);
+        foreach (var image in m_fullPathImages.Values)
             image.UpdateToPaletteColor(paletteTranslationColorLookup);
     }
 
@@ -157,22 +169,37 @@ public class ArchiveImageRetriever(ArchiveCollection archiveCollection, bool fin
 
     public Image? GetByFullPath(string path, ResourceNamespace targetNamespace)
     {
+        var cacheKey = (path, targetNamespace);
+        if (m_fullPathImages.TryGetValue(cacheKey, out var cached))
+            return cached;
+
         var entry = m_archiveCollection.FindEntryByPath(path);
         if (entry == null)
             return null;
 
+        Image? image;
         if (targetNamespace == ResourceNamespace.Brightmaps && entry.Namespace != ResourceNamespace.Brightmaps)
-            return ImageFromEntry(entry, cacheEntry: false, forceTrueColor: true, applySpriteOffset: false);
-
-        if (targetNamespace != ResourceNamespace.Undefined && entry.Namespace != targetNamespace)
+        {
+            image = ImageFromEntry(entry, cacheEntry: false, forceTrueColor: true, applySpriteOffset: false);
+        }
+        else if (targetNamespace != ResourceNamespace.Undefined && entry.Namespace != targetNamespace)
+        {
             return null;
+        }
+        else if (entry.Namespace is ResourceNamespace.Materials or ResourceNamespace.Fonts)
+        {
+            // Material and directory font assets (e.g. fonts/PBFONT/0030.png vs fonts/PBBOLD/0030.png) may share basenames
+            // and must stay full-precision true color without colliding in m_compiledImages.
+            image = ImageFromEntry(entry, cacheEntry: false, forceTrueColor: true, applySpriteOffset: false);
+        }
+        else
+        {
+            image = ImageFromEntry(entry);
+        }
 
-        // Material and directory font assets (e.g. fonts/PBFONT/0030.png vs fonts/PBBOLD/0030.png) may share basenames
-        // and must stay full-precision true color without colliding in m_compiledImages.
-        if (entry.Namespace is ResourceNamespace.Materials or ResourceNamespace.Fonts)
-            return ImageFromEntry(entry, cacheEntry: false, forceTrueColor: true, applySpriteOffset: false);
-
-        return ImageFromEntry(entry);
+        if (image != null)
+            m_fullPathImages[cacheKey] = image;
+        return image;
     }
 
     public Image? GetOnly(ReadOnlySpan<char> name, ResourceNamespace targetNamespace, GetImageOptions options = GetImageOptions.Default) =>

@@ -33,6 +33,7 @@ public static class GLInfo
     public static bool MemoryBarrierSupported = true;
     public static bool DebugLabel;
     public static int MaxArrayLayers;
+    public static int MaxTextureSize;
 
     static GLInfo()
     {
@@ -40,6 +41,7 @@ public static class GLInfo
         ShadingVersion = GL.GetString(StringName.ShadingLanguageVersion);
         Vendor = GL.GetString(StringName.Vendor);
         MaxArrayLayers = GetMaxArrayLayers();
+        GL.GetInteger(GetPName.MaxTextureSize, out MaxTextureSize);
     }
     public static int GetMaxArrayLayers()
     {

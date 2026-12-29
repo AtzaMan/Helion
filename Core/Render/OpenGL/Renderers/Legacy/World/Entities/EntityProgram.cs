@@ -114,6 +114,7 @@ public class EntityProgram : RenderProgramBase
         uniform vec3 viewPos;
         uniform float timeFrac;
         uniform int useSectorFog;
+        uniform float textureUpscaleFactor;
         uniform sampler2DArray boundTexture;
         uniform samplerBuffer sectorColormapTexture;
         uniform samplerBuffer sectorFogTexture;
@@ -249,11 +250,12 @@ public class EntityProgram : RenderProgramBase
 
         return @"
             ivec2 boundTextureSize = textureSize(boundTexture, 0).xy;
-            float calcU = textureDim.x / float(boundTextureSize.x);
-            float calcV = textureDim.y / float(boundTextureSize.y);
+            vec2 logicalBoundSize = vec2(boundTextureSize) / max(textureUpscaleFactor, 1.0);
+            float calcU = textureDim.x / logicalBoundSize.x;
+            float calcV = textureDim.y / logicalBoundSize.y;
 
-            float worldWidth  = calcU * boundTextureSize.x * scale.x;
-            float worldHeight = calcV * boundTextureSize.y * scale.y;
+            float worldWidth  = textureDim.x * scale.x;
+            float worldHeight = textureDim.y * scale.y;
             zPosFrag = interpolatedPos.z;
             vec3 originPos;
             if (rollCenter != 0 && orientMode <= 1 && orientAngle != 0.0) {

@@ -11,6 +11,7 @@ public class GLLegacyTexture : GLTexture
     public int ArrayIndex;
     public bool IsArray => ParentArrayTexture != null;
     public bool IsParentArray;
+    public bool HasMipmaps;
     public GLLegacyTexture? ParentArrayTexture;
     public GLLegacyTexture? HeightmapArrayTexture;
 

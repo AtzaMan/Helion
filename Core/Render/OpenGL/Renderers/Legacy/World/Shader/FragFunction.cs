@@ -217,7 +217,7 @@ public class FragFunction
             float layerDepth = 1.0 / numLayers;
             float currentLayerDepth = 0.0;
 
-            vec2 texSize = vec2(textureSize(boundTexture, 0).xy);
+            vec2 texSize = vec2(textureSize(boundTexture, 0).xy) / max(textureUpscaleFactor, 1.0);
             vec2 aspectUV = vec2(64.0) / max(texSize, vec2(1.0));
             vec2 P = (V.xy / max(V.z, 0.35)) * parallaxScale * aspectUV;
             vec2 deltaTexCoords = P / numLayers;

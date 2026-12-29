@@ -126,6 +126,7 @@ public class FloodFillProgram : RenderProgramBase
             uniform int colormapIndex;
             uniform int useBrightmaps;
             uniform int useSectorFog;
+            uniform float textureUpscaleFactor;
 
             ${LightLevelFragVariables}
             ${PowerupColormapFragVariables}
@@ -138,7 +139,7 @@ public class FloodFillProgram : RenderProgramBase
                 vec3 lookDir = normalize(vertexPosFrag - camera);
                 float planeDot = dot(pointOnPlane - camera, planeNormal) / dot(lookDir, planeNormal);
                 vec3 planePos = camera + (lookDir * planeDot);
-                vec2 texDim = textureSize(boundTexture, 0).xy;
+                vec2 texDim = vec2(textureSize(boundTexture, 0).xy) / max(textureUpscaleFactor, 1.0);
                 vec2 uvFrag = vec2(planePos.x / texDim.x, planePos.y / texDim.y);
 
                 uvFrag.y = -uvFrag.y; // Vanilla textures are drawn top-down.

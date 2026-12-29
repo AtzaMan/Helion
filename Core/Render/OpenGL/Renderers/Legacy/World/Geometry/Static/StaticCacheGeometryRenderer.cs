@@ -874,12 +874,14 @@ public partial class StaticCacheGeometryRenderer : StyleRendererBase, IDisposabl
                 ? data.Texture
                 : m_textureManager.GetTexture(data.TextureHandle, repeatY);
 
-            GL.ActiveTexture(BindTextures.BoundTexture);
-            texture.Bind();
-
             var brightmapTexture = isNullCompatTex
                 ? null
                 : m_textureManager.GetBrightmapTexture(data.TextureHandle, repeatY);
+
+            GL.ActiveTexture(BindTextures.BoundTexture);
+            texture.Bind();
+            RenderProgram.SetBoundTextureUpscaleFactor(texture.UploadUpscaleFactor);
+
             GL.ActiveTexture(BindTextures.BrightmapTexture);
             if (brightmapTexture != null)
                 brightmapTexture.Bind();

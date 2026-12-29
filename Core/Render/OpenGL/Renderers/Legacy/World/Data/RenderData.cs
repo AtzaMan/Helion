@@ -52,6 +52,7 @@ public class RenderData<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTyp
 
         GL.ActiveTexture(BindTextures.BoundTexture);
         Texture.Bind();
+        RenderProgram.SetBoundTextureUpscaleFactor(Texture.UploadUpscaleFactor);
         GL.ActiveTexture(BindTextures.BrightmapTexture);
         if (BrightMapTexture != null)
             BrightMapTexture.Bind();

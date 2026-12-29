@@ -68,6 +68,34 @@ public enum SpriteShadowMode
     All
 }
 
+public enum RenderUpscaleFactor
+{
+    Off = 1,
+    [Description("2x")]
+    X2 = 2,
+    [Description("3x")]
+    X3 = 3,
+    [Description("4x")]
+    X4 = 4,
+    [Description("5x")]
+    X5 = 5
+}
+
+public class ConfigRenderUpscale : ConfigElement<ConfigRenderUpscale>
+{
+    [ConfigInfo("xBRZ upscaling factor for environment textures (walls, flats, skies). True color required.")]
+    [OptionMenu(OptionSectionType.Render, "Texture xBRZ")]
+    public readonly ConfigValue<RenderUpscaleFactor> Textures = new(RenderUpscaleFactor.Off, OnlyValidEnums<RenderUpscaleFactor>());
+
+    [ConfigInfo("xBRZ upscaling factor for world sprites and weapon views. True color required.")]
+    [OptionMenu(OptionSectionType.Render, "Sprite xBRZ")]
+    public readonly ConfigValue<RenderUpscaleFactor> Sprites = new(RenderUpscaleFactor.Off, OnlyValidEnums<RenderUpscaleFactor>());
+
+    [ConfigInfo("xBRZ upscaling factor for HUD graphics and status bars. True color required.")]
+    [OptionMenu(OptionSectionType.Render, "HUD xBRZ")]
+    public readonly ConfigValue<RenderUpscaleFactor> Hud = new(RenderUpscaleFactor.Off, OnlyValidEnums<RenderUpscaleFactor>());
+}
+
 public class ConfigRenderFilter : ConfigElement<ConfigRenderFilter>
 {
     [ConfigInfo("Filter applied to fonts.")]
@@ -128,6 +156,7 @@ public class ConfigRender : ConfigElement<ConfigRender>
     public readonly ConfigValue<int> Anisotropy = new(8, GreaterOrEqual(1));
 
     public readonly ConfigRenderFilter Filter = new();
+    public readonly ConfigRenderUpscale Upscale = new();
 
     [ConfigInfo("Render missing textures as a red/black checkered texture.", restartRequired: true)]
     [OptionMenu(OptionSectionType.Render, "Render Null Textures", spacer: true)]

@@ -582,7 +582,7 @@ public partial class TextureManager : ITickable
         if (!m_spriteIndexNames.TryGetValue(spriteIndex, out var spriteNames))
             return null;
 
-        SpriteDefinitions.Data[spriteIndex] = new SpriteDefinition(spriteNames, ImageRetriever, m_archiveCollection, m_spriteTextureLookup);
+        SpriteDefinitions.Data[spriteIndex] = new SpriteDefinition(spriteNames, ImageRetriever, m_archiveCollection, m_spriteTextureLookup, eagerLoadImages: false);
         return SpriteDefinitions.Data[spriteIndex];
     }
 

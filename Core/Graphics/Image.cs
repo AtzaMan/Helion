@@ -295,28 +295,140 @@ public class Image
         return new(pixels, dimension, imageType, offset, ns, indices, alwaysTrueColor: alwaysTrueColor);
     }
 
-    public Image GetUpscaled(int upscalingFactor)
+    public const int MaxXbrzSourceDimension = 512;
+
+    public bool CanXbrzUpscale(int upscalingFactor, int maxOutputDimension = 4096)
+    {
+        if (upscalingFactor < 2 || upscalingFactor > 5)
+            return false;
+        if (ImageType == ImageType.Palette || UpscaleFactor > 1)
+            return false;
+        if (Width <= 0 || Height <= 0 || (Width <= 1 && Height <= 1))
+            return false;
+        if (LogicalDimension != Dimension)
+            return false;
+        if (Math.Abs(TextureScale.X - 1.0) > 0.01 || Math.Abs(TextureScale.Y - 1.0) > 0.01)
+            return false;
+        if (Width > MaxXbrzSourceDimension || Height > MaxXbrzSourceDimension)
+            return false;
+        if ((long)Width * upscalingFactor > maxOutputDimension || (long)Height * upscalingFactor > maxOutputDimension)
+            return false;
+        return m_pixels.Length >= Width * Height;
+    }
+
+    public uint[] CreateXbrzUpscaledPixels(int upscalingFactor, bool seamlessX = false, bool seamlessY = false)
     {
         if (ImageType == ImageType.Palette)
-        {
             throw new ArgumentException("Can only upscale ARGB images.");
-        }
-
         if (upscalingFactor < 2 || upscalingFactor > 5)
-        {
             throw new ArgumentException("Invalid scale factor", nameof(upscalingFactor));
+
+        int srcW = Width;
+        int srcH = Height;
+        int pixelCount = srcW * srcH;
+
+        // Track Doom palette fullbright AlphaFlag (254) pixels and neutralize them to 255 before xBRZ so the
+        // filter does not treat a 1-unit alpha difference as an edge, then restore fullbright flags accurately
+        // and prevent semi-transparent alpha blends from accidentally landing on AlphaFlag (254).
+        bool[]? fullBrightMask = null;
+        for (int i = 0; i < pixelCount; i++)
+        {
+            if ((m_pixels[i] >> 24) == AlphaFlag)
+            {
+                fullBrightMask ??= new bool[pixelCount];
+                fullBrightMask[i] = true;
+            }
         }
 
+        int padX = seamlessX && srcW >= 2 ? 2 : 0;
+        int padY = seamlessY && srcH >= 2 ? 2 : 0;
+
+        uint[] inputPixels;
+        int inW = srcW + (padX * 2);
+        int inH = srcH + (padY * 2);
+        if (padX > 0 || padY > 0 || fullBrightMask != null)
+        {
+            inputPixels = new uint[inW * inH];
+            for (int y = 0; y < inH; y++)
+            {
+                int sy = padY > 0 ? ((y - padY) % srcH + srcH) % srcH : y;
+                int dstRow = y * inW;
+                int srcRow = sy * srcW;
+                for (int x = 0; x < inW; x++)
+                {
+                    int sx = padX > 0 ? ((x - padX) % srcW + srcW) % srcW : x;
+                    uint p = m_pixels[srcRow + sx];
+                    if ((p >> 24) == AlphaFlag)
+                        p = (p & 0x00FFFFFFu) | 0xFF000000u;
+                    inputPixels[dstRow + x] = p;
+                }
+            }
+        }
+        else
+        {
+            inputPixels = m_pixels;
+        }
+
+        int scaledInW = inW * upscalingFactor;
+        int scaledInH = inH * upscalingFactor;
+        uint[] scaledBuffer = new uint[scaledInW * scaledInH];
+
+        XbrzArgbScaler.Scale(upscalingFactor, inputPixels, scaledBuffer, inW, inH);
+
+        int outW = srcW * upscalingFactor;
+        int outH = srcH * upscalingFactor;
+        uint[] outPixels;
+        if (padX > 0 || padY > 0)
+        {
+            outPixels = new uint[outW * outH];
+            int cropX = padX * upscalingFactor;
+            int cropY = padY * upscalingFactor;
+            for (int y = 0; y < outH; y++)
+            {
+                Array.Copy(scaledBuffer, (cropY + y) * scaledInW + cropX, outPixels, y * outW, outW);
+            }
+        }
+        else
+        {
+            outPixels = scaledBuffer;
+        }
+
+        // Prevent accidental AlphaFlag (254) on alpha-blended edges, and re-apply fullbright flags on source
+        // fullbright pixels so glowing Doom eyes/lights keep their fullbright rendering in True Color mode.
+        if (fullBrightMask == null)
+        {
+            for (int i = 0; i < outPixels.Length; i++)
+            {
+                if ((outPixels[i] >> 24) == AlphaFlag)
+                    outPixels[i] = (outPixels[i] & 0x00FFFFFFu) | 0xFF000000u;
+            }
+        }
+        else
+        {
+            for (int y = 0; y < outH; y++)
+            {
+                int srcRow = (y / upscalingFactor) * srcW;
+                int dstRow = y * outW;
+                for (int x = 0; x < outW; x++)
+                {
+                    uint p = outPixels[dstRow + x];
+                    uint a = p >> 24;
+                    if (fullBrightMask[srcRow + (x / upscalingFactor)] && a >= 250)
+                        outPixels[dstRow + x] = (p & 0x00FFFFFFu) | ((uint)AlphaFlag << 24);
+                    else if (a == AlphaFlag)
+                        outPixels[dstRow + x] = (p & 0x00FFFFFFu) | 0xFF000000u;
+                }
+            }
+        }
+
+        return outPixels;
+    }
+
+    public Image GetUpscaled(int upscalingFactor)
+    {
+        uint[] scaledPixels = CreateXbrzUpscaledPixels(upscalingFactor, seamlessX: false, seamlessY: false);
         int scaledWidth = Width * upscalingFactor;
         int scaledHeight = Height * upscalingFactor;
-
-        uint[] scaledPixels = new uint[scaledWidth * scaledHeight];
-        using xBRZNet.Image src = new xBRZNet.Image(Width, Height, m_pixels);
-        using xBRZNet.Image dest = new xBRZNet.Image(scaledWidth, scaledHeight, scaledPixels);
-        xBRZNet.xBRZScaler scaler = new xBRZNet.xBRZScaler(
-            upscalingFactor,
-            new xBRZNet.ScalerCfg() { ColorMode = xBRZNet.Common.ColorMode.RGBA });
-        scaler.ScaleImage(src, dest);
 
         return new Image(
             scaledPixels,

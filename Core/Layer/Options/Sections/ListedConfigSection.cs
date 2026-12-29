@@ -93,6 +93,9 @@ public class ListedConfigSection : IOptionSection
         bool paletteMode = m_config.Window.ColorMode.Value == RenderColorMode.Palette;
         m_config.Render.Filter.Texture.OptionDisabled = paletteMode;
         m_config.Render.Anisotropy.OptionDisabled = paletteMode;
+        m_config.Render.Upscale.Textures.OptionDisabled = paletteMode;
+        m_config.Render.Upscale.Sprites.OptionDisabled = paletteMode;
+        m_config.Render.Upscale.Hud.OptionDisabled = paletteMode;
         m_config.Render.LightMode.OptionDisabled = paletteMode;
         m_config.Render.EmulateInvulnerabilityColorMap.OptionDisabled = paletteMode;
         m_config.Render.DownScaleVanillaRenderSampleBuffer.OptionDisabled = m_config.Render.VanillaRender.Value == false;

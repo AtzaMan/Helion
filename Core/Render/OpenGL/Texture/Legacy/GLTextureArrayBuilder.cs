@@ -72,6 +72,7 @@ public static class GLTextureArrayBuilder
 
                     if (spriteTextureHandles.Add(rotation.Texture.Index))
                     {
+                        spriteDefinition.EnsureRotationLoaded(rotation);
                         spriteTextures.Add(rotation.Texture);
                         maxIndex = MathHelper.Max(rotation.Texture.Index, maxIndex);
                     }

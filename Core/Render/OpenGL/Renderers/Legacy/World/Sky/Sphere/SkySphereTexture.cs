@@ -259,7 +259,8 @@ public class SkySphereTexture(ArchiveCollection archiveCollection, LegacyGLTextu
 
         GetAverageColors(skyImage, out var topColor, out var bottomColor);
         var paletteColorLookup = m_archiveCollection.PaletteColorLookup;
-        var glTexture = CreateTexture(skyImage, $"[SKY][{textureIndex}]");
+        bool isFireSky = m_archiveCollection.TextureManager.SkyFireNeedsUpdate(textureIndex, out _, out _);
+        var glTexture = CreateTexture(skyImage, $"[SKY][{textureIndex}]", allowUpscale: !isFireSky);
         texture = new(glTexture, textureIndex, topColor, bottomColor,
             paletteColorLookup.GetIndex(FromRgba(topColor)), paletteColorLookup.GetIndex(FromRgba(bottomColor)), false);
         return true;
@@ -286,12 +287,15 @@ public class SkySphereTexture(ArchiveCollection archiveCollection, LegacyGLTextu
         bottomColor = CalculateAverageRowColor(bottomStartY, bottomExclusiveEndY, skyImage).Normalized3.To4D(1);
     }
 
-    private GLLegacyTexture CreateTexture(Image fadedSkyImage, string debugName = "")
+    private GLLegacyTexture CreateTexture(Image fadedSkyImage, string debugName = "", bool allowUpscale = true)
     {
         int textureId = GL.GenTexture();
         GLLegacyTexture texture = new(textureId, debugName, fadedSkyImage.Dimension, fadedSkyImage.Offset, fadedSkyImage.Namespace, TextureTarget.Texture2D, 0);
 
-        m_textureManager.UploadAndSetParameters(texture, fadedSkyImage, debugName, ResourceNamespace.Global, TextureFlags.Default);
+        if (allowUpscale)
+            m_textureManager.UploadAndRegisterUpscalableTexture(texture, fadedSkyImage, debugName, ResourceNamespace.Global, TextureFlags.Default, TextureUpscaleCategory.Textures, seamlessX: true, seamlessY: false);
+        else
+            m_textureManager.UploadAndSetParameters(texture, fadedSkyImage, debugName, ResourceNamespace.Global, TextureFlags.Default);
         m_textureManager.RegisterTexture(texture);
 
         return texture;

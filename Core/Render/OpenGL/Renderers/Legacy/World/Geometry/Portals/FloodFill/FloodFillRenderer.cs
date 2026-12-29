@@ -334,6 +334,7 @@ public class FloodFillRenderer(WorldRenderPrograms renderPrograms, LegacyGLTextu
                 var brightmapTexture = m_glTextureManager.GetBrightmapTexture(info.TextureHandle);
                 GL.ActiveTexture(BindTextures.BoundTexture);
                 texture.Bind();
+                m_programs.FloodFillProgram.Program.SetTextureUpscaleFactor(texture.UploadUpscaleFactor);
                 GL.ActiveTexture(BindTextures.BrightmapTexture);
                 if (brightmapTexture != null)
                     brightmapTexture.Bind();

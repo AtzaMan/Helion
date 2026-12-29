@@ -17,15 +17,20 @@ public class SpriteDefinition
     public bool Cached;
 
     private static int StaticId;
+    private readonly IImageRetriever m_imageRetriever;
+    private readonly ArchiveCollection m_archiveCollection;
 
     public SpriteDefinition(IList<Entry> entries, IImageRetriever imageRetriever, ArchiveCollection archiveCollection)
-        : this(ExtractNames(entries), imageRetriever, archiveCollection, new Dictionary<string, Texture>(System.StringComparer.OrdinalIgnoreCase))
+        : this(ExtractNames(entries), imageRetriever, archiveCollection, new Dictionary<string, Texture>(System.StringComparer.OrdinalIgnoreCase), eagerLoadImages: true)
     {
     }
 
     public SpriteDefinition(IList<string> spriteNames, IImageRetriever imageRetriever, ArchiveCollection archiveCollection,
-        Dictionary<string, Texture> spriteTextureLookup)
+        Dictionary<string, Texture> spriteTextureLookup, bool eagerLoadImages = true)
     {
+        m_imageRetriever = imageRetriever;
+        m_archiveCollection = archiveCollection;
+
         int frame;
         int rotation;
 
@@ -38,13 +43,13 @@ public class SpriteDefinition
             frame = char.ToUpper(name[4], CultureInfo.InvariantCulture) - 'A';
             rotation = name[5] - '0';
 
-            CreateRotations(name, imageRetriever, archiveCollection, spriteTextureLookup, frame, rotation, false);
+            CreateRotations(name, spriteTextureLookup, frame, rotation, false, eagerLoadImages);
 
             if (name.Length > 7)
             {
                 frame = char.ToUpper(name[6], CultureInfo.InvariantCulture) - 'A';
                 rotation = name[7] - '0';
-                CreateRotations(name, imageRetriever, archiveCollection, spriteTextureLookup, frame, rotation, true);
+                CreateRotations(name, spriteTextureLookup, frame, rotation, true, eagerLoadImages);
             }
         }
     }
@@ -57,11 +62,65 @@ public class SpriteDefinition
         return names;
     }
 
-    public SpriteRotation? GetSpriteRotation(int frame, uint rotation) =>
+    public SpriteRotation? GetSpriteRotation(int frame, uint rotation)
+    {
+        var sr = GetSpriteRotationRaw(frame, rotation);
+        if (sr != null)
+            EnsureRotationLoaded(sr);
+        return sr;
+    }
+
+    internal SpriteRotation? GetSpriteRotationRaw(int frame, uint rotation) =>
         (uint)frame < MaxFrames && rotation < MaxRotations ? Rotations[frame, rotation] : null;
 
-    private void CreateRotations(string spriteName, IImageRetriever imageRetriever, ArchiveCollection archiveCollection,
-        Dictionary<string, Texture> spriteTextureLookup, int frame, int rotation, bool mirror)
+    public void EnsureRotationDiffuseLoaded(SpriteRotation spriteRotation)
+    {
+        var texture = spriteRotation.Texture;
+        if (!texture.ImageLoaded)
+        {
+            texture.ImageLoaded = true;
+            texture.Image ??= m_imageRetriever.GetOnly(texture.Name, ResourceNamespace.Sprites);
+        }
+
+        if (spriteRotation.TextureDimension.Width == 0 && texture.Image != null)
+            spriteRotation.TextureDimension = texture.Image.Dimension;
+    }
+
+    public void EnsureRotationLoaded(SpriteRotation spriteRotation)
+    {
+        var texture = spriteRotation.Texture;
+        if (!texture.ImageLoaded || !texture.BrightmapLoaded)
+            LoadTextureImage(texture);
+
+        if (spriteRotation.TextureDimension.Width == 0 && texture.Image != null)
+            spriteRotation.TextureDimension = texture.Image.Dimension;
+    }
+
+    private void LoadTextureImage(Texture texture)
+    {
+        if (!texture.ImageLoaded)
+        {
+            texture.ImageLoaded = true;
+            texture.Image ??= m_imageRetriever.GetOnly(texture.Name, ResourceNamespace.Sprites);
+        }
+
+        if (texture.BrightmapLoaded)
+            return;
+        texture.BrightmapLoaded = true;
+
+        if (texture.Image != null &&
+            m_archiveCollection.Definitions.RetroBrightmapsDefinition != null &&
+            m_archiveCollection.Definitions.RetroBrightmapsDefinition.TryGetTextureFullBright(ResourceNamespace.Sprites, texture.Name, out var brightMapLookup))
+        {
+            m_archiveCollection.CreateBrightmap(texture.Image, texture.Name, ResourceNamespace.Sprites, brightMapLookup);
+        }
+
+        var brightmap = m_archiveCollection.GetBrightmapFor(texture.Name, ResourceNamespace.Sprites);
+        texture.BrightmapImage ??= brightmap?.GetImage(m_imageRetriever);
+    }
+
+    private void CreateRotations(string spriteName, Dictionary<string, Texture> spriteTextureLookup,
+        int frame, int rotation, bool mirror, bool eagerLoadImages)
     {
         if (frame < 0 || frame >= MaxFrames)
             return;
@@ -69,20 +128,13 @@ public class SpriteDefinition
         if (!spriteTextureLookup.TryGetValue(spriteName, out var texture))
         {
             texture = new(spriteName, ResourceNamespace.Sprites, ++StaticId);
-            texture.Image = imageRetriever.GetOnly(spriteName, ResourceNamespace.Sprites);
             spriteTextureLookup[spriteName] = texture;
         }
 
-        if (texture.Image != null &&
-            archiveCollection.Definitions.RetroBrightmapsDefinition != null &&
-            archiveCollection.Definitions.RetroBrightmapsDefinition.TryGetTextureFullBright(ResourceNamespace.Sprites, spriteName, out var brightMapLookup))
-        {
-            archiveCollection.CreateBrightmap(texture.Image, spriteName, ResourceNamespace.Sprites, brightMapLookup);
-        }
+        if (eagerLoadImages)
+            LoadTextureImage(texture);
 
-        var brightmap = archiveCollection.GetBrightmapFor(texture.Name, ResourceNamespace.Sprites);
-        texture.BrightmapImage ??= brightmap?.GetImage(imageRetriever);
-
+        var brightmap = m_archiveCollection.GetBrightmapFor(texture.Name, ResourceNamespace.Sprites);
         bool brightmapNoFullbright = brightmap?.DisableFullbright ?? false;
 
         // Does not have any rotations, just fill all 8 with the same texture for easier lookups

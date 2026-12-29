@@ -17,6 +17,14 @@ public enum TextureContext
     Hud
 }
 
+public enum TextureUpscaleCategory
+{
+    None = 0,
+    Textures = 1,
+    Sprites = 2,
+    Hud = 3
+}
+
 public abstract class GLTexture : IRenderableTextureHandle, IDisposable
 {
     private static readonly ConcurrentQueue<int> s_deferredDeletes = new();
@@ -45,10 +53,13 @@ public abstract class GLTexture : IRenderableTextureHandle, IDisposable
 
     public int BlankRowsFromTop;
     public int BlankRowsFromBottom;
+    public int UploadUpscaleFactor = 1;
+    public bool IsDisposed => m_disposed;
 
     public static int PendingDeferredDeleteCount => s_deferredDeletes.Count;
 
     public static void RegisterGlThread() => s_glThreadId = Environment.CurrentManagedThreadId;
+    public static bool IsOnGlThread() => s_glThreadId == 0 || Environment.CurrentManagedThreadId == s_glThreadId;
 
     public static void EnqueueDeferredDelete(int textureId)
     {

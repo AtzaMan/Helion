@@ -142,6 +142,7 @@ public sealed class EntityShadowProgram : RenderProgram
         uniform float maxDistanceSquared;
         uniform float fadeDistance;
         uniform float shadowAlpha;
+        uniform float textureUpscaleFactor;
         uniform sampler2DArray boundTexture;
 
         const float ShadowLengthScale = 0.42;
@@ -196,8 +197,9 @@ public sealed class EntityShadowProgram : RenderProgram
             int intTex = floatBitsToInt(textureInfo);
             ivec2 textureDim = ivec2((intTex >> 16) & 0xFFFF, intTex & 0xFFFF);
             ivec2 boundTextureSize = textureSize(boundTexture, 0).xy;
-            float calcU = textureDim.x / float(boundTextureSize.x);
-            float calcV = textureDim.y / float(boundTextureSize.y);
+            vec2 logicalBoundSize = vec2(boundTextureSize) / max(textureUpscaleFactor, 1.0);
+            float calcU = textureDim.x / logicalBoundSize.x;
+            float calcV = textureDim.y / logicalBoundSize.y;
 
             float worldWidth = textureDim.x * scale.x;
             float worldHeight = textureDim.y * scale.y;

@@ -1156,6 +1156,7 @@ public partial class Renderer : IProfilerRenderCounts, IDisposable
     public void Render(RenderCommands renderCommands)
     {
         GLTexture.FlushDeferredDeletes();
+        Textures.ProcessPendingUpscaleWork();
         m_hudRenderer.Clear();
         UpdateFramebufferDimensionsIfNeeded();
         m_worldFramebuffer.Bind();

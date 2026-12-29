@@ -1,9 +1,11 @@
-﻿using Helion.Util.Assertion;
+﻿using Helion.Geometry;
+using Helion.Graphics;
+using Helion.Resources;
+using Helion.Util.Assertion;
 using Helion.Util.Container;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.CompilerServices;
 
 namespace Helion.Render.OpenGL.Texture;
 
@@ -30,6 +32,22 @@ internal readonly struct LookupKey(TextureFlags textureFlags, int textureHandle)
     }
 }
 
+internal sealed class ArrayTextureEntry<GLTextureType>(
+    GLTextureType arrayTexture,
+    GLTextureType[] subTextures,
+    Image[] sourceImages,
+    Dimension logicalDimension,
+    TextureFlags flags,
+    ResourceNamespace resourceNamespace) where GLTextureType : GLTexture
+{
+    public readonly GLTextureType ArrayTexture = arrayTexture;
+    public readonly GLTextureType[] SubTextures = subTextures;
+    public readonly Image[] SourceImages = sourceImages;
+    public readonly Dimension LogicalDimension = logicalDimension;
+    public readonly TextureFlags Flags = flags;
+    public readonly ResourceNamespace ResourceNamespace = resourceNamespace;
+}
+
 internal sealed class ArrayTextureData<GLTextureType>(TextureContext context) where GLTextureType : GLTexture
 {
     public readonly TextureContext Context = context;
@@ -37,9 +55,13 @@ internal sealed class ArrayTextureData<GLTextureType>(TextureContext context) wh
     private readonly DynamicArray<GLTextureType[]> m_arraySubTextures = new(256);
     private readonly DynamicArray<GLTextureType> m_arrayTextures = new(256);
     private readonly DynamicArray<Resources.Texture> m_texturesForArrays = new(256);
+    private readonly List<ArrayTextureEntry<GLTextureType>> m_entries = [];
     private readonly Dictionary<LookupKey, int> m_arrayTextureLookup = [];
 
-    public void Add(GLTextureType arrayTexture, GLTextureType[] arraySubTextures, Span<Resources.Texture> textures, TextureFlags textureFlags)
+    public List<ArrayTextureEntry<GLTextureType>> Entries => m_entries;
+
+    public void Add(GLTextureType arrayTexture, GLTextureType[] arraySubTextures, Span<Resources.Texture> textures,
+        Image[] sourceImages, Dimension logicalDimension, TextureFlags textureFlags, ResourceNamespace resourceNamespace)
     {
         Assert.Precondition(arraySubTextures.Length == textures.Length, "arraySubTextures != textures length");
         // Flip high bit to ensure no collisions
@@ -47,6 +69,7 @@ internal sealed class ArrayTextureData<GLTextureType>(TextureContext context) wh
         m_arrayTextures.Add(arrayTexture);
         m_arraySubTextures.Add(arraySubTextures);
         m_texturesForArrays.Add(textures);
+        m_entries.Add(new(arrayTexture, arraySubTextures, sourceImages, logicalDimension, textureFlags, resourceNamespace));
         for (int i = 0; i < textures.Length; i++)
             m_arrayTextureLookup[new(textureFlags, textures[i].Index)] = arrayTextureId;
     }
@@ -86,5 +109,6 @@ internal sealed class ArrayTextureData<GLTextureType>(TextureContext context) wh
         m_arraySubTextures.Clear();
         m_arrayTextureLookup.Clear();
         m_texturesForArrays.Clear();
+        m_entries.Clear();
     }
 }

@@ -48,13 +48,13 @@ public class GLTextureManagerCacheTests
         {
         }
 
-        protected override StubGLTexture GenerateTexture(Image image, string name, ResourceNamespace resourceNamespace, TextureFlags flags = TextureFlags.Default)
+        protected override StubGLTexture GenerateTexture(Image image, string name, ResourceNamespace resourceNamespace, TextureFlags flags = TextureFlags.Default, TextureUpscaleCategory upscaleCategory = TextureUpscaleCategory.None)
         {
             GeneratedCount++;
             return new StubGLTexture(m_nextId++, name, image.Dimension, image.Offset, resourceNamespace);
         }
 
-        protected override StubGLTexture[] GenerateTextureArray(GetImageFunc getImage, int imageLength, Dimension dimension, ResourceNamespace resourceNamespace, TextureFlags flags, TextureContext textureContext, out StubGLTexture arrayTexture)
+        protected override StubGLTexture[] GenerateTextureArray(Image[] sourceImages, Dimension dimension, ResourceNamespace resourceNamespace, TextureFlags flags, TextureContext textureContext, out StubGLTexture arrayTexture)
         {
             arrayTexture = new StubGLTexture(m_nextId++, "ARRAY", dimension, default, resourceNamespace);
             return [];
@@ -124,5 +124,36 @@ public class GLTextureManagerCacheTests
         manager.TryGet(cachedKey, ResourceNamespace.Brightmaps, out StubGLTexture secondFullPathBm, brightmap: null).Should().BeTrue();
         secondFullPathBm.Should().BeSameAs(firstFullPathBm);
         manager.GeneratedCount.Should().Be(afterFirstFullPath);
+    }
+
+    [Fact(DisplayName = "GLTextureManager.TryGet caches cross-namespace Undefined/Global lookups and invalidates on replacement")]
+    public void TryGet_CachesCrossNamespaceFallbackAndInvalidatesOnReplace()
+    {
+        var config = new Config();
+        using var archives = new ArchiveCollection(new FilesystemArchiveLocator(), config, new DataCache());
+        using var manager = new StubGLTextureManager(config, archives);
+
+        // Seed a graphic asset stored under Graphics (not Undefined or Global)
+        var hudImg = new Image(32, 32, ImageType.Argb, default, ResourceNamespace.Graphics);
+        hudImg.Fill(Color.Blue);
+        archives.ImageRetriever.Add("HUDVISOR", ResourceNamespace.Graphics, hudImg);
+
+        int before = manager.GeneratedCount;
+        manager.TryGet("HUDVISOR", ResourceNamespace.Undefined, out StubGLTexture firstUndef).Should().BeTrue();
+        manager.GeneratedCount.Should().Be(before + 1);
+
+        // Repeat lookup with Undefined and Global must hit the resolved cache without regenerating textures
+        manager.TryGet("HUDVISOR", ResourceNamespace.Undefined, out StubGLTexture secondUndef).Should().BeTrue();
+        secondUndef.Should().BeSameAs(firstUndef);
+        manager.TryGet("HUDVISOR", ResourceNamespace.Global, out StubGLTexture firstGlobal).Should().BeTrue();
+        firstGlobal.Should().BeSameAs(firstUndef);
+        manager.GeneratedCount.Should().Be(before + 1);
+
+        // Replacing under Global must invalidate the resolved cache so Global returns the new texture
+        var replacementImg = new Image(16, 16, ImageType.Argb, default, ResourceNamespace.Global);
+        replacementImg.Fill(Color.Green);
+        var replacement = manager.CreateOrReplaceTexture("HUDVISOR", ResourceNamespace.Global, replacementImg);
+        manager.TryGet("HUDVISOR", ResourceNamespace.Global, out StubGLTexture updatedGlobal).Should().BeTrue();
+        updatedGlobal.Should().BeSameAs(replacement);
     }
 }

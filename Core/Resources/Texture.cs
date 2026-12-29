@@ -51,6 +51,16 @@ public class Texture
     public Image? Image;
 
     /// <summary>
+    /// True once sprite image resolution has been attempted, avoiding repeated lookups for missing entries.
+    /// </summary>
+    public bool ImageLoaded;
+
+    /// <summary>
+    /// True once brightmap resolution has been attempted for this texture.
+    /// </summary>
+    public bool BrightmapLoaded;
+
+    /// <summary>
     /// Index of the texture.
     /// </summary>
     public int Index;

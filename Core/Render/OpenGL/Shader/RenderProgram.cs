@@ -10,6 +10,9 @@ public abstract class RenderProgram : IDisposable
     public readonly string Label;
     public readonly ProgramUniforms Uniforms = new();
     public readonly ProgramAttributes Attributes = new();
+    private static RenderProgram? s_boundProgram;
+    private readonly int m_textureUpscaleFactorLocation;
+    private float m_lastTextureUpscaleFactor;
     private int m_program;
     private bool m_disposed;
 
@@ -24,7 +27,21 @@ public abstract class RenderProgram : IDisposable
             GLHelper.ObjectLabel(ObjectLabelIdentifier.Program, m_program, $"Program: {label}");
         Uniforms.Populate(m_program);
         Attributes.Populate(m_program);
+        m_textureUpscaleFactorLocation = Uniforms.GetLocation("textureUpscaleFactor");
         Unbind();
+    }
+
+    public void SetTextureUpscaleFactor(float factor)
+    {
+        if (m_textureUpscaleFactorLocation < 0 || factor == m_lastTextureUpscaleFactor)
+            return;
+        m_lastTextureUpscaleFactor = factor;
+        ProgramUniforms.Set(factor, m_textureUpscaleFactorLocation);
+    }
+
+    public static void SetBoundTextureUpscaleFactor(float factor)
+    {
+        s_boundProgram?.SetTextureUpscaleFactor(factor);
     }
 
     ~RenderProgram()
@@ -134,12 +151,15 @@ public abstract class RenderProgram : IDisposable
     public void Bind()
     {
         GL.UseProgram(m_program);
+        s_boundProgram = this;
     }
 
 #pragma warning disable CA1822 // Mark members as static
     public void Unbind()
 #pragma warning restore CA1822 // Mark members as static
     {
+        if (ReferenceEquals(s_boundProgram, this))
+            s_boundProgram = null;
         GL.UseProgram(0);
     }
 

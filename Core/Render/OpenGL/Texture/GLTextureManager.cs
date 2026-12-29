@@ -40,8 +40,9 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
     protected readonly ArchiveCollection ArchiveCollection;
     protected readonly ResourceTracker<GLTextureType> TextureTracker = new();
     protected readonly ResourceTracker<GLTextureType> TextureTrackerClamp = new();
+    private readonly Dictionary<string, GLTextureType>[] m_resolvedTryGetCache;
     private readonly Dictionary<string, GLFontTexture<GLTextureType>> m_fonts = new(StringComparer.OrdinalIgnoreCase);
-    private readonly LookupArray<ArrayTextureData<GLTextureType>?> m_arrayTextures = new();
+    internal readonly LookupArray<ArrayTextureData<GLTextureType>?> ArrayTextures = new();
     private bool m_disposed;
 
     private TextureManager TextureManager => ArchiveCollection.TextureManager;
@@ -77,10 +78,14 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
     {
         Config = config;
         ArchiveCollection = archiveCollection;
+        int nsCount = Enum.GetValues<ResourceNamespace>().Length;
+        m_resolvedTryGetCache = new Dictionary<string, GLTextureType>[nsCount];
+        for (int i = 0; i < nsCount; i++)
+            m_resolvedTryGetCache[i] = new Dictionary<string, GLTextureType>(StringComparer.OrdinalIgnoreCase);
         NullTexture = config.Render.NullTexture ? CreateNullTexture() : CreateTransparentNullTexture();
         TransparentNullTexture = config.Render.NullTexture ? CreateTransparentNullTexture() : NullTexture;
         WhiteTexture = CreateWhiteTexture();
-        BlackTexture = GenerateTexture(Image.CreateBlackImage(), "NULLBLACK", ResourceNamespace.Global);
+        BlackTexture = GenerateTexture(Image.CreateBlackImage(), "NULLBLACK", ResourceNamespace.Global, TextureFlags.Default, TextureUpscaleCategory.None);
         NullSpriteRotation = CreateNullSpriteRotation();
         NullFont = CreateNullFont();
     }
@@ -97,14 +102,17 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         ReleaseUnmanagedResources(disposing: false);
     }
 
-    public void DestroyTextureArrays(TextureContext textureContext)
+    public virtual void DestroyTextureArrays(TextureContext textureContext)
     {
-        if (!m_arrayTextures.TryGetValue((int)textureContext, out var arrayTextureData))
+        if (!ArrayTextures.TryGetValue((int)textureContext, out var arrayTextureData))
             return;
 
         arrayTextureData.Destroy();
-        m_arrayTextures.Set((int)textureContext, null);
+        ArrayTextures.Set((int)textureContext, null);
+        ClearResolvedTryGetCache();
     }
+
+    public virtual void ProcessPendingUpscaleWork() { }
 
     public bool TryGet(string name, [NotNullWhen(true)] out IRenderableTextureHandle? handle, ResourceNamespace? specificNamespace = null, int upscalingFactor = 1, BrightmapDefinition? brightmap = null)
     {
@@ -118,12 +126,28 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         return false;
     }
 
-    protected static void InsertTrackedTexture(ResourceTracker<GLTextureType> tracker, string name, ResourceNamespace resourceNamespace, GLTextureType texture)
+    protected void InsertTrackedTexture(ResourceTracker<GLTextureType> tracker, string name, ResourceNamespace resourceNamespace, GLTextureType texture)
     {
         var previous = tracker.GetOnly(name, resourceNamespace);
         tracker.Insert(name, resourceNamespace, texture);
+        InvalidateResolvedTryGetCache(name);
         if (previous != null && !ReferenceEquals(previous, texture))
             previous.DeferDispose();
+    }
+
+    private void InvalidateResolvedTryGetCache(string name)
+    {
+        for (int i = 0; i < m_resolvedTryGetCache.Length; i++)
+        {
+            if (m_resolvedTryGetCache[i].Count > 0)
+                m_resolvedTryGetCache[i].Remove(name);
+        }
+    }
+
+    private void ClearResolvedTryGetCache()
+    {
+        for (int i = 0; i < m_resolvedTryGetCache.Length; i++)
+            m_resolvedTryGetCache[i].Clear();
     }
 
     public void RegisterTexture(string name, IRenderableTextureHandle handle, ResourceNamespace resourceNamespace)
@@ -172,7 +196,11 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         if (brightmap != null)
             image = brightmap.GetImage(ArchiveCollection.ImageRetriever);
         else if (priorityNamespace == ResourceNamespace.Undefined)
+        {
             image = ArchiveCollection.ImageRetriever.Get(name, priorityNamespace);
+            if (image != null)
+                fetchedNamespace = image.Namespace;
+        }
         else
             image = ArchiveCollection.ImageRetriever.GetOnly(name, priorityNamespace);
 
@@ -228,9 +256,21 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
             return true;
         }
 
+        bool useResolvedCache = upscalingFactor == 1 && brightmap == null && (uint)priorityNamespace < (uint)m_resolvedTryGetCache.Length;
+        if (useResolvedCache &&
+            m_resolvedTryGetCache[(int)priorityNamespace].TryGetValue(name, out var cachedTexture) &&
+            !cachedTexture.IsDisposed)
+        {
+            texture = cachedTexture;
+            return true;
+        }
+
         if (TryGetImage(name, priorityNamespace, out var image, out var fetchedNameSpace, upscalingFactor, brightmap))
         {
-            texture = CreateTexture(image, name, fetchedNameSpace);
+            var upscaleCategory = ResolveTryGetUpscaleCategory(priorityNamespace, fetchedNameSpace, brightmap != null, upscalingFactor);
+            texture = CreateTexture(image, name, fetchedNameSpace, repeatY: true, upscaleCategory: upscaleCategory);
+            if (useResolvedCache)
+                m_resolvedTryGetCache[(int)priorityNamespace][name] = texture;
             return true;
         }
 
@@ -240,6 +280,8 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         if (anyTexture != null)
         {
             texture = anyTexture;
+            if (useResolvedCache)
+                m_resolvedTryGetCache[(int)priorityNamespace][name] = texture;
             return true;
         }
 
@@ -255,7 +297,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         {
             TextureManager.EnsureTextureImageLoaded(index);
             renderTexture = (texture.Image != null)
-                ? CreateTexture(texture.Image, texture.Name, texture.Image.Namespace, repeatY)
+                ? CreateTexture(texture.Image, texture.Name, texture.Image.Namespace, repeatY, upscaleCategory: TextureUpscaleCategory.Textures)
                 : CreateTexture(texture.Image, repeatY);
             texture.SetGLTexture(renderTexture, repeatY);
             AttachHeightmap((GLTextureType)renderTexture, texture, repeatY ? TextureFlags.Default : TextureFlags.ClampY);
@@ -292,30 +334,14 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
             textures[i] = texture;
         }
 
-        Image? fitArgbImage = null;
-        Image? fitPaletteImage = null;
-
-        var arraySubTextures = GenerateTextureArray(imageIndex =>
+        var arrayNamespace = textureContext switch
         {
-            var image = images[imageIndex];
-            if (image.Dimension.Width == dimension.Width && image.Dimension.Height == dimension.Height)
-                return new(image, image.Dimension);
+            TextureContext.WorldSprites => ResourceNamespace.Sprites,
+            TextureContext.Hud => ResourceNamespace.Graphics,
+            _ => ResourceNamespace.Textures,
+        };
 
-            Image fitImage;
-            if (image.ImageType == ImageType.PaletteWithArgb)
-                fitImage = fitPaletteImage ??= new Image(dimension, ImageType.PaletteWithArgb);
-            else
-                fitImage = fitArgbImage ??= new Image(dimension, image.ImageType);
-
-            fitImage.ClearPixels();
-            fitImage.CopyPixelsFrom(image);
-            fitImage.LogicalDimension = image.LogicalDimension;
-            fitImage.TextureScale = image.TextureScale;
-            fitImage.Offset = image.Offset;
-            fitImage.BlankRowsFromBottom = image.BlankRowsFromBottom;
-            fitImage.BlankRowsFromTop = image.BlankRowsFromTop;
-            return new(fitImage, image.Dimension);
-        }, images.Length, dimension, ResourceNamespace.Textures, textureFlags, textureContext, out var arrayTexture);
+        var arraySubTextures = GenerateTextureArray(images, dimension, arrayNamespace, textureFlags, textureContext, out var arrayTexture);
 
         for (int i = 0; i < images.Length; i++)
         {
@@ -329,16 +355,16 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
                 InsertTrackedTexture(TextureTracker, texture.Name, ResourceNamespace.Undefined, glTexture);
         }
 
-        if (!m_arrayTextures.TryGetValue((int)textureContext, out var arrayTextureData))
+        if (!ArrayTextures.TryGetValue((int)textureContext, out var arrayTextureData))
         {
             arrayTextureData = new(textureContext);
-            m_arrayTextures.Set((int)textureContext, arrayTextureData);
+            ArrayTextures.Set((int)textureContext, arrayTextureData);
         }
 
         if (textureContext == TextureContext.WorldArray)
             AttachHeightmapArray(arrayTexture, textures, dimension, textureFlags);
 
-        arrayTextureData.Add(arrayTexture, arraySubTextures, textures, textureFlags);
+        arrayTextureData.Add(arrayTexture, arraySubTextures, textures, images, dimension, textureFlags, arrayNamespace);
         return true;
     }
 
@@ -350,7 +376,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
     public int GetWorldArrayTextureHandle(int textureHandle, bool repeatY)
     {
-        if (m_arrayTextures.TryGetValue((int)TextureContext.WorldArray, out var arrayTextureData))
+        if (ArrayTextures.TryGetValue((int)TextureContext.WorldArray, out var arrayTextureData))
             return arrayTextureData.GetArrayTextureHandle(textureHandle, repeatY ? TextureFlags.Default : TextureFlags.ClampY);
 
         return textureHandle;
@@ -358,8 +384,8 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
     public bool TryGetTexture(int textureIndex, TextureContext textureContext, [NotNullWhen(true)] out Resources.Texture? texture)
     {
-        if (!m_arrayTextures.TryGetValue((int)textureContext, out var arrayTextureData))
-        {
+        if (!ArrayTextures.TryGetValue((int)textureContext, out var arrayTextureData))
+            {
             texture = null;
             return false;
         }
@@ -390,7 +416,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
     /// <returns>Returns a SpriteRotation if sprite name, frame, and rotation are valid. Otherwise null.</returns>
     public SpriteRotation GetSpriteRotation(SpriteDefinition spriteDefinition, int frame, uint rotation, int colorMapIndex)
     {
-        SpriteRotation? spriteRotation = spriteDefinition.GetSpriteRotation(frame, rotation);
+        SpriteRotation? spriteRotation = spriteDefinition.GetSpriteRotationRaw(frame, rotation);
         if (spriteRotation == null)
             return NullSpriteRotation;
 
@@ -418,7 +444,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
             translationRotation = new SpriteRotation(texture, spriteRotation.Mirror, brightmapNoFullbright)
             {
-                RenderStore = CreateTexture(texture.Image, translatedName, ResourceNamespace.Sprites),
+                RenderStore = CreateOnDemandSpriteTexture(texture.Image, translatedName, texture.BrightmapImage != null, TextureUpscaleCategory.Sprites),
                 BrightmapRenderStore = brightmapTexture
             };
 
@@ -427,11 +453,43 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         }
         else
         {
-            spriteRotation.RenderStore ??= CreateTexture(spriteRotation.Texture.Image, spriteRotation.Texture.Name, ResourceNamespace.Sprites);
+            if (spriteRotation.RenderStore == null || spriteRotation.BrightmapRenderStore == null)
+                spriteDefinition.EnsureRotationLoaded(spriteRotation);
+            spriteRotation.RenderStore ??= CreateOnDemandSpriteTexture(
+                spriteRotation.Texture.Image,
+                spriteRotation.Texture.Name,
+                spriteRotation.Texture.BrightmapImage != null,
+                TextureUpscaleCategory.Sprites);
             spriteRotation.BrightmapRenderStore ??= CreateBrightMapTexture(spriteRotation.Texture.BrightmapImage, spriteRotation.Texture.Name, ResourceNamespace.Brightmaps);
         }
 
         return spriteRotation;
+    }
+
+    public SpriteRotation GetSpriteRotationForShadow(SpriteDefinition spriteDefinition, int frame, uint rotation)
+    {
+        SpriteRotation? spriteRotation = spriteDefinition.GetSpriteRotationRaw(frame, rotation);
+        if (spriteRotation == null)
+            return NullSpriteRotation;
+
+        if (spriteRotation.RenderStore != null)
+            return spriteRotation;
+
+        spriteDefinition.EnsureRotationDiffuseLoaded(spriteRotation);
+        bool hasBrightmap = ArchiveCollection.GetBrightmapFor(spriteRotation.Texture.Name, ResourceNamespace.Sprites) != null ||
+            (ArchiveCollection.Definitions.RetroBrightmapsDefinition != null &&
+             ArchiveCollection.Definitions.RetroBrightmapsDefinition.TryGetTextureFullBright(ResourceNamespace.Sprites, spriteRotation.Texture.Name, out _));
+        spriteRotation.RenderStore = CreateOnDemandSpriteTexture(
+            spriteRotation.Texture.Image,
+            spriteRotation.Texture.Name,
+            hasBrightmap,
+            TextureUpscaleCategory.Sprites);
+        return spriteRotation;
+    }
+
+    protected virtual GLTextureType CreateOnDemandSpriteTexture(Image? image, string name, bool hasBrightmap, TextureUpscaleCategory upscaleCategory)
+    {
+        return CreateTexture(image, name, ResourceNamespace.Sprites, repeatY: false, upscaleCategory: upscaleCategory);
     }
 
     public SpriteDefinition? GetSpriteDefinition(int spriteIndex)
@@ -479,7 +537,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         GLTextureType? existingTexture = TextureTracker.GetOnly(name, resourceNamespace);
         if (existingTexture == null)
         {
-            GLTextureType newTexture = CreateTexture(image, repeatY);
+            GLTextureType newTexture = CreateTexture(image, null, ResourceNamespace.Global, repeatY, TextureUpscaleCategory.None);
             InsertTrackedTexture(TextureTracker, name, resourceNamespace, newTexture);
             return newTexture;
         }
@@ -492,6 +550,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
     public void RemoveTexture(string name, ResourceNamespace resourceNamespace)
     {
+        InvalidateResolvedTryGetCache(name);
         var previous = TextureTracker.GetOnly(name, resourceNamespace);
         TextureTracker.Remove(name, resourceNamespace);
         previous?.DeferDispose();
@@ -517,16 +576,16 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
     public GLTextureType CreateBrightMapTexture(Image? image, string? name, ResourceNamespace resourceNamespace, bool repeatY = true)
     {
-        var texture = CreateTexture(image, name, resourceNamespace, repeatY);
+        var texture = CreateTexture(image, name, resourceNamespace, repeatY, TextureUpscaleCategory.None);
         // Ensure that the brightmap texture is the null transparent texture. The debug option creates red/black checker texture for NullTexture.
         if (texture == NullTexture)
             return TransparentNullTexture;
         return texture;
     }
 
-    public GLTextureType CreateTexture(Image? image, bool repeatY) => CreateTexture(image, null, ResourceNamespace.Global, repeatY);
+    public GLTextureType CreateTexture(Image? image, bool repeatY) => CreateTexture(image, null, ResourceNamespace.Global, repeatY, TextureUpscaleCategory.None);
 
-    public GLTextureType CreateTexture(Image? image, string? name, ResourceNamespace resourceNamespace, bool repeatY = true)
+    public GLTextureType CreateTexture(Image? image, string? name, ResourceNamespace resourceNamespace, bool repeatY = true, TextureUpscaleCategory? upscaleCategory = null)
     {
         repeatY = resourceNamespace != ResourceNamespace.Sprites && resourceNamespace != ResourceNamespace.Brightmaps && repeatY;
         var textureTracker = GetTextureTracker(repeatY);
@@ -545,11 +604,33 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         }
 
         TextureFlags flags = repeatY ? TextureFlags.Default : TextureFlags.ClampY;
-        texture = GenerateTexture(image, name ?? string.Empty, resourceNamespace, flags);
+        var resolvedCategory = upscaleCategory ?? ResolveDefaultUpscaleCategory(resourceNamespace);
+        texture = GenerateTexture(image, name ?? string.Empty, resourceNamespace, flags, resolvedCategory);
         if (name != null)
             InsertTrackedTexture(textureTracker, name, resourceNamespace, texture);
 
         return texture;
+    }
+
+    protected static TextureUpscaleCategory ResolveDefaultUpscaleCategory(ResourceNamespace ns) => ns switch
+    {
+        ResourceNamespace.Textures or ResourceNamespace.Flats => TextureUpscaleCategory.Textures,
+        ResourceNamespace.Sprites => TextureUpscaleCategory.Sprites,
+        ResourceNamespace.Graphics or ResourceNamespace.Global or ResourceNamespace.Undefined => TextureUpscaleCategory.Hud,
+        _ => TextureUpscaleCategory.None,
+    };
+
+    private static TextureUpscaleCategory ResolveTryGetUpscaleCategory(ResourceNamespace priorityNamespace, ResourceNamespace fetchedNamespace, bool isBrightmap, int explicitUpscalingFactor)
+    {
+        if (isBrightmap || explicitUpscalingFactor > 1)
+            return TextureUpscaleCategory.None;
+        if (priorityNamespace == ResourceNamespace.Brightmaps || fetchedNamespace == ResourceNamespace.Brightmaps || fetchedNamespace == ResourceNamespace.Fonts)
+            return TextureUpscaleCategory.None;
+        if (priorityNamespace == ResourceNamespace.Sprites)
+            return TextureUpscaleCategory.Sprites;
+        if (priorityNamespace is ResourceNamespace.Textures or ResourceNamespace.Flats)
+            return TextureUpscaleCategory.Textures;
+        return TextureUpscaleCategory.Hud;
     }
 
     private ResourceTracker<GLTextureType> GetTextureTracker(bool repeatY) =>
@@ -557,6 +638,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
     protected void DeleteTexture(GLTextureType texture, string name, ResourceNamespace resourceNamespace)
     {
+        InvalidateResolvedTryGetCache(name);
         TextureTracker.Remove(name, resourceNamespace);
         TextureTrackerClamp.Remove(name, resourceNamespace);
         texture.Dispose();
@@ -590,7 +672,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
         if (disposing)
         {
-            var arrayTextureData = m_arrayTextures.GetData();
+            var arrayTextureData = ArrayTextures.GetData();
             for (int i = 0; i < arrayTextureData.Length; i++)
             {
                 var data = arrayTextureData[i];
@@ -606,11 +688,12 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
                 pair.Value.Texture.DeferDispose();
         }
 
+        ClearResolvedTryGetCache();
         m_disposed = true;
     }
 
-    protected abstract GLTextureType GenerateTexture(Image image, string name, ResourceNamespace resourceNamespace, TextureFlags flags = TextureFlags.Default);
-    protected abstract GLTextureType[] GenerateTextureArray(GetImageFunc getImage, int imageLength, Dimension dimension, ResourceNamespace resourceNamespace, TextureFlags flags, TextureContext textureContext, out GLTextureType arrayTexture);
+    protected abstract GLTextureType GenerateTexture(Image image, string name, ResourceNamespace resourceNamespace, TextureFlags flags = TextureFlags.Default, TextureUpscaleCategory upscaleCategory = TextureUpscaleCategory.None);
+    protected abstract GLTextureType[] GenerateTextureArray(Image[] sourceImages, Dimension dimension, ResourceNamespace resourceNamespace, TextureFlags flags, TextureContext textureContext, out GLTextureType arrayTexture);
 
     public abstract void ReUpload(GLTextureType texture, Image image, uint[] imagePixels);
 
@@ -618,12 +701,12 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
 
     private GLTextureType CreateNullTexture()
     {
-        return GenerateTexture(Image.NullImage, "NULL", ResourceNamespace.Global);
+        return GenerateTexture(Image.NullImage, "NULL", ResourceNamespace.Global, TextureFlags.Default, TextureUpscaleCategory.None);
     }
 
     private GLTextureType CreateTransparentNullTexture()
     {
-        return GenerateTexture(Image.TransparentImage, "NULL", ResourceNamespace.Global);
+        return GenerateTexture(Image.TransparentImage, "NULL", ResourceNamespace.Global, TextureFlags.Default, TextureUpscaleCategory.None);
     }
 
     private GLTextureType CreateWhiteTexture()
@@ -631,7 +714,7 @@ public abstract class GLTextureManager<GLTextureType> : IRendererTextureManager,
         Image whiteImage = new(1, 1, ImageType.Argb);
         whiteImage.Fill(Color.White);
 
-        return GenerateTexture(whiteImage, "NULLWHITE", ResourceNamespace.Global);
+        return GenerateTexture(whiteImage, "NULLWHITE", ResourceNamespace.Global, TextureFlags.Default, TextureUpscaleCategory.None);
     }
 
     private GLFontTexture<GLTextureType> CreateNullFont()

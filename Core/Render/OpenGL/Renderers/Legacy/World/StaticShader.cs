@@ -133,6 +133,7 @@ public class StaticShader(string name) : RenderProgramBase($"WorldStatic - {name
             uniform sampler2DArray heightmapTexture;
             uniform vec3 worldViewPos;
             uniform int useParallax;
+            uniform float textureUpscaleFactor;
             uniform vec3 colorMix;
             uniform int paletteIndex;
             uniform int colormapIndex;
