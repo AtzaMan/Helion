@@ -393,6 +393,33 @@ public sealed class AcsHudState
         LastMessageFont = fontName ?? string.Empty;
     }
 
+    public static string ParseLeadingColorAndStripCodes(string text, out Color? leadingColor)
+    {
+        leadingColor = null;
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+
+        var sb = new System.Text.StringBuilder(text.Length);
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (ch == '\0')
+                break;
+            if (ch == '\x1c' && i + 1 < text.Length)
+            {
+                i = ConsumeColorCode(text, i + 1, ref leadingColor);
+                continue;
+            }
+            if (ch == '\\' && i + 2 < text.Length && (text[i + 1] == 'c' || text[i + 1] == 'C'))
+            {
+                i = ConsumeColorCode(text, i + 2, ref leadingColor);
+                continue;
+            }
+            sb.Append(ch);
+        }
+        return sb.ToString();
+    }
+
     public static string StripColorCodes(string text)
     {
         if (string.IsNullOrEmpty(text))

@@ -42,6 +42,8 @@ public partial class MenuLayer
     private IMenuComponent? m_previousSelectedComponent;
     private IRenderableTextureHandle? m_saveGameTexture;
     private SaveGameSummary? m_saveGameSummary;
+    private Box2I m_dialogYesBox;
+    private Box2I m_dialogNoBox;
 
     private bool ShouldDrawActive => (m_stopwatch.ElapsedMilliseconds % ActiveMillis) <= ActiveMillis / 2;
 
@@ -81,18 +83,12 @@ public partial class MenuLayer
         {
             if (menu.CustomListMenu != null)
             {
-                int rowCount = 0;
-                for (int i = 0; i < menu.Components.Count; i++)
-                {
-                    if (menu.Components[i].HasAction)
-                        rowCount++;
-                }
-                int lineSpacing = menu.CustomListMenu.LineSpacing ?? 17;
-                int minNeeded = 76 + rowCount * lineSpacing + 20;
-                int height = Math.Max(400, minNeeded);
-                int width = (int)Math.Round(height * (640.0 / 400.0));
-                dimension = new(width, height);
-                aspectRatio = dimension.Width / (float)dimension.Height;
+                dimension = ComputeCustomListMenuVirtualDimension(menu, m_window.ClientDimension, out aspectRatio, out _);
+            }
+            else if (menu is MessageMenu { UseCleanScaling: true } or QuitGameMenu { UseCleanScaling: true })
+            {
+                int minHeight = EstimateCleanDialogMinHeight(menu);
+                dimension = ComputeCleanVirtualDimension(m_window.ClientDimension, minHeight, out aspectRatio);
             }
             else if (menu.CurrentComponent is MenuSaveRowComponent || menu is MessageMenu)
             {
@@ -145,6 +141,98 @@ public partial class MenuLayer
         return maxBottom > 0 ? maxBottom + 6 : 200;
     }
 
+    public static Dimension ComputeCustomListMenuVirtualDimension(
+        Menu menu,
+        Dimension clientDimension,
+        out float aspectRatio,
+        out bool useCleanScaling)
+    {
+        var listDef = menu.CustomListMenu!;
+        int rowCount = 0;
+        for (int i = 0; i < menu.Components.Count; i++)
+        {
+            if (menu.Components[i].HasAction)
+                rowCount++;
+        }
+
+        int lineSpacing = listDef.LineSpacing ?? MainMenu.MenuItemHeight;
+        bool isCleanMode = !string.IsNullOrEmpty(listDef.SizeMode) &&
+            (listDef.SizeMode.Equals("Clean", StringComparison.OrdinalIgnoreCase) ||
+             listDef.SizeMode.Equals("CleanNoMove", StringComparison.OrdinalIgnoreCase));
+
+        if (listDef.VirtualWidth is > 0 and int explicitW && listDef.VirtualHeight is > 0 and int explicitH)
+        {
+            useCleanScaling = false;
+            int startY = listDef.PositionY ?? 72;
+            int requiredH = Math.Max(explicitH, startY + rowCount * lineSpacing + 8);
+            int width = requiredH > explicitH
+                ? (int)Math.Round(requiredH * (explicitW / (double)explicitH))
+                : explicitW;
+            aspectRatio = (explicitW == 320 && explicitH == 200)
+                ? Constants.DoomVirtualAspectRatio
+                : width / (float)requiredH;
+            return new Dimension(width, requiredH);
+        }
+
+        if (isCleanMode)
+        {
+            // Match GZDoom V_UpdateModeSize CleanXfac/CleanYfac scaling for explicit "Size Clean" menus
+            // (e.g. Project Brutality's MainMenu with M_DOOMPB StaticPatch 160, -2 + Position 85, 66).
+            useCleanScaling = true;
+            int minNeeded = 76 + rowCount * Math.Max(lineSpacing, 17) + 20;
+            return ComputeCleanVirtualDimension(clientDimension, minNeeded, out aspectRatio);
+        }
+
+        // Default GZDoom ListMenu ("Size OptClean" / omitted Size, e.g. Doom EXP and Brutal Doom v21):
+        // classic 320x200 virtual space with Doom 4:3 aspect ratio, expanding only when rows overflow 200.
+        useCleanScaling = false;
+        int defaultStartY = listDef.PositionY ?? 72;
+        int requiredHeight = Math.Max(200, defaultStartY + rowCount * lineSpacing + 8);
+        int virtualWidth = requiredHeight > 200
+            ? (int)Math.Round(requiredHeight * (320.0 / 200.0))
+            : 320;
+        aspectRatio = Constants.DoomVirtualAspectRatio;
+        return new Dimension(virtualWidth, requiredHeight);
+    }
+
+    public static Dimension ComputeCleanVirtualDimension(Dimension clientDimension, int minHeight, out float aspectRatio)
+    {
+        int clientW = Math.Max(320, clientDimension.Width);
+        int clientH = Math.Max(200, clientDimension.Height);
+        int cleanFac = Math.Max(Math.Min(clientW / 400, clientH / 240), 1);
+        if (cleanFac >= 4)
+            cleanFac--;
+        int cleanW = Math.Max(320, clientW / cleanFac);
+        int cleanH = Math.Max(200, clientH / cleanFac);
+        if (minHeight > cleanH)
+        {
+            cleanH = minHeight;
+            cleanW = (int)Math.Round(cleanH * (clientW / (double)clientH));
+        }
+        aspectRatio = cleanW / (float)cleanH;
+        return new Dimension(cleanW, cleanH);
+    }
+
+    private static int EstimateCleanDialogMinHeight(Menu menu)
+    {
+        int fontSize = menu is MessageMenu mm ? mm.DialogFontSize : (menu is QuitGameMenu qm ? qm.DialogFontSize : 14);
+        bool showYesNo = menu is MessageMenu { ShowYesNoChoices: true } or QuitGameMenu { ShowYesNoChoices: true };
+        int total = 24;
+        for (int i = 0; i < menu.Components.Count; i++)
+        {
+            if (menu.Components[i] is MenuPaddingComponent pad)
+                total += pad.PixelAmount;
+            else if (menu.Components[i] is MenuTextComponent text)
+            {
+                int estLines = Math.Max(1, (int)Math.Ceiling(text.Text.Length / 36.0));
+                total += estLines * fontSize;
+            }
+        }
+        if (showYesNo)
+            total += fontSize * 3 + 12;
+        return total;
+    }
+
     public static int FitLegacyMenuTextSize(
         IHudRenderContext hud,
         string text,
@@ -189,6 +277,7 @@ public partial class MenuLayer
         float alpha = menu switch
         {
             MessageMenu => 0.78f,
+            QuitGameMenu { UseCleanScaling: true } => 0.70f,
             SaveMenu => 0.58f,
             _ => 0.48f
         };
@@ -224,13 +313,19 @@ public partial class MenuLayer
 
         m_mouseMenu.Clear();
         m_mouseMenu.SetLocked(menu.RowLocked);
+        m_dialogYesBox = default;
+        m_dialogNoBox = default;
 
         var saveMenu = menu.CurrentComponent is MenuSaveRowComponent;
         var offsetY = menu.TopPixelPadding;
-        if (menu is MessageMenu messageMenu)
+        bool isCleanDialog = menu is MessageMenu { UseCleanScaling: true } or QuitGameMenu { UseCleanScaling: true };
+        bool showYesNoChoices = menu is MessageMenu { ShowYesNoChoices: true } or QuitGameMenu { ShowYesNoChoices: true };
+        if (menu is MessageMenu || menu is QuitGameMenu)
         {
-            int messageHeight = ComputeMessageMenuTotalHeight(hud, messageMenu);
-            if (offsetY + messageHeight > hud.Dimension.Height - 12)
+            int messageHeight = ComputeDialogTotalHeight(hud, menu, showYesNoChoices);
+            if (isCleanDialog)
+                offsetY = Math.Max(10, (hud.Dimension.Height - messageHeight) / 2);
+            else if (offsetY + messageHeight > hud.Dimension.Height - 12)
                 offsetY = Math.Max(12, (hud.Dimension.Height - messageHeight) / 2);
         }
         var detailsEnabled = m_config.Game.ExtendedSaveGameInfo;
@@ -291,6 +386,9 @@ public partial class MenuLayer
                 m_previousSelectedComponent = menu.CurrentComponent;
         }
 
+        if (showYesNoChoices)
+            RenderDialogYesNoChoices(hud, menu, ref offsetY);
+
         if (saveMenu && m_saveGameSummary != null)
             RenderSaveGameDetails(hud);
 
@@ -298,18 +396,65 @@ public partial class MenuLayer
             FinalizeMenuMouse(menu, scaleHeight);
     }
 
+    private void RenderDialogYesNoChoices(IHudRenderContext hud, Menu menu, ref int offsetY)
+    {
+        string fontName = menu is MessageMenu mm ? mm.DialogFontName : ((QuitGameMenu)menu).DialogFontName;
+        int fontSize = menu is MessageMenu mm2 ? mm2.DialogFontSize : ((QuitGameMenu)menu).DialogFontSize;
+        int selectedChoice = menu is MessageMenu mm3 ? mm3.SelectedChoice : ((QuitGameMenu)menu).SelectedChoice;
+
+        MessageMenu.ResolveYesNoLabels(m_archiveCollection, out string yesText, out Color? yesInlineColor, out string noText, out Color? noInlineColor);
+        var gameDef = m_archiveCollection.Definitions.MapInfoDefinition.GameDefinition;
+        Color selectionColor = MenuDefDefinition.ResolveColor(gameDef.MenuFontColorSelection, new Color(64, 238, 248));
+        Color labelColor = MenuDefDefinition.ResolveColor(gameDef.MenuFontColorLabel, new Color(224, 28, 24));
+
+        int lineHeight = Math.Max(fontSize, hud.MeasureText("0", fontName, fontSize).Height);
+        offsetY += lineHeight;
+
+        int choiceX = hud.Dimension.Width / 2;
+        int yesY = offsetY;
+        int noY = yesY + lineHeight + 2;
+
+        Color yesColor = yesInlineColor ?? (selectedChoice == 0 ? selectionColor : labelColor);
+        Color noColor = noInlineColor ?? (selectedChoice == 1 ? selectionColor : labelColor);
+
+        hud.Text(yesText, fontName, fontSize, (choiceX, yesY), out Dimension yesArea, both: Align.TopLeft, color: yesColor);
+        hud.Text(noText, fontName, fontSize, (choiceX, noY), out Dimension noArea, both: Align.TopLeft, color: noColor);
+
+        // Draw GZDoom-style blinking selector arrow to the left of the selected choice
+        if (ShouldDrawActive)
+        {
+            int arrowY = selectedChoice == 0 ? yesY : noY;
+            var arrowDim = hud.MeasureText(">", fontName, fontSize);
+            int arrowX = choiceX - Math.Max(6, arrowDim.Width + 4);
+            hud.Text(">", fontName, fontSize, (arrowX, arrowY), color: selectionColor, both: Align.TopLeft);
+        }
+
+        // Record window-space hitboxes for mouse hover/click
+        float scaleX = m_window.ClientDimension.Width / (float)Math.Max(1, hud.Dimension.Width);
+        float scaleY = m_window.ClientDimension.Height / (float)Math.Max(1, hud.Dimension.Height);
+        int hitLeft = Math.Max(0, choiceX - 16);
+        int hitRightYes = choiceX + Math.Max(40, yesArea.Width + 12);
+        int hitRightNo = choiceX + Math.Max(40, noArea.Width + 12);
+        m_dialogYesBox = new Box2I(((int)(hitLeft * scaleX), (int)(yesY * scaleY)), ((int)(hitRightYes * scaleX), (int)((yesY + lineHeight) * scaleY)));
+        m_dialogNoBox = new Box2I(((int)(hitLeft * scaleX), (int)(noY * scaleY)), ((int)(hitRightNo * scaleX), (int)((noY + lineHeight) * scaleY)));
+
+        offsetY = noY + lineHeight;
+    }
+
     private void RenderCustomListMenu(IHudRenderContext hud, Menu menu, MenuDefListMenu listDef, bool checkMouse)
     {
         m_mouseMenu.Clear();
         m_mouseMenu.SetLocked(menu.RowLocked);
 
+        ComputeCustomListMenuVirtualDimension(menu, m_window.ClientDimension, out float targetAspect, out bool useCleanScaling);
         int centerX = hud.Dimension.Width / 2;
         int centerY = hud.Dimension.Height / 2;
+        int baseVirtW = listDef.VirtualWidth is > 0 and int vw ? vw : 320;
+        int baseOffsetX = useCleanScaling ? 0 : (hud.Dimension.Width - baseVirtW) / 2;
 
         // Compute centered virtual viewport rectangle in window pixels for accurate widescreen mouse hit testing
         int clientW = m_window.ClientDimension.Width;
         int clientH = m_window.ClientDimension.Height;
-        float targetAspect = hud.Dimension.Width / (float)Math.Max(1, hud.Dimension.Height);
         float clientAspect = clientW / (float)Math.Max(1, clientH);
         float viewW, viewH, viewX, viewY;
         if (clientAspect > targetAspect)
@@ -334,11 +479,11 @@ public partial class MenuLayer
         int fontSize = fontObj != null && fontObj.LogicalMaxHeight > 0
             ? Math.Clamp(fontObj.LogicalMaxHeight, 12, 24)
             : 16;
-        int lineSpacing = listDef.LineSpacing ?? Math.Max(16, fontSize - 2);
+        int lineSpacing = listDef.LineSpacing ?? Math.Max(MainMenu.MenuItemHeight, fontSize - 2);
         Color normalColor = MenuDefDefinition.ResolveColor(listDef.NormalColorName, new Color(224, 28, 24));
         Color selectedColor = MenuDefDefinition.ResolveColor(listDef.SelectedColorName, Color.White);
 
-        // Draw static patches (e.g. StaticPatch 160, -2, "M_DOOMPB", 1)
+        // Draw static patches (e.g. StaticPatch 94, 2, "M_DOOM" or StaticPatch 160, -2, "M_DOOMPB", 1)
         int maxStaticPatchBottom = 0;
         for (int i = 0; i < listDef.StaticPatches.Count; i++)
         {
@@ -349,10 +494,12 @@ public partial class MenuLayer
 
             int drawW = patchHandle.LogicalDimension.Width > 0 ? patchHandle.LogicalDimension.Width : patchHandle.Dimension.Width;
             int drawH = patchHandle.LogicalDimension.Height > 0 ? patchHandle.LogicalDimension.Height : patchHandle.Dimension.Height;
-            int px = centerX + (sp.X - 160);
+            int px = useCleanScaling ? centerX + (sp.X - 160) : baseOffsetX + sp.X;
             if (sp.Centered)
                 px -= drawW / 2;
-            int py = sp.Y;
+            int py = useCleanScaling
+                ? (sp.Y < 0 ? Math.Abs(sp.Y) : centerY + (sp.Y - 100))
+                : Math.Abs(sp.Y);
             hud.Image(resolvedPatch, (px, py), both: Align.TopLeft);
             if (py + drawH > maxStaticPatchBottom)
                 maxStaticPatchBottom = py + drawH;
@@ -365,11 +512,15 @@ public partial class MenuLayer
                 selectableCount++;
         }
 
-        int baseX = centerX + ((listDef.PositionX ?? 85) - 160);
+        int baseX = useCleanScaling
+            ? centerX + ((listDef.PositionX ?? 85) - 160)
+            : baseOffsetX + (listDef.PositionX ?? 97);
         int totalItemsHeight = selectableCount * lineSpacing;
-        int rawStartY = centerY + ((listDef.PositionY ?? 66) - 100);
-        int minStartY = listDef.StaticTexts.Count > 0 ? 52 : 24;
-        int maxStartY = Math.Max(minStartY, hud.Dimension.Height - totalItemsHeight - 16);
+        int rawStartY = useCleanScaling
+            ? centerY + ((listDef.PositionY ?? 66) - 100)
+            : (listDef.PositionY ?? 72);
+        int minStartY = listDef.StaticTexts.Count > 0 ? 36 : 16;
+        int maxStartY = Math.Max(minStartY, hud.Dimension.Height - totalItemsHeight - 8);
         int startY = Math.Clamp(rawStartY, minStartY, maxStartY);
 
         // Draw static texts (e.g. StaticTextCentered 160, 15, "Select Difficulty")
@@ -384,11 +535,19 @@ public partial class MenuLayer
             Color textColor = MenuDefDefinition.ResolveColor(st.ColorName, normalColor);
             int maxTitleW = Math.Max(100, hud.Dimension.Width - 32);
             int titleSize = FitLegacyMenuTextSize(hud, label, fontName, fontSize, 10, maxTitleW, out string displayTitle, out Dimension measured);
-            int tx = centerX + (st.X - 160);
+            int tx = useCleanScaling ? centerX + (st.X - 160) : baseOffsetX + st.X;
             if (st.Centered)
                 tx -= measured.Width / 2;
-            int relOffset = Math.Max(26, (listDef.PositionY ?? 50) - st.Y);
-            int ty = Math.Max(12, startY - relOffset);
+            int ty;
+            if (useCleanScaling)
+            {
+                int relOffset = Math.Max(26, (listDef.PositionY ?? 50) - st.Y);
+                ty = Math.Max(12, startY - relOffset);
+            }
+            else
+            {
+                ty = Math.Clamp(Math.Abs(st.Y), 4, Math.Max(4, startY - measured.Height - 4));
+            }
             hud.Text(displayTitle, fontName, titleSize, (tx, ty), color: textColor, both: Align.TopLeft);
         }
 
@@ -415,8 +574,9 @@ public partial class MenuLayer
             else if (!string.IsNullOrEmpty(img.Title))
             {
                 int rowFontSize = FitLegacyMenuTextSize(hud, img.Title, fontName, fontSize, 10, maxRowWidth, out string displayText, out Dimension measured);
-                Color itemColor = isSelected ? selectedColor : normalColor;
-                hud.Text(displayText, fontName, rowFontSize, (baseX, y), color: itemColor, both: Align.TopLeft);
+                Color itemColor = isSelected ? selectedColor : (img.TextColor ?? normalColor);
+                int textY = y + Math.Max(0, (lineSpacing - measured.Height) / 2);
+                hud.Text(displayText, fontName, rowFontSize, (baseX, textY), color: itemColor, both: Align.TopLeft);
                 rowWidth = measured.Width;
             }
 
@@ -947,10 +1107,10 @@ public partial class MenuLayer
         }
     }
 
-    private static int ComputeMessageMenuTotalHeight(IHudRenderContext hud, MessageMenu menu)
+    private static int ComputeDialogTotalHeight(IHudRenderContext hud, Menu menu, bool showYesNoChoices)
     {
         int totalHeight = 0;
-        int maxWrapWidth = Math.Max(64, hud.Dimension.Width - 24);
+        int maxWrapWidth = Math.Max(64, Math.Min(320, hud.Dimension.Width - 24));
         for (int i = 0; i < menu.Components.Count; i++)
         {
             switch (menu.Components[i])
@@ -971,6 +1131,13 @@ public partial class MenuLayer
                     break;
             }
         }
+        if (showYesNoChoices)
+        {
+            string fontName = menu is MessageMenu mm ? mm.DialogFontName : ((QuitGameMenu)menu).DialogFontName;
+            int fontSize = menu is MessageMenu mm2 ? mm2.DialogFontSize : ((QuitGameMenu)menu).DialogFontSize;
+            int lineHeight = Math.Max(fontSize, hud.MeasureText("0", fontName, fontSize).Height);
+            totalHeight += lineHeight * 3 + 2;
+        }
         return totalHeight;
     }
 
@@ -985,7 +1152,7 @@ public partial class MenuLayer
         {
             int rowHeight = 0;
             var height = hud.MeasureText("0", text.FontName, text.Size).Height;
-            int maxWrapWidth = Math.Max(64, hud.Dimension.Width - 24);
+            int maxWrapWidth = Math.Max(64, Math.Min(320, hud.Dimension.Width - 24));
             hud.LineWrap(text.Text, text.FontName, text.Size, maxWrapWidth, m_lineWrapLines, out addHeight);
 
             foreach (var line in m_lineWrapLines)
@@ -1033,7 +1200,7 @@ public partial class MenuLayer
             int fontSize = FitLegacyMenuTextSize(hud, image.Title, Constants.Fonts.Small, DefaultFontSize, MinFontSize, maxWidth, out string displayText, out Dimension textDimensions);
             int rowStep = image.OverrideY ?? (textDimensions.Height + 2);
             int drawTextY = drawY + Math.Max(0, (rowStep - textDimensions.Height) / 2);
-            hud.Text(displayText, Constants.Fonts.Small, fontSize, (textOffsetX, drawTextY), both: image.ImageAlign);
+            hud.Text(displayText, Constants.Fonts.Small, fontSize, (textOffsetX, drawTextY), color: image.TextColor, both: image.ImageAlign);
             offsetY += rowStep;
             int hitRight = Math.Min(hud.Dimension.Width - RightMargin, textOffsetX + Math.Max(StaticMenuWidth, textDimensions.Width));
             drawArea = new((textOffsetX, drawY), (hitRight, drawY + rowStep));

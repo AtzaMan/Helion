@@ -15,6 +15,7 @@ public class Camera
     public Vec3F Direction { get; private set; }
     public float YawRadians { get => m_yawRadians; set => SetYaw(value); }
     public float PitchRadians { get => m_pitchRadians; set => SetPitch(value); }
+    public float RollRadians { get; set; }
     private float m_yawRadians;
     private float m_pitchRadians;
 
@@ -23,21 +24,23 @@ public class Camera
 
     public const double MaxPitch = MathHelper.HalfPi - 0.05;
 
-    public Camera(Vec3F positionInterpolated, float yawRadians, float pitchRadians)
+    public Camera(Vec3F positionInterpolated, float yawRadians, float pitchRadians, float rollRadians = 0f)
     {
         m_pitchRadians = ClampPitch(pitchRadians);
         PositionInterpolated = positionInterpolated;
         Direction = Vec3F.UnitSphere(yawRadians, m_pitchRadians);
         m_yawRadians = ClampYaw(yawRadians);
+        RollRadians = rollRadians;
         Position = positionInterpolated;
     }
 
-    public void Set(Vec3F positionInterpolated, Vec3F position, float yawRadians, float pitchRadians)
+    public void Set(Vec3F positionInterpolated, Vec3F position, float yawRadians, float pitchRadians, float rollRadians = 0f)
     {
         m_pitchRadians = ClampPitch(pitchRadians);
         PositionInterpolated = positionInterpolated;
         Direction = Vec3F.UnitSphere(yawRadians, m_pitchRadians);
         m_yawRadians = ClampYaw(yawRadians);
+        RollRadians = rollRadians;
         Position = position;
     }
 
@@ -56,7 +59,16 @@ public class Camera
     public mat4 ViewMatrix(float frac)
     {
         vec3 pos = PositionInterpolated.GlmVector;
-        vec3 eye = pos + Direction.GlmVector;
+        vec3 dir = Direction.GlmVector;
+        vec3 eye = pos + dir;
+        if (MathF.Abs(RollRadians) > 1e-5f)
+        {
+            vec3 fwd = dir.NormalizedSafe;
+            vec3 right = vec3.Cross(fwd, Up).NormalizedSafe;
+            vec3 baseUp = vec3.Cross(right, fwd).NormalizedSafe;
+            vec3 rolledUp = baseUp * MathF.Cos(RollRadians) + right * MathF.Sin(RollRadians);
+            return mat4.LookAt(pos, eye, rolledUp);
+        }
         return mat4.LookAt(pos, eye, Up);
     }
 

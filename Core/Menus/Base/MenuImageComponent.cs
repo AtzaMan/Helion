@@ -1,3 +1,4 @@
+using Helion.Graphics;
 using Helion.Render.Common.Enums;
 using System;
 
@@ -16,13 +17,14 @@ public class MenuImageComponent : IMenuComponent
     public readonly bool AddToOffsetY;
     public readonly int? OverrideY;
     public readonly bool UpscaleWithText;
+    public readonly Color? TextColor;
 
     public Func<Menu?>? Action { get; }
 
     public MenuImageComponent(string imageName, int offsetX = 0, int paddingTopY = 0,
         string? activeImage = null, string? inactiveImage = null, Func<Menu?>? action = null,
         Align imageAlign = Align.TopMiddle, int paddingBottomY = 0, bool addToOffsetY = true, 
-        int? overrideY = null, string title = "", bool upscaleWithText = false)
+        int? overrideY = null, string title = "", bool upscaleWithText = false, Color? textColor = null)
     {
         ImageName = imageName;
         Title = title;
@@ -36,5 +38,6 @@ public class MenuImageComponent : IMenuComponent
         AddToOffsetY = addToOffsetY;
         OverrideY = overrideY;
         UpscaleWithText = upscaleWithText;
+        TextColor = textColor;
     }
 }

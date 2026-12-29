@@ -1,9 +1,12 @@
+using Helion.ACS;
 using Helion.Audio.Sounds;
+using Helion.Graphics;
 using Helion.Maps.Shared;
 using Helion.Menus.Base;
 using Helion.Render.Common.Enums;
 using Helion.Resources.Archives.Collection;
 using Helion.Resources.Definitions.MapInfo;
+using Helion.Resources.Definitions.ZDoom;
 using Helion.Util.Configs;
 using Helion.Util.Configs.Values;
 using Helion.Util.Consoles;
@@ -59,18 +62,20 @@ public class NewGameSkillMenu : Menu
                 indexOffset = index;
 
             IMenuComponent component;
-            string title = ArchiveCollection.Language.GetMessage(skillDef.Name);
+            string rawTitle = ArchiveCollection.Language.GetMessage(skillDef.Name);
+            string title = AcsHudState.ParseLeadingColorAndStripCodes(rawTitle, out Color? inlineColor);
+            Color? skillColor = ResolveSkillTextColor(skillDef) ?? inlineColor;
 
             if (skillDef.MustConfirm)
             {
                 m_confirmSkills.Add(skillDef);
                 component = CreateMenuOption(skillDef.PicName, OffsetX, PaddingY, Confirm(skillDef),
-                    overrideY: 16, title: title);
+                    overrideY: 16, title: title, textColor: skillColor);
             }
             else
             {
                 component = CreateMenuOption(skillDef.PicName, OffsetX, PaddingY, CreateWorld(skillDef),
-                    overrideY: 16, title: title);
+                    overrideY: 16, title: title, textColor: skillColor);
             }
 
             Components = Components.Add(component);
@@ -82,11 +87,11 @@ public class NewGameSkillMenu : Menu
         ComponentIndex += indexOffset;
 
         IMenuComponent CreateMenuOption(string image, int offsetX, int paddingY, Func<Menu?>? action = null, int paddingBottomY = 0, 
-            int? overrideY = null, bool addToOffsetY = true, string title = "")
+            int? overrideY = null, bool addToOffsetY = true, string title = "", Color? textColor = null)
         {
             return new MenuImageComponent(image, offsetX, paddingY, "M_SKULL1", "M_SKULL2", action,
                 imageAlign: Align.TopLeft, paddingBottomY: paddingBottomY, overrideY: overrideY, addToOffsetY: addToOffsetY, 
-                title: title, upscaleWithText: true);
+                title: title, upscaleWithText: true, textColor: textColor);
         }
 
         Func<Menu?> Confirm(SkillDef skillDef)
@@ -127,5 +132,21 @@ public class NewGameSkillMenu : Menu
         m_config.Game.SelectedSkillDefinition = skillDef;
         m_config.ApplyQueuedChanges(ConfigSetFlags.OnNewWorld);
         m_console.SubmitInputText($"map {m_episode ?? "MAP01"}");
+    }
+
+    public static Color? ResolveSkillTextColor(SkillDef skillDef)
+    {
+        if (!string.IsNullOrWhiteSpace(skillDef.TextColorName))
+        {
+            string name = skillDef.TextColorName.Trim();
+            if (name.Equals("untranslated", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("default", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            return MenuDefDefinition.ResolveColor(name, skillDef.TextColor.A > 0 ? skillDef.TextColor : Color.White);
+        }
+
+        return skillDef.TextColor.A > 0 ? skillDef.TextColor : null;
     }
 }

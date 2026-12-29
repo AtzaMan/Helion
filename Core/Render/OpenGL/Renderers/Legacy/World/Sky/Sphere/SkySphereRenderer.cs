@@ -100,7 +100,16 @@ public class SkySphereRenderer : IDisposable
         Vec3F direction = renderInfo.Camera.Direction;
         vec3 pos = new(0.0f, 0.1f, 0.0f);
         vec3 eye = new(direction.X, direction.Z, -direction.Y);
-        mat4 view = mat4.LookAt(pos, pos + eye, UpOpenGL);
+        vec3 skyUp = UpOpenGL;
+        float rollRadians = renderInfo.Camera.RollRadians;
+        if (MathF.Abs(rollRadians) > 1e-5f)
+        {
+            vec3 fwd = eye.NormalizedSafe;
+            vec3 right = vec3.Cross(fwd, UpOpenGL).NormalizedSafe;
+            vec3 baseUp = vec3.Cross(right, fwd).NormalizedSafe;
+            skyUp = baseUp * MathF.Cos(rollRadians) + right * MathF.Sin(rollRadians);
+        }
+        mat4 view = mat4.LookAt(pos, pos + eye, skyUp);
 
         // Our projection far plane only goes as far as the scaled sphere
         // radius.

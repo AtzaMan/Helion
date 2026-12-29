@@ -11,7 +11,7 @@ public class MenuSmallTextSaveComponent(string text, Func<Menu?>? action = null,
 }
 
 
-public class MenuSmallTextComponent(string text, Func<Menu?>? action = null, Align? align = null, bool lineWrap = false, string font = Fonts.Small, Vec2I offset = default) : 
-    MenuTextComponent(text, 8, font, action, align, lineWrap, offset)
+public class MenuSmallTextComponent(string text, Func<Menu?>? action = null, Align? align = null, bool lineWrap = false, string font = Fonts.Small, Vec2I offset = default, int size = 8) : 
+    MenuTextComponent(text, size, font, action, align, lineWrap, offset)
 {
 }

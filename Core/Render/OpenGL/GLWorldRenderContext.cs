@@ -36,7 +36,7 @@ public class GLWorldRenderContext : IWorldRenderContext
             return;
 
         Camera camera = m_context.Camera;
-        m_oldCamera.Set(camera.PositionInterpolated, camera.Position, camera.YawRadians, camera.PitchRadians);
+        m_oldCamera.Set(camera.PositionInterpolated, camera.Position, camera.YawRadians, camera.PitchRadians, camera.RollRadians);
 
         // Note: We never draw the automap for this, that should be handled
         // elsewhere.
@@ -50,7 +50,7 @@ public class GLWorldRenderContext : IWorldRenderContext
         if (m_context == null)
             return;
         Camera camera = m_context.Camera;
-        m_oldCamera.Set(camera.PositionInterpolated, camera.Position, camera.YawRadians, camera.PitchRadians);
+        m_oldCamera.Set(camera.PositionInterpolated, camera.Position, camera.YawRadians, camera.PitchRadians, camera.RollRadians);
 
         m_commands.DrawAutomap(world, m_oldCamera, world.Gametick, m_context.InterpolationFrac,
             world.GetCameraPlayer(), m_context.DrawAutomap, m_context.AutomapOffset,

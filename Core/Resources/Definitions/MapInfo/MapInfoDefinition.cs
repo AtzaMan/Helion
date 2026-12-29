@@ -789,7 +789,9 @@ public partial class MapInfoDefinition
                 else if (item.Equals(Skill_TextColorName, StringComparison.OrdinalIgnoreCase))
                 {
                     ConsumeEquals(parser);
-                    skillDef.TextColor = Color.FromName(parser.ConsumeString());
+                    string colorName = parser.ConsumeString();
+                    skillDef.TextColorName = colorName;
+                    skillDef.TextColor = Color.FromName(colorName);
                 }
                 else if (item.Equals(Skill_MonsterHealthName, StringComparison.OrdinalIgnoreCase))
                 {

@@ -47,7 +47,7 @@ public partial class WorldLayer
     private void SetWorldContextVars(CameraOptions options)
     {
         var oldCamera = World.GetCameraPlayer().GetCamera(m_lastTickInfo.Fraction, options);
-        m_camera.Set(oldCamera.PositionInterpolated, oldCamera.Position, oldCamera.YawRadians, oldCamera.PitchRadians);
+        m_camera.Set(oldCamera.PositionInterpolated, oldCamera.Position, oldCamera.YawRadians, oldCamera.PitchRadians, oldCamera.RollRadians);
         m_worldContext.Set(m_lastTickInfo.Fraction, DrawAutomap, m_autoMapOffset, m_autoMapScale);
     }
 

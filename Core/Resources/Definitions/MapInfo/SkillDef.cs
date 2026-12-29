@@ -35,6 +35,7 @@ public class SkillDef
     public string PlayerClassName { get; set; } = string.Empty;
     public string PicName { get; set; } = string.Empty;
     public Color TextColor { get; set; }
+    public string? TextColorName { get; set; }
     public bool EasyBossBrain { get; set; }
     public bool EasyKey { get; set; }
     public bool FastMonsters { get; set; }

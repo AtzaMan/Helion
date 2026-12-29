@@ -52,7 +52,16 @@ public partial class MenuLayer
             return;
 
         Menu menu = Peek();
-        if (input.Manager.HasAnyKeyPressed() && menu is MessageMenu messageMenu && messageMenu.ShouldClear(input))
+        if (menu is MessageMenu { ShowYesNoChoices: true } yesNoMsg)
+        {
+            HandleDialogMouse(yesNoMsg, input);
+        }
+        else if (menu is QuitGameMenu { ShowYesNoChoices: true } quitMsg)
+        {
+            HandleDialogMouse(quitMsg, input);
+        }
+
+        if (MenuNotChanged(menu) && input.Manager.HasAnyKeyPressed() && menu is MessageMenu messageMenu && messageMenu.ShouldClear(input))
         {
             if (messageMenu.ClearMenus)
                 ClearMenu(false);
@@ -61,13 +70,66 @@ public partial class MenuLayer
         }
 
         bool wasCapturingKey = menu is ModOptionMenu { IsCapturingKey: true };
-        menu.HandleInput(input);
+        if (MenuNotChanged(menu))
+            menu.HandleInput(input);
+
+        if (MenuNotChanged(menu) && menu is QuitGameMenu { CancelRequested: true })
+        {
+            UpdateMouseMenu();
+            Pop();
+            m_soundManager.PlayStaticSound(Constants.MenuSounds.Backup);
+        }
 
         if (MenuNotChanged(menu) && !wasCapturingKey && menu is not ModOptionMenu { IsCapturingKey: true })
             HandleInputForMenu(menu, input);
 
         // Consume all remaining input--when menu layer is on top, users are not expecting input to fall through into other layers.
         input.ConsumeAll();
+    }
+
+    private void HandleDialogMouse(MessageMenu menu, IConsumableInput input)
+    {
+        if (m_dialogYesBox.Max.X == 0 && m_dialogNoBox.Max.X == 0)
+            return;
+
+        Vec2I cursor = m_mouseMenu.CursorPos;
+        int hovered = m_dialogYesBox.Contains(cursor) ? 0 : (m_dialogNoBox.Contains(cursor) ? 1 : -1);
+        if (hovered >= 0 && hovered != menu.SelectedChoice)
+        {
+            menu.SelectedChoice = hovered;
+            m_soundManager.PlayStaticSound(Constants.MenuSounds.Cursor);
+        }
+
+        if (hovered >= 0 && input.ConsumeKeyPressed(Key.MouseLeft))
+        {
+            menu.ConfirmChoice(hovered == 0);
+            if (menu.ClearMenus)
+                ClearMenu(false);
+            else if (m_menus.Count > 0)
+                Pop();
+        }
+    }
+
+    private void HandleDialogMouse(QuitGameMenu menu, IConsumableInput input)
+    {
+        if (m_dialogYesBox.Max.X == 0 && m_dialogNoBox.Max.X == 0)
+            return;
+
+        Vec2I cursor = m_mouseMenu.CursorPos;
+        int hovered = m_dialogYesBox.Contains(cursor) ? 0 : (m_dialogNoBox.Contains(cursor) ? 1 : -1);
+        if (hovered >= 0 && hovered != menu.SelectedChoice)
+        {
+            menu.SelectedChoice = hovered;
+            m_soundManager.PlayStaticSound(Constants.MenuSounds.Cursor);
+        }
+
+        if (hovered >= 0 && input.ConsumeKeyPressed(Key.MouseLeft))
+        {
+            if (hovered == 0)
+                menu.ConfirmQuit();
+            else
+                menu.RequestCancel();
+        }
     }
 
     private void InvokeAndPushMenu(Func<Menu?> action)

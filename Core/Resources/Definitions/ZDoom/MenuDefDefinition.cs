@@ -72,6 +72,8 @@ public sealed class MenuDefListMenu
     public int SelectorOffsetY { get; set; } = -5;
     public bool HasSelector { get; set; }
     public string? SizeMode { get; set; }
+    public int? VirtualWidth { get; set; }
+    public int? VirtualHeight { get; set; }
     public List<MenuDefStaticPatch> StaticPatches { get; } = [];
     public List<MenuDefStaticText> StaticTexts { get; } = [];
     public List<MenuDefListMenuItem> Items { get; } = [];
@@ -129,6 +131,7 @@ public sealed class MenuDefDefinition
         return key switch
         {
             "red" => new Color(224, 28, 24),
+            "dark red" or "darkred" => new Color(168, 24, 24),
             "brick" => new Color(200, 64, 54),
             "white" => Color.White,
             "gray" or "grey" => new Color(180, 180, 180),
@@ -137,13 +140,15 @@ public sealed class MenuDefDefinition
             "green" => new Color(80, 224, 80),
             "dark green" or "darkgreen" => new Color(40, 148, 40),
             "olive" => new Color(168, 176, 84),
-            "blue" => new Color(80, 128, 255),
+            "blue" => new Color(32, 72, 255),
             "light blue" or "lightblue" => new Color(120, 184, 255),
+            "sapphire" => new Color(80, 120, 255),
             "cyan" => new Color(64, 238, 248),
             "teal" => new Color(48, 184, 184),
-            "yellow" => new Color(248, 232, 64),
+            "yellow" => new Color(248, 200, 48),
             "gold" => new Color(240, 198, 76),
             "orange" => new Color(248, 148, 40),
+            "cream" => new Color(255, 220, 180),
             "tan" => new Color(216, 184, 136),
             "brown" or "dark brown" or "darkbrown" => new Color(156, 108, 68),
             "purple" => new Color(196, 84, 228),
@@ -331,9 +336,20 @@ public sealed class MenuDefDefinition
             }
             else if (itemKw.Equals("Size", StringComparison.OrdinalIgnoreCase))
             {
-                string mode = ReadArg(parser, itemLine);
-                if (!string.IsNullOrEmpty(mode))
-                    listDef.SizeMode = mode;
+                string first = ReadArg(parser, itemLine);
+                string second = ReadArg(parser, itemLine);
+                if (TryParseInt(first, out int vw) && TryParseInt(second, out int vh) && vw > 0 && vh > 0)
+                {
+                    listDef.VirtualWidth = vw;
+                    listDef.VirtualHeight = vh;
+                    listDef.SizeMode = null;
+                }
+                else if (!string.IsNullOrEmpty(first))
+                {
+                    listDef.SizeMode = first;
+                    listDef.VirtualWidth = null;
+                    listDef.VirtualHeight = null;
+                }
                 ConsumeRestOfLine(parser, itemLine);
             }
             else if (itemKw.Equals("StaticPatch", StringComparison.OrdinalIgnoreCase) ||
