@@ -20,22 +20,32 @@ public static class VoxelMeshBuilder
     public const float ShadeX = 0.92f;
     public const float ShadeY = 0.87f;
 
-    // Only build a separate LOD1 mesh for detailed voxel models (>= 1,200 triangles / 3,600 indices)
-    // and minimum extent >= 16 voxels so small pickups don't pay extra memory for negligible savings.
-    private const int MinLodSourceIndices = 3600;
-    private const int MinLod2SourceIndices = 1500;
-    private const int MinLodDimension = 16;
+    // Build LOD1/LOD2/LOD3 meshes for moderately detailed and large voxel models (>= 400 tris / 1,200 indices
+    // and minimum extent >= 8 voxels) so dense sparks, gibs, trails, and casings step down smoothly at distance.
+    private const int MinLodSourceIndices = 1200;
+    private const int MinLod2SourceIndices = 600;
+    private const int MinLod3SourceIndices = 600;
+    private const int MinLodDimension = 8;
 
     private const ushort OccupiedBit = 0x8000;
+    private const ushort ExteriorBit = 0x4000;
 
     internal sealed class BuildScratch
     {
         public ushort[] PrimaryGrid = [];
         public ushort[] SecondaryGrid = [];
         public ushort[] Mask = [];
+        public int[] FloodQueue = [];
         public readonly List<VoxelMeshVertex> Vertices = new(512);
         public readonly List<uint> Indices = new(1024);
         public readonly Dictionary<VoxelMeshVertex, uint> Dedup = new(512);
+
+        public int[] RentFloodQueue(int length)
+        {
+            if (FloodQueue.Length < length)
+                FloodQueue = new int[length];
+            return FloodQueue;
+        }
 
         public ushort[] RentPrimary(int length)
         {
@@ -79,19 +89,23 @@ public static class VoxelMeshBuilder
     /// sharing the same per-worker scratch buffers to minimize load-time work and avoid retaining LOH buffers in ArrayPool.
     /// </summary>
     public static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh) =>
-        BuildWithLod(kvx, out lodMesh, out _, scratch: null);
+        BuildWithLod(kvx, out lodMesh, out _, out _, scratch: null);
 
     /// <summary>
     /// Builds LOD0 (full detail), LOD1 (2x2x2), and LOD2 (4x4x4 from KVX mip 2 or downsampled mip 1)
     /// meshes for dense slaughter-map rendering scalability.
     /// </summary>
     public static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh, out VoxelMeshData? lod2Mesh) =>
-        BuildWithLod(kvx, out lodMesh, out lod2Mesh, scratch: null);
+        BuildWithLod(kvx, out lodMesh, out lod2Mesh, out _, scratch: null);
 
-    internal static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh, out VoxelMeshData? lod2Mesh, BuildScratch? scratch)
+    public static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh, out VoxelMeshData? lod2Mesh, out VoxelMeshData? lod3Mesh) =>
+        BuildWithLod(kvx, out lodMesh, out lod2Mesh, out lod3Mesh, scratch: null);
+
+    internal static VoxelMeshData BuildWithLod(KvxVoxelData kvx, out VoxelMeshData? lodMesh, out VoxelMeshData? lod2Mesh, out VoxelMeshData? lod3Mesh, BuildScratch? scratch)
     {
         lodMesh = null;
         lod2Mesh = null;
+        lod3Mesh = null;
         var mip0 = kvx.PrimaryMip;
         int sx = mip0.SizeX, sy = mip0.SizeY, sz = mip0.SizeZ;
         if (sx <= 0 || sy <= 0 || sz <= 0)
@@ -141,9 +155,41 @@ public static class VoxelMeshBuilder
                     {
                         candidate2 = BuildDownsampledLodFromMip(kvx.Mips[1]!, voxelScale: 4.0f, scratch);
                     }
+                    else
+                    {
+                        // Synthesize 4x4x4 LOD2 directly from the already-marked 2x2x2 SecondaryGrid when KVX has only mip0.
+                        int hx = (sx + 1) >> 1;
+                        int hy = (sy + 1) >> 1;
+                        int hz = (sz + 1) >> 1;
+                        int lod1Len = hx * hy * hz;
+                        if (hx > 1 && hy > 1 && hz > 1 && scratch.SecondaryGrid.Length >= lod1Len)
+                        {
+                            ushort[] lod1Copy = scratch.RentPrimary(lod1Len);
+                            Array.Copy(scratch.SecondaryGrid, 0, lod1Copy, 0, lod1Len);
+                            candidate2 = BuildDownsampledLod(
+                                lod1Copy, hx, hy, hz,
+                                minX >> 1, maxX >> 1,
+                                minY >> 1, maxY >> 1,
+                                minZ >> 1, maxZ >> 1,
+                                (float)(mip0.PivotX * 0.25), (float)(mip0.PivotY * 0.25), (float)(mip0.PivotZ * 0.25),
+                                voxelScale: 4.0f, scratch);
+                        }
+                    }
 
                     if (candidate2 != null && candidate2.Indices.Length > 0 && candidate2.Indices.Length < lodMesh.Indices.Length)
+                    {
                         lod2Mesh = candidate2;
+
+                        if (lod2Mesh.Indices.Length >= MinLod3SourceIndices &&
+                            maxDim >= MinLodDimension * 4 &&
+                            kvx.Mips.Length > 3 && kvx.Mips[3] != null)
+                        {
+                            var mip3 = kvx.Mips[3]!;
+                            var candidate3 = BuildFromMip(mip3, voxelScale: 8.0f, (float)mip3.PivotX, (float)mip3.PivotY, (float)mip3.PivotZ, scratch, useSecondary: true);
+                            if (candidate3.Indices.Length > 0 && candidate3.Indices.Length < lod2Mesh.Indices.Length)
+                                lod3Mesh = candidate3;
+                        }
+                    }
                 }
             }
         }
@@ -161,6 +207,7 @@ public static class VoxelMeshBuilder
         ushort[] grid = scratch.RentPrimary(gridLen);
         if (!FillOccupancyGrid(mip, grid, out int minX, out int maxX, out int minY, out int maxY, out int minZ, out int maxZ))
             return null;
+        MarkExteriorAir(grid, sx, sy, sz, minX, maxX, minY, maxY, minZ, maxZ, scratch);
         return BuildDownsampledLod(grid, sx, sy, sz, minX, maxX, minY, maxY, minZ, maxZ, mip, voxelScale, scratch);
     }
 
@@ -262,6 +309,21 @@ public static class VoxelMeshBuilder
         int srcMinZ, int srcMaxZ,
         KvxMipLevel srcMip,
         float voxelScale,
+        BuildScratch scratch) =>
+        BuildDownsampledLod(
+            srcGrid, sx, sy, sz,
+            srcMinX, srcMaxX, srcMinY, srcMaxY, srcMinZ, srcMaxZ,
+            (float)(srcMip.PivotX * 0.5), (float)(srcMip.PivotY * 0.5), (float)(srcMip.PivotZ * 0.5),
+            voxelScale, scratch);
+
+    private static VoxelMeshData BuildDownsampledLod(
+        ushort[] srcGrid,
+        int sx, int sy, int sz,
+        int srcMinX, int srcMaxX,
+        int srcMinY, int srcMaxY,
+        int srcMinZ, int srcMaxZ,
+        float pivotX, float pivotY, float pivotZ,
+        float voxelScale,
         BuildScratch scratch)
     {
         int hx = (sx + 1) >> 1;
@@ -311,22 +373,22 @@ public static class VoxelMeshBuilder
                                     byte subCull = (byte)((cell >> 8) & 0x3F);
                                     byte exposed = 0;
                                     if ((subCull & KvxParser.CullLeft) != 0 &&
-                                        (ix == 0 || (srcGrid[cellIdx - srcStrideX] & OccupiedBit) == 0))
+                                        (ix == srcMinX || (srcGrid[cellIdx - srcStrideX] & ExteriorBit) != 0))
                                         exposed |= KvxParser.CullLeft;
                                     if ((subCull & KvxParser.CullRight) != 0 &&
-                                        (ix + 1 >= sx || (srcGrid[cellIdx + srcStrideX] & OccupiedBit) == 0))
+                                        (ix == srcMaxX || (srcGrid[cellIdx + srcStrideX] & ExteriorBit) != 0))
                                         exposed |= KvxParser.CullRight;
                                     if ((subCull & KvxParser.CullFront) != 0 &&
-                                        (iy == 0 || (srcGrid[cellIdx - sz] & OccupiedBit) == 0))
+                                        (iy == srcMinY || (srcGrid[cellIdx - sz] & ExteriorBit) != 0))
                                         exposed |= KvxParser.CullFront;
                                     if ((subCull & KvxParser.CullBack) != 0 &&
-                                        (iy + 1 >= sy || (srcGrid[cellIdx + sz] & OccupiedBit) == 0))
+                                        (iy == srcMaxY || (srcGrid[cellIdx + sz] & ExteriorBit) != 0))
                                         exposed |= KvxParser.CullBack;
                                     if ((subCull & KvxParser.CullTop) != 0 &&
-                                        (iz == 0 || (srcGrid[cellIdx - 1] & OccupiedBit) == 0))
+                                        (iz == srcMinZ || (srcGrid[cellIdx - 1] & ExteriorBit) != 0))
                                         exposed |= KvxParser.CullTop;
                                     if ((subCull & KvxParser.CullBottom) != 0 &&
-                                        (iz + 1 >= sz || (srcGrid[cellIdx + 1] & OccupiedBit) == 0))
+                                        (iz == srcMaxZ || (srcGrid[cellIdx + 1] & ExteriorBit) != 0))
                                         exposed |= KvxParser.CullBottom;
 
                                     cullOr |= exposed;
@@ -372,8 +434,151 @@ public static class VoxelMeshBuilder
                 lodGrid, hx, hy, hz,
                 lMinX, lMaxX, lMinY, lMaxY, lMinZ, lMaxZ,
                 voxelScale: voxelScale,
-                (float)(srcMip.PivotX * 0.5), (float)(srcMip.PivotY * 0.5), (float)(srcMip.PivotZ * 0.5),
+                pivotX, pivotY, pivotZ,
                 scratch);
+    }
+
+    /// <summary>
+    /// Marks every empty cell reachable from outside the tight occupied bounding box with ExteriorBit
+    /// via a 6-neighbor BFS so completely sealed hollow interior cavities inside KVX shells never emit
+    /// invisible internal wall triangles.
+    /// </summary>
+    private static void MarkExteriorAir(
+        ushort[] grid,
+        int sx, int sy, int sz,
+        int minX, int maxX,
+        int minY, int maxY,
+        int minZ, int maxZ,
+        BuildScratch scratch)
+    {
+        int spanX = maxX - minX + 1;
+        int spanY = maxY - minY + 1;
+        int spanZ = maxZ - minZ + 1;
+        int strideX = sy * sz;
+
+        if (spanX <= 2 || spanY <= 2 || spanZ <= 2)
+        {
+            for (int x = minX; x <= maxX; x++)
+            {
+                int xBase = x * strideX;
+                for (int y = minY; y <= maxY; y++)
+                {
+                    int colBase = xBase + y * sz;
+                    for (int z = minZ; z <= maxZ; z++)
+                    {
+                        int idx = colBase + z;
+                        if (grid[idx] == 0)
+                            grid[idx] = ExteriorBit;
+                    }
+                }
+            }
+            return;
+        }
+
+        int[] queue = scratch.RentFloodQueue(spanX * spanY * spanZ);
+        int head = 0, tail = 0;
+
+        for (int x = minX; x <= maxX; x++)
+        {
+            bool bx = x == minX || x == maxX;
+            int xBase = x * strideX;
+            for (int y = minY; y <= maxY; y++)
+            {
+                bool bxy = bx || y == minY || y == maxY;
+                int colBase = xBase + y * sz;
+                if (bxy)
+                {
+                    for (int z = minZ; z <= maxZ; z++)
+                    {
+                        int idx = colBase + z;
+                        if (grid[idx] == 0)
+                        {
+                            grid[idx] = ExteriorBit;
+                            queue[tail++] = (x << 16) | (y << 8) | z;
+                        }
+                    }
+                }
+                else
+                {
+                    int idx0 = colBase + minZ;
+                    if (grid[idx0] == 0)
+                    {
+                        grid[idx0] = ExteriorBit;
+                        queue[tail++] = (x << 16) | (y << 8) | minZ;
+                    }
+                    int idx1 = colBase + maxZ;
+                    if (grid[idx1] == 0)
+                    {
+                        grid[idx1] = ExteriorBit;
+                        queue[tail++] = (x << 16) | (y << 8) | maxZ;
+                    }
+                }
+            }
+        }
+
+        while (head < tail)
+        {
+            int packed = queue[head++];
+            int x = packed >> 16;
+            int y = (packed >> 8) & 0xFF;
+            int z = packed & 0xFF;
+            int idx = x * strideX + y * sz + z;
+
+            if (x > minX)
+            {
+                int n = idx - strideX;
+                if (grid[n] == 0)
+                {
+                    grid[n] = ExteriorBit;
+                    queue[tail++] = ((x - 1) << 16) | (y << 8) | z;
+                }
+            }
+            if (x < maxX)
+            {
+                int n = idx + strideX;
+                if (grid[n] == 0)
+                {
+                    grid[n] = ExteriorBit;
+                    queue[tail++] = ((x + 1) << 16) | (y << 8) | z;
+                }
+            }
+            if (y > minY)
+            {
+                int n = idx - sz;
+                if (grid[n] == 0)
+                {
+                    grid[n] = ExteriorBit;
+                    queue[tail++] = (x << 16) | ((y - 1) << 8) | z;
+                }
+            }
+            if (y < maxY)
+            {
+                int n = idx + sz;
+                if (grid[n] == 0)
+                {
+                    grid[n] = ExteriorBit;
+                    queue[tail++] = (x << 16) | ((y + 1) << 8) | z;
+                }
+            }
+            if (z > minZ)
+            {
+                int n = idx - 1;
+                if (grid[n] == 0)
+                {
+                    grid[n] = ExteriorBit;
+                    queue[tail++] = (x << 16) | (y << 8) | (z - 1);
+                }
+            }
+            if (z < maxZ)
+            {
+                int n = idx + 1;
+                if (grid[n] == 0)
+                {
+                    grid[n] = ExteriorBit;
+                    queue[tail++] = (x << 16) | (y << 8) | (z + 1);
+                }
+            }
+        }
     }
 
     private static VoxelMeshData BuildFromGrid(
@@ -386,6 +591,8 @@ public static class VoxelMeshBuilder
         float pivotX, float pivotY, float pivotZ,
         BuildScratch scratch)
     {
+        MarkExteriorAir(grid, sx, sy, sz, minOccX, maxOccX, minOccY, maxOccY, minOccZ, maxOccZ, scratch);
+
         var vertices = scratch.Vertices;
         var indices = scratch.Indices;
         var dedup = scratch.Dedup;
@@ -473,7 +680,7 @@ public static class VoxelMeshBuilder
                         ushort cell = grid[cellIdx];
                         if ((cell & OccupiedBit) != 0 &&
                             ((cell >> 8) & KvxParser.CullTop) != 0 &&
-                            (z == 0 || (grid[cellIdx - 1] & OccupiedBit) == 0))
+                            (z == minOccZ || (grid[cellIdx - 1] & ExteriorBit) != 0))
                         {
                             mask[rowBase + iy] = (ushort)((cell & 0xFF) + 1);
                             anyTop = true;
@@ -508,7 +715,7 @@ public static class VoxelMeshBuilder
                         ushort cell = grid[cellIdx];
                         if ((cell & OccupiedBit) != 0 &&
                             ((cell >> 8) & KvxParser.CullBottom) != 0 &&
-                            (z + 1 >= sz || (grid[cellIdx + 1] & OccupiedBit) == 0))
+                            (z == maxOccZ || (grid[cellIdx + 1] & ExteriorBit) != 0))
                         {
                             mask[rowBase + iy] = (ushort)((cell & 0xFF) + 1);
                             anyBottom = true;
@@ -550,7 +757,7 @@ public static class VoxelMeshBuilder
                         ushort cell = grid[cellIdx];
                         if ((cell & OccupiedBit) != 0 &&
                             ((cell >> 8) & KvxParser.CullLeft) != 0 &&
-                            (x == 0 || (grid[cellIdx - strideX] & OccupiedBit) == 0))
+                            (x == minOccX || (grid[cellIdx - strideX] & ExteriorBit) != 0))
                         {
                             mask[rowBase + iz] = (ushort)((cell & 0xFF) + 1);
                             anyLeft = true;
@@ -585,7 +792,7 @@ public static class VoxelMeshBuilder
                         ushort cell = grid[cellIdx];
                         if ((cell & OccupiedBit) != 0 &&
                             ((cell >> 8) & KvxParser.CullRight) != 0 &&
-                            (x + 1 >= sx || (grid[cellIdx + strideX] & OccupiedBit) == 0))
+                            (x == maxOccX || (grid[cellIdx + strideX] & ExteriorBit) != 0))
                         {
                             mask[rowBase + iz] = (ushort)((cell & 0xFF) + 1);
                             anyRight = true;
@@ -627,7 +834,7 @@ public static class VoxelMeshBuilder
                         ushort cell = grid[cellIdx];
                         if ((cell & OccupiedBit) != 0 &&
                             ((cell >> 8) & KvxParser.CullFront) != 0 &&
-                            (y == 0 || (grid[cellIdx - sz] & OccupiedBit) == 0))
+                            (y == minOccY || (grid[cellIdx - sz] & ExteriorBit) != 0))
                         {
                             mask[rowBase + iz] = (ushort)((cell & 0xFF) + 1);
                             anyFront = true;
@@ -662,7 +869,7 @@ public static class VoxelMeshBuilder
                         ushort cell = grid[cellIdx];
                         if ((cell & OccupiedBit) != 0 &&
                             ((cell >> 8) & KvxParser.CullBack) != 0 &&
-                            (y + 1 >= sy || (grid[cellIdx + sz] & OccupiedBit) == 0))
+                            (y == maxOccY || (grid[cellIdx + sz] & ExteriorBit) != 0))
                         {
                             mask[rowBase + iz] = (ushort)((cell & 0xFF) + 1);
                             anyBack = true;

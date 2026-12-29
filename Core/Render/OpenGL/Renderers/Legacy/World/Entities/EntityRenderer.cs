@@ -36,6 +36,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
     private readonly LegacyGLTextureManager m_textureManager;
     private readonly RenderDataManager<EntityVertex> m_dataManager;
     private readonly DynamicArray<SpriteDefinition?> m_spriteDefs = new(1024);
+    private readonly Dictionary<string, GLLegacyTexture?> m_particleTextureCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SpriteRotation m_nullSpriteRotation;
     private readonly ArchiveCollection m_archiveCollection;
     private readonly RenderDataPool<EntityVertex> m_renderDataPoolArray;
@@ -142,6 +143,7 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
 
     public void UpdateTo(IWorld world)
     {
+        m_particleTextureCache.Clear();
         m_renderDataPoolOverflow.RefillPool(RenderPoolSize / 4);
         m_shadowPoolOverflow?.RefillPool(16);
     }
@@ -267,10 +269,25 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         if (spriteRotation == null)
             return m_nullSpriteRotation;
 
-        if (colorMapIndex <= 0 && spriteRotation.RenderStore != null)
+        if (colorMapIndex <= 0 && spriteRotation.RenderStore != null && spriteRotation.BrightmapRenderStore != null)
             return spriteRotation;
 
         return m_textureManager.GetSpriteRotation(spriteDefinition, frame, rotation, colorMapIndex);
+    }
+
+    private SpriteRotation GetSpriteRotationForShadow(SpriteDefinition spriteDefinition, int frame, uint rotation)
+    {
+        if ((uint)frame >= SpriteDefinition.MaxFrames || rotation >= SpriteDefinition.MaxRotations)
+            return m_nullSpriteRotation;
+
+        var spriteRotation = spriteDefinition.Rotations[frame, rotation];
+        if (spriteRotation == null)
+            return m_nullSpriteRotation;
+
+        if (spriteRotation.RenderStore != null)
+            return spriteRotation;
+
+        return m_textureManager.GetSpriteRotationForShadow(spriteDefinition, frame, rotation);
     }
 
     private SpriteDefinition? ResolveSpriteDefinition(int spriteIndex)
@@ -535,14 +552,26 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         if (m_spriteShadowMode == SpriteShadowMode.Off)
             return;
 
-        int spriteIndex = entity.ScriptSpriteIndex >= 0 ? entity.ScriptSpriteIndex : entity.FrameState.Frame.SpriteIndex;
-        SpriteDefinition? spriteDef = ResolveSpriteDefinition(spriteIndex);
-        if (spriteDef == null)
-            return;
-
         int renderFlags = entity.RenderFlags;
         bool isFlatOrWall = (renderFlags & ((int)ZScriptRenderFlags.FlatSprite | (int)ZScriptRenderFlags.WallSprite)) != 0;
         if (isFlatOrWall)
+            return;
+
+        bool shadow = entity.Flags.Shadow() || entity.RenderStyle == RenderStyle.Fuzzy;
+        RenderStyle style = shadow ? RenderStyle.Fuzzy : entity.RenderStyle;
+
+        // Pre-filter before touching SpriteDefinition / on-demand PNG decoding / GL texture upload:
+        // rejects distant (>maxShadowDist), corpses, missiles, blood, non-shadow particles/gibs in O(1).
+        var floorSector = entity.HighestFloorSector;
+        bool isSkyOrNoRender = floorSector.Floor.NoRender ||
+            m_archiveCollection.TextureManager.IsSkyTexture(floorSector.Floor.TextureHandle);
+        if (!ShouldRenderSpriteShadow(entity, m_spriteShadowMode, m_spriteShadowMaxDistSq,
+                isFlatOrWallSprite: false, isSkyOrNoRender, hasValidTexture: true, style))
+            return;
+
+        int spriteIndex = entity.ScriptSpriteIndex >= 0 ? entity.ScriptSpriteIndex : entity.FrameState.Frame.SpriteIndex;
+        SpriteDefinition? spriteDef = ResolveSpriteDefinition(spriteIndex);
+        if (spriteDef == null)
             return;
 
         uint rotation = 0;
@@ -558,14 +587,12 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
             rotation = SpriteDefinition.MaxRotationIndex - rotation;
 
         int spriteFrame = entity.ScriptFrame >= 0 ? entity.ScriptFrame : entity.FrameState.Frame.Frame;
-        var spriteRotation = GetSpriteRotation(spriteDef, spriteFrame, rotation, 0);
+        var spriteRotation = GetSpriteRotationForShadow(spriteDef, spriteFrame, rotation);
         var texture = (spriteRotation.RenderStore as GLLegacyTexture) ?? m_textureManager.NullTexture;
         bool hasValidSprite = texture != m_textureManager.NullTexture && texture != m_textureManager.TransparentNullTexture;
         if (!hasValidSprite)
             return;
 
-        bool shadow = entity.Flags.Shadow() || entity.RenderStyle == RenderStyle.Fuzzy;
-        RenderStyle style = shadow ? RenderStyle.Fuzzy : entity.RenderStyle;
         bool flipX = (renderFlags & (int)ZScriptRenderFlags.XFlip) != 0;
         bool flipY = (renderFlags & (int)ZScriptRenderFlags.YFlip) != 0;
         bool isRollSprite = (renderFlags & (int)ZScriptRenderFlags.RollSprite) != 0;
@@ -597,10 +624,10 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
             ? 0.35f
             : (style is RenderStyle.Translucent or RenderStyle.Shaded or RenderStyle.Stencil ? entity.Alpha : 1.0f);
 
-        TryEmitSpriteShadow(entity, spriteDef, spriteFrame, rotation, 0, texture,
+        EmitSpriteShadow(entity, spriteDef, spriteFrame, rotation, 0, texture,
             flipU, flipY ? 1 : 0, offsetX, offsetZ,
             (float)(entity.Scale.X * texScaleX), (float)(entity.Scale.Y * texScaleY),
-            lightLevel, shadowBaseAlpha, style, isFlatOrWallSprite: false, hasValidTexture: true);
+            lightLevel, shadowBaseAlpha, floorSector);
     }
 
     private void TryEmitSpriteShadow(
@@ -630,6 +657,28 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         {
             return;
         }
+
+        EmitSpriteShadow(entity, spriteDef, spriteFrame, rotation, colorMapIndex, texture,
+            flipU, flipV, offsetX, offsetZ, scaleX, scaleY, lightLevel, baseAlpha, floorSector);
+    }
+
+    private void EmitSpriteShadow(
+        Entity entity,
+        SpriteDefinition? spriteDef,
+        int spriteFrame,
+        uint rotation,
+        int colorMapIndex,
+        GLLegacyTexture texture,
+        int flipU,
+        int flipV,
+        int offsetX,
+        int offsetZ,
+        float scaleX,
+        float scaleY,
+        int lightLevel,
+        float baseAlpha,
+        Sector floorSector)
+    {
 
         // Reuse the un-colormapped base texture when dimensions match so translated mod monsters
         // stay batched inside the pinned GL_TEXTURE_2D_ARRAY buckets instead of spilling to overflow.
@@ -752,9 +801,16 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
         if (string.IsNullOrEmpty(texName))
             return;
 
-        if (!m_textureManager.TryGet(texName, ResourceNamespace.Sprites, out GLLegacyTexture texture) &&
-            !m_textureManager.TryGet(texName, ResourceNamespace.Undefined, out texture))
+        if (!m_particleTextureCache.TryGetValue(texName, out var cachedTex))
+        {
+            if (m_textureManager.TryGet(texName, ResourceNamespace.Sprites, out GLLegacyTexture found) ||
+                m_textureManager.TryGet(texName, ResourceNamespace.Undefined, out found))
+                cachedTex = found;
+            m_particleTextureCache[texName] = cachedTex;
+        }
+        if (cachedTex == null)
             return;
+        var texture = cachedTex;
 
         if (texture == m_textureManager.NullTexture || texture == m_textureManager.TransparentNullTexture ||
             texture.Width <= 0 || texture.Height <= 0)
@@ -806,8 +862,8 @@ public sealed class EntityRenderer : StyleRendererBase, IDisposable
 
         float maxDim = Math.Max(1, Math.Max(texture.Width, texture.Height));
         float scale = MathF.Max(0.01f, particle.Size / maxDim);
-        int offsetX = texture.Width / 2;
-        int offsetZ = -(texture.Height / 2);
+        int offsetX = particle.UseSpriteOffsets ? texture.Offset.X : texture.Width / 2;
+        int offsetZ = particle.UseSpriteOffsets ? texture.Offset.Y - texture.Height : -(texture.Height / 2);
 
         ref var vertex = ref arrayData.Data[length];
         vertex.Pos = particle.Position;

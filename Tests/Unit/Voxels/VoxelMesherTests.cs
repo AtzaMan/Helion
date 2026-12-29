@@ -468,4 +468,128 @@ public class VoxelMesherTests
         counts.LevelTotal().Should().Be(3_000_133_000L);
         counts.Total().Should().Be(3_000_134_200L);
     }
+
+    [Fact(DisplayName = "Sealed hollow KVX shells cull completely enclosed interior cavity faces while open bowls keep visible interior walls")]
+    public void SealedHollowShellCullsEnclosedInteriorFacesWhileOpenBowlKeepsInnerWalls()
+    {
+        // Closed 8x8x8 hollow shell (uniform color 50) -> enclosed 6x6x6 interior air is unreachable from outside.
+        // Only the 6 outer box faces (6 quads = 36 indices) may be emitted; zero interior cavity faces!
+        const int n = 8;
+        var closedShell = new byte[n, n, n];
+        for (int x = 0; x < n; x++)
+            for (int y = 0; y < n; y++)
+                for (int z = 0; z < n; z++)
+                    if (x == 0 || x == n - 1 || y == 0 || y == n - 1 || z == 0 || z == n - 1)
+                        closedShell[x, y, z] = 50;
+
+        var closedKvx = KvxParser.Parse(KvxAndVoxelDefTests.BuildSyntheticKvx(closedShell, 4, 4, 8), "closed_hollow.kvx")!;
+        var closedMesh = VoxelMeshBuilder.Build(closedKvx);
+        closedMesh.Indices.Should().HaveCount(36, "completely enclosed hollow cavity inside a uniform shell must emit zero interior faces");
+
+        // Open-topped 8x8x8 hollow bowl (z == 0 lid omitted) -> interior cavity connects to exterior air.
+        // Interior walls and inner floor MUST remain visible, producing strictly more geometry than a solid closed cube.
+        var openBowl = new byte[n, n, n];
+        for (int x = 0; x < n; x++)
+            for (int y = 0; y < n; y++)
+                for (int z = 0; z < n; z++)
+                    if (x == 0 || x == n - 1 || y == 0 || y == n - 1 || z == n - 1)
+                        openBowl[x, y, z] = 50;
+
+        var openKvx = KvxParser.Parse(KvxAndVoxelDefTests.BuildSyntheticKvx(openBowl, 4, 4, 8), "open_bowl.kvx")!;
+        var openMesh = VoxelMeshBuilder.Build(openKvx);
+        openMesh.Indices.Length.Should().BeGreaterThan(36, "open hollow cavity reachable from exterior air must preserve visible inner faces");
+    }
+
+    [Fact(DisplayName = "BuildWithLod builds strictly smaller 8x8x8 LOD3 mesh from embedded mip3 on large high-detail models")]
+    public void BuildWithLod3FromEmbeddedMip3OnLargeHighPolyModel()
+    {
+        static KvxMipLevel MakeCheckerMip(int size)
+        {
+            var grid = new byte[size, size, size];
+            for (int x = 0; x < size; x++)
+                for (int y = 0; y < size; y++)
+                    for (int z = 0; z < size; z++)
+                    {
+                        bool shell = x == 0 || x == size - 1 || y == 0 || y == size - 1 || z == 0 || z == size - 1;
+                        if (shell)
+                            grid[x, y, z] = (byte)(1 + ((x + y + z) & 3));
+                    }
+            byte[] raw = KvxAndVoxelDefTests.BuildSyntheticKvx(grid, size * 0.5, size * 0.5, size);
+            return KvxParser.Parse(raw, $"mip_{size}")!.PrimaryMip;
+        }
+
+        var mips = new KvxMipLevel?[KvxVoxelData.MaxMips];
+        mips[0] = MakeCheckerMip(64);
+        mips[1] = MakeCheckerMip(32);
+        mips[2] = MakeCheckerMip(16);
+        mips[3] = MakeCheckerMip(8);
+        var kvx = new KvxVoxelData("checker64_4mips", mips, null);
+
+        var lod0 = VoxelMeshBuilder.BuildWithLod(kvx, out var lod1, out var lod2, out var lod3);
+        lod1.Should().NotBeNull();
+        lod2.Should().NotBeNull();
+        lod3.Should().NotBeNull("large 64x64x64 model with embedded mip3 must build LOD3");
+        lod1!.Indices.Length.Should().BeLessThan(lod0.Indices.Length);
+        lod2!.Indices.Length.Should().BeLessThan(lod1.Indices.Length);
+        lod3!.Indices.Length.Should().BeLessThan(lod2.Indices.Length);
+    }
+
+    [Fact(DisplayName = "BuildWithLod builds LOD1 and synthesizes LOD2 on single-mip 16x16x16 models with >= 400 triangles")]
+    public void BuildWithLodSynthesizesLod1AndLod2OnSingleMipModerateModels()
+    {
+        const int size = 16;
+        var grid = new byte[size, size, size];
+        for (int x = 0; x < size; x++)
+            for (int y = 0; y < size; y++)
+                for (int z = 0; z < size; z++)
+                {
+                    bool shell = x == 0 || x == size - 1 || y == 0 || y == size - 1 || z == 0 || z == size - 1;
+                    if (shell)
+                        grid[x, y, z] = (byte)(1 + ((x + y + z) & 3));
+                }
+
+        byte[] raw = KvxAndVoxelDefTests.BuildSyntheticKvx(grid, size * 0.5, size * 0.5, size);
+        var kvx = KvxParser.Parse(raw, "checker16_singlemip.kvx")!;
+        kvx.Mips[1].Should().BeNull();
+        kvx.Mips[2].Should().BeNull();
+
+        var lod0 = VoxelMeshBuilder.BuildWithLod(kvx, out var lod1, out var lod2);
+        lod0.Indices.Length.Should().BeGreaterThanOrEqualTo(1200);
+        lod1.Should().NotBeNull("16x16x16 single-mip model >= 400 tris must build LOD1");
+        lod2.Should().NotBeNull("16x16x16 single-mip model with LOD1 >= 200 tris must synthesize 4x4x4 LOD2");
+        lod1!.Indices.Length.Should().BeLessThan(lod0.Indices.Length);
+        lod2!.Indices.Length.Should().BeLessThan(lod1.Indices.Length);
+    }
+
+    [Fact(DisplayName = "VoxelRenderer effective LOD distances scale with both per-voxel world size and bounding extent, and CanUseFarSpriteFallback handles near-zero roll")]
+    public void EffectiveLodDistancesExtentAndRollFallback()
+    {
+        // 56u standard 1:1 monster vs 10u small spark/casing vs 56u high-res 0.5-scale monster
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.ComputeEffectiveLodDistances(
+            1280, zoomFactor: 1.0, voxelWorldSize: 1.0, lod0Triangles: 2000, visibleVoxelCount: 800,
+            out double monsterLod1, out double monsterLod2, out double monsterFar, maxWorldExtent: 56.0);
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.ComputeEffectiveLodDistances(
+            1280, zoomFactor: 1.0, voxelWorldSize: 1.0, lod0Triangles: 800, visibleVoxelCount: 800,
+            out double tinyLod1, out double tinyLod2, out double tinyFar, maxWorldExtent: 10.0);
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.ComputeEffectiveLodDistances(
+            1280, zoomFactor: 1.0, voxelWorldSize: 0.5, lod0Triangles: 2000, visibleVoxelCount: 800,
+            out double hiresLod1, out double hiresLod2, out double hiresFar, maxWorldExtent: 56.0);
+
+        tinyLod1.Should().BeLessThan(monsterLod1 * 0.4, "tiny 10u sparks/casings must switch to LOD1 much closer than 56u monsters");
+        tinyLod2.Should().BeLessThan(monsterLod2 * 0.4);
+        tinyFar.Should().BeLessThan(monsterFar * 0.4, "tiny objects must reach far 2D sprite fallback much earlier");
+        hiresLod1.Should().BeLessThan(monsterLod1 * 0.6, "2x high-res 0.5-scale voxels should step down to 1:1 LOD1 at half the distance");
+        hiresLod2.Should().BeLessThan(monsterLod2 * 0.6);
+        hiresFar.Should().BeApproximately(monsterFar, 1e-6, "far sprite fallback depends on overall silhouette extent, not sub-voxel density");
+
+        // CanUseFarSpriteFallback allows UseActorRoll actors when roll is near zero and rejects visibly rolled actors
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.CanUseFarSpriteFallback(
+            renderDistanceSquared: 4000.0 * 4000.0, farFallbackDistance: 2000.0, maxExtent: 32.0,
+            spin: 0, useActorPitch: true, pitchRadians: 0.0, useActorRoll: true, rollRadians: 0.01, pitchFromMomentum: false)
+            .Should().BeTrue("near-zero roll must permit far 2D sprite fallback");
+        Helion.Render.OpenGL.Renderers.Legacy.World.Voxels.VoxelRenderer.CanUseFarSpriteFallback(
+            renderDistanceSquared: 4000.0 * 4000.0, farFallbackDistance: 2000.0, maxExtent: 32.0,
+            spin: 0, useActorPitch: true, pitchRadians: 0.0, useActorRoll: true, rollRadians: 0.5, pitchFromMomentum: false)
+            .Should().BeFalse("visibly rolled voxel actor must stay 3D");
+    }
 }

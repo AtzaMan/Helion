@@ -188,4 +188,54 @@ public class VoxelTransformTests
         mFront.Z.Should().BeApproximately(MathF.Sin(MathF.PI / 4f), 1e-5f);
         missileUp.TransformPoint(new Vec3F(1, 0, 0)).Z.Should().BeApproximately(0f, 1e-5f);
     }
+
+    [Fact(DisplayName = "RollCenter (+ROLLCENTER) pivots actor roll around vertical midpoint instead of floor/foot pivot")]
+    public void RollCenterPivotsAroundVerticalMidpointInsteadOfFeet()
+    {
+        // Build a 1x1x36 voxel whose KVX pivot is at the feet (PivotZ = 36),
+        // so local Z spans [0, 36] with vertical midpoint centerZ = 18.
+        var grid = new byte[1, 1, 36];
+        for (int z = 0; z < 36; z++)
+            grid[0, 0, z] = 1;
+        var kvx = KvxParser.Parse(KvxAndVoxelDefTests.BuildSyntheticKvx(grid, 0.5, 0.5, 36.0), "tall_roll.kvx")!;
+        var def = new VoxelDefinition(0, kvx)
+        {
+            Scale = 1.0,
+            AngleOffsetDegrees = 90.0,
+            UseActorPitch = true,
+            UseActorRoll = true
+        };
+
+        // Zero roll -> zero world offset even when rollCenter is enabled
+        var zeroRoll = VoxelTransform.Compute(def, 0.0, 0.0, 0.0, 0.0, Vec3D.Zero, 1.0, 1.0, false, false, 0.0, rollCenter: true);
+        zeroRoll.WorldOffset.Should().Be(Vec3F.Zero);
+
+        // Without rollCenter, rolling 180 deg around feet plunges the head (0,0,36) underground to Z = -36
+        var footPivot180 = VoxelTransform.Compute(def, 0.0, 0.0, Math.PI, 0.0, Vec3D.Zero, 1.0, 1.0, false, false, 0.0, rollCenter: false);
+        footPivot180.TransformPoint(new Vec3F(0, 0, 36)).Z.Should().BeApproximately(-36f, 1e-4f);
+
+        // With rollCenter = true, rolling 180 deg keeps vertical midpoint (0,0,18) fixed at Z = 18,
+        // head lands cleanly on the floor at Z = 0, and feet rise to Z = 36.
+        var centerPivot180 = VoxelTransform.Compute(def, 0.0, 0.0, Math.PI, 0.0, Vec3D.Zero, 1.0, 1.0, false, false, 0.0, rollCenter: true);
+        var mid180 = centerPivot180.TransformPoint(new Vec3F(0, 0, 18));
+        mid180.X.Should().BeApproximately(0f, 1e-4f);
+        mid180.Y.Should().BeApproximately(0f, 1e-4f);
+        mid180.Z.Should().BeApproximately(18f, 1e-4f);
+        centerPivot180.TransformPoint(new Vec3F(0, 0, 36)).Z.Should().BeApproximately(0f, 1e-4f);
+        centerPivot180.TransformPoint(new Vec3F(0, 0, 0)).Z.Should().BeApproximately(36f, 1e-4f);
+
+        // At 90 deg roll with rollCenter = true, midpoint stays at (0, 0, 18) and both ends lie at Z = 18
+        var centerPivot90 = VoxelTransform.Compute(def, 0.0, 0.0, Math.PI * 0.5, 0.0, Vec3D.Zero, 1.0, 1.0, false, false, 0.0, rollCenter: true);
+        var mid90 = centerPivot90.TransformPoint(new Vec3F(0, 0, 18));
+        mid90.X.Should().BeApproximately(0f, 1e-4f);
+        mid90.Y.Should().BeApproximately(0f, 1e-4f);
+        mid90.Z.Should().BeApproximately(18f, 1e-4f);
+        centerPivot90.TransformPoint(new Vec3F(0, 0, 36)).Z.Should().BeApproximately(18f, 1e-4f);
+        centerPivot90.TransformPoint(new Vec3F(0, 0, 0)).Z.Should().BeApproximately(18f, 1e-4f);
+
+        // Vertical scaling (actorScaleY = 2.0) scales the center pivot cleanly (mid at Z = 36, head at Z = 0 on 180 deg roll)
+        var scaled180 = VoxelTransform.Compute(def, 0.0, 0.0, Math.PI, 0.0, Vec3D.Zero, 1.0, 2.0, false, false, 0.0, rollCenter: true);
+        scaled180.TransformPoint(new Vec3F(0, 0, 18)).Z.Should().BeApproximately(36f, 1e-4f);
+        scaled180.TransformPoint(new Vec3F(0, 0, 36)).Z.Should().BeApproximately(0f, 1e-4f);
+    }
 }

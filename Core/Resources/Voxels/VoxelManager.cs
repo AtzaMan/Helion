@@ -94,17 +94,68 @@ public sealed class VoxelManager
         if (implicitVoxelEntries.Count == 0 && defRules.Count == 0)
             return;
 
-        var parsedCache = new Dictionary<Entry, KvxVoxelData?>();
+        // Collect all unique KVX entries needed by implicit and explicit bindings, read raw bytes sequentially
+        // (archive streams may not be thread-safe), then parse KVX slabs in parallel across CPU cores.
+        var neededEntries = new List<Entry>();
+        var neededEntrySet = new HashSet<Entry>();
+        var implicitParsedSpecs = new List<(Entry Entry, string Sprite, int? Frame)>(implicitVoxelEntries.Count);
+        foreach (var entry in implicitVoxelEntries)
+        {
+            string stem = entry.Path.Name;
+            if (!TryParseImplicitSpriteSpec(stem, out string sprite, out int? frame))
+                continue;
+            implicitParsedSpecs.Add((entry, sprite, frame));
+            if (neededEntrySet.Add(entry))
+                neededEntries.Add(entry);
+        }
+
+        var resolvedRuleEntries = new Entry?[defRules.Count];
+        for (int i = 0; i < defRules.Count; i++)
+        {
+            var rule = defRules[i];
+            if (string.IsNullOrWhiteSpace(rule.VoxelName) ||
+                rule.VoxelName.Equals("none", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var entry = ResolveVoxelEntry(rule.VoxelName, entryByFullPath, entryByStem);
+            resolvedRuleEntries[i] = entry;
+            if (entry != null && neededEntrySet.Add(entry))
+                neededEntries.Add(entry);
+        }
+
+        var rawPayloads = new byte[neededEntries.Count][];
+        for (int i = 0; i < neededEntries.Count; i++)
+            rawPayloads[i] = neededEntries[i].ReadData();
+
+        var parsedResults = new KvxVoxelData?[neededEntries.Count];
+        if (neededEntries.Count <= 4)
+        {
+            for (int i = 0; i < neededEntries.Count; i++)
+            {
+                var raw = rawPayloads[i];
+                parsedResults[i] = raw.Length > 0 ? KvxParser.Parse(raw, neededEntries[i].Path.FullPath) : null;
+            }
+        }
+        else
+        {
+            Parallel.For(
+                0,
+                neededEntries.Count,
+                new ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 8) },
+                i =>
+                {
+                    var raw = rawPayloads[i];
+                    parsedResults[i] = raw.Length > 0 ? KvxParser.Parse(raw, neededEntries[i].Path.FullPath) : null;
+                });
+        }
+
+        var parsedCache = new Dictionary<Entry, KvxVoxelData?>(neededEntries.Count);
+        for (int i = 0; i < neededEntries.Count; i++)
+            parsedCache[neededEntries[i]] = parsedResults[i];
 
         KvxVoxelData? LoadKvx(Entry entry, bool overridePalette)
         {
-            if (!parsedCache.TryGetValue(entry, out var baseData))
-            {
-                var raw = entry.ReadData();
-                baseData = raw.Length > 0 ? KvxParser.Parse(raw, entry.Path.FullPath) : null;
-                parsedCache[entry] = baseData;
-            }
-            if (baseData == null)
+            if (!parsedCache.TryGetValue(entry, out var baseData) || baseData == null)
                 return null;
             return overridePalette && baseData.HasCustomPalette
                 ? baseData.CloneWithPaletteOverride(overridePalette: true)
@@ -112,12 +163,8 @@ public sealed class VoxelManager
         }
 
         // 1. Implicit voxel bindings from ResourceNamespace.Voxels (later archives override earlier ones)
-        foreach (var entry in implicitVoxelEntries)
+        foreach (var (entry, sprite, frame) in implicitParsedSpecs)
         {
-            string stem = entry.Path.Name;
-            if (!TryParseImplicitSpriteSpec(stem, out string sprite, out int? frame))
-                continue;
-
             var kvx = LoadKvx(entry, overridePalette: false);
             if (kvx == null)
                 continue;
@@ -131,8 +178,9 @@ public sealed class VoxelManager
         }
 
         // 2. Explicit VOXELDEF rules (override implicit bindings)
-        foreach (var rule in defRules)
+        for (int i = 0; i < defRules.Count; i++)
         {
+            var rule = defRules[i];
             if (string.IsNullOrWhiteSpace(rule.VoxelName) ||
                 rule.VoxelName.Equals("none", StringComparison.OrdinalIgnoreCase))
             {
@@ -141,7 +189,7 @@ public sealed class VoxelManager
                 continue;
             }
 
-            var entry = ResolveVoxelEntry(rule.VoxelName, entryByFullPath, entryByStem);
+            var entry = resolvedRuleEntries[i];
             if (entry == null)
             {
                 Log.Warn($"VOXELDEF: could not find voxel resource '{rule.VoxelName}'.");
@@ -355,12 +403,13 @@ public sealed class VoxelManager
         if (groups.Count == 1)
         {
             var group = groups[0];
-            var mesh = VoxelMeshBuilder.BuildWithLod(group[0], out var lodMesh, out var lod2Mesh);
+            var mesh = VoxelMeshBuilder.BuildWithLod(group[0], out var lodMesh, out var lod2Mesh, out var lod3Mesh);
             for (int j = 0; j < group.Count; j++)
             {
                 group[j].CachedMesh = mesh;
                 group[j].CachedLodMesh = lodMesh;
                 group[j].CachedLod2Mesh = lod2Mesh;
+                group[j].CachedLod3Mesh = lod3Mesh;
             }
             return 1;
         }
@@ -371,12 +420,13 @@ public sealed class VoxelManager
             static () => new VoxelMeshBuilder.BuildScratch(),
             static (group, _, scratch) =>
             {
-                var mesh = VoxelMeshBuilder.BuildWithLod(group[0], out var lodMesh, out var lod2Mesh, scratch);
+                var mesh = VoxelMeshBuilder.BuildWithLod(group[0], out var lodMesh, out var lod2Mesh, out var lod3Mesh, scratch);
                 for (int j = 0; j < group.Count; j++)
                 {
                     group[j].CachedMesh = mesh;
                     group[j].CachedLodMesh = lodMesh;
                     group[j].CachedLod2Mesh = lod2Mesh;
+                    group[j].CachedLod3Mesh = lod3Mesh;
                 }
                 return scratch;
             },

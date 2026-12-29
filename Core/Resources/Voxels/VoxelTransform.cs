@@ -61,6 +61,7 @@ public static class VoxelTransform
         double scaleX = entity.Scale.X > 0 ? entity.Scale.X : 1.0;
         double scaleY = entity.Scale.Y > 0 ? entity.Scale.Y : 1.0;
         bool mirrorX = entity.Flags.Mirror() || (entity.RenderFlags & (int)ZScriptRenderFlags.XFlip) != 0;
+        bool rollCenter = (entity.RenderFlags & (int)ZScriptRenderFlags.RollCenter) != 0;
 
         return Compute(
             def,
@@ -73,7 +74,8 @@ public static class VoxelTransform
             scaleY,
             mirrorX,
             entity.Flags.Dropped(),
-            worldPaused ? worldGametick : worldGametick + tickFraction);
+            worldPaused ? worldGametick : worldGametick + tickFraction,
+            rollCenter);
     }
 
     public static VoxelTransformResult Compute(
@@ -87,7 +89,8 @@ public static class VoxelTransform
         double actorScaleY,
         bool mirrorX,
         bool isDropped,
-        double smoothGametick)
+        double smoothGametick,
+        bool rollCenter = false)
     {
         // 1. Pitch (PitchFromMomentum + UseActorPitch)
         double pitch = 0.0;
@@ -207,6 +210,28 @@ public static class VoxelTransform
                 (float)(o00 * ox + o01 * oy + o02 * oz),
                 (float)(o10 * ox + o11 * oy + o12 * oz),
                 (float)(o20 * ox + o21 * oy + o22 * oz));
+        }
+
+        // Honor +ROLLCENTER (RF_ROLLCENTER): pivot actor roll around the voxel's vertical midpoint
+        // rather than its floor/foot pivot so rolling actors spin in place instead of vaulting vertically.
+        if (rollCenter && roll != 0.0)
+        {
+            double centerZ;
+            if (def.Data.CachedMesh is { } mesh)
+            {
+                centerZ = 0.5 * (mesh.BoundsMin.Z + mesh.BoundsMax.Z);
+            }
+            else
+            {
+                var mip = def.Data.PrimaryMip;
+                centerZ = mip.PivotZ - mip.SizeZ * 0.5;
+            }
+
+            double czScaled = centerZ * sz;
+            worldOffset = new Vec3F(
+                worldOffset.X + (float)(-a02 * czScaled),
+                worldOffset.Y + (float)(-a12 * czScaled),
+                worldOffset.Z + (float)((1.0 - a22) * czScaled));
         }
 
         return new VoxelTransformResult(row0, row1, row2, worldOffset, negDet);

@@ -132,7 +132,7 @@ public partial class LegacyWorldRenderer : WorldRenderer
             m_spritesCached = true;
         }
 
-        m_voxelRenderer.PreloadAllMeshes();
+        m_voxelRenderer.PreloadWorldMeshes(world);
 
         m_geometryRenderer.UpdateTo(world);
         m_entityRenderer.UpdateTo(world);
@@ -148,8 +148,10 @@ public partial class LegacyWorldRenderer : WorldRenderer
         m_aboveThresholdCount = 0;
         m_belowThresholdCount = 0;
         m_hasStaticVisibility = false;
+        m_hasWideViewCone = false;
         m_staticVisCheckCount = 0;
-        Array.Clear(m_visibleSectorCheck);
+        Array.Clear(m_visibleSubsectorCheck);
+        Array.Clear(m_visibleRenderBlockCheck);
 
         m_stopwatch.Stop();
         Log.Info($"Completed level geometry {m_stopwatch.Elapsed}");
@@ -186,11 +188,15 @@ public partial class LegacyWorldRenderer : WorldRenderer
                 if (m_renderStatic)
                     RenderSides(world, index);
 
-                var renderIndex = 0;
-                for (var entity = world.RenderBlockmap.HeadRenderEntities[index]; entity != null; entity = entity.RenderBlockNext)
+                var headEntity = world.RenderBlockmap.HeadRenderEntities[index];
+                if (headEntity != null && (!m_hasStaticVisibility || IsRenderBlockEntitiesVisible(index, bx, by, dimension, origin)))
                 {
-                    renderIndex = renderIndex % EntityRenderIndexMax;
-                    RenderEntity(world, entity, renderIndex++);
+                    var renderIndex = 0;
+                    for (var entity = headEntity; entity != null; entity = entity.RenderBlockNext)
+                    {
+                        renderIndex = renderIndex % EntityRenderIndexMax;
+                        RenderEntity(world, entity, renderIndex++);
+                    }
                 }
             }
         }
@@ -318,6 +324,8 @@ public partial class LegacyWorldRenderer : WorldRenderer
             return;
 
         entity.LastRenderGametick = world.Gametick;
+        if (entity.VisualOnlyScriptInventoryCount > 0 && !entity.IsTickActive)
+            entity.WakeForTick();
         if (!m_modelRenderer.TryRenderEntity(entity, m_lastTransferHeightsView) &&
             !m_voxelRenderer.TryRenderEntity(entity, m_lastTransferHeightsView))
             m_entityRenderer.RenderEntity(entity, m_renderData.ViewPosInterpolated, renderIndex);
@@ -384,12 +392,27 @@ public partial class LegacyWorldRenderer : WorldRenderer
             }
             m_renderProfiler.WorldTraversal.Stop();
 
-            var texturedParticles = world.Particles.ActiveParticles;
-            for (int i = 0; i < texturedParticles.Length; i++)
+            if (world.Particles.HasTexturedParticles)
             {
-                ref readonly var p = ref texturedParticles[i];
-                if (!string.IsNullOrEmpty(p.TextureName))
+                var texturedParticles = world.Particles.ActiveParticles;
+                bool hasOcclude = m_renderData.OccludePos.HasValue;
+                Vec2D occludePos = hasOcclude ? m_renderData.OccludePos!.Value : Vec2D.Zero;
+                Vec2D viewDir = m_renderData.ViewDirection;
+                Vec2D viewPos = m_renderData.ViewPosInterpolated;
+                double maxDistSq = m_renderData.MaxDistanceSquared;
+                for (int i = 0; i < texturedParticles.Length; i++)
+                {
+                    ref readonly var p = ref texturedParticles[i];
+                    if (string.IsNullOrEmpty(p.TextureName))
+                        continue;
+                    if (hasOcclude && (p.Position.X - occludePos.X) * viewDir.X + (p.Position.Y - occludePos.Y) * viewDir.Y < 0.0)
+                        continue;
+                    double pdx = p.Position.X - viewPos.X;
+                    double pdy = p.Position.Y - viewPos.Y;
+                    if (pdx * pdx + pdy * pdy > maxDistSq)
+                        continue;
                     m_entityRenderer.RenderTexturedParticle(in p, world, (i + 1) & 0xFFF);
+                }
             }
 
             var visualThinkers = world.ZScriptRuntime?.VisualThinkers;
@@ -409,11 +432,10 @@ public partial class LegacyWorldRenderer : WorldRenderer
             }
         }
 
+        m_renderProfiler.WorldGeometry.Start();
         PopulatePrimitives(world, renderInfo);
         m_voxelRenderer.PrepareFrame(world, renderInfo, renderTickChange);
         m_modelRenderer.PrepareFrame(world, renderInfo, renderTickChange);
-
-        m_renderProfiler.WorldGeometry.Start();
         m_geometryRenderer.RenderSkies(renderInfo);
         RenderFloodFill(renderInfo);
 
@@ -1022,9 +1044,9 @@ public partial class LegacyWorldRenderer : WorldRenderer
             node = node.Next;
         }
 
-        var particles = world.Particles.ActiveParticles;
-        if (particles.Length > 0)
+        if (world.Particles.HasUntexturedParticles)
         {
+            var particles = world.Particles.ActiveParticles;
             float yaw = renderInfo.Camera.YawRadians;
             float pitch = renderInfo.Camera.PitchRadians;
             float cosYaw = MathF.Cos(yaw);
@@ -1036,11 +1058,23 @@ public partial class LegacyWorldRenderer : WorldRenderer
             // Camera up vector (orthogonal to view forward and camRight)
             Vec3F camUp = new(-cosYaw * sinPitch, -sinYaw * sinPitch, cosPitch);
             float frac = renderInfo.TickFraction;
+            bool hasOcclude = m_occlude;
+            Vec2D occludePos = m_occludeViewPos;
+            double viewDirX = cosYaw;
+            double viewDirY = sinYaw;
+            Vec2D viewPos = renderInfo.Camera.PositionInterpolated.XY.Double;
+            double maxDistSq = renderInfo.Uniforms.MaxDistance * renderInfo.Uniforms.MaxDistance;
 
             for (int i = 0; i < particles.Length; i++)
             {
                 ref readonly var p = ref particles[i];
                 if (!string.IsNullOrEmpty(p.TextureName))
+                    continue;
+                if (hasOcclude && (p.Position.X - occludePos.X) * viewDirX + (p.Position.Y - occludePos.Y) * viewDirY < 0.0)
+                    continue;
+                double pdx = p.Position.X - viewPos.X;
+                double pdy = p.Position.Y - viewPos.Y;
+                if (pdx * pdx + pdy * pdy > maxDistSq)
                     continue;
                 float half = MathF.Max(0.25f, p.Size * 0.5f);
                 Vec3F pos = p.PrevPosition + (p.Position - p.PrevPosition) * frac;

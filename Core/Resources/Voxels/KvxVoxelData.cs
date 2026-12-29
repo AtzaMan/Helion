@@ -72,6 +72,12 @@ public sealed class KvxVoxelData
     /// </summary>
     public VoxelMeshData? CachedLod2Mesh { get; internal set; }
 
+    /// <summary>
+    /// Pre-built eighth-resolution LOD3 indexed triangle mesh (from embedded KVX mip 3) for very large,
+    /// high-triangle models viewed at long distances.
+    /// </summary>
+    public VoxelMeshData? CachedLod3Mesh { get; internal set; }
+
     public KvxMipLevel PrimaryMip => Mips[0] ?? throw new InvalidOperationException($"KVX '{Name}' has no mip level 0.");
     public bool HasCustomPalette => Palette != null && Palette.Length == 768;
 
@@ -96,7 +102,8 @@ public sealed class KvxVoxelData
         {
             CachedMesh = CachedMesh,
             CachedLodMesh = CachedLodMesh,
-            CachedLod2Mesh = CachedLod2Mesh
+            CachedLod2Mesh = CachedLod2Mesh,
+            CachedLod3Mesh = CachedLod3Mesh
         };
     }
 }
