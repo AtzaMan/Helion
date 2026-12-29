@@ -23,6 +23,9 @@ public sealed class ZScriptCVar
     public string StringValue { get; private set; }
     public event Action<ZScriptCVar>? ValueChanged;
     internal ZScriptObject? CachedWrapper;
+    internal bool HasQuiescentReaders;
+    internal bool HasCheckReplacementReaders;
+    internal bool HasIdleLookReaders;
 
     public ZScriptCVar(CVarInfoEntry entry, string? value = null)
     {
@@ -327,8 +330,13 @@ public sealed class ZScriptEventManager
 
     private readonly Dictionary<string, ZScriptObject?> m_handlerLookup = new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly Dictionary<string, (bool Cacheable, string? Replacement)> m_checkReplacementCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public void InvalidateCheckReplacementCache() => m_checkReplacementCache.Clear();
+
     private void RebuildDispatchCache()
     {
+        m_checkReplacementCache.Clear();
         m_handlerLookup.Clear();
         m_dispatchEntries.Clear();
         m_thingSpawnedHandlers.Clear();
@@ -802,6 +810,14 @@ public sealed class ZScriptEventManager
         Dispatch("PlayerEntered", ZScriptValue.FromRef(ev));
     }
 
+    public void OnPlayerSpawned(int playerNumber)
+    {
+        if (!HasHandlers || m_playerEventClass == null) return;
+        var ev = m_playerEventClass.CreateInstance(0);
+        SetField(ev, "PlayerNumber", ZScriptValue.FromInt(playerNumber));
+        Dispatch("PlayerSpawned", ZScriptValue.FromRef(ev));
+    }
+
     public void OnPlayerRespawned(int playerNumber)
     {
         if (!HasHandlers || m_playerEventClass == null) return;
@@ -998,11 +1014,28 @@ public sealed class ZScriptEventManager
     public string? CheckReplacement(string className)
     {
         if (!m_hasCheckReplacementHandlers || m_inCheckReplacement || m_reusableReplaceEvent == null) return null;
+        bool hasCached = m_checkReplacementCache.TryGetValue(className, out var cached);
+        if (hasCached && cached.Cacheable)
+            return cached.Replacement;
+
         var replaceeCls = m_runtime.Program.FindClass(className) ?? m_runtime.ResolveDynamicActorClass(className, null);
         if (replaceeCls == null) return null;
 
         m_inCheckReplacement = true;
         var ev = m_reusableReplaceEvent;
+        var vm = m_runtime.Vm;
+        bool canTrace = !hasCached && !vm.TraceTickPurity;
+        if (canTrace)
+        {
+            vm.TraceTickPurity = true;
+            vm.TraceAllowEventWrite = true;
+            vm.TraceImpure = false;
+            vm.TraceSelfEntity = null;
+            vm.TraceWatchedChild = null;
+            vm.TraceReadEventHandler = null;
+            vm.TraceSelfObject = ev;
+            vm.ClearTraceCVarReads();
+        }
         try
         {
             SetCachedField(ev, m_repReplacee, ZScriptValue.FromRef(replaceeCls));
@@ -1018,12 +1051,37 @@ public sealed class ZScriptEventManager
                     break;
             }
 
-            if (m_repReplacement != null)
-                return ExtractClassName(ev.GetScriptField(m_repReplacement));
-            return null;
+            string? result = m_repReplacement != null ? ExtractClassName(ev.GetScriptField(m_repReplacement)) : null;
+            if (canTrace)
+            {
+                if (!vm.TraceImpure)
+                {
+                    for (int i = 0; i < m_checkReplacementHandlers.Count; i++)
+                        m_checkReplacementHandlers[i].Handler.HasCheckReplacementReaders = true;
+                    if (vm.TraceReadEventHandler != null)
+                        vm.TraceReadEventHandler.HasCheckReplacementReaders = true;
+                    m_runtime.CommitCheckReplacementTraceCVars();
+                    m_checkReplacementCache[className] = (true, result);
+                }
+                else
+                {
+                    m_checkReplacementCache[className] = (false, null);
+                }
+            }
+            return result;
         }
         finally
         {
+            if (canTrace)
+            {
+                vm.TraceTickPurity = false;
+                vm.TraceAllowEventWrite = false;
+                vm.TraceSelfEntity = null;
+                vm.TraceWatchedChild = null;
+                vm.TraceReadEventHandler = null;
+                vm.TraceSelfObject = null;
+                vm.ClearTraceCVarReads();
+            }
             SetCachedField(ev, m_repReplacee, ZScriptValue.Null);
             SetCachedField(ev, m_repReplacement, ZScriptValue.Null);
             m_inCheckReplacement = false;

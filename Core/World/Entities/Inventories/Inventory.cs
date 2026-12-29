@@ -153,7 +153,38 @@ public sealed class Inventory
             EntityDefinition? itemDefinition = powerupModel.ItemName.Length > 0
                 ? EntityDefinitionComposer.GetByExactName(powerupModel.ItemName)
                 : null;
-            Powerups.Add(new PowerupBase(owner, definition, itemDefinition, powerupModel));
+            EntityDefinition? giverDefinition = itemDefinition != null && itemDefinition.IsType(PowerupGiverClassName)
+                ? itemDefinition
+                : null;
+            Powerups.Add(new PowerupBase(owner, definition, itemDefinition, powerupModel, giverDefinition));
+        }
+
+        // Recover legacy saves where a PowerupGiver (e.g. custom PowerupType.None timers like PowerRailgunCoolDown)
+        // or Powerup was stored in Items without an active ticking PowerupBase in Powerups.
+        for (int i = ItemList.Count - 1; i >= 0; i--)
+        {
+            EntityDefinition def = ItemList[i].Definition;
+            bool isOrphanCandidate = def.IsType(PowerupClassName) ||
+                (def.IsType(PowerupGiverClassName) &&
+                 (!string.IsNullOrEmpty(def.Properties.Powerup.Type) ||
+                  def.Properties.Inventory.MaxAmount == 0 ||
+                  (def.ZDoomFlags & ZDoomEntityFlags.InventoryAutoActivate) != 0));
+            if (!isOrphanCandidate)
+                continue;
+
+            bool hasActivePowerup = false;
+            for (int p = 0; p < Powerups.Count; p++)
+            {
+                IPowerup active = Powerups[p];
+                if (active.ItemDefinition?.Id == def.Id || active.PowerupDefinition.Id == def.Id)
+                {
+                    hasActivePowerup = true;
+                    break;
+                }
+            }
+
+            if (!hasActivePowerup)
+                RemoveItem(GetBaseInventoryName(def));
         }
 
         SortKeys();
@@ -262,9 +293,12 @@ public sealed class Inventory
 
     public IPowerup? GetPowerup(PowerupType type)
     {
+        if (type == PowerupType.None)
+            return null;
+
         for (int i = 0; i < Powerups.Count; i++)
         {
-           if (Powerups[i].PowerupType == type)
+            if (Powerups[i].PowerupType == type)
                 return Powerups[i];
         }
 
@@ -341,10 +375,25 @@ public sealed class Inventory
         if (amount <= 0)
             return false;
 
-        if (definition.IsType(PowerupGiverClassName))
-            AddPowerupGiver(definition);
-        else if (definition.IsType(PowerupClassName))
-            AddPowerup(definition);        
+        bool isPowerupGiver = definition.IsType(PowerupGiverClassName);
+        if (isPowerupGiver || definition.IsType(PowerupClassName))
+        {
+            bool activated = isPowerupGiver
+                ? AddPowerupGiver(definition)
+                : AddPowerup(definition);
+            if (!activated)
+                return flags.HasValue ? flags.Value.InventoryAlwaysPickup() : definition.Flags.InventoryAlwaysPickup();
+
+            string powerupItemName = GetBaseInventoryName(definition);
+            if (Items.TryGetValue(powerupItemName, out InventoryItem? existingPowerupItem))
+            {
+                existingPowerupItem.Amount = 1;
+                return true;
+            }
+
+            AddItem(definition, new InventoryItem(definition, 1));
+            return true;
+        }
 
         string name = GetBaseInventoryName(definition);
         int maxAmount = definition.Properties.Inventory.MaxAmount;
@@ -428,7 +477,7 @@ public sealed class Inventory
         return true;
     }
 
-    private void AddPowerup(EntityDefinition definition)
+    private bool AddPowerup(EntityDefinition definition)
     {
         PowerupType powerupType = ResolvePowerupType(definition);
         if (powerupType == PowerupType.None && definition.ParentClassNames.Count > 0)
@@ -438,15 +487,17 @@ public sealed class Inventory
                 powerupType = ResolvePowerupType(parentDef);
         }
 
-        if (powerupType != PowerupType.None)
-            DoGivePowerup(definition, definition, powerupType, giverDef: null);
+        if (powerupType != PowerupType.None || definition.IsType(PowerupClassName))
+            return DoGivePowerup(definition, definition, powerupType, giverDef: null);
+
+        return false;
     }
 
-    private void AddPowerupGiver(EntityDefinition definition)
+    private bool AddPowerupGiver(EntityDefinition definition)
     {
         var typeKey = definition.Properties.Powerup.Type;
         if (string.IsNullOrEmpty(typeKey))
-            return;
+            return false;
 
         // ZDoom Powerup.Type lookup: try exact class name if it's a Powerup subclass, otherwise prefix "Power".
         EntityDefinition? powerupDef = EntityDefinitionComposer.GetByName(typeKey);
@@ -460,29 +511,29 @@ public sealed class Inventory
                 PowerupLookup[typeKey] = powerupName;
             }
             var prefixed = EntityDefinitionComposer.GetByName(powerupName);
-            if (prefixed != null && prefixed.IsType(PowerupClassName))
-                powerupDef = prefixed;
+            powerupDef = prefixed != null && prefixed.IsType(PowerupClassName) ? prefixed : null;
         }
 
         PowerupType powerupType = powerupDef != null
             ? ResolvePowerupType(powerupDef)
             : GetPowerupType(typeKey.StartsWith(PowerString, StringComparison.OrdinalIgnoreCase) ? typeKey.AsSpan(PowerString.Length) : typeKey.AsSpan());
 
-        if (powerupType == PowerupType.None)
-            return;
+        if (powerupType == PowerupType.None && powerupDef == null)
+            return false;
 
-        DoGivePowerup(powerupDef ?? definition, definition, powerupType, giverDef: definition);
+        return DoGivePowerup(powerupDef ?? definition, definition, powerupType, giverDef: definition);
     }
 
-    private void DoGivePowerup(EntityDefinition powerupDef, EntityDefinition? itemDef, PowerupType powerupType, EntityDefinition? giverDef)
+    private bool DoGivePowerup(EntityDefinition powerupDef, EntityDefinition? itemDef, PowerupType powerupType, EntityDefinition? giverDef)
     {
-        if (powerupType == PowerupType.None)
-            return;
+        if (powerupType == PowerupType.None && !powerupDef.IsType(PowerupClassName))
+            return false;
 
-        // PowerDamage and PowerProtection can stack across distinct subclasses (e.g. DoubleDamage + QuadDamage),
-        // while matching the exact class name refreshes its timer. Other powerups deduplicate by PowerupType.
+        // PowerDamage, PowerProtection, and custom Powerup subclasses (PowerupType.None) can stack across
+        // distinct classes (e.g. DoubleDamage + QuadDamage, or independent cooldown/visor timers), while
+        // matching the exact class name refreshes its timer. Other built-in powerups deduplicate by PowerupType.
         IPowerup? existingPowerup = null;
-        if (powerupType is PowerupType.Damage or PowerupType.Protection)
+        if (powerupType is PowerupType.None or PowerupType.Damage or PowerupType.Protection)
         {
             for (int i = 0; i < Powerups.Count; i++)
             {
@@ -507,12 +558,12 @@ public sealed class Inventory
             {
                 existingPowerup.Reset();
                 SetPriorityPowerupEffects();
-                return;
+                return true;
             }
 
             int newDurationTics = PowerupBase.ComputeDurationTics(powerupDef, giverDef);
             if (powerupType != PowerupType.Morph && newDurationTics < existingPowerup.Ticks)
-                return;
+                return false;
 
             Powerups.Remove(existingPowerup);
             existingPowerup.Destroy();
@@ -522,6 +573,7 @@ public sealed class Inventory
 
         Powerups.Add(new PowerupBase(Owner, powerupDef, powerupType, giverDef, itemDef));
         SetPriorityPowerupEffects();
+        return true;
     }
 
     public void RemoveActiveMorphPowerups()

@@ -76,8 +76,13 @@ public class Weapon : InventoryItem, ITickable
     public FrameState FlashState;
     public Dictionary<int, FrameState>? Overlays;
     public Dictionary<int, OverlayMetadata>? OverlayMeta;
+    private Dictionary<int, int>? m_overlayVersions;
     private List<int>? m_overlayKeysBuffer;
+    private List<int>? m_clearOverlayKeysBuffer;
     private int m_nextAutoOverlayLayer = 10000;
+    private int m_nextOverlayVersion = 1;
+    private int m_weaponLayerVersion = 1;
+    private int m_flashLayerVersion = 1;
 
     public readonly EntityDefinition? AmmoDefinition;
     public readonly EntityDefinition? AmmoDefinition2;
@@ -87,6 +92,7 @@ public class Weapon : InventoryItem, ITickable
     public bool ReadyToAltFire;
     public bool ReadyState;
     public bool IsAltFire;
+    public bool IsDetached;
     public Helion.ZScript.Runtime.ZScriptObject? ScriptInstance;
     public int WeaponStateFlags => (ReadyState ? 1 : 0)
         | (ReadyToFire ? 4 : 0)
@@ -140,9 +146,127 @@ public class Weapon : InventoryItem, ITickable
         }
     }
 
+    public int GetOverlayVersion(int layer)
+    {
+        if (layer == 1)
+            return m_weaponLayerVersion;
+        if (layer == 1000)
+            return m_flashLayerVersion;
+        return m_overlayVersions != null && m_overlayVersions.TryGetValue(layer, out int version) ? version : 0;
+    }
+
+    private int BumpOverlayVersion(int layer)
+    {
+        int next = unchecked(++m_nextOverlayVersion);
+        if (next == 0)
+            next = unchecked(++m_nextOverlayVersion);
+        if (layer == 1)
+            return m_weaponLayerVersion = next;
+        if (layer == 1000)
+            return m_flashLayerVersion = next;
+        m_overlayVersions ??= new Dictionary<int, int>();
+        m_overlayVersions[layer] = next;
+        return next;
+    }
+
+    public void RemoveOverlay(int layer)
+    {
+        if (layer == 1)
+            return;
+        if (layer == 1000)
+        {
+            BumpOverlayVersion(1000);
+            int prevLayer = FrameState.ActivePlayerSpriteLayer;
+            bool prevFlash = Owner.WeaponFlashState;
+            FrameState.ActivePlayerSpriteLayer = 1000;
+            Owner.WeaponFlashState = true;
+            try
+            {
+                FlashState.SetState(Owner, Definition, "NULL", 0, warn: false);
+            }
+            finally
+            {
+                Owner.WeaponFlashState = prevFlash;
+                FrameState.ActivePlayerSpriteLayer = prevLayer;
+            }
+            OverlayMeta?.Remove(1000);
+            return;
+        }
+        Overlays?.Remove(layer);
+        OverlayMeta?.Remove(layer);
+        m_overlayVersions?.Remove(layer);
+    }
+
+    public void SetOverlayFrame(int layer, EntityFrame? frame)
+    {
+        if (frame == null)
+        {
+            RemoveOverlay(layer);
+            return;
+        }
+
+        if (layer == 1)
+        {
+            ReadyState = false;
+            ReadyToFire = false;
+            ReadyToAltFire = false;
+            m_tryingToFire = false;
+            m_tryingToAltFire = false;
+            m_pendingActionStateFrame = -1;
+            ClearOverlaySpriteOverrides(1);
+            BumpOverlayVersion(1);
+            int prevLayer = FrameState.ActivePlayerSpriteLayer;
+            bool prevFlash = Owner.WeaponFlashState;
+            FrameState.ActivePlayerSpriteLayer = 1;
+            Owner.WeaponFlashState = false;
+            try
+            {
+                FrameState.SetState(Owner, frame);
+            }
+            finally
+            {
+                Owner.WeaponFlashState = prevFlash;
+                FrameState.ActivePlayerSpriteLayer = prevLayer;
+            }
+            return;
+        }
+
+        if (layer == 1000)
+        {
+            SetFlashState(frame);
+            return;
+        }
+
+        Overlays ??= new Dictionary<int, FrameState>();
+        var ov = Overlays.TryGetValue(layer, out var existing) ? existing : new FrameState(FrameStateOptions.PlayerSprite);
+        int myVersion = BumpOverlayVersion(layer);
+        Overlays[layer] = ov;
+        int prevOvLayer = FrameState.ActivePlayerSpriteLayer;
+        bool prevOvFlash = Owner.WeaponFlashState;
+        FrameState.ActivePlayerSpriteLayer = layer;
+        Owner.WeaponFlashState = true;
+        try
+        {
+            ov.SetState(Owner, frame);
+        }
+        finally
+        {
+            Owner.WeaponFlashState = prevOvFlash;
+            FrameState.ActivePlayerSpriteLayer = prevOvLayer;
+        }
+        if (GetOverlayVersion(layer) != myVersion)
+            return;
+        if (!ov.Frame.IsNullFrame)
+            Overlays[layer] = ov;
+        else
+            RemoveOverlay(layer);
+    }
+
     public void SetFlashState(EntityFrame frame)
     {
+        BumpOverlayVersion(1000);
         int prevLayer = FrameState.ActivePlayerSpriteLayer;
+        bool prevFlash = Owner.WeaponFlashState;
         FrameState.ActivePlayerSpriteLayer = 1000;
         Owner.WeaponFlashState = true;
         try
@@ -151,7 +275,7 @@ public class Weapon : InventoryItem, ITickable
         }
         finally
         {
-            Owner.WeaponFlashState = false;
+            Owner.WeaponFlashState = prevFlash;
             FrameState.ActivePlayerSpriteLayer = prevLayer;
         }
     }
@@ -186,7 +310,9 @@ public class Weapon : InventoryItem, ITickable
 
     public void SetFlashState(int offset = 0)
     {
+        BumpOverlayVersion(1000);
         int prevLayer = FrameState.ActivePlayerSpriteLayer;
+        bool prevFlash = Owner.WeaponFlashState;
         FrameState.ActivePlayerSpriteLayer = 1000;
         Owner.WeaponFlashState = true;
         try
@@ -198,7 +324,7 @@ public class Weapon : InventoryItem, ITickable
         }
         finally
         {
-            Owner.WeaponFlashState = false;
+            Owner.WeaponFlashState = prevFlash;
             FrameState.ActivePlayerSpriteLayer = prevLayer;
         }
     }
@@ -210,7 +336,9 @@ public class Weapon : InventoryItem, ITickable
             SetFlashState();
             return;
         }
+        BumpOverlayVersion(1000);
         int prevLayer = FrameState.ActivePlayerSpriteLayer;
+        bool prevFlash = Owner.WeaponFlashState;
         FrameState.ActivePlayerSpriteLayer = 1000;
         Owner.WeaponFlashState = true;
         try
@@ -219,7 +347,7 @@ public class Weapon : InventoryItem, ITickable
         }
         finally
         {
-            Owner.WeaponFlashState = false;
+            Owner.WeaponFlashState = prevFlash;
             FrameState.ActivePlayerSpriteLayer = prevLayer;
         }
     }
@@ -247,16 +375,34 @@ public class Weapon : InventoryItem, ITickable
                 return false;
             if (noOverride && !FrameState.Frame.IsNullFrame)
                 return false;
+            ReadyState = false;
+            ReadyToFire = false;
+            ReadyToAltFire = false;
+            m_tryingToFire = false;
+            m_tryingToAltFire = false;
+            m_pendingActionStateFrame = -1;
             ClearOverlaySpriteOverrides(1);
-            return FrameState.SetState(Owner, Definition, stateLabel, 0, warn: false);
+            BumpOverlayVersion(1);
+            int prevWeaponLayer = FrameState.ActivePlayerSpriteLayer;
+            bool prevWeaponFlash = Owner.WeaponFlashState;
+            FrameState.ActivePlayerSpriteLayer = 1;
+            Owner.WeaponFlashState = false;
+            try
+            {
+                return FrameState.SetState(Owner, Definition, stateLabel, 0, warn: false);
+            }
+            finally
+            {
+                Owner.WeaponFlashState = prevWeaponFlash;
+                FrameState.ActivePlayerSpriteLayer = prevWeaponLayer;
+            }
         }
 
         if (layer == 1000)
         {
             if (string.IsNullOrEmpty(stateLabel))
             {
-                FlashState.SetState(Owner, Definition, "NULL", 0, warn: false);
-                OverlayMeta?.Remove(1000);
+                RemoveOverlay(1000);
                 return false;
             }
             bool flashExisted = HasOverlayLayer(1000);
@@ -267,7 +413,9 @@ public class Weapon : InventoryItem, ITickable
                 OverlayMeta[1000] = OverlayMetadata.DefaultOverlay;
             else
                 ClearOverlaySpriteOverrides(1000);
+            BumpOverlayVersion(1000);
             int prevFlashLayer = FrameState.ActivePlayerSpriteLayer;
+            bool prevFlashFlag = Owner.WeaponFlashState;
             FrameState.ActivePlayerSpriteLayer = 1000;
             Owner.WeaponFlashState = true;
             bool flashOk;
@@ -277,7 +425,7 @@ public class Weapon : InventoryItem, ITickable
             }
             finally
             {
-                Owner.WeaponFlashState = false;
+                Owner.WeaponFlashState = prevFlashFlag;
                 FrameState.ActivePlayerSpriteLayer = prevFlashLayer;
             }
             if (!flashOk || FlashState.Frame.IsNullFrame)
@@ -288,10 +436,7 @@ public class Weapon : InventoryItem, ITickable
         if (string.IsNullOrEmpty(stateLabel))
         {
             if (layer != 0)
-            {
-                Overlays?.Remove(layer);
-                OverlayMeta?.Remove(layer);
-            }
+                RemoveOverlay(layer);
             return false;
         }
 
@@ -321,11 +466,14 @@ public class Weapon : InventoryItem, ITickable
             OverlayMeta[layer] = existingMeta;
         }
 
-        // Register the layer before SetState so tick-0 actions on the target state
-        // (e.g. A_OverlayFlags / A_OverlayOffset / A_SetOverlaySprite) can find and configure it.
+        // Register the layer and version before SetState so tick-0 actions on the target state
+        // (e.g. A_OverlayFlags / A_OverlayOffset / A_ClearOverlays / A_Overlay) observe it cleanly
+        // and self-clearing / self-replacing aborts the 0-tic chain without writing back stale state.
         var ov = new FrameState(FrameStateOptions.PlayerSprite);
+        int myVersion = BumpOverlayVersion(layer);
         Overlays[layer] = ov;
         int prevLayer = FrameState.ActivePlayerSpriteLayer;
+        bool prevFlashState = Owner.WeaponFlashState;
         FrameState.ActivePlayerSpriteLayer = layer;
         Owner.WeaponFlashState = true;
         bool ok;
@@ -335,16 +483,16 @@ public class Weapon : InventoryItem, ITickable
         }
         finally
         {
-            Owner.WeaponFlashState = false;
+            Owner.WeaponFlashState = prevFlashState;
             FrameState.ActivePlayerSpriteLayer = prevLayer;
         }
+        if (GetOverlayVersion(layer) != myVersion)
+            return ok;
+
         if (!ok)
         {
             if (!existed)
-            {
-                Overlays.Remove(layer);
-                OverlayMeta.Remove(layer);
-            }
+                RemoveOverlay(layer);
             return false;
         }
 
@@ -362,8 +510,7 @@ public class Weapon : InventoryItem, ITickable
         }
         else
         {
-            Overlays.Remove(layer);
-            OverlayMeta.Remove(layer);
+            RemoveOverlay(layer);
         }
         return true;
     }
@@ -382,11 +529,17 @@ public class Weapon : InventoryItem, ITickable
 
     public void ClearOverlays(int start = int.MinValue, int stop = int.MaxValue)
     {
-        if (Overlays == null)
+        if (start == 0 && stop == 0)
+        {
+            start = int.MinValue;
+            stop = int.MaxValue;
+        }
+        if (Overlays == null && m_overlayVersions == null)
             return;
         if (start == int.MinValue && stop == int.MaxValue)
         {
-            Overlays.Clear();
+            Overlays?.Clear();
+            m_overlayVersions?.Clear();
             if (OverlayMeta != null)
             {
                 bool hasWeaponMeta = OverlayMeta.TryGetValue(1, out var weaponMeta);
@@ -396,15 +549,26 @@ public class Weapon : InventoryItem, ITickable
             }
             return;
         }
-        m_overlayKeysBuffer ??= new List<int>(4);
-        m_overlayKeysBuffer.Clear();
-        foreach (int k in Overlays.Keys)
-            if (k >= start && k <= stop)
-                m_overlayKeysBuffer.Add(k);
-        for (int i = 0; i < m_overlayKeysBuffer.Count; i++)
+        m_clearOverlayKeysBuffer ??= new List<int>(4);
+        m_clearOverlayKeysBuffer.Clear();
+        if (Overlays != null)
         {
-            Overlays.Remove(m_overlayKeysBuffer[i]);
-            OverlayMeta?.Remove(m_overlayKeysBuffer[i]);
+            foreach (int k in Overlays.Keys)
+                if (k >= start && k <= stop)
+                    m_clearOverlayKeysBuffer.Add(k);
+        }
+        if (m_overlayVersions != null)
+        {
+            foreach (int k in m_overlayVersions.Keys)
+                if (k >= start && k <= stop && (Overlays == null || !Overlays.ContainsKey(k)))
+                    m_clearOverlayKeysBuffer.Add(k);
+        }
+        for (int i = 0; i < m_clearOverlayKeysBuffer.Count; i++)
+        {
+            int k = m_clearOverlayKeysBuffer[i];
+            Overlays?.Remove(k);
+            OverlayMeta?.Remove(k);
+            m_overlayVersions?.Remove(k);
         }
     }
 
@@ -720,6 +884,10 @@ public class Weapon : InventoryItem, ITickable
             if (!Overlays.TryGetValue(key, out var ov))
                 continue;
 
+            int myVersion = GetOverlayVersion(key);
+            if (myVersion == 0)
+                myVersion = BumpOverlayVersion(key);
+
             if (OverlayMeta != null && OverlayMeta.TryGetValue(key, out var curMeta))
             {
                 if (curMeta.SpawnedThisTick)
@@ -762,15 +930,15 @@ public class Weapon : InventoryItem, ITickable
                 }
             }
 
+            // If the overlay cleared or replaced itself during TickPlayerSprite (e.g. A_ClearOverlays / A_Overlay),
+            // do not overwrite the new/cleared state with the stale local struct copy.
+            if (GetOverlayVersion(key) != myVersion)
+                continue;
+
             if (ov.Frame.IsNullFrame)
-            {
-                Overlays.Remove(key);
-                OverlayMeta?.Remove(key);
-            }
+                RemoveOverlay(key);
             else
-            {
                 Overlays[key] = ov;
-            }
         }
     }
 

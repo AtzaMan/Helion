@@ -107,6 +107,7 @@ public partial class WorldBase
         s_worldModel.ItemCount = LevelStats.ItemCount;
         s_worldModel.SecretCount = LevelStats.SecretCount;
         s_worldModel.MusicName = m_activeMusic;
+        s_worldModel.HasMasterPointers = true;
         return s_worldModel;
     }
 

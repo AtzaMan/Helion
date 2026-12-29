@@ -47,7 +47,7 @@ public static partial class ZScriptNativeRegistry
                         return ZScriptValue.FromRef(owner.ScriptInstance ?? GetRuntime(vm)?.GetOrWrapEntity(owner));
                     return ZScriptValue.Null;
                 }
-                if (self?.NativeHost is Weapon w && !w.Owner.IsDisposed)
+                if (self?.NativeHost is Weapon w && !w.IsDetached && !w.Owner.IsDisposed)
                     return ZScriptValue.FromRef(w.Owner.ScriptInstance ?? GetRuntime(vm)?.GetOrWrapEntity(w.Owner));
                 if (self?.NativeHost is PowerupBase pb && !pb.Owner.IsDisposed)
                     return ZScriptValue.FromRef(pb.Owner.ScriptInstance ?? GetRuntime(vm)?.GetOrWrapEntity(pb.Owner));
@@ -63,6 +63,19 @@ public static partial class ZScriptNativeRegistry
                 return ZScriptValue.Null;
             }).FastKind = ZScriptNativeFieldFastKind.InventoryOwner;
 
+        AddField(invCls, "bPickupGood", ZScriptType.Bool, ZScriptScope.Play,
+            (_, self) => ZScriptValue.FromBool(
+                self?.NativeHost is Entity e ? e.ScriptPickupGood
+                : self?.NativeHost is ZScriptAttachedInventory att && att.PickupGood),
+            (_, self, val) =>
+            {
+                bool v = val.AsBool();
+                if (self?.NativeHost is Entity e)
+                    e.ScriptPickupGood = v;
+                else if (self?.NativeHost is ZScriptAttachedInventory att)
+                    att.PickupGood = v;
+            });
+
         AddField(invCls, "Amount", ZScriptType.Int, ZScriptScope.Play,
             (_, self) =>
             {
@@ -71,7 +84,7 @@ public static partial class ZScriptNativeRegistry
                 if (self?.NativeHost is ZScriptAttachedInventory attached)
                     return ZScriptValue.FromInt(attached.Amount);
                 if (self?.NativeHost is Weapon w)
-                    return ZScriptValue.FromInt(Math.Max(1, w.Amount));
+                    return ZScriptValue.FromInt(w.IsDetached ? 0 : Math.Max(0, w.Amount));
                 if (self?.NativeHost is IPowerup)
                     return ZScriptValue.FromInt(1);
                 if (self?.NativeHost is Entity ent && ent.Definition != null)

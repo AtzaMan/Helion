@@ -665,9 +665,7 @@ public static class ZScriptSerializer
 
                 var inst = cls.CreateInstance(oid, weapon);
                 weapon.ScriptInstance = inst;
-                plr.ScriptInventory ??= [];
-                plr.ScriptInventory.Add(inst);
-                plr.ScriptInventoryBloom |= inst.Class.GetAncestorNameBloom();
+                runtime.RestoreAttachedInventory(plr, inst);
                 idToObject[oid] = inst;
                 weaponReadQueue.Add((inst, rawFields));
             }

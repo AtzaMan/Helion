@@ -58,10 +58,102 @@ public static partial class ZScriptNativeRegistry
         }
     }
 
-    private sealed class BrokenLinesState(List<string> lines, string fontName)
+    private sealed class BrokenLinesState(List<string> lines, List<int> widths, string fontName)
     {
         public readonly List<string> Lines = lines;
+        public readonly List<int> Widths = widths;
         public readonly string FontName = fontName;
+    }
+
+    private static string ResolveZScriptFontName(ZScriptWorldRuntime? rt, string? fontName)
+    {
+        if (string.IsNullOrEmpty(fontName))
+            return Constants.Fonts.Small;
+        if (fontName.Equals("smallfont", StringComparison.OrdinalIgnoreCase) ||
+            fontName.Equals("newsmallfont", StringComparison.OrdinalIgnoreCase))
+            return Constants.Fonts.Small;
+        if (fontName.Equals("bigfont", StringComparison.OrdinalIgnoreCase))
+            return Constants.Fonts.LargeHud;
+        if (fontName.Equals("confont", StringComparison.OrdinalIgnoreCase) ||
+            fontName.Equals("newconsolefont", StringComparison.OrdinalIgnoreCase))
+            return Constants.Fonts.Console;
+        if (rt != null && rt.World.ArchiveCollection.GetFont(fontName) != null)
+            return fontName;
+        return Constants.Fonts.Small;
+    }
+
+    private static int GetZScriptFontHeight(ZScriptVm vm, string fontName)
+    {
+        if (vm.UiContext is IZScriptScreenDrawer drawer)
+            return drawer.GetFontHeight(fontName);
+
+        var rt = GetRuntime(vm);
+        string resolvedName = ResolveZScriptFontName(rt, fontName);
+        var font = rt?.World.ArchiveCollection.GetFont(resolvedName);
+        if (font != null)
+        {
+            if (font.LogicalMaxHeight > 0)
+                return font.LogicalMaxHeight;
+            if (font.MaxHeight > 0)
+                return font.MaxHeight;
+        }
+        return resolvedName.Equals(Constants.Fonts.LargeHud, StringComparison.OrdinalIgnoreCase) ? 16 : 12;
+    }
+
+    private static int MeasureZScriptTextWidth(ZScriptVm vm, string fontName, string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return 0;
+        if (text.Contains('\x1c'))
+            text = Helion.ACS.AcsHudState.StripColorCodes(text);
+        if (string.IsNullOrEmpty(text))
+            return 0;
+        if (vm.UiContext is IZScriptScreenDrawer drawer)
+            return drawer.MeasureTextWidth(fontName, text);
+
+        var rt = GetRuntime(vm);
+        string resolvedName = ResolveZScriptFontName(rt, fontName);
+        var font = rt?.World.ArchiveCollection.GetFont(resolvedName);
+        if (font != null)
+        {
+            int h = Math.Max(8, font.LogicalMaxHeight > 0 ? font.LogicalMaxHeight : font.MaxHeight);
+            var rs = Helion.Render.OpenGL.Texture.Fonts.RenderableString.Get(text, font, h, Helion.Render.Common.Enums.TextAlign.Left, int.MaxValue);
+            try
+            {
+                if (rs.DrawArea.Width > 0)
+                    return rs.DrawArea.Width;
+            }
+            finally
+            {
+                rs.Free();
+            }
+        }
+        int cw = resolvedName.Equals(Constants.Fonts.LargeHud, StringComparison.OrdinalIgnoreCase) ? 12 : 8;
+        return text.Length * cw;
+    }
+
+    private static string ExtractTrailingColorEscape(string text)
+    {
+        string active = string.Empty;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '\x1c' || i + 1 >= text.Length)
+                continue;
+            char code = text[i + 1];
+            if (code == '[')
+            {
+                int close = text.IndexOf(']', i + 2);
+                if (close >= 0)
+                {
+                    active = text.Substring(i, close - i + 1);
+                    i = close;
+                    continue;
+                }
+            }
+            active = code is '-' or '+' or '*' or '!' ? string.Empty : text.Substring(i, 2);
+            i++;
+        }
+        return active;
     }
 
     private static void RegisterEventAndUiBindings(
@@ -209,13 +301,15 @@ public static partial class ZScriptNativeRegistry
         AddMethod(staticHandlerCls, "NetworkProcess", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("e", ZScriptType.ForClass(consoleEventCls), null));
         AddMethod(staticHandlerCls, "NetworkCommandProcess", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.Virtual, Noop, ("cmd", ZScriptType.Null, null));
 
-        AddMethod(handlerCls, "Find", ZScriptType.ForClass(staticHandlerCls), ZScriptScope.Data, ZScriptModifiers.Static,
+        var handlerFindMethod = AddMethod(handlerCls, "Find", ZScriptType.ForClass(staticHandlerCls), ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
             {
                 rc = 1;
                 string name = args.Length > 0 ? ReadStringOrName(vm, args[0]) : string.Empty;
                 res[0] = ZScriptValue.FromRef(GetRuntime(vm)?.Events.FindHandler(name));
-            }, ("type", ZScriptType.Null, null)).FastKind = ZScriptNativeMethodFastKind.EventHandlerFind;
+            }, ("type", ZScriptType.Null, null));
+        handlerFindMethod.FastKind = ZScriptNativeMethodFastKind.EventHandlerFind;
+        handlerFindMethod.IsTickQuiescencePure = true;
 
         // Screen UI drawing bindings (GetWidth/GetHeight are clearscope per UZDoom screen.zs!)
         AddMethod(screenCls, "GetWidth", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static,
@@ -1075,24 +1169,81 @@ public static partial class ZScriptNativeRegistry
                 string text = args.Length > 0 ? args[0].AsString() : string.Empty;
                 int maxWidth = args.Length > 1 ? Math.Max(16, args[1].AsInt()) : 320;
                 string fontName = self?.NativeHost as string ?? Constants.Fonts.Small;
-                int approxCharsPerLine = Math.Max(8, maxWidth / 8);
                 var lines = new List<string>();
-                foreach (string rawLine in text.Split('\n'))
+                var widths = new List<int>();
+                string activeColor = string.Empty;
+
+                void AddLine(string lineText)
                 {
-                    if (rawLine.Length <= approxCharsPerLine)
+                    lines.Add(lineText);
+                    widths.Add(MeasureZScriptTextWidth(vm, fontName, lineText));
+                    activeColor = ExtractTrailingColorEscape(lineText);
+                }
+
+                foreach (string rawParagraph in text.Split('\n'))
+                {
+                    string para = rawParagraph.TrimEnd('\r');
+                    if (para.Length == 0)
                     {
-                        lines.Add(rawLine);
+                        AddLine(string.Empty);
                         continue;
                     }
-                    int start = 0;
-                    while (start < rawLine.Length)
+
+                    string candidatePara = activeColor.Length > 0 && !para.StartsWith('\x1c') ? activeColor + para : para;
+                    if (MeasureZScriptTextWidth(vm, fontName, candidatePara) <= maxWidth)
                     {
-                        int len = Math.Min(approxCharsPerLine, rawLine.Length - start);
-                        lines.Add(rawLine.Substring(start, len));
-                        start += len;
+                        AddLine(candidatePara);
+                        continue;
                     }
+
+                    // Word-boundary wrap matching GZDoom V_BreakLines
+                    string[] words = para.Split(' ');
+                    string current = activeColor;
+                    bool hasWordOnLine = false;
+
+                    for (int wIdx = 0; wIdx < words.Length; wIdx++)
+                    {
+                        string word = words[wIdx];
+                        string next = hasWordOnLine ? current + " " + word : current + word;
+                        if (MeasureZScriptTextWidth(vm, fontName, next) <= maxWidth)
+                        {
+                            current = next;
+                            hasWordOnLine = true;
+                            continue;
+                        }
+
+                        if (hasWordOnLine)
+                        {
+                            AddLine(current);
+                            current = activeColor + word;
+                            hasWordOnLine = true;
+                            if (MeasureZScriptTextWidth(vm, fontName, current) <= maxWidth)
+                                continue;
+                        }
+                        else
+                        {
+                            current = next;
+                        }
+
+                        // Single word exceeds maxWidth: split across lines by character width
+                        string rem = current;
+                        while (rem.Length > 0 && MeasureZScriptTextWidth(vm, fontName, rem) > maxWidth)
+                        {
+                            int cut = 1;
+                            while (cut < rem.Length && MeasureZScriptTextWidth(vm, fontName, rem[..(cut + 1)]) <= maxWidth)
+                                cut++;
+                            AddLine(rem[..cut]);
+                            rem = activeColor + rem[cut..];
+                        }
+                        current = rem;
+                        hasWordOnLine = rem.Length > activeColor.Length;
+                    }
+
+                    if (hasWordOnLine || lines.Count == 0)
+                        AddLine(current);
                 }
-                res[0] = ZScriptValue.FromRef(brokenLinesCls.CreateInstance(0, new BrokenLinesState(lines, fontName)));
+
+                res[0] = ZScriptValue.FromRef(brokenLinesCls.CreateInstance(0, new BrokenLinesState(lines, widths, fontName)));
             }, ("text", ZScriptType.String, ZScriptValue.FromString(string.Empty)), ("maxlen", ZScriptType.Int, ZScriptValue.FromInt(320)));
 
         AddMethod(brokenLinesCls, "Count", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.None,
@@ -1113,7 +1264,7 @@ public static partial class ZScriptNativeRegistry
             {
                 rc = 1;
                 int idx = args.Length > 0 ? args[0].AsInt() : 0;
-                int w = self?.NativeHost is BrokenLinesState b && idx >= 0 && idx < b.Lines.Count ? b.Lines[idx].Length * 8 : 0;
+                int w = self?.NativeHost is BrokenLinesState b && idx >= 0 && idx < b.Widths.Count ? b.Widths[idx] : 0;
                 res[0] = ZScriptValue.FromInt(w);
             }, ("line", ZScriptType.Int, ZScriptValue.Zero));
 
@@ -1307,7 +1458,7 @@ public static partial class ZScriptNativeRegistry
                     for (int i = 1; i < args.Length; i++)
                         payload.Add(args[i]);
                 }
-                rt.Events.OnNetworkCommand(rt.World.Player?.PlayerNumber ?? 0, cmd, payload);
+                rt.QueueNetworkCommand(rt.World.Player?.PlayerNumber ?? 0, cmd, payload);
             }, ("command", ZScriptType.Null, null));
 
         // NetworkCommand reader
@@ -1705,7 +1856,7 @@ public static partial class ZScriptNativeRegistry
         ZScriptClass consoleCls)
     {
         // StaticEventHandler.Find
-        AddMethod(staticHandlerCls, "Find", ZScriptType.ForClass(staticHandlerCls), ZScriptScope.Data, ZScriptModifiers.Static,
+        var staticHandlerFindMethod = AddMethod(staticHandlerCls, "Find", ZScriptType.ForClass(staticHandlerCls), ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
             {
                 rc = 1;
@@ -1714,7 +1865,9 @@ public static partial class ZScriptNativeRegistry
                 string clsName = args[0].RefVal is ZScriptClass c ? c.Name : ReadStringOrName(vm, args[0]);
                 var found = rt.Events.FindHandler(clsName);
                 res[0] = found != null ? ZScriptValue.FromRef(found) : ZScriptValue.Null;
-            }, ("type", ZScriptType.ForClassRef(staticHandlerCls), null)).FastKind = ZScriptNativeMethodFastKind.EventHandlerFind;
+            }, ("type", ZScriptType.ForClassRef(staticHandlerCls), null));
+        staticHandlerFindMethod.FastKind = ZScriptNativeMethodFastKind.EventHandlerFind;
+        staticHandlerFindMethod.IsTickQuiescencePure = true;
 
         // StatusScreen / DoomStatusScreen enums, fields, and methods
         statusScreenCls.Constants["StatCount"] = ZScriptValue.FromInt(0);
@@ -1966,8 +2119,7 @@ public static partial class ZScriptNativeRegistry
             {
                 rc = 1;
                 string fontName = self?.NativeHost as string ?? Constants.Fonts.Small;
-                int h = vm.UiContext is IZScriptScreenDrawer d ? d.GetFontHeight(fontName) : 8;
-                res[0] = ZScriptValue.FromInt(h);
+                res[0] = ZScriptValue.FromInt(GetZScriptFontHeight(vm, fontName));
             });
 
         AddMultiReturnMethod(screenCls, "GetViewWindow",

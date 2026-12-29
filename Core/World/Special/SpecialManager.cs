@@ -1524,6 +1524,13 @@ public sealed class SpecialManager : ITickable, IDisposable
             case ZDoomLineSpecialType.ThingDamageTid:
                 return ActionSpecials.ThingDamageTid(args.Entity, world, line.Args);
 
+            case ZDoomLineSpecialType.ThingDamage:
+                return ActionSpecials.DamageThing(args.Entity, world, line.Args);
+
+            case ZDoomLineSpecialType.SetPlayerProperty:
+                world.AcsExecutor.HandleSetPlayerProperty(args.Entity, line.Args.Arg0, line.Args.Arg1, line.Args.Arg2);
+                return true;
+
             case ZDoomLineSpecialType.ThingMove:
                 return ActionSpecials.ThingMove(args.Entity, world, line.Args);
 

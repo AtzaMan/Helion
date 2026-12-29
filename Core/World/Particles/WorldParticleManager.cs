@@ -24,6 +24,7 @@ public struct WorldParticle
     public int TicsLeft;
     public bool Fullbright;
     public bool NoTimeFreeze;
+    public bool UseSpriteOffsets;
 }
 
 /// <summary>
@@ -36,14 +37,18 @@ public sealed class WorldParticleManager
 
     private readonly WorldParticle[] m_particles = new WorldParticle[MaxParticles];
     private int m_count;
+    private int m_texturedCount;
     private int m_overwriteCursor;
 
     public int Count => m_count;
+    public bool HasTexturedParticles => m_texturedCount > 0;
+    public bool HasUntexturedParticles => m_count > m_texturedCount;
     public ReadOnlySpan<WorldParticle> ActiveParticles => m_particles.AsSpan(0, m_count);
 
     public void Clear()
     {
         m_count = 0;
+        m_texturedCount = 0;
         m_overwriteCursor = 0;
     }
 
@@ -63,20 +68,27 @@ public sealed class WorldParticleManager
         RenderStyle renderStyle = RenderStyle.Translucent,
         float startRollRadians = 0f,
         float rollVelRadians = 0f,
-        float rollAccelRadians = 0f)
+        float rollAccelRadians = 0f,
+        bool useSpriteOffsets = false)
     {
         if (lifetime <= 0 || alpha <= 0f || size <= 0f)
             return;
 
+        bool isTextured = !string.IsNullOrEmpty(textureName);
         int slot;
         if (m_count < MaxParticles)
         {
             slot = m_count++;
+            if (isTextured)
+                m_texturedCount++;
         }
         else
         {
             slot = m_overwriteCursor;
             m_overwriteCursor = (m_overwriteCursor + 1) % MaxParticles;
+            bool wasTextured = !string.IsNullOrEmpty(m_particles[slot].TextureName);
+            if (wasTextured != isTextured)
+                m_texturedCount += isTextured ? 1 : -1;
         }
 
         ref var p = ref m_particles[slot];
@@ -98,6 +110,7 @@ public sealed class WorldParticleManager
         p.TicsLeft = lifetime;
         p.Fullbright = fullbright;
         p.NoTimeFreeze = noTimeFreeze;
+        p.UseSpriteOffsets = useSpriteOffsets;
     }
 
     public void Tick(bool globalFreeze)
@@ -135,6 +148,8 @@ public sealed class WorldParticleManager
 
     private void RemoveAtSwap(int index)
     {
+        if (!string.IsNullOrEmpty(m_particles[index].TextureName))
+            m_texturedCount--;
         m_count--;
         if (index < m_count)
             m_particles[index] = m_particles[m_count];

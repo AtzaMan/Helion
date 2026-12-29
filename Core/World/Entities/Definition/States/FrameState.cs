@@ -1,6 +1,7 @@
 using Helion.Resources.Definitions.Decorate.States;
 using Helion.Models;
 using Helion.Util;
+using Helion.World.Entities.Inventories;
 using NLog;
 using static Helion.Util.Assertion.Assert;
 using System;
@@ -29,6 +30,7 @@ public struct FrameState
     }
 
     private const int InfiniteLoopLimit = 10000;
+    private const int PlayerSpriteLoopLimit = 512;
     private const int MaxSetFrameRecursionDepth = 128;
     private static readonly Logger Log = LogManager.GetCurrentClassLogger();
 
@@ -167,6 +169,14 @@ public struct FrameState
         CurrentTick = tics;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void SetCoalescedOffscreenFrame(EntityFrame targetFrame, int totalTics)
+    {
+        FrameIndex = targetFrame.MasterFrameIndex;
+        Frame = targetFrame;
+        CurrentTick = totalTics;
+    }
+
     private void SetFrameIndexMember(Entity entity, int index)
     {
         var prevFrame = Frame;
@@ -213,6 +223,8 @@ public struct FrameState
             s_setFrameRecursionAborted = false;
 
         s_setFrameRecursionDepth++;
+        bool isPlayerSprite = (Options & FrameStateOptions.PlayerSprite) != 0;
+        int loopLimit = isPlayerSprite ? PlayerSpriteLoopLimit : InfiniteLoopLimit;
         int loopCount = 0;
         while (true)
         {
@@ -261,6 +273,11 @@ public struct FrameState
 
             if (WorldStatic.SlowTickEnabled)
                 CheckSlowTickDistance(entity);
+            else if (entity.SlowTickMultiplier != 1 || entity.SlowTickMoveMultiplier != 1)
+            {
+                entity.SlowTickMultiplier = 1;
+                entity.SlowTickMoveMultiplier = 1;
+            }
             int postSlowTick = CurrentTick;
 
             // Doom set the offsets only if misc1 wasn't zero; DECORATE Offset(x, y) applies on PlayerSprite frames.
@@ -295,8 +312,18 @@ public struct FrameState
             }
 
             loopCount++;
-            if (loopCount > InfiniteLoopLimit)
+            if (loopCount > loopLimit)
             {
+                if (isPlayerSprite && ActivePlayerSpriteLayer == 1 && entity.PlayerObj is { } plr &&
+                    plr.PendingWeapon != null && !plr.WeaponDisableSwitch &&
+                    plr.Weapon != null && ReferenceEquals(plr.AnimationWeapon, plr.Weapon) &&
+                    !IsState(plr.Weapon.Definition, Constants.FrameStates.Deselect))
+                {
+                    // Allow a queued weapon switch to break out of a 0-tic weapon state loop cleanly.
+                    plr.ForceLowerWeapon(setTop: true);
+                    goto Exit;
+                }
+
                 LogStackError(entity.Definition);
                 break;
             }
@@ -389,6 +416,11 @@ public struct FrameState
                 }
                 if (WorldStatic.SlowTickEnabled && CurrentTick != postSlowTick && CurrentTick > 0 && FrameIndex == curFrame.MasterFrameIndex)
                     CheckSlowTickDistance(entity);
+                else if (!WorldStatic.SlowTickEnabled && (entity.SlowTickMultiplier != 1 || entity.SlowTickMoveMultiplier != 1))
+                {
+                    entity.SlowTickMultiplier = 1;
+                    entity.SlowTickMoveMultiplier = 1;
+                }
             }
 
             if (entity == null || entity.IsDisposed || FrameIndex == Constants.NullFrameIndex)
@@ -430,11 +462,14 @@ public struct FrameState
         var prevActionDef = CurrentActionDefinition;
         int prevJump = PendingJumpFrameIndex;
         int beforeIndex = FrameIndex;
-        var beforeAnimWeapon = (Options & FrameStateOptions.PlayerSprite) != 0 ? entity.PlayerObj?.AnimationWeapon : null;
+        bool isPlayerSprite = (Options & FrameStateOptions.PlayerSprite) != 0;
+        var beforeAnimWeapon = isPlayerSprite ? (entity.PlayerObj?.AnimationWeapon ?? entity.PlayerObj?.Weapon) : null;
+        int activeLayer = isPlayerSprite ? ActivePlayerSpriteLayer : 0;
+        int beforeLayerVersion = beforeAnimWeapon?.GetOverlayVersion(activeLayer) ?? 0;
 
         CurrentActionFrame = frame;
-        CurrentActionDefinition = (Options & FrameStateOptions.PlayerSprite) != 0
-            ? (entity.PlayerObj?.AnimationWeapon?.Definition ?? entity.PlayerObj?.Weapon?.Definition ?? entity.Definition)
+        CurrentActionDefinition = isPlayerSprite
+            ? (beforeAnimWeapon?.Definition ?? entity.Definition)
             : entity.Definition;
         PendingJumpFrameIndex = -1;
 
@@ -460,14 +495,23 @@ public struct FrameState
         if (entity == null || entity.IsDisposed || s_setFrameRecursionAborted)
             return 0;
 
+        if (isPlayerSprite)
+        {
+            var afterAnimWeapon = entity.PlayerObj?.AnimationWeapon ?? entity.PlayerObj?.Weapon;
+            if (!ReferenceEquals(afterAnimWeapon, beforeAnimWeapon) ||
+                (beforeAnimWeapon != null && beforeAnimWeapon.GetOverlayVersion(activeLayer) != beforeLayerVersion))
+            {
+                return 0;
+            }
+        }
+
         if (jumpIdx >= 0 && jumpIdx < WorldStatic.Frames.Count)
             return 2;
 
         // If the action function directly transitioned this FrameState (e.g. A_Raise -> SetReadyState,
-        // A_Lower -> BringupWeapon, A_ReFire -> SetFireState) or switched the active AnimationWeapon,
-        // do not overwrite the new state by continuing a 0-tic loop on the old frame.
-        if (FrameIndex != beforeIndex ||
-            ((Options & FrameStateOptions.PlayerSprite) != 0 && !ReferenceEquals(entity?.PlayerObj?.AnimationWeapon, beforeAnimWeapon)))
+        // A_Lower -> BringupWeapon, A_ReFire -> SetFireState), do not overwrite the new state by
+        // continuing a 0-tic loop on the old frame.
+        if (FrameIndex != beforeIndex)
         {
             return 0;
         }
@@ -480,13 +524,18 @@ public struct FrameState
     {
         jumpIdx = -1;
         int beforeScriptIndex = FrameIndex;
+        bool isPlayerSprite = (Options & FrameStateOptions.PlayerSprite) != 0;
+        Weapon? beforeAnimWeapon = null;
+        int activeLayer = isPlayerSprite ? ActivePlayerSpriteLayer : 0;
+        int beforeLayerVersion = 0;
         Helion.ZScript.Runtime.ZScriptObject? invoker = null;
-        if ((Options & FrameStateOptions.PlayerSprite) != 0 && entity.PlayerObj is { } plr)
+        if (isPlayerSprite && entity.PlayerObj is { } plr)
         {
-            var w = plr.AnimationWeapon ?? plr.Weapon;
-            if (w != null)
+            beforeAnimWeapon = plr.AnimationWeapon ?? plr.Weapon;
+            if (beforeAnimWeapon != null)
             {
-                invoker = WorldStatic.World.ZScriptRuntime?.WrapWeapon(w);
+                beforeLayerVersion = beforeAnimWeapon.GetOverlayVersion(activeLayer);
+                invoker = WorldStatic.World.ZScriptRuntime?.WrapWeapon(beforeAnimWeapon);
                 if (invoker is { IsDestroyed: true })
                     return 0;
             }
@@ -509,6 +558,15 @@ public struct FrameState
 
         if (entity.IsDisposed || s_setFrameRecursionAborted)
             return 0;
+        if (isPlayerSprite)
+        {
+            var afterAnimWeapon = entity.PlayerObj?.AnimationWeapon ?? entity.PlayerObj?.Weapon;
+            if (!ReferenceEquals(afterAnimWeapon, beforeAnimWeapon) ||
+                (beforeAnimWeapon != null && beforeAnimWeapon.GetOverlayVersion(activeLayer) != beforeLayerVersion))
+            {
+                return 0;
+            }
+        }
         if (FrameIndex != beforeScriptIndex)
             return 0;
         if (jumpTarget != null && !entity.IsDisposed)
@@ -645,7 +703,20 @@ public struct FrameState
 
         if (CurrentTick == 0)
         {
-            if (Frame.BranchType == ActorStateBranch.Wait && !Frame.IsNullFrame)
+            if (Frame.IsNullFrame)
+                return;
+            if (Frame.BranchType == ActorStateBranch.Wait)
+            {
+                ExecuteTick(entity);
+                return;
+            }
+
+            // A non-null PSprite sitting at 0 tics (e.g. from ZScript `psprite.tics = 0`, an aborted
+            // 0-tic state loop yielding across tics, or a savegame captured in that state) must resume
+            // instead of remaining permanently frozen and blocking weapon switching.
+            if (Frame.Ticks == 0)
+                SetFrameIndexInternal(entity, FrameIndex);
+            else
                 ExecuteTick(entity);
             return;
         }

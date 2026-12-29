@@ -235,18 +235,19 @@ public static partial class ZScriptNativeRegistry
                 rc = 1;
                 res[0] = ZScriptValue.Zero;
                 if (GetEntity(self) is not Player p || args.Length == 0) return;
-                int inputNum = args[0].AsInt();
-                if (inputNum is 12 or 14) // MODINPUT_YAW / INPUT_YAW
-                {
-                    int yawUnits = (int)Math.Clamp(p.ScriptLastYawInput * (32768.0 / Math.PI), -32767, 32767);
-                    res[0] = ZScriptValue.FromInt(yawUnits);
-                }
-                else if (inputNum is 13 or 15) // MODINPUT_PITCH / INPUT_PITCH
-                {
-                    int pitchUnits = (int)Math.Clamp((p.TickCommand.MousePitch + p.TickCommand.PitchTurn) * (32768.0 / Math.PI), -32767, 32767);
-                    res[0] = ZScriptValue.FromInt(pitchUnits);
-                }
-                else if (inputNum is 0 or 2) // MODINPUT_BUTTONS / INPUT_BUTTONS
+
+                // GZDoom EInputFlags: INPUT_* (0..7) and MODINPUT_* (8..15):
+                // 0/8=OLDBUTTONS, 1/9=BUTTONS, 2/10=PITCH, 3/11=YAW, 4/12=ROLL, 5/13=FORWARDMOVE, 6/14=SIDEMOVE, 7/15=UPMOVE
+                int rawInput = args[0].AsInt();
+                if (rawInput < 0 || rawInput > 15) return;
+                bool isModInput = rawInput >= 8;
+                int input = rawInput & 7;
+                bool totallyFrozen = (p.ScriptCheatsMask & 2048) != 0;
+                bool frozen = (p.ScriptCheatsMask & 64) != 0;
+                if (isModInput && (totallyFrozen || (frozen && input is 5 or 6 or 7)))
+                    return;
+
+                int ComputeButtons()
                 {
                     int btns = p.ScriptButtons | p.ScriptUserButtons | p.PendingScriptUserButtons;
                     if (p.TickCommand.Has(TickCommands.Attack)) btns |= 1;
@@ -254,12 +255,21 @@ public static partial class ZScriptNativeRegistry
                     if (p.TickCommand.Has(TickCommands.Jump)) btns |= 4;
                     if (p.TickCommand.Has(TickCommands.Crouch)) btns |= 8;
                     if (p.TickCommand.Has(TickCommands.AltAttack)) btns |= 32;
-                    res[0] = ZScriptValue.FromInt(btns);
+                    return btns;
                 }
-                else if (inputNum is 1 or 3) // MODINPUT_OLDBUTTONS / INPUT_OLDBUTTONS
+
+                res[0] = input switch
                 {
-                    res[0] = ZScriptValue.FromInt(p.PrevScriptButtons);
-                }
+                    0 => ZScriptValue.FromInt(p.PrevScriptButtons),
+                    1 => ZScriptValue.FromInt(ComputeButtons()),
+                    2 => ZScriptValue.FromInt((int)Math.Clamp(p.ScriptLastPitchInput * (32768.0 / Math.PI), -32767, 32767)),
+                    3 => ZScriptValue.FromInt((int)Math.Clamp(p.ScriptLastYawInput * (32768.0 / Math.PI), -32767, 32767)),
+                    4 => ZScriptValue.Zero,
+                    5 => ZScriptValue.FromInt(p.ScriptForwardMove),
+                    6 => ZScriptValue.FromInt(p.ScriptSideMove),
+                    7 => ZScriptValue.FromInt((ComputeButtons() & 4) != 0 ? 12800 : 0),
+                    _ => ZScriptValue.Zero
+                };
             }, ("inputnum", ZScriptType.Int, null));
 
         // Multi-layer PSprite bindings synced with Player.WeaponOffset (layer 1) and Weapon.OverlayMeta (overlay layers)
@@ -564,16 +574,7 @@ public static partial class ZScriptNativeRegistry
                 rc = 0;
                 var (p, layer) = GetPSpriteHost(self);
                 var w = p?.AnimationWeapon ?? p?.Weapon;
-                if (w == null) return;
-                if (layer == 1000)
-                {
-                    w.FlashState.SetState(p!, w.Definition, "NULL", warn: false);
-                }
-                else if (layer != 1)
-                {
-                    w.Overlays?.Remove(layer);
-                    w.OverlayMeta?.Remove(layer);
-                }
+                w?.RemoveOverlay(layer);
             });
 
         _ = actorCls;
@@ -608,28 +609,7 @@ public static partial class ZScriptNativeRegistry
     private static void SetPSpriteState(Player p, int layer, EntityFrame? frame)
     {
         var w = p.AnimationWeapon ?? p.Weapon;
-        if (w == null) return;
-        if (frame == null)
-        {
-            if (layer != 1 && layer != 1000)
-                w.Overlays?.Remove(layer);
-            return;
-        }
-        if (layer == 1)
-        {
-            w.FrameState.SetState(p, frame);
-        }
-        else if (layer == 1000)
-        {
-            w.SetFlashState(frame);
-        }
-        else
-        {
-            w.Overlays ??= new Dictionary<int, FrameState>();
-            var ov = w.Overlays.TryGetValue(layer, out var existing) ? existing : new FrameState(FrameStateOptions.PlayerSprite);
-            ov.SetState(p, frame);
-            w.Overlays[layer] = ov;
-        }
+        w?.SetOverlayFrame(layer, frame);
     }
 
     private static void RegisterExtendedPlayerAndIteratorBindings(
@@ -654,13 +634,14 @@ public static partial class ZScriptNativeRegistry
             }, ("id", ZScriptType.Int, ZScriptValue.FromInt(1)));
 
         // ThinkerIterator.Reinit & ActorIterator.Reinit
-        AddMethod(thinkerIterCls, "Reinit", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.None,
+        var thinkerReinitMethod = AddMethod(thinkerIterCls, "Reinit", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, _, _, out rc) =>
             {
                 rc = 0;
                 if (self?.NativeHost is ZScriptObjectEnumerator en)
                     en.Reset();
             });
+        thinkerReinitMethod.FastKind = ZScriptNativeMethodFastKind.ThinkerIteratorReinit;
 
         AddMethod(actorIterCls, "Reinit", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, _, _, out rc) =>

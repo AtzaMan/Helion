@@ -202,9 +202,8 @@ public partial class DecorateParser
             m_currentDefinition.Flags.Weapon.NoDeathInput = flagValue;
             break;
         case "NOAUTOSWITCHTO":
-            m_currentDefinition.Flags.Weapon.NoAutoSwitchTo = flagValue;
-            break;
         case "NO_AUTO_SWITCH":
+            m_currentDefinition.Flags.Weapon.NoAutoSwitchTo = flagValue;
             break;
         case "POWEREDUP":
             m_currentDefinition.Flags.Weapon.PoweredUp = flagValue;

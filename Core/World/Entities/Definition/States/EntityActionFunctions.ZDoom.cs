@@ -240,6 +240,51 @@ public static partial class EntityActionFunctions
         func == ZD_JumpIfHigherOrLower ||
         func == ZD_JumpIfInTargetLOS;
 
+    internal static bool IsMasterPointerAction(ActionFunction? func) =>
+        func == ZD_JumpIfMasterCloser ||
+        func == ZD_FaceMaster ||
+        func == ZD_DamageMaster ||
+        func == ZD_KillMaster ||
+        func == ZD_RaiseMaster ||
+        func == ZD_RemoveMaster;
+
+    internal static bool IsMasterSleepSafeFrame(EntityFrame frame)
+    {
+        if (frame.ScriptAction != null || frame.ScriptActionMethod != null)
+            return false;
+        var func = frame.ActionFunction;
+        if (func == null)
+            return true;
+        if (func != ZD_JumpIf &&
+            func != ZD_JumpIfHealthLower &&
+            func != ZD_JumpIfInventory &&
+            func != ZD_JumpIfMasterCloser &&
+            func != ZD_Warp &&
+            func != ZD_FaceMaster)
+            return false;
+
+        var args = frame.Args;
+        for (int i = 0; i < args.Count; i++)
+        {
+            string raw = args.GetString(i);
+            if (string.IsNullOrEmpty(raw))
+                continue;
+            if (raw.Contains("random", StringComparison.OrdinalIgnoreCase) ||
+                raw.Contains("acs_", StringComparison.OrdinalIgnoreCase) ||
+                raw.Contains("callacs", StringComparison.OrdinalIgnoreCase) ||
+                raw.Contains("gametic", StringComparison.OrdinalIgnoreCase) ||
+                raw.Contains("leveltime", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        if (func == ZD_Warp)
+        {
+            if (args.Count == 0 || args.EvalInt(0, null, 0) != 4) // AAPTR_MASTER == 4
+                return false;
+        }
+        return true;
+    }
+
     private static bool GiveActorInventory(Entity entity, string itemName, int amount)
     {
         if (string.IsNullOrEmpty(itemName) || amount <= 0)
@@ -302,6 +347,8 @@ public static partial class EntityActionFunctions
             return true;
 
         entity.GiveActorInventory(def, itemName, amount);
+        if (entity.MasterChildHead != null)
+            entity.WakeSleepingMasterChildren();
         return true;
     }
 
@@ -314,12 +361,25 @@ public static partial class EntityActionFunctions
         int takeAmount = amount <= 0 ? int.MaxValue : amount;
 
         var player = ResolveActionPlayer(entity);
-        if (player != null)
+        var zrt = WorldStatic.World.ZScriptRuntime;
+        if (zrt != null)
+        {
+            // Decrement ZScript inventory before native Player.Inventory.Remove so stacked weapon
+            // ScriptInstances compare against the pre-decrement Weapon.Amount (e.g. throwing 1 of 2 PB_Axe copies).
+            zrt.TakeScriptInventory(player ?? entity, itemName, takeAmount, includeNativePlayerInventory: true);
+        }
+        else if (player != null)
+        {
             player.Inventory.Remove(itemName, takeAmount);
+        }
         else
+        {
             entity.TakeActorInventory(itemName, takeAmount);
+        }
 
-        WorldStatic.World.ZScriptRuntime?.TakeScriptInventory(player ?? entity, itemName, takeAmount, includeNativePlayerInventory: false);
+        var targetEnt = player ?? entity;
+        if (targetEnt.MasterChildHead != null)
+            targetEnt.WakeSleepingMasterChildren();
     }
 
     private static bool RequestStateJump(Entity entity, FrameArgs args, int stateArgIndex)
@@ -399,6 +459,12 @@ public static partial class EntityActionFunctions
 
     private static bool TryResolveStateLabelIndex(EntityDefinition def, string label, out int idx)
     {
+        if (label.Equals("Null", StringComparison.OrdinalIgnoreCase))
+        {
+            idx = Constants.NullFrameIndex;
+            return true;
+        }
+
         if (def.States.Labels.TryGetValue(label, out idx))
             return true;
 
@@ -531,9 +597,7 @@ public static partial class EntityActionFunctions
         if ((selector & 1) != 0) // AAPTR_NULL
             return null;
         if ((selector & 2) != 0) // AAPTR_TARGET
-            return entity.Flags.Missile()
-                ? (entity.Owner() ?? entity.Target())
-                : (entity.Target() ?? entity.Owner());
+            return entity.Target() ?? entity.Owner();
         if ((selector & 4) != 0) // AAPTR_MASTER
             return entity.Master();
         if ((selector & 8) != 0) // AAPTR_TRACER
@@ -825,7 +889,13 @@ public static partial class EntityActionFunctions
         }
     }
 
-    private static void ZD_FireCustomMissile(Entity entity)
+    private static void ZD_FireCustomMissile(Entity entity) =>
+        FireCustomMissileFromArgs(entity, legacyPitchSign: true);
+
+    private static void ZD_FireProjectile(Entity entity) =>
+        FireCustomMissileFromArgs(entity, legacyPitchSign: false);
+
+    private static void FireCustomMissileFromArgs(Entity entity, bool legacyPitchSign)
     {
         var player = entity.PlayerObj;
         if (player == null)
@@ -836,10 +906,6 @@ public static partial class EntityActionFunctions
             return;
 
         string missileType = args.GetString(0);
-        var projDef = WorldStatic.EntityManager.DefinitionComposer.GetByName(missileType);
-        if (projDef == null)
-            return;
-
         double angleDeg = args.Count > 1 ? args.EvalDouble(1, entity, 0.0) : 0.0;
         bool useAmmo = args.Count <= 2 || args.EvalBool(2, entity, true);
         double spawnOfsXy = args.Count > 3 ? args.EvalDouble(3, entity, 0.0) : 0.0;
@@ -847,14 +913,39 @@ public static partial class EntityActionFunctions
         int flags = args.Count > 5 ? args.EvalInt(5, entity, 0) : 0;
         double pitchDeg = args.Count > 6 ? args.EvalDouble(6, entity, 0.0) : 0.0;
 
+        FirePlayerProjectile(player, missileType, angleDeg, useAmmo, spawnOfsXy, spawnHeight, flags, pitchDeg, legacyPitchSign, out _);
+    }
+
+    public static Entity? FirePlayerProjectile(
+        Player player,
+        string missileType,
+        double angleDeg,
+        bool useAmmo,
+        double spawnOfsXy,
+        double spawnHeight,
+        int flags,
+        double pitchDeg,
+        bool legacyPitchSign,
+        out Entity? autoAimEntity)
+    {
+        autoAimEntity = null;
+        if (string.IsNullOrEmpty(missileType))
+            return null;
+
+        var projDef = WorldStatic.EntityManager.DefinitionComposer.GetByName(missileType);
+        if (projDef == null)
+            return null;
+
         if (useAmmo && !player.CheckAmmo(player.Weapon?.IsAltFire == true))
-            return;
+            return null;
         ConsumeWeaponAmmoIfRequested(player, useAmmo);
 
         bool aimAtAngle = (flags & 1) != 0;   // FPF_AIMATANGLE
         bool autoAim = (flags & 4) == 0 && WorldStatic.World.Config.Game.AutoAim; // FPF_NOAUTOAIM = 4
         double baseAngle = aimAtAngle ? player.AngleRadians + angleDeg * DegToRad : player.AngleRadians;
         double addAngle = aimAtAngle ? 0.0 : angleDeg * DegToRad;
+        // Legacy DECORATE A_FireCustomMissile uses +pitch = up; modern ZDoom A_FireProjectile uses +pitch = down.
+        double addPitchRad = (legacyPitchSign ? pitchDeg : -pitchDeg) * DegToRad;
         var proj = WorldStatic.World.FireProjectile(
             player,
             baseAngle,
@@ -862,17 +953,26 @@ public static partial class EntityActionFunctions
             Constants.EntityShootDistance,
             autoAim,
             projDef,
-            out _,
+            out autoAimEntity,
             addAngle: addAngle,
-            addPitch: pitchDeg * DegToRad,
+            addPitch: addPitchRad,
             zOffset: spawnHeight);
-        if (proj != null && spawnOfsXy != 0.0)
+        if (proj != null && !proj.IsDisposed)
         {
-            double rightAngle = player.AngleRadians - MathHelper.HalfPi;
-            proj.Position.X += Math.Cos(rightAngle) * spawnOfsXy;
-            proj.Position.Y += Math.Sin(rightAngle) * spawnOfsXy;
-            proj.PrevPosition = proj.Position;
+            if ((flags & 2) != 0) // FPF_TRANSFERTRANSLATION
+            {
+                proj.Properties.ColormapIndex = player.Properties.ColormapIndex;
+                proj.ScriptTranslation = player.ScriptTranslation;
+            }
+            if (spawnOfsXy != 0.0)
+            {
+                double rightAngle = player.AngleRadians - MathHelper.HalfPi;
+                proj.Position.X += Math.Cos(rightAngle) * spawnOfsXy;
+                proj.Position.Y += Math.Sin(rightAngle) * spawnOfsXy;
+                proj.PrevPosition = proj.Position;
+            }
         }
+        return proj;
     }
 
     private static void ZD_RailAttack(Entity entity)
@@ -888,16 +988,23 @@ public static partial class EntityActionFunctions
         string color1 = args.Count > 3 ? args.GetString(3) : string.Empty;
         string color2 = args.Count > 4 ? args.GetString(4) : string.Empty;
         int flags = args.Count > 5 ? args.EvalInt(5, entity, 0) : 0;
+        double maxDiff = args.Count > 6 ? args.EvalDouble(6, entity, 0.0) : 0.0;
         string puffName = args.Count > 7 ? args.GetString(7) : string.Empty;
         double spreadHorz = args.Count > 8 ? args.EvalDouble(8, entity, 0.0) : 0.0;
         double spreadVert = args.Count > 9 ? args.EvalDouble(9, entity, 0.0) : 0.0;
         double range = args.Count > 10 && args.EvalDouble(10, entity, 0.0) > 0
             ? args.EvalDouble(10, entity, Constants.ZDoomPlayerShootDistance)
             : Constants.ZDoomPlayerShootDistance;
+        int duration = args.Count > 11 ? args.EvalInt(11, entity, 0) : 0;
+        double sparsity = args.Count > 12 ? args.EvalDouble(12, entity, 1.0) : 1.0;
+        string spawnClass = args.Count > 14 ? args.GetString(14) : string.Empty;
+        double spawnOfsZ = args.Count > 15 ? args.EvalDouble(15, entity, 0.0) : 0.0;
 
         bool silent = (flags & 1) != 0;          // RGF_SILENT
         bool noPiercing = (flags & 2) != 0;      // RGF_NOPIERCING
         bool explicitAngle = (flags & 4) != 0;   // RGF_EXPLICITANGLE
+        bool fullbright = (flags & 8) != 0;      // RGF_FULLBRIGHT
+        bool centerZ = (flags & 16) != 0;        // RGF_CENTERZ
         bool noRandomPuffZ = (flags & 32) != 0;  // RGF_NORANDOMPUFFZ
 
         if (useAmmo && !player.CheckAmmo(player.Weapon?.IsAltFire == true))
@@ -918,11 +1025,20 @@ public static partial class EntityActionFunctions
             ? pitch - spreadVert * DegToRad
             : pitch + (WorldStatic.Random.NextDiff() / 255.0) * spreadVert * DegToRad;
 
+        // Match GZDoom P_RailAttack: shootz = Center() - FloatSpeed + offset_z (+ AttackOffset if !RGF_CENTERZ).
+        double floatSpeed = player.Properties.FloatSpeed > 0 ? player.Properties.FloatSpeed : 4.0;
+        double effectiveOfsZ = spawnOfsZ - floatSpeed - (centerZ ? (player.HitscanAttackPos.Z - player.CenterPoint.Z) : 0.0);
+
+        var railColor = ParseRailColor(color2) ?? ParseRailColor(color1);
+        bool hasSpawnClass = !string.IsNullOrEmpty(spawnClass) && !spawnClass.Equals("none", StringComparison.OrdinalIgnoreCase);
         var opts = HitScanOptions.DrawRail | (noPiercing ? HitScanOptions.Default : HitScanOptions.PassThroughEntities);
-        var railColor = ParseRailColor(color2) ?? ParseRailColor(color1) ?? new Vec3F(0.2f, 0.5f, 1f);
         var customPuff = ResolveOptionalPuff(puffName);
         WorldStatic.World.FireHitscan(player, ang, pitch, range, Math.Max(0, dmg), opts,
-            customPuff: customPuff, noRandomPuffZ: noRandomPuffZ, railColor: railColor, spawnOffsetXY: spawnOfsXy);
+            customPuff: customPuff, noRandomPuffZ: noRandomPuffZ, railColor: railColor,
+            spawnOffsetXY: spawnOfsXy, spawnOffsetZ: effectiveOfsZ,
+            railDuration: duration, railSpawnClass: hasSpawnClass ? spawnClass : null,
+            railSparsity: sparsity, railMaxDiff: maxDiff, railFullbright: fullbright,
+            suppressDefaultRailColor: !railColor.HasValue);
     }
 
     private static void ZD_AlertMonsters(Entity entity)
@@ -1055,8 +1171,12 @@ public static partial class EntityActionFunctions
     private static void InvokeCustomMissileAction(Entity entity, int extraFlags)
     {
         var args = GetActionArgs(entity);
-        string missileType = args.Count > 0 ? args.GetString(0) : (entity.Definition.Properties.MissileType ?? string.Empty);
-        if (string.IsNullOrEmpty(missileType))
+        EntityDefinition? projDef = args.Count > 0
+            ? args.GetCachedEntityDefinition(0, WorldStatic.EntityManager.DefinitionComposer)
+            : (!string.IsNullOrEmpty(entity.Definition.Properties.MissileType)
+                ? WorldStatic.EntityManager.DefinitionComposer.GetByName(entity.Definition.Properties.MissileType)
+                : null);
+        if (projDef == null)
             return;
 
         double defaultMissileHeight = entity.Definition.Properties.MissileHeight > 0 ? entity.Definition.Properties.MissileHeight : 32.0;
@@ -1066,7 +1186,7 @@ public static partial class EntityActionFunctions
         int flags = (args.Count > 4 ? args.EvalInt(4, entity, 0) : 0) | extraFlags;
         double pitchDeg = args.Count > 5 ? args.EvalDouble(5, entity, 0.0) : 0.0;
 
-        SpawnCustomMissile(entity, missileType, spawnHeight, spawnOfsXy, angleDeg, flags, pitchDeg);
+        SpawnCustomMissile(entity, projDef, spawnHeight, spawnOfsXy, angleDeg, flags, pitchDeg);
     }
 
     public static Entity? SpawnCustomMissile(
@@ -1083,6 +1203,21 @@ public static partial class EntityActionFunctions
 
         var projDef = WorldStatic.EntityManager.DefinitionComposer.GetByName(missileType);
         if (projDef == null)
+            return null;
+
+        return SpawnCustomMissile(entity, projDef, spawnHeight, spawnOfsXy, angleDeg, flags, pitchDeg);
+    }
+
+    private static Entity? SpawnCustomMissile(
+        Entity entity,
+        EntityDefinition projDef,
+        double spawnHeight,
+        double spawnOfsXy,
+        double angleDeg,
+        int flags,
+        double pitchDeg)
+    {
+        if (entity == null || entity.IsDisposed || entity.Definition == null)
             return null;
 
         double defaultMissileHeight = entity.Definition.Properties.MissileHeight > 0 ? entity.Definition.Properties.MissileHeight : 32.0;
@@ -1335,16 +1470,23 @@ public static partial class EntityActionFunctions
         string color2 = args.Count > 3 ? args.GetString(3) : string.Empty;
         int flags = args.Count > 4 ? args.EvalInt(4, entity, 0) : 0;
         bool aim = args.Count > 5 && args.EvalBool(5, entity, false);
+        double maxDiff = args.Count > 6 ? args.EvalDouble(6, entity, 0.0) : 0.0;
         string puffName = args.Count > 7 ? args.GetString(7) : string.Empty;
         double spreadHorz = args.Count > 8 ? args.EvalDouble(8, entity, 0.0) : 0.0;
         double spreadVert = args.Count > 9 ? args.EvalDouble(9, entity, 0.0) : 0.0;
         double range = args.Count > 10 && args.EvalDouble(10, entity, 0.0) > 0
             ? args.EvalDouble(10, entity, Constants.ZDoomPlayerShootDistance)
             : Constants.ZDoomPlayerShootDistance;
+        int duration = args.Count > 11 ? args.EvalInt(11, entity, 0) : 0;
+        double sparsity = args.Count > 12 ? args.EvalDouble(12, entity, 1.0) : 1.0;
+        string spawnClass = args.Count > 14 ? args.GetString(14) : string.Empty;
+        double spawnOfsZ = args.Count > 15 ? args.EvalDouble(15, entity, 0.0) : 0.0;
 
         bool silent = (flags & 1) != 0;
         bool noPiercing = (flags & 2) != 0;
         bool explicitAngle = (flags & 4) != 0;
+        bool fullbright = (flags & 8) != 0;
+        bool centerZ = (flags & 16) != 0;
         bool noRandomPuffZ = (flags & 32) != 0;
 
         if (aim || target != null)
@@ -1360,11 +1502,19 @@ public static partial class EntityActionFunctions
             ? pitch - spreadVert * DegToRad
             : pitch + (WorldStatic.Random.NextDiff() / 255.0) * spreadVert * DegToRad;
 
+        double floatSpeed = entity.Properties.FloatSpeed > 0 ? entity.Properties.FloatSpeed : 4.0;
+        double effectiveOfsZ = spawnOfsZ - floatSpeed - (centerZ ? (entity.HitscanAttackPos.Z - entity.CenterPoint.Z) : 0.0);
+
+        var railColor = ParseRailColor(color2) ?? ParseRailColor(color1);
+        bool hasSpawnClass = !string.IsNullOrEmpty(spawnClass) && !spawnClass.Equals("none", StringComparison.OrdinalIgnoreCase);
         var opts = HitScanOptions.DrawRail | (noPiercing ? HitScanOptions.Default : HitScanOptions.PassThroughEntities);
-        var railColor = ParseRailColor(color2) ?? ParseRailColor(color1) ?? new Vec3F(1f, 0.2f, 0.2f);
         var customPuff = ResolveOptionalPuff(puffName);
         WorldStatic.World.FireHitscan(entity, ang, pitch, range, Math.Max(0, dmg), opts,
-            customPuff: customPuff, noRandomPuffZ: noRandomPuffZ, railColor: railColor, spawnOffsetXY: spawnOfsXy);
+            customPuff: customPuff, noRandomPuffZ: noRandomPuffZ, railColor: railColor,
+            spawnOffsetXY: spawnOfsXy, spawnOffsetZ: effectiveOfsZ,
+            railDuration: duration, railSpawnClass: hasSpawnClass ? spawnClass : null,
+            railSparsity: sparsity, railMaxDiff: maxDiff, railFullbright: fullbright,
+            suppressDefaultRailColor: !railColor.HasValue);
     }
 
     private static void ZD_MonsterRefire(Entity entity)
@@ -1721,8 +1871,12 @@ public static partial class EntityActionFunctions
         if (args.Count < 2)
             return;
 
+        Entity? target = args.Count > 2 ? ResolveDecoratePointer(entity, args.EvalInt(2, entity, 0)) : entity;
+        if (target == null || target.IsDisposed)
+            return;
+
         int threshold = args.EvalInt(0, entity, 0);
-        if (entity.Health < threshold)
+        if (target.Health < threshold)
             RequestStateJump(entity, args, 1);
     }
 
@@ -1809,12 +1963,11 @@ public static partial class EntityActionFunctions
         if (args.Count == 0)
             return;
 
-        string type = args.GetString(0);
-        double dist = args.Count > 1 ? args.EvalDouble(1, entity, 0.0) : 0.0;
-        double zheight = args.Count > 2 ? args.EvalDouble(2, entity, 0.0) : 0.0;
-        var def = WorldStatic.EntityManager.DefinitionComposer.GetByName(type);
+        var def = args.GetCachedEntityDefinition(0, WorldStatic.EntityManager.DefinitionComposer);
         if (def == null)
             return;
+        double dist = args.Count > 1 ? args.EvalDouble(1, entity, 0.0) : 0.0;
+        double zheight = args.Count > 2 ? args.EvalDouble(2, entity, 0.0) : 0.0;
 
         var owner = ResolveOriginator(entity.Owner()) ?? entity;
         var pos = new Vec3D(
@@ -2108,7 +2261,7 @@ public static partial class EntityActionFunctions
         "BOUNCEONWALLS" => (entity.ZDoomFlags & ZDoomEntityFlags.BounceOnWalls) != 0,
         "BOUNCEONFLOORS" => (entity.ZDoomFlags & ZDoomEntityFlags.BounceOnFloors) != 0,
         "BOUNCEONCEILINGS" => entity.BounceOnCeilings,
-        "BOUNCEONACTORS" => (entity.ZDoomFlags & ZDoomEntityFlags.BounceOnActors) != 0,
+        "BOUNCEONACTORS" or "ALLOWBOUNCEONACTORS" => (entity.ZDoomFlags & ZDoomEntityFlags.BounceOnActors) != 0,
         "FOILINVUL" => (entity.ZDoomFlags & ZDoomEntityFlags.FoilInvul) != 0,
         "FOILBUDDHA" => (entity.ZDoomFlags & ZDoomEntityFlags.FoilBuddha) != 0,
         "NOICEDEATH" => (entity.ZDoomFlags & ZDoomEntityFlags.NoIceDeath) != 0,
@@ -2150,7 +2303,7 @@ public static partial class EntityActionFunctions
         "THRUGHOST" or "SKYEXPLODE" or "BLOODLESSIMPACT" or "FORCEPAIN" or "PAINLESS" or
         "LOOKALLAROUND" or "NOINTERACTION" or "CANNOTPUSH" or "HITTRACER" or "HITMASTER" or
         "HITTARGET" or "BOUNCEONWALLS" or "BOUNCEONFLOORS" or "BOUNCEONCEILINGS" or
-        "BOUNCEONACTORS" or "FOILINVUL" or "FOILBUDDHA" or "NOICEDEATH" or "MOVEWITHSECTOR" or
+        "BOUNCEONACTORS" or "ALLOWBOUNCEONACTORS" or "FOILINVUL" or "FOILBUDDHA" or "NOICEDEATH" or "MOVEWITHSECTOR" or
         "NOBLOCKMONST" or "FORCERADIUSDMG" or "USEBOUNCESTATE" or "NOHATEPLAYERS" => true,
         _ => false
     };
@@ -2258,10 +2411,11 @@ public static partial class EntityActionFunctions
             case "HITTRACER": SetZDFlag(entity, ZDoomEntityFlags.HitTracer, set); return true;
             case "HITMASTER": SetZDFlag(entity, ZDoomEntityFlags.HitMaster, set); return true;
             case "HITTARGET": SetZDFlag(entity, ZDoomEntityFlags.HitTarget, set); return true;
-            case "BOUNCEONWALLS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnWalls, set); return true;
-            case "BOUNCEONFLOORS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnFloors, set); return true;
-            case "BOUNCEONCEILINGS": entity.BounceOnCeilings = set; return true;
-            case "BOUNCEONACTORS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnActors, set); return true;
+            case "BOUNCEONWALLS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnWalls, set); entity.RefreshZDoomBounceActive(); return true;
+            case "BOUNCEONFLOORS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnFloors, set); entity.RefreshZDoomBounceActive(); return true;
+            case "BOUNCEONCEILINGS": entity.BounceOnCeilings = set; entity.RefreshZDoomBounceActive(); return true;
+            case "BOUNCEONACTORS":
+            case "ALLOWBOUNCEONACTORS": SetZDFlag(entity, ZDoomEntityFlags.BounceOnActors, set); entity.RefreshZDoomBounceActive(); return true;
             case "FOILINVUL": SetZDFlag(entity, ZDoomEntityFlags.FoilInvul, set); return true;
             case "FOILBUDDHA": SetZDFlag(entity, ZDoomEntityFlags.FoilBuddha, set); return true;
             case "NOICEDEATH": SetZDFlag(entity, ZDoomEntityFlags.NoIceDeath, set); return true;
@@ -3388,20 +3542,59 @@ public static partial class EntityActionFunctions
 
         if (!testOnly)
         {
-            mover.UnlinkFromWorld();
-            mover.Position = newPos;
+            bool posChanged = mover.Position != newPos;
+            bool angleChanged = mover.AngleRadians != newAng;
             mover.AngleRadians = newAng;
+            bool pitchChanged = false;
             if (copyPitch)
-                mover.PitchRadians = Math.Clamp(anchor.PitchRadians - pitchArg * DegToRad, -1.45, 1.45);
+            {
+                double nextPitch = Math.Clamp(anchor.PitchRadians - pitchArg * DegToRad, -1.45, 1.45);
+                pitchChanged = mover.PitchRadians != nextPitch;
+                mover.PitchRadians = nextPitch;
+            }
             else if (args.Count > 9)
-                mover.PitchRadians = Math.Clamp(-pitchArg * DegToRad, -1.45, 1.45);
+            {
+                double nextPitch = Math.Clamp(-pitchArg * DegToRad, -1.45, 1.45);
+                pitchChanged = mover.PitchRadians != nextPitch;
+                mover.PitchRadians = nextPitch;
+            }
             if (stop)
                 mover.Velocity = Vec3D.Zero;
             else if (copyVelocity)
                 mover.Velocity = anchor.Velocity;
-            if (!interpolate)
-                mover.ResetInterpolation();
-            WorldStatic.World.Link(mover);
+
+            if (posChanged)
+            {
+                if ((mover.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0 &&
+                    mover.Flags.NoBlockmap() && mover.Flags.NoClip() && mover.Flags.NoGravity() &&
+                    mover.RenderBlock >= 0 && mover.Id >= 0)
+                {
+                    bool xyChanged = mover.Position.X != newPos.X || mover.Position.Y != newPos.Y;
+                    mover.Position = newPos;
+                    if (!interpolate)
+                        mover.ResetInterpolation();
+                    if (xyChanged)
+                        WorldStatic.World.PhysicsManager.RelinkNoInteraction(mover, wake: false);
+                }
+                else
+                {
+                    mover.UnlinkFromWorld();
+                    mover.Position = newPos;
+                    if (!interpolate)
+                        mover.ResetInterpolation();
+                    WorldStatic.World.Link(mover);
+                }
+            }
+            else if (!interpolate)
+            {
+                bool interpChanged = angleChanged || pitchChanged ||
+                    mover.PrevPosition != mover.Position ||
+                    mover.PrevAngleRadians != mover.AngleRadians ||
+                    mover.PrevPitchRadians != mover.PitchRadians ||
+                    mover.PrevRollRadians != mover.RollRadians;
+                if (interpChanged)
+                    mover.ResetInterpolation();
+            }
         }
 
         if (args.Count > 6)

@@ -387,8 +387,9 @@ public partial class Entity
             return;
         }
 
+        int moveMult = WorldStatic.SlowTickEnabled ? SlowTickMoveMultiplier : 1;
         var speed = (ClosetFlags & ClosetFlags.ClosetChase) != 0 ? ClosetChaseSpeed :
-            Math.Clamp(MonsterMovementSpeed * SlowTickMoveMultiplier, -128, 128);
+            Math.Clamp(MonsterMovementSpeed * moveMult, -128, 128);
 
         if (moveFactor.Friction < Constants.DefaultFriction)
         {
@@ -582,7 +583,7 @@ public partial class Entity
         if (MaxTargetRange > 0 && distance > MaxTargetRange)
             return false;
 
-        if (SlowTickMultiplier > 0)
+        if (WorldStatic.SlowTickEnabled && SlowTickMultiplier > 1)
             distance /= SlowTickMultiplier;
 
         distance = Math.Min(distance, MinMissileChance);

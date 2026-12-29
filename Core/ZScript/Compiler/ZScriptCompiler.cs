@@ -702,6 +702,7 @@ public sealed class ZScriptCompiler
             cls.HasCustomDie = HasScriptOverride(cls, "Die");
             cls.HasCustomCanCollideWith = HasScriptOverride(cls, "CanCollideWith");
             cls.HasCustomSpecialMissileHit = HasScriptOverride(cls, "SpecialMissileHit");
+            cls.HasCustomSpecialBounceHit = HasScriptOverride(cls, "SpecialBounceHit");
             cls.HasCustomTouch = HasScriptOverride(cls, "Touch");
             cls.HasCustomUsed = HasScriptOverride(cls, "Used");
             cls.HasCustomCanRaise = HasScriptOverride(cls, "CanRaise");
@@ -1034,7 +1035,7 @@ public sealed class ZScriptCompiler
 
     private ZScriptArray BuildStaticConstArray(ZScriptType elemType, ArrayInitializerExpr init, ZScriptClass? cls)
     {
-        var arr = new ZScriptArray(elemType);
+        var arr = new ZScriptArray(elemType) { IsConst = true };
         foreach (var elem in init.Elements)
         {
             if (elem is ArrayInitializerExpr nested)

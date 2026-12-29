@@ -580,6 +580,23 @@ namespace Helion.World.Entities.Definition.States
             return count;
         }
 
+        private static double EvalCheckInventoryHelper(Entity? entity, string item, int reqAmount)
+        {
+            if (entity == null || string.IsNullOrEmpty(item))
+                return 0.0;
+            int owned = (int)EvalCountInvHelper(entity, item);
+            if (reqAmount <= 0)
+            {
+                var composer = WorldStatic.World?.EntityManager.DefinitionComposer;
+                var def = composer?.GetAmmoDefinition(item) ?? composer?.GetByName(item);
+                int max = def != null && entity.PlayerObj != null && def.IsType(Inventories.Inventory.AmmoClassName)
+                    ? entity.PlayerObj.GetAmmoCapacity(def)
+                    : (def?.Properties.Inventory.MaxAmount ?? 1);
+                return owned >= Math.Max(1, max) ? 1.0 : 0.0;
+            }
+            return owned >= reqAmount ? 1.0 : 0.0;
+        }
+
         private static double EvalGetAmmoCapacityHelper(Entity? entity, string item)
         {
             if (entity == null || string.IsNullOrEmpty(item))
@@ -611,17 +628,21 @@ namespace Helion.World.Entities.Definition.States
 
         private static Entity? ResolveExprPointerHelper(Entity? entity, int ptr)
         {
-            if (entity == null) return null;
-            return ptr switch
+            if (entity == null || entity.IsDisposed)
+                return null;
+            Entity? resolved = ptr switch
             {
                 0 => entity,
                 1 => null,
-                2 => entity.Target(),
+                2 => entity.Flags.Missile() ? (entity.Target() ?? entity.Owner()) : entity.Target(),
                 4 => entity.Master(),
                 8 => entity.Tracer(),
-                64 => entity.World.Player,
+                16 or 32768 => entity.PlayerObj?.CrosshairTarget.Get(),
+                64 => entity.World.EntityManager.GetRealPlayer(0) ?? entity.World.Player,
+                16384 => entity.Flags.Friendly() ? entity.World.Player : null,
                 _ => entity
             };
+            return resolved != null && !resolved.IsDisposed ? resolved : null;
         }
 
         private static double EvalGetZAtHelper(Entity? entity, double px, double py, double angDeg, int flags)
@@ -1177,11 +1198,61 @@ namespace Helion.World.Entities.Definition.States
                 if (upper is "COUNTINV" or "CHECKINVENTORY" or "FINDINVENTORY")
                 {
                     string item = ReadStringOrIdent();
+                    bool hasSecondArg = false;
+                    var secondExpr = new CompiledExpr(0.0);
+                    bool hasThirdArg = false;
+                    var thirdExpr = new CompiledExpr(0.0);
+
+                    if (MatchSingle(','))
+                    {
+                        hasSecondArg = true;
+                        secondExpr = ParseOr();
+                        if (upper == "CHECKINVENTORY" && MatchSingle(','))
+                        {
+                            hasThirdArg = true;
+                            thirdExpr = ParseOr();
+                        }
+                    }
+
                     while (m_pos < m_s.Length && !MatchSingle(')'))
                         m_pos++;
                     if (string.IsNullOrEmpty(item))
                         return new CompiledExpr(0.0);
-                    return new CompiledExpr(e => EvalCountInvHelper(e, item));
+
+                    if (upper == "CHECKINVENTORY" && hasSecondArg)
+                    {
+                        if (!hasThirdArg)
+                        {
+                            if (secondExpr.IsConst)
+                            {
+                                int constCount = (int)secondExpr.ConstVal;
+                                return new CompiledExpr(e => EvalCheckInventoryHelper(e, item, constCount));
+                            }
+                            var countFn = secondExpr.ToFunc();
+                            return new CompiledExpr(e => EvalCheckInventoryHelper(e, item, (int)countFn(e)));
+                        }
+
+                        if (secondExpr.IsConst && thirdExpr.IsConst)
+                        {
+                            int constCount = (int)secondExpr.ConstVal;
+                            int constPtr = (int)thirdExpr.ConstVal;
+                            return new CompiledExpr(e => EvalCheckInventoryHelper(ResolveExprPointerHelper(e, constPtr), item, constCount));
+                        }
+                        var cntFn = secondExpr.ToFunc();
+                        var ptrFn = thirdExpr.ToFunc();
+                        return new CompiledExpr(e => EvalCheckInventoryHelper(ResolveExprPointerHelper(e, (int)ptrFn(e)), item, (int)cntFn(e)));
+                    }
+
+                    if (!hasSecondArg)
+                        return new CompiledExpr(e => EvalCountInvHelper(e, item));
+
+                    if (secondExpr.IsConst)
+                    {
+                        int constPtr = (int)secondExpr.ConstVal;
+                        return new CompiledExpr(e => EvalCountInvHelper(ResolveExprPointerHelper(e, constPtr), item));
+                    }
+                    var pFn = secondExpr.ToFunc();
+                    return new CompiledExpr(e => EvalCountInvHelper(ResolveExprPointerHelper(e, (int)pFn(e)), item));
                 }
 
                 if (upper == "GETAMMOCAPACITY")
@@ -2238,25 +2309,27 @@ namespace Helion.World.Entities.Definition.States
                 {
                     string item = ReadStringOrIdent();
                     int ptr = 0;
-                    if (upper == "COUNTINV" && MatchSingle(','))
-                        ptr = (int)ParseOr().ToDouble();
-                    else if (upper == "CHECKINVENTORY" && MatchSingle(','))
+                    bool hasCountThreshold = false;
+                    int reqCount = 1;
+                    if (upper == "CHECKINVENTORY" && MatchSingle(','))
                     {
-                        _ = ParseOr(); // count threshold ignored here; return actual count or bool?
+                        hasCountThreshold = true;
+                        reqCount = (int)ParseOr().ToDouble();
                         if (MatchSingle(','))
                             ptr = (int)ParseOr().ToDouble();
+                    }
+                    else if (MatchSingle(','))
+                    {
+                        ptr = (int)ParseOr().ToDouble();
                     }
                     while (m_pos < m_s.Length && !MatchSingle(')'))
                         m_pos++;
                     var checkEnt = ResolveExprPointer(m_entity, ptr);
                     if (checkEnt == null || string.IsNullOrEmpty(item))
                         return new DecorateVal(0.0);
-                    int count = checkEnt.PlayerObj != null
-                        ? checkEnt.PlayerObj.Inventory.CheckInventory(item)
-                        : checkEnt.GetActorInventoryCount(item);
-                    if (count == 0)
-                        count = ZScriptWorldRuntime.CountScriptInventory(checkEnt, item);
-                    return new DecorateVal(count);
+                    return new DecorateVal(hasCountThreshold
+                        ? EvalCheckInventoryHelper(checkEnt, item, reqCount)
+                        : EvalCountInvHelper(checkEnt, item));
                 }
 
                 if (upper == "GETAMMOCAPACITY")
@@ -2483,20 +2556,8 @@ namespace Helion.World.Entities.Definition.States
                 return result;
             }
 
-            private static Entity? ResolveExprPointer(Entity? entity, int ptr)
-            {
-                if (entity == null) return null;
-                return ptr switch
-                {
-                    0 => entity,
-                    1 => null,
-                    2 => entity.Target(),
-                    4 => entity.Master(),
-                    8 => entity.Tracer(),
-                    64 => entity.World.Player,
-                    _ => entity
-                };
-            }
+            private static Entity? ResolveExprPointer(Entity? entity, int ptr) =>
+                ResolveExprPointerHelper(entity, ptr);
 
             private static double EvalGetDistance(Entity? entity, bool check2d, int ptr)
             {

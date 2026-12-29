@@ -418,11 +418,21 @@ public class Player : Entity
     private void SetupEvents()
     {
         Inventory.Weapons.WeaponsCleared += Inventory_WeaponsCleared;
+        Inventory.Weapons.WeaponAdded += Weapons_WeaponAdded;
         Inventory.Weapons.WeaponRemoved += Weapons_WeaponRemoved;
+    }
+
+    private void Weapons_WeaponAdded(object? sender, Weapon addedWeapon)
+    {
+        if (addedWeapon.Definition.ScriptClass != null)
+            World.ZScriptRuntime?.AttachWeaponScriptInventory(this, addedWeapon);
     }
 
     private void Weapons_WeaponRemoved(object? sender, Weapon removeWeapon)
     {
+        if (removeWeapon.ScriptInstance is { IsDestroyed: false } wInst)
+            World.ZScriptRuntime?.DetachWeaponScriptInventory(this, wInst);
+
         if (ReferenceEquals(m_previousWeapon, removeWeapon))
             m_previousWeapon = null;
 
@@ -498,6 +508,7 @@ public class Player : Entity
 
     private void Inventory_WeaponsCleared(object? sender, EventArgs e)
     {
+        World.ZScriptRuntime?.DetachAllWeaponScriptInventory(this);
         m_previousWeapon = null;
         if (Weapon != null || PendingWeapon != null)
             ForceLowerWeapon(setTop: false);
@@ -682,6 +693,28 @@ public class Player : Entity
             Health = Math.Max(Health, ScriptSpawnHealthOverride);
         }
 
+        // Clamp any default StartItem ammo to the restored script ammo capacities so lowered
+        // weapon-mode capacities (e.g. PB_NailgunAmmo = 6 in JavelinMode vs StartItem 120) are
+        // never silently inflated back to StartItem defaults on coop / Solo-Net respawn.
+        if (ScriptAmmoCapacities != null && ScriptAmmoCapacities.Count > 0)
+        {
+            var defaultItems = Inventory.GetInventoryItems();
+            for (int i = defaultItems.Count - 1; i >= 0; i--)
+            {
+                var defItem = defaultItems[i];
+                if (!defItem.Definition.IsType(Inventory.AmmoClassName))
+                    continue;
+                int cap = GetAmmoCapacity(defItem.Definition);
+                if (defItem.Amount > cap)
+                {
+                    if (cap <= 0)
+                        Inventory.Remove(defItem.Definition.Name, defItem.Amount);
+                    else
+                        defItem.Amount = cap;
+                }
+            }
+        }
+
         foreach (InventoryItem item in previousPlayer.Inventory.GetInventoryItems())
         {
             if (item.Amount <= 0)
@@ -696,7 +729,15 @@ public class Player : Entity
                 continue;
 
             int existingAmount = Inventory.Amount(item.Definition);
-            Inventory.SetOrAddExact(item.Definition, Math.Max(existingAmount, item.Amount));
+            int targetAmount = Math.Max(existingAmount, item.Amount);
+            if (item.Definition.IsType(Inventory.AmmoClassName) && ScriptAmmoCapacities != null)
+            {
+                string baseAmmoName = Inventory.GetBaseInventoryName(Inventory.GetBaseAmmoDef(item.Definition));
+                if (ScriptAmmoCapacities.TryGetValue(baseAmmoName, out int scriptCap) && targetAmount > scriptCap)
+                    targetAmount = scriptCap;
+            }
+            if (targetAmount > 0)
+                Inventory.SetOrAddExact(item.Definition, targetAmount);
         }
 
         Inventory.CopyPersistentPowerupsFrom(previousPlayer.Inventory, includeLevelLongPowerups: true);
@@ -765,9 +806,6 @@ public class Player : Entity
             if (forceInitialWeaponRaise)
                 forceStartWeaponDef = def;
 
-            if (def.Flags.WeaponNoAutoSwitch())
-                continue;
-
             if (WorldStatic.Dehacked)
             {
                 startWeaponDef = def;
@@ -775,8 +813,12 @@ public class Player : Entity
             else if (isCustomPlayerClass)
             {
                 // ZDoom APlayerPawn::GiveDefaultInventory raises the first weapon declared in Player.StartItem
-                // (e.g. Brutal Doom Doomer2 starts with BrutalPistol even though its SelectionOrder is higher than Melee_Attacks).
+                // (regardless of +WEAPON.NO_AUTO_SWITCH, which only suppresses switching on floor pickups).
                 startWeaponDef ??= def;
+            }
+            else if (def.Flags.WeaponNoAutoSwitch())
+            {
+                continue;
             }
             else if (def.Properties.Weapons.SelectionOrder <= bestSelectionOrder)
             {
@@ -2466,6 +2508,9 @@ public class Player : Entity
         if (ownedWeapon || (IsMorphed && !string.IsNullOrEmpty(MorphWeaponName)))
             return;
 
+        if (Weapon != null && definition.Flags.WeaponNoAutoSwitch())
+            return;
+
         var newWeapon = Inventory.Weapons.GetWeapon(definition.Name);
         if (newWeapon == null)
             return;
@@ -2686,7 +2731,7 @@ public class Player : Entity
 
     public bool FireWeapon()
     {
-        if (PendingWeapon != null || Weapon == null || !Weapon.ReadyToFire)
+        if (IsDead() || PendingWeapon != null || Weapon == null || !Weapon.ReadyToFire)
             return false;
 
         if (!CheckAmmo())
@@ -2707,7 +2752,7 @@ public class Player : Entity
 
     public bool FireAltWeapon()
     {
-        if (PendingWeapon != null || Weapon == null || !Weapon.ReadyToAltFire || !Weapon.HasAltFire)
+        if (IsDead() || PendingWeapon != null || Weapon == null || !Weapon.ReadyToAltFire || !Weapon.HasAltFire)
             return false;
 
         if (!CheckAltAmmo())
@@ -2730,7 +2775,7 @@ public class Player : Entity
 
     public void SetFireState()
     {
-        if (Weapon == null)
+        if (Weapon == null || IsDead())
             return;
 
         if ((IsFrozen() || (ScriptCheatsMask & (64 | 2048)) != 0) && IsInSpawnSequence())

@@ -374,6 +374,8 @@ public static partial class ZScriptNativeRegistry
                         cv = null;
                     }
 
+                    if (vm.TraceTickPurity)
+                        vm.RecordTraceCVarRead(cv);
                     if (cv != null)
                     {
                         return entryType switch
@@ -447,7 +449,7 @@ public static partial class ZScriptNativeRegistry
         return method;
     }
 
-    private static void AddMultiReturnMethod(ZScriptClass cls, string name, List<ZScriptType> retTypes, ZScriptScope scope, ZScriptModifiers mods, ZScriptNativeMethod impl, params (string Name, ZScriptType Type, ZScriptValue? Default)[] parms)
+    private static ZScriptMethodInfo AddMultiReturnMethod(ZScriptClass cls, string name, List<ZScriptType> retTypes, ZScriptScope scope, ZScriptModifiers mods, ZScriptNativeMethod impl, params (string Name, ZScriptType Type, ZScriptValue? Default)[] parms)
     {
         var method = new ZScriptMethodInfo(name, cls, retTypes, mods | ZScriptModifiers.Native, scope)
         {
@@ -456,6 +458,7 @@ public static partial class ZScriptNativeRegistry
         foreach (var (pName, pType, pDef) in parms)
             method.Parameters.Add(new ZScriptParamInfo(pName, pType, ZScriptModifiers.None, pDef));
         cls.MethodsByName[name] = method;
+        return method;
     }
 
     private static ZScriptWorldRuntime? GetRuntime(ZScriptVm vm) => vm.WorldContext as ZScriptWorldRuntime;

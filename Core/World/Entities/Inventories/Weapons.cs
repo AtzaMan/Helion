@@ -19,15 +19,19 @@ public sealed class Weapons
     private readonly List<string> m_weaponNames = [];
     private readonly List<Weapon> m_ownedWeapons = [];
     private readonly LookupArray<Weapon?> m_ownedWeaponsById = new();
+    private readonly Dictionary<string, Weapon> m_ownedWeaponsByName = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Weapon>.AlternateLookup<ReadOnlySpan<char>> m_ownedWeaponsBySpan;
     private readonly Comparison<Weapon> m_weaponSelectionOrderCompare = new(WeaponSelectionOrderCompare);
     private readonly Inventory m_inventory;
 
     public event EventHandler? WeaponsCleared;
+    public event EventHandler<Weapon>? WeaponAdded;
     public event EventHandler<Weapon>? WeaponRemoved;
 
     public Weapons(Inventory inventory, Dictionary<int, List<string>> weaponSlots, EntityDefinitionComposer composer)
     {
         m_inventory = inventory;
+        m_ownedWeaponsBySpan = m_ownedWeaponsByName.GetAlternateLookup<ReadOnlySpan<char>>();
 
         foreach (var item in weaponSlots)
         {
@@ -243,8 +247,10 @@ public sealed class Weapons
 
         var weapon = new Weapon(definition, owner, frameStateModel, flashStateModel);
         m_ownedWeaponsById.Set(definition.Id, weapon);
+        m_ownedWeaponsByName[definition.Name] = weapon;
         m_ownedWeapons.Add(weapon);
         m_ownedWeapons.Sort(m_weaponSelectionOrderCompare);
+        WeaponAdded?.Invoke(this, weapon);
         return weapon;
     }
 
@@ -257,6 +263,9 @@ public sealed class Weapons
                 continue;
             m_ownedWeapons.RemoveAt(i);
             m_ownedWeaponsById.Set(weapon.Definition.Id, null);
+            m_ownedWeaponsByName.Remove(weapon.Definition.Name);
+            weapon.Amount = 0;
+            weapon.IsDetached = true;
             WeaponRemoved?.Invoke(this, weapon);
             break;
         }
@@ -264,8 +273,14 @@ public sealed class Weapons
 
     public void Clear()
     {
+        for (int i = 0; i < m_ownedWeapons.Count; i++)
+        {
+            m_ownedWeapons[i].Amount = 0;
+            m_ownedWeapons[i].IsDetached = true;
+        }
         m_ownedWeapons.Clear();
         m_ownedWeaponsById.SetAll(null);
+        m_ownedWeaponsByName.Clear();
         WeaponsCleared?.Invoke(this, EventArgs.Empty);
     }
 
@@ -364,14 +379,9 @@ public sealed class Weapons
 
     public Weapon? GetWeapon(ReadOnlySpan<char> name)
     {
-        for (int i = 0; i < m_ownedWeapons.Count; i++)
-        {
-            var weapon = m_ownedWeapons[i];
-            if (weapon.Definition.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
-                return weapon;
-        }
-
-        return null;
+        if (m_ownedWeapons.Count == 0)
+            return null;
+        return m_ownedWeaponsBySpan.TryGetValue(name, out var weapon) ? weapon : null;
     }
 
     public bool HasWeaponSlot(int slot)

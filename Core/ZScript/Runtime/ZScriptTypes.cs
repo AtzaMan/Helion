@@ -230,14 +230,15 @@ public sealed class ZScriptNameTable
 // Vector / Quaternion Value Objects
 // =========================================================================
 
-public sealed class ZScriptVec2(double x = 0, double y = 0)
+public sealed class ZScriptVec2(double x = 0, double y = 0, bool isShared = false)
 {
     /// <summary>
     /// Shared copy-on-write zero vector for default-initialized locals and zero-vector expressions.
     /// Never mutated in-place; VecSetComp clones on write and storage boundaries ensure owned instances.
     /// </summary>
-    public static readonly ZScriptVec2 SharedZero = new(0, 0);
+    public static readonly ZScriptVec2 SharedZero = new(0, 0, isShared: true);
 
+    public readonly bool IsShared = isShared;
     public double X = x;
     public double Y = y;
 
@@ -255,10 +256,11 @@ public sealed class ZScriptVec2(double x = 0, double y = 0)
     public override string ToString() => $"({X.ToString(CultureInfo.InvariantCulture)}, {Y.ToString(CultureInfo.InvariantCulture)})";
 }
 
-public sealed class ZScriptVec3(double x = 0, double y = 0, double z = 0)
+public sealed class ZScriptVec3(double x = 0, double y = 0, double z = 0, bool isShared = false)
 {
-    public static readonly ZScriptVec3 SharedZero = new(0, 0, 0);
+    public static readonly ZScriptVec3 SharedZero = new(0, 0, 0, isShared: true);
 
+    public readonly bool IsShared = isShared;
     public double X = x;
     public double Y = y;
     public double Z = z;
@@ -277,10 +279,11 @@ public sealed class ZScriptVec3(double x = 0, double y = 0, double z = 0)
     public override string ToString() => $"({X.ToString(CultureInfo.InvariantCulture)}, {Y.ToString(CultureInfo.InvariantCulture)}, {Z.ToString(CultureInfo.InvariantCulture)})";
 }
 
-public sealed class ZScriptVec4(double x = 0, double y = 0, double z = 0, double w = 0)
+public sealed class ZScriptVec4(double x = 0, double y = 0, double z = 0, double w = 0, bool isShared = false)
 {
-    public static readonly ZScriptVec4 SharedZero = new(0, 0, 0, 0);
+    public static readonly ZScriptVec4 SharedZero = new(0, 0, 0, 0, isShared: true);
 
+    public readonly bool IsShared = isShared;
     public double X = x;
     public double Y = y;
     public double Z = z;
@@ -320,9 +323,9 @@ internal static class ZScriptValuePools
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static object? EnsureMutableVec(object? refVal)
     {
-        if (ReferenceEquals(refVal, ZScriptVec2.SharedZero)) return new ZScriptVec2();
-        if (ReferenceEquals(refVal, ZScriptVec3.SharedZero)) return new ZScriptVec3();
-        if (ReferenceEquals(refVal, ZScriptVec4.SharedZero)) return new ZScriptVec4();
+        if (refVal is ZScriptVec3 v3 && v3.IsShared) return new ZScriptVec3(v3.X, v3.Y, v3.Z);
+        if (refVal is ZScriptVec2 v2 && v2.IsShared) return new ZScriptVec2(v2.X, v2.Y);
+        if (refVal is ZScriptVec4 v4 && v4.IsShared) return new ZScriptVec4(v4.X, v4.Y, v4.Z, v4.W);
         return refVal;
     }
 
@@ -505,6 +508,7 @@ public sealed class ZScriptArray(ZScriptType elementType, Action<int, ZScriptVal
     private readonly Action<int, ZScriptValue>? m_onSet = onSet;
     internal ZScriptObject? OwnerObject;
     internal bool IsShared;
+    internal bool IsConst;
 
     internal void AssignOwner(ZScriptObject owner)
     {
@@ -576,7 +580,7 @@ public sealed class ZScriptArray(ZScriptType elementType, Action<int, ZScriptVal
     internal void SetVec3InPlace(int index, double x, double y, double z)
     {
         if (m_onSet == null && (uint)index < (uint)Items.Count &&
-            Items[index].RefVal is ZScriptVec3 existing && !ReferenceEquals(existing, ZScriptVec3.SharedZero))
+            Items[index].RefVal is ZScriptVec3 existing && !existing.IsShared)
         {
             existing.X = x;
             existing.Y = y;

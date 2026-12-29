@@ -233,17 +233,8 @@ public sealed partial class ZScriptVm
         return val is ZScriptClass cls && (targetCls == null || cls.IsDescendantOf(targetCls)) ? cls : null;
     }
 
-    private static object? JitCastStrToClass(ZScriptVm vm, string? clsName, object? targetClsObj)
-    {
-        var targetCls = (ZScriptClass?)targetClsObj;
-        string name = clsName ?? string.Empty;
-        var found = vm.Program.FindClass(name);
-        if (found != null)
-            return targetCls == null || found.IsDescendantOf(targetCls) ? found : null;
-        if (vm.WorldContext is ZScriptWorldRuntime rt)
-            return rt.ResolveDynamicActorClass(name, targetCls);
-        return null;
-    }
+    private static object? JitCastStrToClass(ZScriptVm vm, string? clsName, object? targetClsObj) =>
+        vm.CastStringToClassFast(clsName, (ZScriptClass?)targetClsObj);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static long JitIsType(ZScriptVm vm, object? val, object? targetRef) =>
@@ -370,6 +361,13 @@ public sealed partial class ZScriptVm
         return null;
     }
 
+    private static object? JitNewObjOffset(ZScriptVm vm, object? desc, int slotOffset)
+    {
+        if (desc is ZScriptPooledStructSpec pooledSpec)
+            return vm.RentPooledStruct(pooledSpec, slotOffset);
+        return JitNewObj(vm, desc);
+    }
+
     private static object? JitNewObjDyn(ZScriptVm vm, int byString, object? refVal, string? strVal)
     {
         ZScriptClass? cls = byString == 1
@@ -431,8 +429,21 @@ public sealed partial class ZScriptVm
         if (ReferenceEquals(fldObj, vm.TrackedIterationToken) && changed)
             vm.TrackedIterationMutated = true;
         fldObj.IntFields[slot] = val;
-        if (changed && fldObj.IsTickQuiescent)
-            vm.OnWakeTickQuiescent?.Invoke(fldObj);
+        if (changed)
+        {
+            if (fldObj.IsTickQuiescent)
+                vm.OnWakeTickQuiescent?.Invoke(fldObj);
+            if (fldObj.HasQuiescentFieldReaders)
+            {
+                fldObj.HasQuiescentFieldReaders = false;
+                vm.OnWakeAllTickQuiescent?.Invoke();
+            }
+            if (fldObj.HasCheckReplacementReaders)
+            {
+                fldObj.HasCheckReplacementReaders = false;
+                vm.OnInvalidateCheckReplacementCache?.Invoke();
+            }
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -445,8 +456,21 @@ public sealed partial class ZScriptVm
         if (ReferenceEquals(fldObj, vm.TrackedIterationToken) && changed)
             vm.TrackedIterationMutated = true;
         fldObj.FloatFields[slot] = val;
-        if (changed && fldObj.IsTickQuiescent)
-            vm.OnWakeTickQuiescent?.Invoke(fldObj);
+        if (changed)
+        {
+            if (fldObj.IsTickQuiescent)
+                vm.OnWakeTickQuiescent?.Invoke(fldObj);
+            if (fldObj.HasQuiescentFieldReaders)
+            {
+                fldObj.HasQuiescentFieldReaders = false;
+                vm.OnWakeAllTickQuiescent?.Invoke();
+            }
+            if (fldObj.HasCheckReplacementReaders)
+            {
+                fldObj.HasCheckReplacementReaders = false;
+                vm.OnInvalidateCheckReplacementCache?.Invoke();
+            }
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -459,8 +483,21 @@ public sealed partial class ZScriptVm
         if (ReferenceEquals(fldObj, vm.TrackedIterationToken) && changed)
             vm.TrackedIterationMutated = true;
         fldObj.StringFields[slot] = val;
-        if (changed && fldObj.IsTickQuiescent)
-            vm.OnWakeTickQuiescent?.Invoke(fldObj);
+        if (changed)
+        {
+            if (fldObj.IsTickQuiescent)
+                vm.OnWakeTickQuiescent?.Invoke(fldObj);
+            if (fldObj.HasQuiescentFieldReaders)
+            {
+                fldObj.HasQuiescentFieldReaders = false;
+                vm.OnWakeAllTickQuiescent?.Invoke();
+            }
+            if (fldObj.HasCheckReplacementReaders)
+            {
+                fldObj.HasCheckReplacementReaders = false;
+                vm.OnInvalidateCheckReplacementCache?.Invoke();
+            }
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -478,6 +515,24 @@ public sealed partial class ZScriptVm
         if (existing is ZScriptVec2 oldV2 && refVal is ZScriptVec2 newV2 &&
             oldV2.X == newV2.X && oldV2.Y == newV2.Y)
             return;
+        if (fldObj.IsPooledLocalStruct)
+        {
+            if (existing is ZScriptVec3 dstV3 && !dstV3.IsShared && refVal is ZScriptVec3 srcV3)
+            {
+                dstV3.X = srcV3.X; dstV3.Y = srcV3.Y; dstV3.Z = srcV3.Z;
+                return;
+            }
+            if (existing is ZScriptVec2 dstV2 && !dstV2.IsShared && refVal is ZScriptVec2 srcV2)
+            {
+                dstV2.X = srcV2.X; dstV2.Y = srcV2.Y;
+                return;
+            }
+            if (existing is ZScriptVec4 dstV4 && !dstV4.IsShared && refVal is ZScriptVec4 srcV4)
+            {
+                dstV4.X = srcV4.X; dstV4.Y = srcV4.Y; dstV4.Z = srcV4.Z; dstV4.W = srcV4.W;
+                return;
+            }
+        }
         refVal = ZScriptValuePools.EnsureMutableVec(refVal);
         if (ReferenceEquals(fldObj, vm.TrackedIterationToken))
             vm.TrackedIterationMutated = true;
@@ -486,6 +541,44 @@ public sealed partial class ZScriptVm
         fldObj.RefFields[slot] = refVal;
         if (fldObj.IsTickQuiescent)
             vm.OnWakeTickQuiescent?.Invoke(fldObj);
+        if (fldObj.HasQuiescentFieldReaders)
+        {
+            fldObj.HasQuiescentFieldReaders = false;
+            vm.OnWakeAllTickQuiescent?.Invoke();
+        }
+        if (fldObj.HasCheckReplacementReaders)
+        {
+            fldObj.HasCheckReplacementReaders = false;
+            vm.OnInvalidateCheckReplacementCache?.Invoke();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void JitSetFieldAClonedVec(ZScriptVm vm, VmFunction fn, int pc, int frameIdx, ZScriptObject? self, object? obj, object? srcVal, int slot)
+    {
+        var fldObj = vm.RequireObj(obj, self, fn, pc, frameIdx);
+        if ((uint)slot >= (uint)fldObj.RefFields.Length)
+            throw vm.AbortAt(fn, pc, frameIdx, $"Ref field slot {slot} out of range for '{fldObj.Class.Name}' ({fldObj.RefFields.Length})");
+        if (fldObj.IsPooledLocalStruct)
+        {
+            var existing = fldObj.RefFields[slot];
+            if (existing is ZScriptVec3 dstV3 && !dstV3.IsShared && srcVal is ZScriptVec3 srcV3)
+            {
+                dstV3.X = srcV3.X; dstV3.Y = srcV3.Y; dstV3.Z = srcV3.Z;
+                return;
+            }
+            if (existing is ZScriptVec2 dstV2 && !dstV2.IsShared && srcVal is ZScriptVec2 srcV2)
+            {
+                dstV2.X = srcV2.X; dstV2.Y = srcV2.Y;
+                return;
+            }
+            if (existing is ZScriptVec4 dstV4 && !dstV4.IsShared && srcVal is ZScriptVec4 srcV4)
+            {
+                dstV4.X = srcV4.X; dstV4.Y = srcV4.Y; dstV4.Z = srcV4.Z; dstV4.W = srcV4.W;
+                return;
+            }
+        }
+        JitSetFieldA(vm, fn, pc, frameIdx, self, fldObj, JitVecClone(srcVal), slot);
     }
 
     // Peephole zero-alloc Actor.pos / Actor.vel copy into script field or array slot
@@ -501,7 +594,7 @@ public sealed partial class ZScriptVm
             var vec = isVel != 0 ? e.Velocity : e.Position;
             vx = vec.X; vy = vec.Y; vz = vec.Z;
         }
-        if (fldObj.RefFields[slot] is ZScriptVec3 existing && !ReferenceEquals(existing, ZScriptVec3.SharedZero))
+        if (fldObj.RefFields[slot] is ZScriptVec3 existing && !existing.IsShared)
         {
             bool changed = existing.X != vx || existing.Y != vy || existing.Z != vz;
             existing.X = vx; existing.Y = vy; existing.Z = vz;
@@ -509,12 +602,32 @@ public sealed partial class ZScriptVm
             {
                 if (ReferenceEquals(fldObj, vm.TrackedIterationToken)) vm.TrackedIterationMutated = true;
                 if (fldObj.IsTickQuiescent) vm.OnWakeTickQuiescent?.Invoke(fldObj);
+                if (fldObj.HasQuiescentFieldReaders)
+                {
+                    fldObj.HasQuiescentFieldReaders = false;
+                    vm.OnWakeAllTickQuiescent?.Invoke();
+                }
+                if (fldObj.HasCheckReplacementReaders)
+                {
+                    fldObj.HasCheckReplacementReaders = false;
+                    vm.OnInvalidateCheckReplacementCache?.Invoke();
+                }
             }
             return;
         }
         fldObj.RefFields[slot] = new ZScriptVec3(vx, vy, vz);
         if (ReferenceEquals(fldObj, vm.TrackedIterationToken)) vm.TrackedIterationMutated = true;
         if (fldObj.IsTickQuiescent) vm.OnWakeTickQuiescent?.Invoke(fldObj);
+        if (fldObj.HasQuiescentFieldReaders)
+        {
+            fldObj.HasQuiescentFieldReaders = false;
+            vm.OnWakeAllTickQuiescent?.Invoke();
+        }
+        if (fldObj.HasCheckReplacementReaders)
+        {
+            fldObj.HasCheckReplacementReaders = false;
+            vm.OnInvalidateCheckReplacementCache?.Invoke();
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -530,6 +643,112 @@ public sealed partial class ZScriptVm
         setArr.SetVec3InPlace((int)idx, vx, vy, vz);
         if (setArr.OwnerObject is { IsTickQuiescent: true } setOwner)
             vm.OnWakeTickQuiescent?.Invoke(setOwner);
+        if (setArr.OwnerObject is { HasCheckReplacementReaders: true } setCr)
+        {
+            setCr.HasCheckReplacementReaders = false;
+            vm.OnInvalidateCheckReplacementCache?.Invoke();
+        }
+    }
+
+    // Peephole zero-alloc MakeVec2/MakeVec3/VecMulScalar directly into an existing mutable vector field
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void JitSetFieldVec2(ZScriptVm vm, VmFunction fn, int pc, int frameIdx, ZScriptObject? self, object? dstObj, int slot, double vx, double vy)
+    {
+        var fldObj = vm.RequireObj(dstObj, self, fn, pc, frameIdx);
+        if ((uint)slot >= (uint)fldObj.RefFields.Length)
+            throw vm.AbortAt(fn, pc, frameIdx, $"Ref field slot {slot} out of range for '{fldObj.Class.Name}' ({fldObj.RefFields.Length})");
+        if (fldObj.RefFields[slot] is ZScriptVec2 existing && !existing.IsShared)
+        {
+            bool changed = existing.X != vx || existing.Y != vy;
+            existing.X = vx; existing.Y = vy;
+            if (changed)
+            {
+                if (ReferenceEquals(fldObj, vm.TrackedIterationToken)) vm.TrackedIterationMutated = true;
+                if (fldObj.IsTickQuiescent) vm.OnWakeTickQuiescent?.Invoke(fldObj);
+                if (fldObj.HasQuiescentFieldReaders)
+                {
+                    fldObj.HasQuiescentFieldReaders = false;
+                    vm.OnWakeAllTickQuiescent?.Invoke();
+                }
+                if (fldObj.HasCheckReplacementReaders)
+                {
+                    fldObj.HasCheckReplacementReaders = false;
+                    vm.OnInvalidateCheckReplacementCache?.Invoke();
+                }
+            }
+            return;
+        }
+        fldObj.RefFields[slot] = new ZScriptVec2(vx, vy);
+        if (ReferenceEquals(fldObj, vm.TrackedIterationToken)) vm.TrackedIterationMutated = true;
+        if (fldObj.IsTickQuiescent) vm.OnWakeTickQuiescent?.Invoke(fldObj);
+        if (fldObj.HasQuiescentFieldReaders)
+        {
+            fldObj.HasQuiescentFieldReaders = false;
+            vm.OnWakeAllTickQuiescent?.Invoke();
+        }
+        if (fldObj.HasCheckReplacementReaders)
+        {
+            fldObj.HasCheckReplacementReaders = false;
+            vm.OnInvalidateCheckReplacementCache?.Invoke();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void JitSetFieldVec3(ZScriptVm vm, VmFunction fn, int pc, int frameIdx, ZScriptObject? self, object? dstObj, int slot, double vx, double vy, double vz)
+    {
+        var fldObj = vm.RequireObj(dstObj, self, fn, pc, frameIdx);
+        if ((uint)slot >= (uint)fldObj.RefFields.Length)
+            throw vm.AbortAt(fn, pc, frameIdx, $"Ref field slot {slot} out of range for '{fldObj.Class.Name}' ({fldObj.RefFields.Length})");
+        if (fldObj.RefFields[slot] is ZScriptVec3 existing && !existing.IsShared)
+        {
+            bool changed = existing.X != vx || existing.Y != vy || existing.Z != vz;
+            existing.X = vx; existing.Y = vy; existing.Z = vz;
+            if (changed)
+            {
+                if (ReferenceEquals(fldObj, vm.TrackedIterationToken)) vm.TrackedIterationMutated = true;
+                if (fldObj.IsTickQuiescent) vm.OnWakeTickQuiescent?.Invoke(fldObj);
+                if (fldObj.HasQuiescentFieldReaders)
+                {
+                    fldObj.HasQuiescentFieldReaders = false;
+                    vm.OnWakeAllTickQuiescent?.Invoke();
+                }
+                if (fldObj.HasCheckReplacementReaders)
+                {
+                    fldObj.HasCheckReplacementReaders = false;
+                    vm.OnInvalidateCheckReplacementCache?.Invoke();
+                }
+            }
+            return;
+        }
+        fldObj.RefFields[slot] = new ZScriptVec3(vx, vy, vz);
+        if (ReferenceEquals(fldObj, vm.TrackedIterationToken)) vm.TrackedIterationMutated = true;
+        if (fldObj.IsTickQuiescent) vm.OnWakeTickQuiescent?.Invoke(fldObj);
+        if (fldObj.HasQuiescentFieldReaders)
+        {
+            fldObj.HasQuiescentFieldReaders = false;
+            vm.OnWakeAllTickQuiescent?.Invoke();
+        }
+        if (fldObj.HasCheckReplacementReaders)
+        {
+            fldObj.HasCheckReplacementReaders = false;
+            vm.OnInvalidateCheckReplacementCache?.Invoke();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void JitSetFieldVecMulScalar(ZScriptVm vm, VmFunction fn, int pc, int frameIdx, ZScriptObject? self, object? dstObj, int slot, object? vecObj, double scalar)
+    {
+        if (vecObj is ZScriptVec3 v3)
+        {
+            JitSetFieldVec3(vm, fn, pc, frameIdx, self, dstObj, slot, v3.X * scalar, v3.Y * scalar, v3.Z * scalar);
+            return;
+        }
+        if (vecObj is ZScriptVec2 v2)
+        {
+            JitSetFieldVec2(vm, fn, pc, frameIdx, self, dstObj, slot, v2.X * scalar, v2.Y * scalar);
+            return;
+        }
+        JitSetFieldA(vm, fn, pc, frameIdx, self, dstObj, JitVecMulScalar(vecObj, scalar), slot);
     }
 
     // Native Field Getters (specialized per FastKind at JIT compile time)
@@ -612,6 +831,9 @@ public sealed partial class ZScriptVm
             ZScriptNativeFieldFastKind.CVarInt => vm.GetCachedCVar((ZScriptFieldInfo)fieldObj!)?.IntValue ?? 0L,
             ZScriptNativeFieldFastKind.CVarBool => vm.GetCachedCVar((ZScriptFieldInfo)fieldObj!) is { BoolValue: true } ? 1L : 0L,
             ZScriptNativeFieldFastKind.LevelMapTime => (vm.WorldContext as ZScriptWorldRuntime)?.World.LevelTime ?? 0L,
+            ZScriptNativeFieldFastKind.ActorSprite => targetObj is { IsDestroyed: false, NativeHost: Entity espr } && !espr.IsDisposed
+                ? (espr.ScriptSpriteIndex >= 0 ? espr.ScriptSpriteIndex : espr.FrameState.Frame.SpriteIndex)
+                : 0L,
             _ => ((ZScriptFieldInfo)fieldObj!).NativeGetter?.Invoke(vm, targetObj).AsLong() ?? 0L
         };
     }
@@ -669,11 +891,17 @@ public sealed partial class ZScriptVm
             case ZScriptNativeFieldFastKind.ActorCurState:
                 return targetObj is { IsDestroyed: false, NativeHost: Entity ecs } && !ecs.IsDisposed && ecs.Definition != null ? ecs.FrameState.Frame : null;
             case ZScriptNativeFieldFastKind.StateNextState:
-                return rawTarget is EntityFrame fnSt && !fnSt.IsNullFrame ? fnSt.NextFrame : null;
+                return rawTarget is EntityFrame fnSt &&
+                    !fnSt.IsNullFrame &&
+                    fnSt.BranchType != Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Stop &&
+                    fnSt.BranchType != Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Fail &&
+                    !fnSt.NextFrame.IsNullFrame
+                    ? fnSt.NextFrame
+                    : null;
             case ZScriptNativeFieldFastKind.ActorPos:
-                return targetObj is { IsDestroyed: false, NativeHost: Entity epv } && !epv.IsDisposed ? ZScriptVec3.FromVec3D(epv.Position) : ZScriptVec3.SharedZero;
+                return targetObj is { IsDestroyed: false, NativeHost: Entity epv } && !epv.IsDisposed ? epv.GetCachedScriptPos() : ZScriptVec3.SharedZero;
             case ZScriptNativeFieldFastKind.ActorVel:
-                return targetObj is { IsDestroyed: false, NativeHost: Entity evv } && !evv.IsDisposed ? ZScriptVec3.FromVec3D(evv.Velocity) : ZScriptVec3.SharedZero;
+                return targetObj is { IsDestroyed: false, NativeHost: Entity evv } && !evv.IsDisposed ? evv.GetCachedScriptVel() : ZScriptVec3.SharedZero;
             case ZScriptNativeFieldFastKind.ActorMaster:
             {
                 Entity? m = targetObj is { IsDestroyed: false, NativeHost: Entity ems } && !ems.IsDisposed ? ems.Master() : null;
@@ -688,7 +916,7 @@ public sealed partial class ZScriptVm
             {
                 object? host = targetObj?.NativeHost;
                 Entity? ownerEnt = host is ZScriptAttachedInventory att ? att.Owner
-                    : host is Weapon w ? w.Owner
+                    : host is Weapon w ? (w.IsDetached ? null : w.Owner)
                     : host is Helion.World.Entities.Inventories.Powerups.PowerupBase pb ? pb.Owner
                     : host is ZScriptPlayerAmmoProxy ap ? ap.Owner
                     : host is Entity ent ? ent.Owner() : null;
@@ -751,6 +979,9 @@ public sealed partial class ZScriptVm
                 return;
             case ZScriptNativeFieldFastKind.ActorMoveDir:
                 if (targetObj is { IsDestroyed: false, NativeHost: Entity emd } && !emd.IsDisposed) emd.MoveDirInt = (int)val;
+                return;
+            case ZScriptNativeFieldFastKind.ActorSprite:
+                if (targetObj is { IsDestroyed: false, NativeHost: Entity espr } && !espr.IsDisposed) espr.ScriptSpriteIndex = (int)val;
                 return;
             default:
                 ((ZScriptFieldInfo)fieldObj!).NativeSetter?.Invoke(vm, targetObj, ZScriptValue.FromInt(val));
@@ -851,11 +1082,62 @@ public sealed partial class ZScriptVm
         vm.RequireArray(arrObj, fn, pc, frameIdx).Get((int)idx).RefVal;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static object JitVecAddScaled(object? baseVec, object? dirVec, double scalar)
+    {
+        if (baseVec is ZScriptVec3 a3 && dirVec is ZScriptVec3 b3)
+            return new ZScriptVec3(a3.X + b3.X * scalar, a3.Y + b3.Y * scalar, a3.Z + b3.Z * scalar);
+        if (baseVec is ZScriptVec2 a2 && dirVec is ZScriptVec2 b2)
+            return new ZScriptVec2(a2.X + b2.X * scalar, a2.Y + b2.Y * scalar);
+        return JitVecAdd(baseVec, JitVecMulScalar(dirVec, scalar));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static object JitVecAddScaledInPlace(object? baseVec, object? dirVec, double scalar)
+    {
+        if (baseVec is ZScriptVec3 a3 && !a3.IsShared && dirVec is ZScriptVec3 b3)
+        {
+            a3.X += b3.X * scalar;
+            a3.Y += b3.Y * scalar;
+            a3.Z += b3.Z * scalar;
+            return a3;
+        }
+        if (baseVec is ZScriptVec2 a2 && !a2.IsShared && dirVec is ZScriptVec2 b2)
+        {
+            a2.X += b2.X * scalar;
+            a2.Y += b2.Y * scalar;
+            return a2;
+        }
+        return JitVecAddScaled(baseVec, dirVec, scalar);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void JitDirectLevelSpawnParticle(ZScriptVm vm, object? paramsObj)
+    {
+        if (vm.WorldContext is ZScriptWorldRuntime rt && paramsObj is ZScriptObject spObj)
+            rt.FastSpawnParticle(spObj);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static object? JitDirectTexManCheckForTexturePop(ZScriptVm vm, int argCount)
+    {
+        int argStart = Math.Max(0, vm.m_paramTop - argCount);
+        int actualCount = vm.m_paramTop - argStart;
+        string texName = actualCount > 0 ? vm.m_paramStack[argStart].AsString() : string.Empty;
+        vm.m_paramTop = argStart;
+        return vm.WorldContext is ZScriptWorldRuntime rt ? rt.ResolveTextureIdFast(texName) : null;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static long JitDirectRandomPick2D(long a, long b) =>
+        Random.Shared.Next(2) == 0 ? a : b;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void JitArraySetD(ZScriptVm vm, VmFunction fn, int pc, int frameIdx, object? arrObj, long idx, long val)
     {
         var arr = vm.RequireArray(arrObj, fn, pc, frameIdx);
         arr.Set((int)idx, ZScriptValue.FromInt(val));
         if (arr.OwnerObject is { IsTickQuiescent: true } owner) vm.OnWakeTickQuiescent?.Invoke(owner);
+        if (arr.OwnerObject is { HasCheckReplacementReaders: true } cr) { cr.HasCheckReplacementReaders = false; vm.OnInvalidateCheckReplacementCache?.Invoke(); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -864,6 +1146,7 @@ public sealed partial class ZScriptVm
         var arr = vm.RequireArray(arrObj, fn, pc, frameIdx);
         arr.Set((int)idx, ZScriptValue.FromFloat(val));
         if (arr.OwnerObject is { IsTickQuiescent: true } owner) vm.OnWakeTickQuiescent?.Invoke(owner);
+        if (arr.OwnerObject is { HasCheckReplacementReaders: true } cr) { cr.HasCheckReplacementReaders = false; vm.OnInvalidateCheckReplacementCache?.Invoke(); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -872,6 +1155,7 @@ public sealed partial class ZScriptVm
         var arr = vm.RequireArray(arrObj, fn, pc, frameIdx);
         arr.Set((int)idx, ZScriptValue.FromString(val));
         if (arr.OwnerObject is { IsTickQuiescent: true } owner) vm.OnWakeTickQuiescent?.Invoke(owner);
+        if (arr.OwnerObject is { HasCheckReplacementReaders: true } cr) { cr.HasCheckReplacementReaders = false; vm.OnInvalidateCheckReplacementCache?.Invoke(); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -880,6 +1164,7 @@ public sealed partial class ZScriptVm
         var arr = vm.RequireArray(arrObj, fn, pc, frameIdx);
         arr.Set((int)idx, ZScriptValue.FromRef(val));
         if (arr.OwnerObject is { IsTickQuiescent: true } owner) vm.OnWakeTickQuiescent?.Invoke(owner);
+        if (arr.OwnerObject is { HasCheckReplacementReaders: true } cr) { cr.HasCheckReplacementReaders = false; vm.OnInvalidateCheckReplacementCache?.Invoke(); }
     }
 
     // Params & Calls
@@ -942,7 +1227,13 @@ public sealed partial class ZScriptVm
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static object? JitGetStateNextStateDirect(object? rawTarget) =>
-        rawTarget is EntityFrame fnSt && !fnSt.IsNullFrame ? fnSt.NextFrame : null;
+        rawTarget is EntityFrame fnSt &&
+        !fnSt.IsNullFrame &&
+        fnSt.BranchType != Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Stop &&
+        fnSt.BranchType != Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Fail &&
+        !fnSt.NextFrame.IsNullFrame
+            ? fnSt.NextFrame
+            : null;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static long JitGetActorTicsDirect(object? rawTarget) =>
@@ -1204,7 +1495,7 @@ public sealed partial class ZScriptVm
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static long JitDirectActorGetAge(object? recvObj) =>
-        recvObj is ZScriptObject { IsDestroyed: false, NativeHost: Entity eage } && !eage.IsDisposed ? eage.ScriptAge : 0L;
+        recvObj is ZScriptObject { IsDestroyed: false, NativeHost: Entity eage } && !eage.IsDisposed ? eage.GetScriptAge() : 0L;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static double JitDirectDistance3DSquared(ZScriptVm vm, object? recvObj, int argCount)
@@ -1230,12 +1521,11 @@ public sealed partial class ZScriptVm
         int argStart = Math.Max(0, vm.m_paramTop - argCount);
         int actualCount = vm.m_paramTop - argStart;
         vm.m_paramTop = argStart;
-        if (actualCount > 0 &&
-            recvObj is ZScriptObject { IsDestroyed: false, NativeHost: Entity est } && !est.IsDisposed &&
-            vm.m_paramStack[argStart].RefVal is EntityFrame targetFrame)
+        if (actualCount > 0 && recvObj is ZScriptObject { IsDestroyed: false, NativeHost: Entity est } && !est.IsDisposed)
         {
-            est.FrameState.SetState(est, targetFrame);
-            return !est.IsDisposed && !targetFrame.IsNullFrame ? 1L : 0L;
+            var targetFrame = vm.m_paramStack[argStart].RefVal as EntityFrame;
+            bool noFunction = actualCount > 1 && vm.m_paramStack[argStart + 1].AsBool();
+            return ZScriptVm.ExecuteActorSetState(est, targetFrame, noFunction) ? 1L : 0L;
         }
         return 0L;
     }
@@ -1453,10 +1743,18 @@ public sealed partial class ZScriptVm
         int actualCount = vm.m_paramTop - argStart;
         var arr = vm.RequireArray(arrObj, fn, pc, frameIdx);
         var callArgs = vm.m_paramStack.AsSpan(argStart, actualCount);
-        bool isReadOnly = methodId is ArrSize or ArrMax || (methodId == ArrShrinkToFit && arr.Size == 0);
+        bool isReadOnly = methodId is ArrSize or ArrMax or ArrFind || (methodId == ArrShrinkToFit && arr.Size == 0);
         vm.m_returnCount = ExecuteArrayMethod(arr, (byte)methodId, callArgs, vm.m_returnValues);
-        if (!isReadOnly && arr.OwnerObject is { IsTickQuiescent: true } mutOwner)
-            vm.OnWakeTickQuiescent?.Invoke(mutOwner);
+        if (!isReadOnly)
+        {
+            if (arr.OwnerObject is { IsTickQuiescent: true } mutOwner)
+                vm.OnWakeTickQuiescent?.Invoke(mutOwner);
+            if (arr.OwnerObject is { HasCheckReplacementReaders: true } mutCr)
+            {
+                mutCr.HasCheckReplacementReaders = false;
+                vm.OnInvalidateCheckReplacementCache?.Invoke();
+            }
+        }
         vm.m_paramTop = argStart;
     }
 
@@ -1594,6 +1892,14 @@ public sealed partial class ZScriptVm
         private static readonly MethodInfo MVecAdd = ((Func<object?, object?, object>)JitVecAdd).Method;
         private static readonly MethodInfo MVecSub = ((Func<object?, object?, object>)JitVecSub).Method;
         private static readonly MethodInfo MVecMulScalar = ((Func<object?, double, object>)JitVecMulScalar).Method;
+        private static readonly MethodInfo MVecAddScaled = ((Func<object?, object?, double, object>)JitVecAddScaled).Method;
+        private static readonly MethodInfo MVecAddScaledInPlace = ((Func<object?, object?, double, object>)JitVecAddScaledInPlace).Method;
+        private static readonly MethodInfo MDirectLevelSpawnParticle = ((Action<ZScriptVm, object?>)JitDirectLevelSpawnParticle).Method;
+        private static readonly MethodInfo MDirectTexManCheckForTexturePop = ((Func<ZScriptVm, int, object?>)JitDirectTexManCheckForTexturePop).Method;
+        private static readonly MethodInfo MDirectRandomPick2D = ((Func<long, long, long>)JitDirectRandomPick2D).Method;
+        private static readonly MethodInfo MSetFieldVec2 = ((Action<ZScriptVm, VmFunction, int, int, ZScriptObject?, object?, int, double, double>)JitSetFieldVec2).Method;
+        private static readonly MethodInfo MSetFieldVec3 = ((Action<ZScriptVm, VmFunction, int, int, ZScriptObject?, object?, int, double, double, double>)JitSetFieldVec3).Method;
+        private static readonly MethodInfo MSetFieldVecMulScalar = ((Action<ZScriptVm, VmFunction, int, int, ZScriptObject?, object?, int, object?, double>)JitSetFieldVecMulScalar).Method;
         private static readonly MethodInfo MVecDivScalar = ((Func<object?, double, object>)JitVecDivScalar).Method;
         private static readonly MethodInfo MVecNeg = ((Func<object?, object>)JitVecNeg).Method;
         private static readonly MethodInfo MVecDot = ((Func<object?, object?, double>)JitVecDot).Method;
@@ -1620,6 +1926,7 @@ public sealed partial class ZScriptVm
         private static readonly MethodInfo MNullCheck = ((Action<ZScriptVm, VmFunction, int, int, object?>)JitNullCheck).Method;
         private static readonly MethodInfo MThrowAbort = ((Action<ZScriptVm, VmFunction, int, int, string>)JitThrowAbort).Method;
         private static readonly MethodInfo MNewObj = ((Func<ZScriptVm, object?, object?>)JitNewObj).Method;
+        private static readonly MethodInfo MNewObjOffset = ((Func<ZScriptVm, object?, int, object?>)JitNewObjOffset).Method;
         private static readonly MethodInfo MNewObjDyn = ((Func<ZScriptVm, int, object?, string?, object?>)JitNewObjDyn).Method;
         private static readonly MethodInfo MLoadDefaultObj = ((Func<ZScriptVm, ZScriptObject?, object?, object?>)JitLoadDefaultObj).Method;
         private static readonly MethodInfo MGetFieldI = ((Func<ZScriptVm, VmFunction, int, int, ZScriptObject?, object?, int, long>)JitGetFieldI).Method;
@@ -1630,6 +1937,7 @@ public sealed partial class ZScriptVm
         private static readonly MethodInfo MSetFieldF = ((Action<ZScriptVm, VmFunction, int, int, ZScriptObject?, object?, double, int>)JitSetFieldF).Method;
         private static readonly MethodInfo MSetFieldS = ((Action<ZScriptVm, VmFunction, int, int, ZScriptObject?, object?, string, int>)JitSetFieldS).Method;
         private static readonly MethodInfo MSetFieldA = ((Action<ZScriptVm, VmFunction, int, int, ZScriptObject?, object?, object?, int>)JitSetFieldA).Method;
+        private static readonly MethodInfo MSetFieldAClonedVec = ((Action<ZScriptVm, VmFunction, int, int, ZScriptObject?, object?, object?, int>)JitSetFieldAClonedVec).Method;
         private static readonly MethodInfo MCopyActorVec3ToField = ((Action<ZScriptVm, VmFunction, int, int, ZScriptObject?, object?, object?, int, int>)JitCopyActorVec3ToField).Method;
         private static readonly MethodInfo MCopyActorVec3ToArray = ((Action<ZScriptVm, VmFunction, int, int, object?, long, object?, int>)JitCopyActorVec3ToArray).Method;
         private static readonly MethodInfo MGetActorFlag1 = ((Func<ZScriptVm, object?, object?, int, long>)JitGetActorFlag1).Method;
@@ -1833,7 +2141,7 @@ public sealed partial class ZScriptVm
             var activeInlineStack = new HashSet<VmFunction>(ReferenceEqualityComparer.Instance) { fn };
             if (!EmitFunctionBody(il, fn, null, null, locRefConsts, locD, locF, locS, locA,
                     locFrameIdx, locPrevInvoker, locActiveInvoker,
-                    isInline: false, inlineEndLabel: default, inlineDepth: 0, ref inlineBudget, activeInlineStack,
+                    isInline: false, inlineEndLabel: default, inlineDepth: 0, pooledSlotBase: 0, ref inlineBudget, activeInlineStack,
                     inlineDirectRetLoc: null, inlineDirectRetOp: VmOpcode.Nop))
             {
                 return null;
@@ -1851,6 +2159,7 @@ public sealed partial class ZScriptVm
             VmFunction callee,
             int argCount,
             int inlineDepth,
+            int pooledSlotBase,
             int inlineBudget,
             HashSet<VmFunction> activeInlineStack,
             out VmOpcode singleSetRetOp,
@@ -1867,11 +2176,16 @@ public sealed partial class ZScriptVm
             if (argCount < callee.ParamBindings.Length)
                 return false;
 
-            // Avoid colliding pooled local struct slots between caller and inlined callee at the same call depth
+            // Ensure caller + inlined callee pooled local struct slots stay within PooledStructsPerDepth (8)
             var calleeRefs = callee.RefConsts;
+            int calleeMaxPooledSlots = 0;
             for (int i = 0; i < calleeRefs.Length; i++)
-                if (calleeRefs[i] is ZScriptPooledStructSpec)
-                    return false;
+            {
+                if (calleeRefs[i] is ZScriptPooledStructSpec ps && ps.SlotIndex + 1 > calleeMaxPooledSlots)
+                    calleeMaxPooledSlots = ps.SlotIndex + 1;
+            }
+            if (pooledSlotBase + calleeMaxPooledSlots > PooledStructsPerDepth)
+                return false;
 
             var c = callee.Code;
             int len = c.Length;
@@ -1925,6 +2239,7 @@ public sealed partial class ZScriptVm
             bool isInline,
             Label inlineEndLabel,
             int inlineDepth,
+            int pooledSlotBase,
             ref int inlineBudget,
             HashSet<VmFunction> activeInlineStack,
             LocalBuilder? inlineDirectRetLoc,
@@ -1932,6 +2247,12 @@ public sealed partial class ZScriptVm
         {
             var code = fn.Code;
             int codeLen = code.Length;
+            int nextPooledSlotBase = pooledSlotBase;
+            for (int i = 0; i < fn.RefConsts.Length; i++)
+            {
+                if (fn.RefConsts[i] is ZScriptPooledStructSpec ps && pooledSlotBase + ps.SlotIndex + 1 > nextPooledSlotBase)
+                    nextPooledSlotBase = pooledSlotBase + ps.SlotIndex + 1;
+            }
             var isBranchTarget = new bool[codeLen + 1];
             for (int i = 0; i < codeLen; i++)
             {
@@ -1974,6 +2295,14 @@ public sealed partial class ZScriptVm
                 il.Emit(OpCodes.Ldelem_Ref);
             }
 
+            void EmitLocAOrNull(int idx)
+            {
+                if ((uint)idx < (uint)locA.Length)
+                    il.Emit(OpCodes.Ldloc, locA[idx]);
+                else
+                    il.Emit(OpCodes.Ldnull);
+            }
+
             bool TryEmitInlineCall(
                 ZScriptMethodInfo method,
                 VmFunction callee,
@@ -1983,9 +2312,10 @@ public sealed partial class ZScriptVm
                 int argCount,
                 int callPc,
                 ref int curPc,
-                ref int budget)
+                ref int budget,
+                LocalBuilder? directSingleRefArg = null)
             {
-                if (!CanInlineCallee(callee, argCount, inlineDepth, budget, activeInlineStack, out var singleSetRetOp, out bool hasUniformSingleSlotRet))
+                if (!CanInlineCallee(callee, argCount, inlineDepth, nextPooledSlotBase, budget, activeInlineStack, out var singleSetRetOp, out bool hasUniformSingleSlotRet))
                     return false;
 
                 LocalBuilder? directRetLoc = null;
@@ -2092,7 +2422,16 @@ public sealed partial class ZScriptVm
                 }
 
                 // Pop arguments from vm.m_paramStack directly into callee parameter locals
-                if (argCount > 0)
+                if (directSingleRefArg != null)
+                {
+                    var subBindings = callee.ParamBindings;
+                    if (subBindings.Length == 1 && subBindings[0].Kind == ZScriptRegKind.Ref)
+                    {
+                        il.Emit(OpCodes.Ldloc, directSingleRefArg);
+                        il.Emit(OpCodes.Stloc, subLocA[subBindings[0].RegIndex]);
+                    }
+                }
+                else if (argCount > 0)
                 {
                     var locArgStart = il.DeclareLocal(typeof(int));
                     il.Emit(OpCodes.Ldarg_1);
@@ -2141,6 +2480,7 @@ public sealed partial class ZScriptVm
                     subLocD, subLocF, subLocS, subLocA,
                     locFrameIdx, locPrevInvoker, locActiveInvoker,
                     isInline: true, inlineEndLabel: subEndLabel, inlineDepth: inlineDepth + 1,
+                    pooledSlotBase: nextPooledSlotBase,
                     ref budget, activeInlineStack, directRetLoc, directRetOp);
                 activeInlineStack.Remove(callee);
                 if (!ok)
@@ -2257,6 +2597,12 @@ public sealed partial class ZScriptVm
                         il.Emit(OpCodes.Stloc, locD[ins.A]);
                         break;
                     case VmOpcode.StringToColor:
+                        if (pc > 0 && !isBranchTarget[pc] && code[pc - 1].Op == VmOpcode.LoadStringConst && code[pc - 1].A == ins.B)
+                        {
+                            il.Emit(OpCodes.Ldc_I8, (long)ZScriptColor.Parse(fn.StringConsts[code[pc - 1].U16] ?? string.Empty));
+                            il.Emit(OpCodes.Stloc, locD[ins.A]);
+                            break;
+                        }
                         il.Emit(OpCodes.Ldloc, locS[ins.B]);
                         il.Emit(OpCodes.Call, MStringToColor);
                         il.Emit(OpCodes.Stloc, locD[ins.A]);
@@ -2278,6 +2624,35 @@ public sealed partial class ZScriptVm
                         il.Emit(OpCodes.Stloc, locD[ins.A]);
                         break;
                     case VmOpcode.VecClone:
+                        if (pc + 1 < codeLen && !isBranchTarget[pc + 1] && ins.A >= fn.NumLocalA &&
+                            code[pc + 1].Op == VmOpcode.SetFieldA && code[pc + 1].B == ins.A && code[pc + 1].A != ins.A &&
+                            IsTempRegADeadAfter(fn, code, pc + 1, ins.A))
+                        {
+                            var nextSet = code[pc + 1];
+                            il.Emit(OpCodes.Ldarg_1); EmitFn(); il.Emit(OpCodes.Ldc_I4, pc + 1); il.Emit(OpCodes.Ldloc, locFrameIdx);
+                            EmitSelf(); il.Emit(OpCodes.Ldloc, locA[nextSet.A]); il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Ldc_I4, (int)nextSet.C);
+                            il.Emit(OpCodes.Call, MSetFieldAClonedVec);
+                            pc++;
+                            break;
+                        }
+                        if (pc + 2 < codeLen && !isBranchTarget[pc + 1] && !isBranchTarget[pc + 2] &&
+                            ins.A >= fn.NumLocalA &&
+                            code[pc + 1].Op == VmOpcode.PushParamA && code[pc + 1].A == ins.A &&
+                            IsTempRegADeadAfter(fn, code, pc + 1, ins.A) &&
+                            code[pc + 2].Op == VmOpcode.CallStatic && code[pc + 2].B == 1 &&
+                            fn.RefConsts[code[pc + 2].A] is ZScriptMethodInfo inlineM &&
+                            inlineM.NativeImpl == null && inlineM.Bytecode is { } inlineCallee &&
+                            CanSkipVecCloneForInlinedSingleRefParam(inlineCallee))
+                        {
+                            int inlinePc = pc + 2;
+                            if (TryEmitInlineCall(inlineM, inlineCallee, code[pc + 2].A, isSuper: false,
+                                    recvReg: code[pc + 2].C, argCount: 1, callPc: pc + 2, ref inlinePc, ref inlineBudget,
+                                    directSingleRefArg: locA[ins.B]))
+                            {
+                                pc = inlinePc;
+                                break;
+                            }
+                        }
                         il.Emit(OpCodes.Ldloc, locA[ins.B]);
                         il.Emit(OpCodes.Call, MVecClone);
                         il.Emit(OpCodes.Stloc, locA[ins.A]);
@@ -2369,8 +2744,32 @@ public sealed partial class ZScriptVm
 
                     // Vector & Quat
                     case VmOpcode.MakeVec2:
+                        if (pc + 1 < codeLen && !isBranchTarget[pc + 1] && ins.A >= fn.NumLocalA &&
+                            code[pc + 1].Op == VmOpcode.SetFieldA && code[pc + 1].B == ins.A && code[pc + 1].A != ins.A &&
+                            IsTempRegADeadAfter(fn, code, pc + 1, ins.A))
+                        {
+                            var next = code[pc + 1];
+                            il.Emit(OpCodes.Ldarg_1); EmitFn(); il.Emit(OpCodes.Ldc_I4, pc + 1); il.Emit(OpCodes.Ldloc, locFrameIdx);
+                            EmitSelf(); il.Emit(OpCodes.Ldloc, locA[next.A]); il.Emit(OpCodes.Ldc_I4, (int)next.C);
+                            il.Emit(OpCodes.Ldloc, locF[ins.B]); il.Emit(OpCodes.Ldloc, locF[ins.C]);
+                            il.Emit(OpCodes.Call, MSetFieldVec2);
+                            pc++;
+                            break;
+                        }
                         il.Emit(OpCodes.Ldloc, locF[ins.B]); il.Emit(OpCodes.Ldloc, locF[ins.C]); il.Emit(OpCodes.Call, MMakeVec2); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
                     case VmOpcode.MakeVec3:
+                        if (pc + 1 < codeLen && !isBranchTarget[pc + 1] && ins.A >= fn.NumLocalA &&
+                            code[pc + 1].Op == VmOpcode.SetFieldA && code[pc + 1].B == ins.A && code[pc + 1].A != ins.A &&
+                            IsTempRegADeadAfter(fn, code, pc + 1, ins.A))
+                        {
+                            var next = code[pc + 1];
+                            il.Emit(OpCodes.Ldarg_1); EmitFn(); il.Emit(OpCodes.Ldc_I4, pc + 1); il.Emit(OpCodes.Ldloc, locFrameIdx);
+                            EmitSelf(); il.Emit(OpCodes.Ldloc, locA[next.A]); il.Emit(OpCodes.Ldc_I4, (int)next.C);
+                            il.Emit(OpCodes.Ldloc, locF[ins.B]); il.Emit(OpCodes.Ldloc, locF[ins.B + 1]); il.Emit(OpCodes.Ldloc, locF[ins.C]);
+                            il.Emit(OpCodes.Call, MSetFieldVec3);
+                            pc++;
+                            break;
+                        }
                         il.Emit(OpCodes.Ldloc, locF[ins.B]); il.Emit(OpCodes.Ldloc, locF[ins.B + 1]); il.Emit(OpCodes.Ldloc, locF[ins.C]); il.Emit(OpCodes.Call, MMakeVec3); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
                     case VmOpcode.MakeVec4:
                         il.Emit(OpCodes.Ldloc, locF[ins.B]); il.Emit(OpCodes.Ldloc, locF[ins.B + 1]); il.Emit(OpCodes.Ldloc, locF[ins.B + 2]); il.Emit(OpCodes.Ldloc, locF[ins.C]); il.Emit(OpCodes.Call, MMakeVec4); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
@@ -2380,7 +2779,43 @@ public sealed partial class ZScriptVm
                         il.Emit(OpCodes.Ldloc, locA[ins.A]); il.Emit(OpCodes.Ldc_I4, (int)ins.C); il.Emit(OpCodes.Ldloc, locF[ins.B]); il.Emit(OpCodes.Call, MVecSetComp); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
                     case VmOpcode.VecAdd: il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Ldloc, locA[ins.C]); il.Emit(OpCodes.Call, MVecAdd); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
                     case VmOpcode.VecSub: il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Ldloc, locA[ins.C]); il.Emit(OpCodes.Call, MVecSub); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
-                    case VmOpcode.VecMulScalar: il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Ldloc, locF[ins.C]); il.Emit(OpCodes.Call, MVecMulScalar); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
+                    case VmOpcode.VecMulScalar:
+                        if (pc + 1 < codeLen && !isBranchTarget[pc + 1] && ins.A >= fn.NumLocalA &&
+                            IsTempRegADeadAfter(fn, code, pc + 1, ins.A))
+                        {
+                            var next = code[pc + 1];
+                            if (next.Op == VmOpcode.SetFieldA && next.B == ins.A && next.A != ins.A)
+                            {
+                                il.Emit(OpCodes.Ldarg_1); EmitFn(); il.Emit(OpCodes.Ldc_I4, pc + 1); il.Emit(OpCodes.Ldloc, locFrameIdx);
+                                EmitSelf(); il.Emit(OpCodes.Ldloc, locA[next.A]); il.Emit(OpCodes.Ldc_I4, (int)next.C);
+                                il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Ldloc, locF[ins.C]);
+                                il.Emit(OpCodes.Call, MSetFieldVecMulScalar);
+                                pc++;
+                                break;
+                            }
+                            if (next.Op == VmOpcode.VecAdd && (next.B == ins.A ^ next.C == ins.A))
+                            {
+                                byte baseReg = next.B == ins.A ? next.C : next.B;
+                                byte dstReg = next.A;
+                                int advance = 1;
+                                if (pc + 2 < codeLen && !isBranchTarget[pc + 2] &&
+                                    code[pc + 2].Op == VmOpcode.MoveA && code[pc + 2].B == next.A &&
+                                    next.A >= fn.NumLocalA && IsTempRegADeadAfter(fn, code, pc + 2, next.A))
+                                {
+                                    dstReg = code[pc + 2].A;
+                                    advance = 2;
+                                }
+                                il.Emit(OpCodes.Ldloc, locA[baseReg]);
+                                il.Emit(OpCodes.Ldloc, locA[ins.B]);
+                                il.Emit(OpCodes.Ldloc, locF[ins.C]);
+                                bool inPlace = dstReg == baseReg && baseReg != ins.B && IsOwnedLocalVectorReg(fn, baseReg);
+                                il.Emit(OpCodes.Call, inPlace ? MVecAddScaledInPlace : MVecAddScaled);
+                                il.Emit(OpCodes.Stloc, locA[dstReg]);
+                                pc += advance;
+                                break;
+                            }
+                        }
+                        il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Ldloc, locF[ins.C]); il.Emit(OpCodes.Call, MVecMulScalar); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
                     case VmOpcode.VecDivScalar: il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Ldloc, locF[ins.C]); il.Emit(OpCodes.Call, MVecDivScalar); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
                     case VmOpcode.VecNeg: il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Call, MVecNeg); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
                     case VmOpcode.VecDot: il.Emit(OpCodes.Ldloc, locA[ins.B]); il.Emit(OpCodes.Ldloc, locA[ins.C]); il.Emit(OpCodes.Call, MVecDot); il.Emit(OpCodes.Stloc, locF[ins.A]); break;
@@ -2499,7 +2934,16 @@ public sealed partial class ZScriptVm
 
                     // Objects & Script Fields
                     case VmOpcode.NewObj:
-                        il.Emit(OpCodes.Ldarg_1); EmitRefConst(ins.U16); il.Emit(OpCodes.Call, MNewObj); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
+                        if (pooledSlotBase > 0 && ins.U16 < fn.RefConsts.Length && fn.RefConsts[ins.U16] is ZScriptPooledStructSpec)
+                        {
+                            il.Emit(OpCodes.Ldarg_1); EmitRefConst(ins.U16); il.Emit(OpCodes.Ldc_I4, pooledSlotBase);
+                            il.Emit(OpCodes.Call, MNewObjOffset); il.Emit(OpCodes.Stloc, locA[ins.A]);
+                        }
+                        else
+                        {
+                            il.Emit(OpCodes.Ldarg_1); EmitRefConst(ins.U16); il.Emit(OpCodes.Call, MNewObj); il.Emit(OpCodes.Stloc, locA[ins.A]);
+                        }
+                        break;
                     case VmOpcode.NewObjDyn:
                         il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ldc_I4, (int)ins.C);
                         if (ins.C == 1) { il.Emit(OpCodes.Ldnull); il.Emit(OpCodes.Ldloc, locS[ins.B]); }
@@ -2551,7 +2995,7 @@ public sealed partial class ZScriptVm
                         {
                             var next = code[pc + 1];
                             int isVel = field.FastKind == ZScriptNativeFieldFastKind.ActorVel ? 1 : 0;
-                            if (next.Op == VmOpcode.SetFieldA && next.B == ins.A && next.A != ins.A && IsTempRegADeadAfter(code, pc + 1, ins.A))
+                            if (next.Op == VmOpcode.SetFieldA && next.B == ins.A && next.A != ins.A && IsTempRegADeadAfter(fn, code, pc + 1, ins.A))
                             {
                                 il.Emit(OpCodes.Ldarg_1); EmitFn(); il.Emit(OpCodes.Ldc_I4, pc + 1); il.Emit(OpCodes.Ldloc, locFrameIdx);
                                 EmitSelf(); il.Emit(OpCodes.Ldloc, locA[next.A]); il.Emit(OpCodes.Ldloc, locA[ins.B]);
@@ -2560,7 +3004,7 @@ public sealed partial class ZScriptVm
                                 pc++;
                                 break;
                             }
-                            int arrStorePc = FindDeferredArrayVec3Store(code, isBranchTarget, pc, ins.A, ins.B);
+                            int arrStorePc = FindDeferredArrayVec3Store(fn, code, isBranchTarget, pc, ins.A, ins.B);
                             if (arrStorePc > pc)
                             {
                                 for (int mid = pc + 1; mid < arrStorePc; mid++)
@@ -2632,16 +3076,16 @@ public sealed partial class ZScriptVm
                                 switch (field.Type.RegKind)
                                 {
                                     case ZScriptRegKind.Int:
-                                        il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ldloc, locA[ins.B]); EmitRefConst(ins.C); il.Emit(OpCodes.Ldc_I4, (int)field.FastKind);
+                                        il.Emit(OpCodes.Ldarg_1); EmitLocAOrNull(ins.B); EmitRefConst(ins.C); il.Emit(OpCodes.Ldc_I4, (int)field.FastKind);
                                         il.Emit(OpCodes.Call, MGetNativeFastD); il.Emit(OpCodes.Stloc, locD[ins.A]); break;
                                     case ZScriptRegKind.Float:
-                                        il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ldloc, locA[ins.B]); EmitRefConst(ins.C); il.Emit(OpCodes.Ldc_I4, (int)field.FastKind);
+                                        il.Emit(OpCodes.Ldarg_1); EmitLocAOrNull(ins.B); EmitRefConst(ins.C); il.Emit(OpCodes.Ldc_I4, (int)field.FastKind);
                                         il.Emit(OpCodes.Call, MGetNativeFastF); il.Emit(OpCodes.Stloc, locF[ins.A]); break;
                                     case ZScriptRegKind.String:
-                                        il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ldloc, locA[ins.B]); EmitRefConst(ins.C);
+                                        il.Emit(OpCodes.Ldarg_1); EmitLocAOrNull(ins.B); EmitRefConst(ins.C);
                                         il.Emit(OpCodes.Call, MGetNativeSlowS); il.Emit(OpCodes.Stloc, locS[ins.A]); break;
                                     default:
-                                        il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ldloc, locA[ins.B]); EmitRefConst(ins.C); il.Emit(OpCodes.Ldc_I4, (int)field.FastKind);
+                                        il.Emit(OpCodes.Ldarg_1); EmitLocAOrNull(ins.B); EmitRefConst(ins.C); il.Emit(OpCodes.Ldc_I4, (int)field.FastKind);
                                         il.Emit(OpCodes.Call, MGetNativeFastA); il.Emit(OpCodes.Stloc, locA[ins.A]); break;
                                 }
                                 break;
@@ -2666,18 +3110,18 @@ public sealed partial class ZScriptVm
                         switch (field.Type.RegKind)
                         {
                             case ZScriptRegKind.Int:
-                                il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ldloc, locA[ins.A]); EmitRefConst(ins.C);
+                                il.Emit(OpCodes.Ldarg_1); EmitLocAOrNull(ins.A); EmitRefConst(ins.C);
                                 il.Emit(OpCodes.Ldc_I4, (int)field.FastKind); il.Emit(OpCodes.Ldc_I4, field.FastFlagMask); il.Emit(OpCodes.Ldloc, locD[ins.B]);
                                 il.Emit(OpCodes.Call, MSetNativeFastD); break;
                             case ZScriptRegKind.Float:
-                                il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ldloc, locA[ins.A]); EmitRefConst(ins.C);
+                                il.Emit(OpCodes.Ldarg_1); EmitLocAOrNull(ins.A); EmitRefConst(ins.C);
                                 il.Emit(OpCodes.Ldc_I4, (int)field.FastKind); il.Emit(OpCodes.Ldloc, locF[ins.B]);
                                 il.Emit(OpCodes.Call, MSetNativeFastF); break;
                             case ZScriptRegKind.String:
-                                il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ldloc, locA[ins.A]); EmitRefConst(ins.C); il.Emit(OpCodes.Ldloc, locS[ins.B]);
+                                il.Emit(OpCodes.Ldarg_1); EmitLocAOrNull(ins.A); EmitRefConst(ins.C); il.Emit(OpCodes.Ldloc, locS[ins.B]);
                                 il.Emit(OpCodes.Call, MSetNativeSlowS); break;
                             default:
-                                il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ldloc, locA[ins.A]); EmitRefConst(ins.C); il.Emit(OpCodes.Ldloc, locA[ins.B]);
+                                il.Emit(OpCodes.Ldarg_1); EmitLocAOrNull(ins.A); EmitRefConst(ins.C); il.Emit(OpCodes.Ldloc, locA[ins.B]);
                                 il.Emit(OpCodes.Call, MSetNativeSlowA); break;
                         }
                         break;
@@ -2715,6 +3159,16 @@ public sealed partial class ZScriptVm
                         if (pc + 2 < codeLen && !isBranchTarget[pc + 1] && !isBranchTarget[pc + 2])
                         {
                             if (code[pc + 1].Op == VmOpcode.CallStatic && code[pc + 1].B == 1 &&
+                                fn.RefConsts[code[pc + 1].A] is ZScriptMethodInfo ma1Void &&
+                                ma1Void.FastKind == ZScriptNativeMethodFastKind.LevelSpawnParticle)
+                            {
+                                il.Emit(OpCodes.Ldarg_1);
+                                il.Emit(OpCodes.Ldloc, locA[ins.A]);
+                                il.Emit(OpCodes.Call, MDirectLevelSpawnParticle);
+                                pc++;
+                                break;
+                            }
+                            if (code[pc + 1].Op == VmOpcode.CallStatic && code[pc + 1].B == 1 &&
                                 code[pc + 2].B == 0 &&
                                 fn.RefConsts[code[pc + 1].A] is ZScriptMethodInfo m1 && m1.NativeImpl != null)
                             {
@@ -2745,6 +3199,13 @@ public sealed partial class ZScriptVm
                                 code[pc + 3].B == 0 &&
                                 fn.RefConsts[code[pc + 2].A] is ZScriptMethodInfo m2 && m2.NativeImpl != null)
                             {
+                                if (code[pc + 3].Op == VmOpcode.GetRetD && m2.FastKind == ZScriptNativeMethodFastKind.ObjectRandomPick)
+                                {
+                                    il.Emit(OpCodes.Ldloc, locD[ins.A]); il.Emit(OpCodes.Ldloc, locD[code[pc + 1].A]);
+                                    il.Emit(OpCodes.Call, MDirectRandomPick2D); il.Emit(OpCodes.Stloc, locD[code[pc + 3].A]);
+                                    pc += 3;
+                                    break;
+                                }
                                 if (code[pc + 3].Op == VmOpcode.GetRetD && m2.FastKind == ZScriptNativeMethodFastKind.ActorCheckInventory)
                                 {
                                     il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ldloc, locA[code[pc + 2].C]);
@@ -2805,6 +3266,16 @@ public sealed partial class ZScriptVm
                     case VmOpcode.PushParamA:
                         if (pc + 2 < codeLen && !isBranchTarget[pc + 1] && !isBranchTarget[pc + 2])
                         {
+                            if (code[pc + 1].Op == VmOpcode.CallStatic && code[pc + 1].B == 1 &&
+                                fn.RefConsts[code[pc + 1].A] is ZScriptMethodInfo ma1Void &&
+                                ma1Void.FastKind == ZScriptNativeMethodFastKind.LevelSpawnParticle)
+                            {
+                                il.Emit(OpCodes.Ldarg_1);
+                                il.Emit(OpCodes.Ldloc, locA[ins.A]);
+                                il.Emit(OpCodes.Call, MDirectLevelSpawnParticle);
+                                pc++;
+                                break;
+                            }
                             if (code[pc + 1].Op == VmOpcode.CallStatic && code[pc + 1].B == 1 &&
                                 code[pc + 2].B == 0 &&
                                 fn.RefConsts[code[pc + 1].A] is ZScriptMethodInfo ma1 && ma1.NativeImpl != null)
@@ -2972,6 +3443,14 @@ public sealed partial class ZScriptVm
                                         pc++;
                                         break;
                                     }
+                                }
+                                else if (nextRet.Op == VmOpcode.GetRetA &&
+                                         method.FastKind == ZScriptNativeMethodFastKind.TexManCheckForTexture)
+                                {
+                                    il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Ldc_I4, (int)ins.B);
+                                    il.Emit(OpCodes.Call, MDirectTexManCheckForTexturePop); il.Emit(OpCodes.Stloc, locA[nextRet.A]);
+                                    pc++;
+                                    break;
                                 }
                                 else if (nextRet.Op == VmOpcode.GetRetA &&
                                          (method.FastKind == ZScriptNativeMethodFastKind.ActorResolveState ||
@@ -3161,7 +3640,7 @@ public sealed partial class ZScriptVm
 
         // Matches `GetNativeField(valReg, actorReg, Actor.pos/vel)` followed by 0..4 pure address instructions
         // and `ArraySetA(arr, idx, valReg)` (e.g. `targetHistory[historyIndex] = target.pos;`).
-        private static int FindDeferredArrayVec3Store(VmInstruction[] code, bool[] isBranchTarget, int loadPc, byte valReg, byte actorReg)
+        private static int FindDeferredArrayVec3Store(VmFunction fn, VmInstruction[] code, bool[] isBranchTarget, int loadPc, byte valReg, byte actorReg)
         {
             int maxPc = Math.Min(code.Length - 1, loadPc + 5);
             for (int k = loadPc + 1; k <= maxPc; k++)
@@ -3169,7 +3648,7 @@ public sealed partial class ZScriptVm
                 if (isBranchTarget[k])
                     return -1;
                 var ins = code[k];
-                if (ins.Op == VmOpcode.ArraySetA && ins.C == valReg && ins.A != valReg && IsTempRegADeadAfter(code, k, valReg))
+                if (ins.Op == VmOpcode.ArraySetA && ins.C == valReg && ins.A != valReg && IsTempRegADeadAfter(fn, code, k, valReg))
                     return k;
                 switch (ins.Op)
                 {
@@ -3194,7 +3673,7 @@ public sealed partial class ZScriptVm
         }
 
         // Exact forward liveness check for temp Ref register `regA` starting after `storePc`.
-        private static bool IsTempRegADeadAfter(VmInstruction[] code, int storePc, byte regA)
+        private static bool IsTempRegADeadAfter(VmFunction fn, VmInstruction[] code, int storePc, byte regA)
         {
             int len = code.Length;
             var visited = new bool[len];
@@ -3211,7 +3690,7 @@ public sealed partial class ZScriptVm
                     var ins = code[pc];
                     if (ReadsRegA(ins, regA))
                         return false;
-                    if (WritesRegA(ins, regA) || ins.Op == VmOpcode.Ret || ins.Op == VmOpcode.ThrowAbort)
+                    if (WritesRegA(fn, ins, regA) || ins.Op == VmOpcode.Ret || ins.Op == VmOpcode.ThrowAbort)
                         break;
 
                     if (ins.Op == VmOpcode.Jmp)
@@ -3255,7 +3734,100 @@ public sealed partial class ZScriptVm
             _ => false
         };
 
-        private static bool WritesRegA(VmInstruction ins, byte reg) => ins.Op switch
+        private static bool IsPureNonAliasingVectorReadOp(VmOpcode op) => op is
+            VmOpcode.VecClone or VmOpcode.VecGetComp or
+            VmOpcode.VecAdd or VmOpcode.VecSub or VmOpcode.VecMulScalar or VmOpcode.VecDivScalar or
+            VmOpcode.VecNeg or VmOpcode.VecDot or VmOpcode.VecCross or VmOpcode.VecLen or
+            VmOpcode.VecUnit or VmOpcode.VecEq or VmOpcode.QuatMulVec3 or
+            VmOpcode.RefToBool or VmOpcode.NullCheck or VmOpcode.EqA or VmOpcode.NeA;
+
+        // Proves a 1-arg inlined callee only performs pure non-aliasing reads of its single ref parameter,
+        // allowing the caller to elide the value-type VecClone + param stack push/pop completely.
+        private static bool CanSkipVecCloneForInlinedSingleRefParam(VmFunction callee)
+        {
+            if (callee.ParamBindings.Length != 1 || callee.ParamBindings[0].Kind != ZScriptRegKind.Ref)
+                return false;
+            byte reg = callee.ParamBindings[0].RegIndex;
+            if ((callee.HasSelf && callee.SelfRegA == reg) || (callee.HasInvoker && callee.InvokerRegA == reg))
+                return false;
+
+            var c = callee.Code;
+            for (int i = 0; i < c.Length; i++)
+            {
+                var ins = c[i];
+                if (WritesRegA(callee, ins, reg) ||
+                    (ins.Op == VmOpcode.VecSetComp && ins.A == reg))
+                {
+                    return false;
+                }
+                if (ReadsRegA(ins, reg) && !IsPureNonAliasingVectorReadOp(ins.Op))
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool IsFreshVectorProducerAt(VmInstruction[] c, object?[] refs, int idx, byte expectedDst)
+        {
+            if ((uint)idx >= (uint)c.Length)
+                return false;
+            var ins = c[idx];
+            if (ins.A != expectedDst)
+                return false;
+            if (ins.Op is VmOpcode.MakeVec2 or VmOpcode.MakeVec3 or VmOpcode.MakeVec4 or
+                VmOpcode.VecClone or VmOpcode.VecAdd or VmOpcode.VecSub or
+                VmOpcode.VecMulScalar or VmOpcode.VecDivScalar or
+                VmOpcode.VecNeg or VmOpcode.VecCross or VmOpcode.VecUnit or
+                VmOpcode.LoadNull)
+                return true;
+            if (ins.Op == VmOpcode.GetRetA && idx > 0 &&
+                c[idx - 1].Op == VmOpcode.CallStatic && c[idx - 1].A < refs.Length &&
+                refs[c[idx - 1].A] is ZScriptMethodInfo m &&
+                m.FastKind is ZScriptNativeMethodFastKind.ActorVec3Offset or
+                    ZScriptNativeMethodFastKind.ObjectRotateVector)
+                return true;
+            return false;
+        }
+
+        // Proves a local Ref register is exclusively owned (only populated by fresh vector producers
+        // and never aliased to another register, field, array, or non-cloning call), making in-place
+        // `v += dir * s` accumulation observationally identical to allocating a new ZScriptVec3/Vec2.
+        private static bool IsOwnedLocalVectorReg(VmFunction fn, byte reg)
+        {
+            if (reg >= fn.NumLocalA ||
+                (fn.HasSelf && fn.SelfRegA == reg) ||
+                (fn.HasInvoker && fn.InvokerRegA == reg))
+                return false;
+
+            var bindings = fn.ParamBindings;
+            for (int i = 0; i < bindings.Length; i++)
+            {
+                if (bindings[i].Kind == ZScriptRegKind.Ref && bindings[i].RegIndex == reg)
+                    return false;
+            }
+
+            var c = fn.Code;
+            var refs = fn.RefConsts;
+            for (int i = 0; i < c.Length; i++)
+            {
+                var ins = c[i];
+                if (ins.Op == VmOpcode.VecSetComp && ins.A == reg)
+                    return false;
+                if (ReadsRegA(ins, reg) && !IsPureNonAliasingVectorReadOp(ins.Op))
+                    return false;
+                if (WritesRegA(fn, ins, reg))
+                {
+                    bool freshProducer = IsFreshVectorProducerAt(c, refs, i, reg) ||
+                        (ins.Op == VmOpcode.MoveA && ins.B >= fn.NumLocalA &&
+                         IsFreshVectorProducerAt(c, refs, i - 1, ins.B) &&
+                         IsTempRegADeadAfter(fn, c, i, ins.B));
+                    if (!freshProducer)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool WritesRegA(VmFunction fn, VmInstruction ins, byte reg) => ins.Op switch
         {
             VmOpcode.LoadRefConst or VmOpcode.LoadNull or VmOpcode.MoveA or VmOpcode.VecClone or
             VmOpcode.DynCastObj or VmOpcode.DynCastClass or VmOpcode.CastStrToClass or
@@ -3265,6 +3837,8 @@ public sealed partial class ZScriptVm
             VmOpcode.QuatMul or VmOpcode.QuatMulVec3 or VmOpcode.QuatConj or
             VmOpcode.NewObj or VmOpcode.NewObjDyn or VmOpcode.LoadDefaultObj or
             VmOpcode.GetFieldA or VmOpcode.ArrayGetA or VmOpcode.GetRetA => ins.A == reg,
+            VmOpcode.GetNativeField => ins.A == reg && ins.C < fn.RefConsts.Length &&
+                fn.RefConsts[ins.C] is ZScriptFieldInfo gf && gf.Type.RegKind == ZScriptRegKind.Ref,
             _ => false
         };
     }

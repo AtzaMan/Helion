@@ -66,6 +66,7 @@ public static class ZScriptEntityBridge
                 HasScriptDie = cls.HasCustomDie,
                 HasScriptCanCollideWith = cls.HasCustomCanCollideWith,
                 HasScriptSpecialMissileHit = cls.HasCustomSpecialMissileHit,
+                HasScriptSpecialBounceHit = cls.HasCustomSpecialBounceHit,
                 HasScriptTouch = cls.HasCustomTouch,
                 HasScriptUsed = cls.HasCustomUsed,
                 HasScriptCanRaise = cls.HasCustomCanRaise,
@@ -213,7 +214,10 @@ public static class ZScriptEntityBridge
     private static void SynthesizeDecorateScriptSubclasses(ZScriptCompiledProgram program, EntityDefinitionComposer composer)
     {
         var allDefs = composer.GetEntityDefinitions();
-        // Process in multiple passes (parent before child) so chains like PB_WeaponBase -> DecorateBase -> DecorateChild preserve hierarchy
+        var synthesized = new List<(EntityDefinition Def, ZScriptClass Cls, ZScriptClass ParentCls)>();
+        // Stage 1: Synthesize all DECORATE ZScriptClass subclasses (parent before child) so chains like
+        // PB_WeaponBase -> DecorateBase -> DecorateChild preserve hierarchy and forward class<T> references
+        // (e.g. PB_Pistol -> PB_WeaponBase.Upgrade "PB_SMG") resolve to the real synthesized class in Stage 2.
         bool addedAny = true;
         int pass = 0;
         while (addedAny && pass++ < 16)
@@ -302,38 +306,72 @@ public static class ZScriptEntityBridge
                     HasCustomDie = parentCls.HasCustomDie,
                     HasCustomCanCollideWith = parentCls.HasCustomCanCollideWith,
                     HasCustomSpecialMissileHit = parentCls.HasCustomSpecialMissileHit,
+                    HasCustomSpecialBounceHit = parentCls.HasCustomSpecialBounceHit,
                     HasCustomTouch = parentCls.HasCustomTouch,
                     HasCustomUsed = parentCls.HasCustomUsed,
                     HasCustomCanRaise = parentCls.HasCustomCanRaise,
                 };
                 cls.AllFields.AddRange(parentCls.AllFields);
                 cls.VTable.AddRange(parentCls.VTable);
-                foreach (var kv in parentCls.DefaultFieldValues)
-                    cls.DefaultFieldValues[kv.Key] = kv.Value;
-
-                if (def.CustomProperties != null)
-                {
-                    foreach (var kv in def.CustomProperties)
-                    {
-                        int dotIdx = kv.Key.LastIndexOf('.');
-                        string shortName = dotIdx >= 0 ? kv.Key[(dotIdx + 1)..] : kv.Key;
-                        if (!cls.TryFindProperty(kv.Key, out var propFields) && !cls.TryFindProperty(shortName, out propFields))
-                            continue;
-
-                        int count = Math.Min(propFields.Count, kv.Value.Count);
-                        for (int i = 0; i < count; i++)
-                        {
-                            var field = cls.FindField(propFields[i]);
-                            string raw = kv.Value[i];
-                            cls.DefaultFieldValues[propFields[i]] = ParseDecorateCustomPropertyValue(raw, field?.Type ?? ZScriptType.String, program, composer);
-                        }
-                    }
-                }
 
                 program.Classes[cls.Name] = cls;
+                program.DecorateClassProxies.Remove(cls.Name);
                 program.OrderedClasses.Add(cls);
                 def.ScriptClass = cls;
+                synthesized.Add((def, cls, parentCls));
                 addedAny = true;
+            }
+        }
+
+        // Refresh any ZScript default class-ref fields that previously resolved to a DecorateClassProxy
+        // now superseded by a real synthesized DECORATE class.
+        foreach (var existingCls in program.OrderedClasses)
+        {
+            if (existingCls.DefaultFieldValues.Count == 0)
+                continue;
+            List<(string Key, ZScriptClass RealCls)>? upgrades = null;
+            foreach (var kv in existingCls.DefaultFieldValues)
+            {
+                if (kv.Value.RefVal is ZScriptClass refCls &&
+                    program.Classes.TryGetValue(refCls.Name, out var realCls) &&
+                    !ReferenceEquals(refCls, realCls))
+                {
+                    upgrades ??= [];
+                    upgrades.Add((kv.Key, realCls));
+                }
+            }
+            if (upgrades != null)
+            {
+                for (int i = 0; i < upgrades.Count; i++)
+                    existingCls.DefaultFieldValues[upgrades[i].Key] = ZScriptValue.FromRef(upgrades[i].RealCls);
+            }
+        }
+
+        // Stage 2: Copy inherited default field values (in parent-before-child order) and resolve custom
+        // DECORATE properties now that all DECORATE subclasses exist in program.Classes.
+        for (int s = 0; s < synthesized.Count; s++)
+        {
+            var (def, cls, parentCls) = synthesized[s];
+            foreach (var kv in parentCls.DefaultFieldValues)
+                cls.DefaultFieldValues[kv.Key] = kv.Value;
+
+            if (def.CustomProperties != null)
+            {
+                foreach (var kv in def.CustomProperties)
+                {
+                    int dotIdx = kv.Key.LastIndexOf('.');
+                    string shortName = dotIdx >= 0 ? kv.Key[(dotIdx + 1)..] : kv.Key;
+                    if (!cls.TryFindProperty(kv.Key, out var propFields) && !cls.TryFindProperty(shortName, out propFields))
+                        continue;
+
+                    int count = Math.Min(propFields.Count, kv.Value.Count);
+                    for (int i = 0; i < count; i++)
+                    {
+                        var field = cls.FindField(propFields[i]);
+                        string raw = kv.Value[i];
+                        cls.DefaultFieldValues[propFields[i]] = ParseDecorateCustomPropertyValue(raw, field?.Type ?? ZScriptType.String, program, composer);
+                    }
+                }
             }
         }
     }
@@ -550,6 +588,7 @@ public static class ZScriptEntityBridge
             dst.HasScriptDie = src.HasScriptDie;
             dst.HasScriptCanCollideWith = src.HasScriptCanCollideWith;
             dst.HasScriptSpecialMissileHit = src.HasScriptSpecialMissileHit;
+            dst.HasScriptSpecialBounceHit = src.HasScriptSpecialBounceHit;
             dst.HasScriptTouch = src.HasScriptTouch;
             dst.HasScriptUsed = src.HasScriptUsed;
             dst.HasScriptCanRaise = src.HasScriptCanRaise;
@@ -1398,6 +1437,10 @@ public static class ZScriptEntityBridge
             case "weapon.dontbob": SetZDoomFlag(def, ZDoomEntityFlags.WeaponDontBob, set); break;
             case "weapon.meleeweapon": flags.SetWeaponMeleeWeapon(set); break;
             case "weapon.noalert": flags.SetWeaponNoAlert(set); break;
+            case "weapon.no_auto_switch":
+            case "weapon.noautoswitchto":
+                flags.SetWeaponNoAutoSwitch(set);
+                break;
             case "weapon.wimpy_weapon": flags.SetWeaponWimpyWeapon(set); break;
             case "inventory.persistentpower": SetZDoomFlag(def, ZDoomEntityFlags.InventoryPersistentPower, set); break;
             case "inventory.quiet": SetZDoomFlag(def, ZDoomEntityFlags.InventoryQuiet, set); break;

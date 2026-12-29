@@ -37,6 +37,7 @@ public class EntityModel
     public int Sector;
     public int? Owner;
     public int? Target;
+    public int? Master;
     public int? Tracer;
 
     public bool Refire;
@@ -71,5 +72,6 @@ public class EntityModel
     public int? ScriptDropAmount;
     public int? ScriptWeaponAmmoGive1;
     public int? ScriptWeaponAmmoGive2;
+    public int? ScriptSpawnTime;
     public List<InventoryItemModel>? ActorInventory;
 }

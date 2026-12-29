@@ -40,23 +40,38 @@ public static partial class ZScriptNativeRegistry
         ZScriptClass texIdCls, ZScriptClass texManCls, ZScriptClass canvasCls, ZScriptClass wadsCls,
         ZScriptClass fontCls, ZScriptClass shape2DCls, ZScriptClass shape2DTransformCls, ZScriptClass stringTableCls)
     {
-        AddMethod(cvarCls, "FindCVar", ZScriptType.ForClass(cvarCls), ZScriptScope.Data, ZScriptModifiers.Static,
+        var findCvarMethod = AddMethod(cvarCls, "FindCVar", ZScriptType.ForClass(cvarCls), ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
             {
                 rc = 1;
-                string name = args.Length > 0 ? ReadStringOrName(vm, args[0]) : string.Empty;
                 var rt = GetRuntime(vm);
-                if (rt != null && rt.TryGetCVar(name, out var cvar))
+                if (rt != null && args.Length > 0)
                 {
-                    if (cvar.CachedWrapper == null || cvar.CachedWrapper.IsDestroyed || !ReferenceEquals(cvar.CachedWrapper.Class, cvarCls))
-                        cvar.CachedWrapper = cvarCls.CreateInstance(0, cvar);
-                    res[0] = ZScriptValue.FromRef(cvar.CachedWrapper);
+                    if (args[0].Kind == ZScriptRegKind.Int)
+                    {
+                        var wrapper = rt.FindCVarWrapperByNameId((int)args[0].IntVal, cvarCls, out var foundCvar);
+                        if (vm.TraceTickPurity)
+                            vm.RecordTraceCVarRead(foundCvar);
+                        res[0] = ZScriptValue.FromRef(wrapper);
+                        return;
+                    }
+                    string name = ReadStringOrName(vm, args[0]);
+                    if (rt.TryGetCVar(name, out var cvar))
+                    {
+                        if (vm.TraceTickPurity)
+                            vm.RecordTraceCVarRead(cvar);
+                        if (cvar.CachedWrapper == null || cvar.CachedWrapper.IsDestroyed || !ReferenceEquals(cvar.CachedWrapper.Class, cvarCls))
+                            cvar.CachedWrapper = cvarCls.CreateInstance(0, cvar);
+                        res[0] = ZScriptValue.FromRef(cvar.CachedWrapper);
+                        return;
+                    }
                 }
-                else
-                {
-                    res[0] = ZScriptValue.Null;
-                }
+                if (vm.TraceTickPurity)
+                    vm.RecordTraceCVarRead(null);
+                res[0] = ZScriptValue.Null;
             }, ("name", ZScriptType.Null, null));
+        findCvarMethod.IsTickQuiescencePure = true;
+        findCvarMethod.FastKind = ZScriptNativeMethodFastKind.CVarFindCVar;
 
         AddMethod(cvarCls, "GetCVar", ZScriptType.ForClass(cvarCls), ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
@@ -66,24 +81,58 @@ public static partial class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 if (rt != null && rt.TryGetCVar(name, out var cvar))
                 {
+                    if (vm.TraceTickPurity)
+                        vm.RecordTraceCVarRead(cvar);
                     if (cvar.CachedWrapper == null || cvar.CachedWrapper.IsDestroyed || !ReferenceEquals(cvar.CachedWrapper.Class, cvarCls))
                         cvar.CachedWrapper = cvarCls.CreateInstance(0, cvar);
                     res[0] = ZScriptValue.FromRef(cvar.CachedWrapper);
                 }
                 else
                 {
+                    if (vm.TraceTickPurity)
+                        vm.RecordTraceCVarRead(null);
                     res[0] = ZScriptValue.Null;
                 }
-            }, ("name", ZScriptType.Null, null), ("player", ZScriptType.Null, null));
+            }, ("name", ZScriptType.Null, null), ("player", ZScriptType.Null, null)).IsTickQuiescencePure = true;
 
-        AddMethod(cvarCls, "GetInt", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.None,
-            (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromInt((self?.NativeHost as ZScriptCVar)?.IntValue ?? 0); });
-        AddMethod(cvarCls, "GetBool", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
-            (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool((self?.NativeHost as ZScriptCVar)?.BoolValue ?? false); });
-        AddMethod(cvarCls, "GetFloat", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
-            (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromFloat((self?.NativeHost as ZScriptCVar)?.FloatValue ?? 0.0); });
+        var cvarGetInt = AddMethod(cvarCls, "GetInt", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.None,
+            (vm, self, _, res, out rc) =>
+            {
+                rc = 1;
+                var cv = self?.NativeHost as ZScriptCVar;
+                if (vm.TraceTickPurity && cv != null) vm.RecordTraceCVarRead(cv);
+                res[0] = ZScriptValue.FromInt(cv?.IntValue ?? 0);
+            });
+        cvarGetInt.IsTickQuiescencePure = true;
+        cvarGetInt.FastKind = ZScriptNativeMethodFastKind.CVarGetInt;
+        var cvarGetBool = AddMethod(cvarCls, "GetBool", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
+            (vm, self, _, res, out rc) =>
+            {
+                rc = 1;
+                var cv = self?.NativeHost as ZScriptCVar;
+                if (vm.TraceTickPurity && cv != null) vm.RecordTraceCVarRead(cv);
+                res[0] = ZScriptValue.FromBool(cv?.BoolValue ?? false);
+            });
+        cvarGetBool.IsTickQuiescencePure = true;
+        cvarGetBool.FastKind = ZScriptNativeMethodFastKind.CVarGetBool;
+        var cvarGetFloat = AddMethod(cvarCls, "GetFloat", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
+            (vm, self, _, res, out rc) =>
+            {
+                rc = 1;
+                var cv = self?.NativeHost as ZScriptCVar;
+                if (vm.TraceTickPurity && cv != null) vm.RecordTraceCVarRead(cv);
+                res[0] = ZScriptValue.FromFloat(cv?.FloatValue ?? 0.0);
+            });
+        cvarGetFloat.IsTickQuiescencePure = true;
+        cvarGetFloat.FastKind = ZScriptNativeMethodFastKind.CVarGetFloat;
         AddMethod(cvarCls, "GetString", ZScriptType.String, ZScriptScope.Data, ZScriptModifiers.None,
-            (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromString((self?.NativeHost as ZScriptCVar)?.StringValue ?? string.Empty); });
+            (vm, self, _, res, out rc) =>
+            {
+                rc = 1;
+                var cv = self?.NativeHost as ZScriptCVar;
+                if (vm.TraceTickPurity && cv != null) vm.RecordTraceCVarRead(cv);
+                res[0] = ZScriptValue.FromString(cv?.StringValue ?? string.Empty);
+            }).IsTickQuiescencePure = true;
         AddMethod(cvarCls, "SetInt", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, args, _, out rc) => { rc = 0; if (self?.NativeHost is ZScriptCVar cv && args.Length > 0) cv.SetInt(args[0].AsInt()); }, ("val", ZScriptType.Int, null));
         AddMethod(cvarCls, "SetBool", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.None,
@@ -175,7 +224,7 @@ public static partial class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 int idx = rt != null ? rt.ResolveTextureHandle(name) : 0;
                 res[0] = ZScriptValue.FromRef(rt != null ? rt.CreateTextureId(idx) : texIdCls.CreateInstance(0, idx));
-            }, ("name", ZScriptType.String, null), ("usetype", ZScriptType.Int, ZScriptValue.FromInt(0)), ("flags", ZScriptType.Int, ZScriptValue.FromInt(0)));
+            }, ("name", ZScriptType.String, null), ("usetype", ZScriptType.Int, ZScriptValue.FromInt(0)), ("flags", ZScriptType.Int, ZScriptValue.FromInt(0))).FastKind = ZScriptNativeMethodFastKind.TexManCheckForTexture;
 
         AddMethod(texManCls, "GetName", ZScriptType.String, ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
@@ -420,19 +469,7 @@ public static partial class ZScriptNativeRegistry
             {
                 rc = 1;
                 string fName = self?.NativeHost as string ?? Constants.Fonts.Small;
-                if (vm.UiContext is IZScriptScreenDrawer drawer)
-                {
-                    res[0] = ZScriptValue.FromInt(drawer.GetFontHeight(fName));
-                }
-                else
-                {
-                    var rt = GetRuntime(vm);
-                    var font = rt?.World.ArchiveCollection.GetFont(fName);
-                    if (font != null && font.MaxHeight > 0)
-                        res[0] = ZScriptValue.FromInt(font.MaxHeight);
-                    else
-                        res[0] = ZScriptValue.FromInt(fName.Equals(Constants.Fonts.LargeHud, StringComparison.OrdinalIgnoreCase) ? 16 : 10);
-                }
+                res[0] = ZScriptValue.FromInt(GetZScriptFontHeight(vm, fName));
             });
 
         AddMethod(fontCls, "StringWidth", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.None,
@@ -441,15 +478,7 @@ public static partial class ZScriptNativeRegistry
                 rc = 1;
                 string fName = self?.NativeHost as string ?? Constants.Fonts.Small;
                 string text = args.Length > 0 ? args[0].AsString() : string.Empty;
-                if (vm.UiContext is IZScriptScreenDrawer drawer)
-                {
-                    res[0] = ZScriptValue.FromInt(drawer.MeasureTextWidth(fName, text));
-                }
-                else
-                {
-                    int cw = fName.Equals(Constants.Fonts.LargeHud, StringComparison.OrdinalIgnoreCase) ? 12 : 8;
-                    res[0] = ZScriptValue.FromInt(text.Length * cw);
-                }
+                res[0] = ZScriptValue.FromInt(MeasureZScriptTextWidth(vm, fName, text));
             }, ("code", ZScriptType.String, null));
 
         AddMethod(fontCls, "FindFont", ZScriptType.ForClass(fontCls), ZScriptScope.Data, ZScriptModifiers.Static,

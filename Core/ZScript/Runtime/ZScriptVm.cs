@@ -27,16 +27,18 @@ public sealed partial class ZScriptVm
     private readonly ZScriptObject?[] m_localStructPool = new ZScriptObject?[MaxCallDepth * PooledStructsPerDepth];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ZScriptObject RentPooledStruct(ZScriptPooledStructSpec spec)
+    internal ZScriptObject RentPooledStruct(ZScriptPooledStructSpec spec, int slotOffset = 0)
     {
         int depth = m_callDepth;
-        if ((uint)depth >= (uint)MaxCallDepth)
+        int slot = spec.SlotIndex + slotOffset;
+        if ((uint)depth >= (uint)MaxCallDepth || (uint)slot >= (uint)PooledStructsPerDepth)
             return spec.Class.CreateInstance(0);
-        int idx = (depth * PooledStructsPerDepth) + spec.SlotIndex;
+        int idx = (depth * PooledStructsPerDepth) + slot;
         var obj = m_localStructPool[idx];
         if (obj == null || !ReferenceEquals(obj.Class, spec.Class))
         {
             obj = spec.Class.CreateInstance(0);
+            obj.IsPooledLocalStruct = true;
             m_localStructPool[idx] = obj;
             return obj;
         }
@@ -83,6 +85,9 @@ public sealed partial class ZScriptVm
 
     // Pure-tick quiescence probe state (zero allocations; opt-in allowlisted reads only).
     internal bool TraceTickPurity;
+    internal bool TraceAllowEventWrite;
+    internal bool TraceAllowVisualOrientation;
+    internal bool TraceWroteVisualOrientation;
     internal bool TraceImpure;
     internal bool TraceReadCurState;
     internal bool TraceReadPosition;
@@ -92,9 +97,60 @@ public sealed partial class ZScriptVm
     public int TraceSuperTickCalls;
     internal Helion.World.Entities.Entity? TraceSelfEntity;
     internal Helion.World.Entities.Entity? TraceWatchedChild;
+    internal ZScriptObject? TraceReadEventHandler;
     internal ZScriptObject? TraceSelfObject;
     internal ZScriptObject? TraceLevelObject;
     internal Action<ZScriptObject>? OnWakeTickQuiescent;
+    internal Action? OnWakeAllTickQuiescent;
+    internal Action? OnInvalidateCheckReplacementCache;
+    internal readonly List<ZScriptCVar> TraceReadCVars = [];
+    internal bool TraceMissedCVarLookup;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void RecordTraceCVarRead(ZScriptCVar? cvar)
+    {
+        if (!TraceTickPurity || TraceImpure)
+            return;
+        if (cvar == null)
+        {
+            TraceMissedCVarLookup = true;
+            return;
+        }
+        for (int i = 0; i < TraceReadCVars.Count; i++)
+        {
+            if (ReferenceEquals(TraceReadCVars[i], cvar))
+                return;
+        }
+        TraceReadCVars.Add(cvar);
+    }
+
+    internal void CommitTraceCVarReaders(bool isCheckReplacement, bool isIdleLook, ref bool missedLookupFlag)
+    {
+        if (isCheckReplacement)
+        {
+            for (int i = 0; i < TraceReadCVars.Count; i++)
+                TraceReadCVars[i].HasCheckReplacementReaders = true;
+        }
+        else if (isIdleLook)
+        {
+            for (int i = 0; i < TraceReadCVars.Count; i++)
+                TraceReadCVars[i].HasIdleLookReaders = true;
+        }
+        else
+        {
+            for (int i = 0; i < TraceReadCVars.Count; i++)
+                TraceReadCVars[i].HasQuiescentReaders = true;
+        }
+        if (TraceMissedCVarLookup)
+            missedLookupFlag = true;
+    }
+
+    internal void ClearTraceCVarReads()
+    {
+        if (TraceReadCVars.Count > 0)
+            TraceReadCVars.Clear();
+        TraceMissedCVarLookup = false;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void MarkTraceImpure(string reason)
@@ -111,8 +167,61 @@ public sealed partial class ZScriptVm
          (TraceSelfEntity != null && ReferenceEquals(obj.NativeHost, TraceSelfEntity)));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IsTraceAllowedTarget(ZScriptObject? obj) =>
-        obj == null || obj.IsDefaultObject || IsTraceOwnedObject(obj) || ReferenceEquals(obj, TraceLevelObject);
+    private bool IsTraceAllowedTarget(ZScriptObject? obj)
+    {
+        if (obj == null || obj.IsDefaultObject || IsTraceOwnedObject(obj) || ReferenceEquals(obj, TraceLevelObject))
+            return true;
+        if (obj.NativeHost is ZScriptCVar)
+            return true;
+        if (obj.NativeHost is Helion.World.Geometry.Sectors.Sector or Helion.World.Geometry.Sectors.SectorPlane)
+        {
+            TraceReadPosition = true;
+            return true;
+        }
+        if (TraceAllowVisualOrientation && obj.NativeHost is Helion.World.Entities.Players.Player)
+            return true;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryTrackTraceFieldRead(ZScriptObject fldObj)
+    {
+        if (IsTraceOwnedObject(fldObj))
+            return true;
+        if (fldObj.Class.IsDescendantOf("StaticEventHandler"))
+        {
+            if (TraceAllowEventWrite)
+            {
+                fldObj.HasCheckReplacementReaders = true;
+                return true;
+            }
+            if (TraceReadEventHandler == null || ReferenceEquals(TraceReadEventHandler, fldObj))
+            {
+                TraceReadEventHandler = fldObj;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsTracePureArrayRead(ZScriptArray arr)
+    {
+        if (arr.IsConst)
+            return true;
+        if (TraceAllowVisualOrientation &&
+            WorldContext is ZScriptWorldRuntime visRt &&
+            ReferenceEquals(arr, visRt.PlayersArray))
+            return true;
+        if (!TraceAllowEventWrite || arr.IsShared)
+            return false;
+        if (arr.OwnerObject is { } owner && owner.Class.IsDescendantOf("StaticEventHandler"))
+        {
+            owner.HasCheckReplacementReaders = true;
+            return true;
+        }
+        return false;
+    }
 
     // Per-VM static script field values & default prototype objects
     private readonly Dictionary<ZScriptFieldInfo, ZScriptValue> m_staticFields = [];
@@ -121,6 +230,29 @@ public sealed partial class ZScriptVm
     private readonly string[] m_activeFrameNames = new string[MaxCallDepth + 4];
     private readonly Dictionary<string, Dictionary<int, bool>> m_namedEntityTypeCache = new(StringComparer.Ordinal);
     private readonly (string? Src, int Len, string? Result)[] m_strLeftCache = new (string?, int, string?)[64];
+    private readonly (string? Name, ZScriptClass? TargetBase, ZScriptClass? Result)[] m_castStrToClassCache = new (string?, ZScriptClass?, ZScriptClass?)[64];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ZScriptClass? CastStringToClassFast(string? clsName, ZScriptClass? targetCls)
+    {
+        if (string.IsNullOrEmpty(clsName))
+            return null;
+        int hash = RuntimeHelpers.GetHashCode(clsName) ^ (targetCls != null ? RuntimeHelpers.GetHashCode(targetCls) * 31 : 0);
+        int slot = hash & 63;
+        ref var entry = ref m_castStrToClassCache[slot];
+        if (ReferenceEquals(entry.Name, clsName) && ReferenceEquals(entry.TargetBase, targetCls))
+            return entry.Result;
+        var found = Program.FindClass(clsName);
+        ZScriptClass? result;
+        if (found != null)
+            result = targetCls == null || found.IsDescendantOf(targetCls) ? found : null;
+        else if (WorldContext is ZScriptWorldRuntime rt)
+            result = rt.ResolveDynamicActorClass(clsName, targetCls);
+        else
+            result = null;
+        entry = (clsName, targetCls, result);
+        return result;
+    }
     private int m_callDepth;
     private int m_instructionCounter;
 
@@ -261,7 +393,7 @@ public sealed partial class ZScriptVm
             m_paramTop = 0;
 #if !AOT
             var jit = System.Threading.Volatile.Read(ref fn.JitCode);
-            if (jit != null && !TraceTickPurity)
+            if (jit != null && (!TraceTickPurity || TraceImpure))
             {
                 try
                 {
@@ -501,7 +633,7 @@ public sealed partial class ZScriptVm
             throw CreateAbort($"ZScript stack overflow in {fn.FullName}");
 
 #if !AOT
-        if (!TraceTickPurity && TransientTrackedObject == null)
+        if ((!TraceTickPurity || TraceImpure) && TransientTrackedObject == null)
         {
             var jit = Volatile.Read(ref fn.JitCode);
             if (jit != null)
@@ -727,21 +859,7 @@ public sealed partial class ZScriptVm
                 case VmOpcode.CastStrToClass:
                 {
                     var targetCls = (ZScriptClass?)refConsts[ins.C];
-                    string clsName = Unsafe.Add(ref rS, ins.B) ?? string.Empty;
-                    var found = Program.FindClass(clsName);
-                    if (found != null)
-                    {
-                        Unsafe.Add(ref rA, ins.A) = targetCls == null || found.IsDescendantOf(targetCls)
-                            ? found : null;
-                    }
-                    else if (WorldContext is ZScriptWorldRuntime rt)
-                    {
-                        Unsafe.Add(ref rA, ins.A) = rt.ResolveDynamicActorClass(clsName, targetCls);
-                    }
-                    else
-                    {
-                        Unsafe.Add(ref rA, ins.A) = null;
-                    }
+                    Unsafe.Add(ref rA, ins.A) = CastStringToClassFast(Unsafe.Add(ref rS, ins.B), targetCls);
                     break;
                 }
                 case VmOpcode.IsType:
@@ -1060,7 +1178,7 @@ public sealed partial class ZScriptVm
                 case VmOpcode.GetFieldI:
                 {
                     var fldObj = RequireObj(Unsafe.Add(ref rA, ins.B), self, fn, pc - 1, frameTraceIdx);
-                    if (TraceTickPurity && !IsTraceOwnedObject(fldObj))
+                    if (TraceTickPurity && !TryTrackTraceFieldRead(fldObj))
                     {
                         if (TraceCaptureReason) MarkTraceImpure($"GetFieldI:{fldObj.Class.Name}");
                         else TraceImpure = true;
@@ -1073,7 +1191,7 @@ public sealed partial class ZScriptVm
                 case VmOpcode.GetFieldF:
                 {
                     var fldObj = RequireObj(Unsafe.Add(ref rA, ins.B), self, fn, pc - 1, frameTraceIdx);
-                    if (TraceTickPurity && !IsTraceOwnedObject(fldObj))
+                    if (TraceTickPurity && !TryTrackTraceFieldRead(fldObj))
                     {
                         if (TraceCaptureReason) MarkTraceImpure($"GetFieldF:{fldObj.Class.Name}");
                         else TraceImpure = true;
@@ -1086,7 +1204,7 @@ public sealed partial class ZScriptVm
                 case VmOpcode.GetFieldS:
                 {
                     var fldObj = RequireObj(Unsafe.Add(ref rA, ins.B), self, fn, pc - 1, frameTraceIdx);
-                    if (TraceTickPurity && !IsTraceOwnedObject(fldObj))
+                    if (TraceTickPurity && !TryTrackTraceFieldRead(fldObj))
                     {
                         if (TraceCaptureReason) MarkTraceImpure($"GetFieldS:{fldObj.Class.Name}");
                         else TraceImpure = true;
@@ -1099,7 +1217,7 @@ public sealed partial class ZScriptVm
                 case VmOpcode.GetFieldA:
                 {
                     var fldObj = RequireObj(Unsafe.Add(ref rA, ins.B), self, fn, pc - 1, frameTraceIdx);
-                    if (TraceTickPurity && !IsTraceOwnedObject(fldObj))
+                    if (TraceTickPurity && !TryTrackTraceFieldRead(fldObj))
                     {
                         if (TraceCaptureReason) MarkTraceImpure($"GetFieldA:{fldObj.Class.Name}");
                         else TraceImpure = true;
@@ -1116,7 +1234,7 @@ public sealed partial class ZScriptVm
                         throw AbortAt(fn, pc - 1, frameTraceIdx, $"Int field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.IntFields.Length})");
                     long newVal = Unsafe.Add(ref rD, ins.B);
                     bool changed = fldObj.IntFields[ins.C] != newVal;
-                    if (TraceTickPurity && (changed || !IsTraceOwnedObject(fldObj)))
+                    if (TraceTickPurity && !((TraceAllowEventWrite && ReferenceEquals(fldObj, TraceSelfObject)) || (!changed && IsTraceOwnedObject(fldObj))))
                     {
                         if (TraceCaptureReason) MarkTraceImpure($"SetFieldI:{fldObj.Class.Name}#{ins.C}");
                         else TraceImpure = true;
@@ -1124,8 +1242,21 @@ public sealed partial class ZScriptVm
                     if (ReferenceEquals(fldObj, TrackedIterationToken) && changed)
                         TrackedIterationMutated = true;
                     fldObj.IntFields[ins.C] = newVal;
-                    if (changed && fldObj.IsTickQuiescent)
-                        OnWakeTickQuiescent?.Invoke(fldObj);
+                    if (changed)
+                    {
+                        if (fldObj.IsTickQuiescent)
+                            OnWakeTickQuiescent?.Invoke(fldObj);
+                        if (fldObj.HasQuiescentFieldReaders)
+                        {
+                            fldObj.HasQuiescentFieldReaders = false;
+                            OnWakeAllTickQuiescent?.Invoke();
+                        }
+                        if (fldObj.HasCheckReplacementReaders)
+                        {
+                            fldObj.HasCheckReplacementReaders = false;
+                            OnInvalidateCheckReplacementCache?.Invoke();
+                        }
+                    }
                     break;
                 }
                 case VmOpcode.SetFieldF:
@@ -1135,7 +1266,7 @@ public sealed partial class ZScriptVm
                         throw AbortAt(fn, pc - 1, frameTraceIdx, $"Float field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.FloatFields.Length})");
                     double newVal = Unsafe.Add(ref rF, ins.B);
                     bool changed = BitConverter.DoubleToInt64Bits(fldObj.FloatFields[ins.C]) != BitConverter.DoubleToInt64Bits(newVal);
-                    if (TraceTickPurity && (changed || !IsTraceOwnedObject(fldObj)))
+                    if (TraceTickPurity && !((TraceAllowEventWrite && ReferenceEquals(fldObj, TraceSelfObject)) || (!changed && IsTraceOwnedObject(fldObj))))
                     {
                         if (TraceCaptureReason) MarkTraceImpure($"SetFieldF:{fldObj.Class.Name}#{ins.C}");
                         else TraceImpure = true;
@@ -1143,8 +1274,21 @@ public sealed partial class ZScriptVm
                     if (ReferenceEquals(fldObj, TrackedIterationToken) && changed)
                         TrackedIterationMutated = true;
                     fldObj.FloatFields[ins.C] = newVal;
-                    if (changed && fldObj.IsTickQuiescent)
-                        OnWakeTickQuiescent?.Invoke(fldObj);
+                    if (changed)
+                    {
+                        if (fldObj.IsTickQuiescent)
+                            OnWakeTickQuiescent?.Invoke(fldObj);
+                        if (fldObj.HasQuiescentFieldReaders)
+                        {
+                            fldObj.HasQuiescentFieldReaders = false;
+                            OnWakeAllTickQuiescent?.Invoke();
+                        }
+                        if (fldObj.HasCheckReplacementReaders)
+                        {
+                            fldObj.HasCheckReplacementReaders = false;
+                            OnInvalidateCheckReplacementCache?.Invoke();
+                        }
+                    }
                     break;
                 }
                 case VmOpcode.SetFieldS:
@@ -1154,7 +1298,7 @@ public sealed partial class ZScriptVm
                         throw AbortAt(fn, pc - 1, frameTraceIdx, $"String field slot {ins.C} out of range for '{fldObj.Class.Name}' ({fldObj.StringFields.Length})");
                     string newVal = Unsafe.Add(ref rS, ins.B);
                     bool changed = !string.Equals(fldObj.StringFields[ins.C], newVal, StringComparison.Ordinal);
-                    if (TraceTickPurity && (changed || !IsTraceOwnedObject(fldObj)))
+                    if (TraceTickPurity && !((TraceAllowEventWrite && ReferenceEquals(fldObj, TraceSelfObject)) || (!changed && IsTraceOwnedObject(fldObj))))
                     {
                         if (TraceCaptureReason) MarkTraceImpure($"SetFieldS:{fldObj.Class.Name}#{ins.C}");
                         else TraceImpure = true;
@@ -1162,8 +1306,21 @@ public sealed partial class ZScriptVm
                     if (ReferenceEquals(fldObj, TrackedIterationToken) && changed)
                         TrackedIterationMutated = true;
                     fldObj.StringFields[ins.C] = newVal;
-                    if (changed && fldObj.IsTickQuiescent)
-                        OnWakeTickQuiescent?.Invoke(fldObj);
+                    if (changed)
+                    {
+                        if (fldObj.IsTickQuiescent)
+                            OnWakeTickQuiescent?.Invoke(fldObj);
+                        if (fldObj.HasQuiescentFieldReaders)
+                        {
+                            fldObj.HasQuiescentFieldReaders = false;
+                            OnWakeAllTickQuiescent?.Invoke();
+                        }
+                        if (fldObj.HasCheckReplacementReaders)
+                        {
+                            fldObj.HasCheckReplacementReaders = false;
+                            OnInvalidateCheckReplacementCache?.Invoke();
+                        }
+                    }
                     break;
                 }
                 case VmOpcode.SetFieldA:
@@ -1186,7 +1343,7 @@ public sealed partial class ZScriptVm
                         changed = false;
                         refVal = oldV2;
                     }
-                    if (TraceTickPurity && (changed || !IsTraceOwnedObject(fldObj)))
+                    if (TraceTickPurity && !((TraceAllowEventWrite && ReferenceEquals(fldObj, TraceSelfObject)) || (!changed && IsTraceOwnedObject(fldObj))))
                     {
                         if (TraceCaptureReason) MarkTraceImpure($"SetFieldA:{fldObj.Class.Name}#{ins.C}");
                         else TraceImpure = true;
@@ -1197,12 +1354,40 @@ public sealed partial class ZScriptVm
                         TrackedIterationMutated = true;
                     if (changed)
                     {
+                        if (fldObj.IsPooledLocalStruct)
+                        {
+                            if (existingRef is ZScriptVec3 dstV3 && !dstV3.IsShared && refVal is ZScriptVec3 srcV3)
+                            {
+                                dstV3.X = srcV3.X; dstV3.Y = srcV3.Y; dstV3.Z = srcV3.Z;
+                                break;
+                            }
+                            if (existingRef is ZScriptVec2 dstV2 && !dstV2.IsShared && refVal is ZScriptVec2 srcV2)
+                            {
+                                dstV2.X = srcV2.X; dstV2.Y = srcV2.Y;
+                                break;
+                            }
+                            if (existingRef is ZScriptVec4 dstV4 && !dstV4.IsShared && refVal is ZScriptVec4 srcV4)
+                            {
+                                dstV4.X = srcV4.X; dstV4.Y = srcV4.Y; dstV4.Z = srcV4.Z; dstV4.W = srcV4.W;
+                                break;
+                            }
+                        }
                         refVal = ZScriptValuePools.EnsureMutableVec(refVal);
                         if (refVal is ZScriptArray assignedArr)
                             assignedArr.AssignOwner(fldObj);
                         fldObj.RefFields[ins.C] = refVal;
                         if (fldObj.IsTickQuiescent)
                             OnWakeTickQuiescent?.Invoke(fldObj);
+                        if (fldObj.HasQuiescentFieldReaders)
+                        {
+                            fldObj.HasQuiescentFieldReaders = false;
+                            OnWakeAllTickQuiescent?.Invoke();
+                        }
+                        if (fldObj.HasCheckReplacementReaders)
+                        {
+                            fldObj.HasCheckReplacementReaders = false;
+                            OnInvalidateCheckReplacementCache?.Invoke();
+                        }
                     }
                     break;
                 }
@@ -1214,7 +1399,7 @@ public sealed partial class ZScriptVm
                     var targetObj = rawTarget as ZScriptObject;
                     if (TraceTickPurity)
                     {
-                        if (field.FastKind == ZScriptNativeFieldFastKind.ActorCurState)
+                        if (field.FastKind is ZScriptNativeFieldFastKind.ActorCurState or ZScriptNativeFieldFastKind.ActorSprite)
                             TraceReadCurState = true;
                         else if (field.FastKind is ZScriptNativeFieldFastKind.ActorPos or ZScriptNativeFieldFastKind.ActorPosX or
                                  ZScriptNativeFieldFastKind.ActorPosY or ZScriptNativeFieldFastKind.ActorPosZ or
@@ -1225,7 +1410,15 @@ public sealed partial class ZScriptVm
                                  ZScriptNativeFieldFastKind.ActorWaterLevel or ZScriptNativeFieldFastKind.ActorCeilingPic or
                                  ZScriptNativeFieldFastKind.ActorFloorPic)
                             TraceReadPosition = true;
-                        bool isPureField = field.FastKind != ZScriptNativeFieldFastKind.None || field.IsTickQuiescencePure;
+                        bool isGlobalCVarField = field.FastKind is ZScriptNativeFieldFastKind.CVarInt or
+                            ZScriptNativeFieldFastKind.CVarBool or ZScriptNativeFieldFastKind.CVarFloat;
+                        bool isVisualCameraRead = TraceAllowVisualOrientation &&
+                            ((field.Owner.Name.Equals("Object", StringComparison.OrdinalIgnoreCase) &&
+                              field.Name.Equals("players", StringComparison.OrdinalIgnoreCase)) ||
+                             (field.Owner.Name.Equals("PlayerInfo", StringComparison.OrdinalIgnoreCase) &&
+                              (field.Name.Equals("camera", StringComparison.OrdinalIgnoreCase) ||
+                               field.Name.Equals("mo", StringComparison.OrdinalIgnoreCase))));
+                        bool isPureField = field.FastKind != ZScriptNativeFieldFastKind.None || field.IsTickQuiescencePure || isVisualCameraRead;
                         if (field.FastKind == ZScriptNativeFieldFastKind.ActorTarget &&
                             targetObj is { IsDestroyed: false, NativeHost: Entity tgtCheckEnt } &&
                             tgtCheckEnt.Target() != null)
@@ -1234,7 +1427,9 @@ public sealed partial class ZScriptVm
                             // (e.g. NashGoreCorpseBlood polling `if (!target) Destroy()`), so do not quiesce.
                             isPureField = false;
                         }
-                        if (!isPureField || !IsTraceAllowedTarget(targetObj))
+                        bool targetAllowed = isGlobalCVarField || isVisualCameraRead || IsTraceAllowedTarget(targetObj) ||
+                            (TraceAllowEventWrite && targetObj != null && targetObj.Class.IsDescendantOf("StaticEventHandler"));
+                        if (!isPureField || !targetAllowed)
                         {
                             if (TraceCaptureReason) MarkTraceImpure($"GetNativeField:{field.Owner.Name}.{field.Name}@{targetObj?.Class.Name ?? "null"}");
                             else TraceImpure = true;
@@ -1252,7 +1447,7 @@ public sealed partial class ZScriptVm
                         {
                             object? host = targetObj?.NativeHost;
                             Entity? ownerEnt = host is ZScriptAttachedInventory att ? att.Owner
-                                : host is Weapon w ? w.Owner
+                                : host is Weapon w ? (w.IsDetached ? null : w.Owner)
                                 : host is Helion.World.Entities.Inventories.Powerups.PowerupBase pb ? pb.Owner
                                 : host is ZScriptPlayerAmmoProxy ap ? ap.Owner
                                 : host is Entity ent ? ent.Owner() : null;
@@ -1333,7 +1528,13 @@ public sealed partial class ZScriptVm
                             Unsafe.Add(ref rD, ins.A) = rawTarget is EntityFrame ft ? ft.Ticks : 0L;
                             break;
                         case ZScriptNativeFieldFastKind.StateNextState:
-                            Unsafe.Add(ref rA, ins.A) = rawTarget is EntityFrame fnSt && !fnSt.IsNullFrame ? fnSt.NextFrame : null;
+                            Unsafe.Add(ref rA, ins.A) = rawTarget is EntityFrame fnSt &&
+                                !fnSt.IsNullFrame &&
+                                fnSt.BranchType != Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Stop &&
+                                fnSt.BranchType != Helion.Resources.Definitions.Decorate.States.ActorStateBranch.Fail &&
+                                !fnSt.NextFrame.IsNullFrame
+                                ? fnSt.NextFrame
+                                : null;
                             break;
                         case ZScriptNativeFieldFastKind.CVarInt:
                         {
@@ -1433,13 +1634,18 @@ public sealed partial class ZScriptVm
                             break;
                         case ZScriptNativeFieldFastKind.ActorPos:
                             Unsafe.Add(ref rA, ins.A) = targetObj is { IsDestroyed: false, NativeHost: Entity epv } && !epv.IsDisposed
-                                ? ZScriptVec3.FromVec3D(epv.Position)
+                                ? epv.GetCachedScriptPos()
                                 : ZScriptVec3.SharedZero;
                             break;
                         case ZScriptNativeFieldFastKind.ActorVel:
                             Unsafe.Add(ref rA, ins.A) = targetObj is { IsDestroyed: false, NativeHost: Entity evv } && !evv.IsDisposed
-                                ? ZScriptVec3.FromVec3D(evv.Velocity)
+                                ? evv.GetCachedScriptVel()
                                 : ZScriptVec3.SharedZero;
+                            break;
+                        case ZScriptNativeFieldFastKind.ActorSprite:
+                            Unsafe.Add(ref rD, ins.A) = targetObj is { IsDestroyed: false, NativeHost: Entity espr } && !espr.IsDisposed
+                                ? (espr.ScriptSpriteIndex >= 0 ? espr.ScriptSpriteIndex : espr.FrameState.Frame.SpriteIndex)
+                                : 0L;
                             break;
                         default:
                         {
@@ -1462,20 +1668,47 @@ public sealed partial class ZScriptVm
                             idempotent = field.FastKind switch
                             {
                                 ZScriptNativeFieldFastKind.ActorHeight => Math.Abs(eth.Height - Unsafe.Add(ref rF, ins.B)) < 1e-6,
+                                ZScriptNativeFieldFastKind.ActorAngle => Math.Abs(eth.AngleRadians - ZScriptMath.Normalize360(Unsafe.Add(ref rF, ins.B)) * ZScriptMath.DegToRad) < 1e-6,
+                                ZScriptNativeFieldFastKind.ActorPitch => Math.Abs(eth.PitchRadians - (-Unsafe.Add(ref rF, ins.B) * ZScriptMath.DegToRad)) < 1e-6,
+                                ZScriptNativeFieldFastKind.ActorRoll => Math.Abs(eth.RollRadians - Unsafe.Add(ref rF, ins.B) * ZScriptMath.DegToRad) < 1e-6,
+                                ZScriptNativeFieldFastKind.ActorVelX => eth.Velocity.X == Unsafe.Add(ref rF, ins.B),
+                                ZScriptNativeFieldFastKind.ActorVelY => eth.Velocity.Y == Unsafe.Add(ref rF, ins.B),
+                                ZScriptNativeFieldFastKind.ActorVelZ => eth.Velocity.Z == Unsafe.Add(ref rF, ins.B),
+                                ZScriptNativeFieldFastKind.ActorVel => Unsafe.Add(ref rA, ins.B) is ZScriptVec3 sv &&
+                                    eth.Velocity.X == sv.X && eth.Velocity.Y == sv.Y && eth.Velocity.Z == sv.Z,
                                 ZScriptNativeFieldFastKind.ActorFlags1Bit => ((eth.Flags.Flags1 & field.FastFlagMask) != 0) == (Unsafe.Add(ref rD, ins.B) != 0),
                                 ZScriptNativeFieldFastKind.ActorFlags2Bit => ((eth.Flags.Flags2 & field.FastFlagMask) != 0) == (Unsafe.Add(ref rD, ins.B) != 0),
                                 ZScriptNativeFieldFastKind.ActorFlags3Bit => ((eth.Flags.Flags3 & field.FastFlagMask) != 0) == (Unsafe.Add(ref rD, ins.B) != 0),
                                 ZScriptNativeFieldFastKind.ActorZDoomFlagBit => (((int)eth.ZDoomFlags & field.FastFlagMask) != 0) == (Unsafe.Add(ref rD, ins.B) != 0),
                                 ZScriptNativeFieldFastKind.ActorRenderFlagBit => ((eth.RenderFlags & field.FastFlagMask) != 0) == (Unsafe.Add(ref rD, ins.B) != 0),
                                 _ => field.IsTickQuiescencePure && field.NativeGetter != null &&
-                                     field.Type.RegKind == ZScriptRegKind.Int &&
-                                     field.NativeGetter(this, targetObj).IntVal == Unsafe.Add(ref rD, ins.B)
+                                     ((field.Type.RegKind == ZScriptRegKind.Int &&
+                                       field.NativeGetter(this, targetObj).IntVal == Unsafe.Add(ref rD, ins.B)) ||
+                                      (field.Type.RegKind == ZScriptRegKind.Float &&
+                                       Math.Abs(field.NativeGetter(this, targetObj).FloatVal - Unsafe.Add(ref rF, ins.B)) < 1e-9))
                             };
                         }
                         if (!idempotent)
                         {
-                            if (TraceCaptureReason) MarkTraceImpure($"SetNativeField:{field.Owner.Name}.{field.Name}");
-                            else TraceImpure = true;
+                            bool allowedVisualOrient = TraceAllowVisualOrientation &&
+                                IsTraceOwnedObject(targetObj) &&
+                                targetObj is { IsDestroyed: false, NativeHost: Entity evo } &&
+                                !evo.IsDisposed && evo is not Helion.World.Entities.Players.Player &&
+                                (field.FastKind is ZScriptNativeFieldFastKind.ActorAngle or ZScriptNativeFieldFastKind.ActorPitch or ZScriptNativeFieldFastKind.ActorRoll ||
+                                 (field.FastKind == ZScriptNativeFieldFastKind.ActorRenderFlagBit &&
+                                  field.FastFlagMask == (int)ZScriptRenderFlags.InterpolateAngles));
+                            if (allowedVisualOrient)
+                            {
+                                TraceWroteVisualOrientation = true;
+                            }
+                            else if (TraceCaptureReason)
+                            {
+                                MarkTraceImpure($"SetNativeField:{field.Owner.Name}.{field.Name}");
+                            }
+                            else
+                            {
+                                TraceImpure = true;
+                            }
                         }
                     }
                     switch (field.FastKind)
@@ -1497,13 +1730,25 @@ public sealed partial class ZScriptVm
                             if (targetObj is { IsDestroyed: false, NativeHost: Entity epz } && !epz.IsDisposed) { epz.Position.Z = Unsafe.Add(ref rF, ins.B); epz.WakeForTick(); }
                             break;
                         case ZScriptNativeFieldFastKind.ActorVelX:
-                            if (targetObj is { IsDestroyed: false, NativeHost: Entity evx } && !evx.IsDisposed) { evx.Velocity.X = Unsafe.Add(ref rF, ins.B); evx.WakeForTick(); }
+                            if (targetObj is { IsDestroyed: false, NativeHost: Entity evx } && !evx.IsDisposed)
+                            {
+                                double nv = Unsafe.Add(ref rF, ins.B);
+                                if (evx.Velocity.X != nv) { evx.Velocity.X = nv; evx.WakeForTick(); }
+                            }
                             break;
                         case ZScriptNativeFieldFastKind.ActorVelY:
-                            if (targetObj is { IsDestroyed: false, NativeHost: Entity evy } && !evy.IsDisposed) { evy.Velocity.Y = Unsafe.Add(ref rF, ins.B); evy.WakeForTick(); }
+                            if (targetObj is { IsDestroyed: false, NativeHost: Entity evy } && !evy.IsDisposed)
+                            {
+                                double nv = Unsafe.Add(ref rF, ins.B);
+                                if (evy.Velocity.Y != nv) { evy.Velocity.Y = nv; evy.WakeForTick(); }
+                            }
                             break;
                         case ZScriptNativeFieldFastKind.ActorVelZ:
-                            if (targetObj is { IsDestroyed: false, NativeHost: Entity evz } && !evz.IsDisposed) { evz.Velocity.Z = Unsafe.Add(ref rF, ins.B); evz.WakeForTick(); }
+                            if (targetObj is { IsDestroyed: false, NativeHost: Entity evz } && !evz.IsDisposed)
+                            {
+                                double nv = Unsafe.Add(ref rF, ins.B);
+                                if (evz.Velocity.Z != nv) { evz.Velocity.Z = nv; evz.WakeForTick(); }
+                            }
                             break;
                         case ZScriptNativeFieldFastKind.ActorScaleX:
                             if (targetObj is { IsDestroyed: false, NativeHost: Entity esx } && !esx.IsDisposed) esx.Scale.X = Unsafe.Add(ref rF, ins.B);
@@ -1568,6 +1813,9 @@ public sealed partial class ZScriptVm
                         case ZScriptNativeFieldFastKind.ActorMoveDir:
                             if (targetObj is { IsDestroyed: false, NativeHost: Entity emd } && !emd.IsDisposed) emd.MoveDirInt = (int)Unsafe.Add(ref rD, ins.B);
                             break;
+                        case ZScriptNativeFieldFastKind.ActorSprite:
+                            if (targetObj is { IsDestroyed: false, NativeHost: Entity espr } && !espr.IsDisposed) espr.ScriptSpriteIndex = (int)Unsafe.Add(ref rD, ins.B);
+                            break;
                         default:
                         {
                             var val = ReadRegValue(field.Type.RegKind, ins.B, baseD, baseF, baseS, baseA);
@@ -1582,21 +1830,33 @@ public sealed partial class ZScriptVm
 
                 // Dynamic Array indexing (null-safe)
                 case VmOpcode.ArrayGetD:
-                    if (TraceTickPurity) TraceImpure = true;
-                    Unsafe.Add(ref rD, ins.A) = RequireArray(Unsafe.Add(ref rA, ins.B), fn, pc - 1, frameTraceIdx).Get((int)Unsafe.Add(ref rD, ins.C)).AsLong();
+                {
+                    var getArr = RequireArray(Unsafe.Add(ref rA, ins.B), fn, pc - 1, frameTraceIdx);
+                    if (TraceTickPurity && !IsTracePureArrayRead(getArr)) TraceImpure = true;
+                    Unsafe.Add(ref rD, ins.A) = getArr.Get((int)Unsafe.Add(ref rD, ins.C)).AsLong();
                     break;
+                }
                 case VmOpcode.ArrayGetF:
-                    if (TraceTickPurity) TraceImpure = true;
-                    Unsafe.Add(ref rF, ins.A) = RequireArray(Unsafe.Add(ref rA, ins.B), fn, pc - 1, frameTraceIdx).Get((int)Unsafe.Add(ref rD, ins.C)).AsDouble();
+                {
+                    var getArr = RequireArray(Unsafe.Add(ref rA, ins.B), fn, pc - 1, frameTraceIdx);
+                    if (TraceTickPurity && !IsTracePureArrayRead(getArr)) TraceImpure = true;
+                    Unsafe.Add(ref rF, ins.A) = getArr.Get((int)Unsafe.Add(ref rD, ins.C)).AsDouble();
                     break;
+                }
                 case VmOpcode.ArrayGetS:
-                    if (TraceTickPurity) TraceImpure = true;
-                    Unsafe.Add(ref rS, ins.A) = RequireArray(Unsafe.Add(ref rA, ins.B), fn, pc - 1, frameTraceIdx).Get((int)Unsafe.Add(ref rD, ins.C)).AsString();
+                {
+                    var getArr = RequireArray(Unsafe.Add(ref rA, ins.B), fn, pc - 1, frameTraceIdx);
+                    if (TraceTickPurity && !IsTracePureArrayRead(getArr)) TraceImpure = true;
+                    Unsafe.Add(ref rS, ins.A) = getArr.Get((int)Unsafe.Add(ref rD, ins.C)).AsString();
                     break;
+                }
                 case VmOpcode.ArrayGetA:
-                    if (TraceTickPurity) TraceImpure = true;
-                    Unsafe.Add(ref rA, ins.A) = RequireArray(Unsafe.Add(ref rA, ins.B), fn, pc - 1, frameTraceIdx).Get((int)Unsafe.Add(ref rD, ins.C)).RefVal;
+                {
+                    var getArr = RequireArray(Unsafe.Add(ref rA, ins.B), fn, pc - 1, frameTraceIdx);
+                    if (TraceTickPurity && !IsTracePureArrayRead(getArr)) TraceImpure = true;
+                    Unsafe.Add(ref rA, ins.A) = getArr.Get((int)Unsafe.Add(ref rD, ins.C)).RefVal;
                     break;
+                }
                 case VmOpcode.ArraySetD:
                 {
                     if (TraceTickPurity) TraceImpure = true;
@@ -1604,6 +1864,11 @@ public sealed partial class ZScriptVm
                     setArr.Set((int)Unsafe.Add(ref rD, ins.B), ZScriptValue.FromInt(Unsafe.Add(ref rD, ins.C)));
                     if (setArr.OwnerObject is { IsTickQuiescent: true } setOwner)
                         OnWakeTickQuiescent?.Invoke(setOwner);
+                    if (setArr.OwnerObject is { HasCheckReplacementReaders: true } setCr)
+                    {
+                        setCr.HasCheckReplacementReaders = false;
+                        OnInvalidateCheckReplacementCache?.Invoke();
+                    }
                     break;
                 }
                 case VmOpcode.ArraySetF:
@@ -1613,6 +1878,11 @@ public sealed partial class ZScriptVm
                     setArr.Set((int)Unsafe.Add(ref rD, ins.B), ZScriptValue.FromFloat(Unsafe.Add(ref rF, ins.C)));
                     if (setArr.OwnerObject is { IsTickQuiescent: true } setOwner)
                         OnWakeTickQuiescent?.Invoke(setOwner);
+                    if (setArr.OwnerObject is { HasCheckReplacementReaders: true } setCr)
+                    {
+                        setCr.HasCheckReplacementReaders = false;
+                        OnInvalidateCheckReplacementCache?.Invoke();
+                    }
                     break;
                 }
                 case VmOpcode.ArraySetS:
@@ -1622,6 +1892,11 @@ public sealed partial class ZScriptVm
                     setArr.Set((int)Unsafe.Add(ref rD, ins.B), ZScriptValue.FromString(Unsafe.Add(ref rS, ins.C)));
                     if (setArr.OwnerObject is { IsTickQuiescent: true } setOwner)
                         OnWakeTickQuiescent?.Invoke(setOwner);
+                    if (setArr.OwnerObject is { HasCheckReplacementReaders: true } setCr)
+                    {
+                        setCr.HasCheckReplacementReaders = false;
+                        OnInvalidateCheckReplacementCache?.Invoke();
+                    }
                     break;
                 }
                 case VmOpcode.ArraySetA:
@@ -1634,6 +1909,11 @@ public sealed partial class ZScriptVm
                     setArr.Set((int)Unsafe.Add(ref rD, ins.B), ZScriptValue.FromRef(arrRefVal));
                     if (setArr.OwnerObject is { IsTickQuiescent: true } setOwner)
                         OnWakeTickQuiescent?.Invoke(setOwner);
+                    if (setArr.OwnerObject is { HasCheckReplacementReaders: true } setCr)
+                    {
+                        setCr.HasCheckReplacementReaders = false;
+                        OnInvalidateCheckReplacementCache?.Invoke();
+                    }
                     break;
                 }
 
@@ -1838,10 +2118,11 @@ public sealed partial class ZScriptVm
                     int actualCount = m_paramTop - argStart;
                     var arr = RequireArray(Unsafe.Add(ref rA, ins.B), fn, pc - 1, frameTraceIdx);
                     var callArgs = m_paramStack.AsSpan(argStart, actualCount);
-                    bool isReadOnlyArrOp = ins.C is ArrSize or ArrMax || (ins.C == ArrShrinkToFit && arr.Size == 0);
+                    bool isReadOnlyArrOp = ins.C is ArrSize or ArrMax or ArrFind || (ins.C == ArrShrinkToFit && arr.Size == 0);
                     if (TraceTickPurity)
                     {
-                        bool pureArrOp = isReadOnlyArrOp && !arr.IsShared && IsTraceOwnedObject(arr.OwnerObject);
+                        bool pureArrOp = isReadOnlyArrOp && !arr.IsShared &&
+                            (IsTraceOwnedObject(arr.OwnerObject) || IsTracePureArrayRead(arr));
                         if (!pureArrOp)
                         {
                             if (TraceCaptureReason) MarkTraceImpure($"CallArrayMethod:{ins.C}");
@@ -1851,8 +2132,16 @@ public sealed partial class ZScriptVm
                     if (TransientTrackedObject != null && ArgsContainTransient(callArgs))
                         TransientObjectEscaped = true;
                     m_returnCount = ExecuteArrayMethod(arr, ins.C, callArgs, m_returnValues);
-                    if (!isReadOnlyArrOp && arr.OwnerObject is { IsTickQuiescent: true } mutOwner)
-                        OnWakeTickQuiescent?.Invoke(mutOwner);
+                    if (!isReadOnlyArrOp)
+                    {
+                        if (arr.OwnerObject is { IsTickQuiescent: true } mutOwner)
+                            OnWakeTickQuiescent?.Invoke(mutOwner);
+                        if (arr.OwnerObject is { HasCheckReplacementReaders: true } mutCr)
+                        {
+                            mutCr.HasCheckReplacementReaders = false;
+                            OnInvalidateCheckReplacementCache?.Invoke();
+                        }
+                    }
                     m_paramTop = argStart;
                     break;
                 }
@@ -1942,11 +2231,19 @@ public sealed partial class ZScriptVm
     {
         if (WorldContext is not ZScriptWorldRuntime rt)
             return null;
+        ZScriptCVar? cv;
         if (ReferenceEquals(field.CachedCVarRuntime, rt))
-            return field.CachedCVar;
-        rt.TryGetCVar(field.Name, out var cv);
-        field.CachedCVarRuntime = rt;
-        field.CachedCVar = cv;
+        {
+            cv = field.CachedCVar;
+        }
+        else
+        {
+            rt.TryGetCVar(field.Name, out cv);
+            field.CachedCVarRuntime = rt;
+            field.CachedCVar = cv;
+        }
+        if (TraceTickPurity)
+            RecordTraceCVarRead(cv);
         return cv;
     }
 
@@ -2116,28 +2413,64 @@ public sealed partial class ZScriptVm
                 return true;
             case ZScriptNativeMethodFastKind.ActorSetAngle:
                 resultCount = 0;
+                if (args.Length > 2 && args[2].AsInt() != 0)
+                    return false;
                 if (receiver is { IsDestroyed: false, NativeHost: Entity ea } && !ea.IsDisposed && args.Length > 0)
                 {
                     double rad = ZScriptMath.Normalize360(args[0].AsDouble()) * ZScriptMath.DegToRad;
                     int flags = args.Length > 1 ? args[1].AsInt() : 0;
-                    ea.SetInterpolatedAngle(rad, interpolate: (flags & 1) != 0);
+                    if (TraceTickPurity)
+                    {
+                        if (!ReferenceEquals(ea, TraceSelfEntity))
+                        {
+                            if (TraceCaptureReason) MarkTraceImpure("ActorSetAngle:otherTarget");
+                            else TraceImpure = true;
+                        }
+                        else if (Math.Abs(ea.AngleRadians - rad) > 1e-6)
+                        {
+                            if (TraceAllowVisualOrientation && ea is not Helion.World.Entities.Players.Player)
+                                TraceWroteVisualOrientation = true;
+                            else if (TraceCaptureReason)
+                                MarkTraceImpure("ActorSetAngle:changed");
+                            else
+                                TraceImpure = true;
+                        }
+                    }
+                    ea.SetInterpolatedAngle(rad, interpolate: (flags & 2) != 0);
                 }
                 return true;
             case ZScriptNativeMethodFastKind.ActorSetPitch:
                 resultCount = 0;
+                if (args.Length > 2 && args[2].AsInt() != 0)
+                    return false;
                 if (receiver is { IsDestroyed: false, NativeHost: Entity ep } && !ep.IsDisposed && args.Length > 0)
                 {
                     double rad = -args[0].AsDouble() * ZScriptMath.DegToRad;
                     int flags = args.Length > 1 ? args[1].AsInt() : 0;
-                    bool interp = (flags & 1) != 0;
-                    bool clamp = (flags & 2) != 0;
+                    bool clamp = (flags & 1) != 0;
+                    bool interp = (flags & 2) != 0;
+                    double targetRad = clamp ? Math.Clamp(rad, -1.55, 1.55) : rad;
+                    if (TraceTickPurity)
+                    {
+                        if (!ReferenceEquals(ep, TraceSelfEntity))
+                        {
+                            if (TraceCaptureReason) MarkTraceImpure("ActorSetPitch:otherTarget");
+                            else TraceImpure = true;
+                        }
+                        else if (Math.Abs(ep.PitchRadians - targetRad) > 1e-6)
+                        {
+                            if (TraceAllowVisualOrientation && ep is not Helion.World.Entities.Players.Player)
+                                TraceWroteVisualOrientation = true;
+                            else if (TraceCaptureReason)
+                                MarkTraceImpure("ActorSetPitch:changed");
+                            else
+                                TraceImpure = true;
+                        }
+                    }
                     if (ep is Helion.World.Entities.Players.Player p)
                         p.SetScriptPitch(rad, interp, clamp);
                     else
-                    {
-                        if (clamp) rad = Math.Clamp(rad, -1.55, 1.55);
-                        ep.SetInterpolatedPitch(rad, interp);
-                    }
+                        ep.SetInterpolatedPitch(targetRad, interp);
                 }
                 return true;
             case ZScriptNativeMethodFastKind.ObjectGetClassName:
@@ -2215,6 +2548,23 @@ public sealed partial class ZScriptVm
                 {
                     results[0] = ZScriptValue.FromBool(false);
                 }
+                return true;
+            case ZScriptNativeMethodFastKind.ThinkerIteratorNext:
+                resultCount = 1;
+                results[0] = ZScriptValue.FromRef(Bindings.ZScriptNativeRegistry.ExecuteThinkerIteratorNext(this, receiver));
+                return true;
+            case ZScriptNativeMethodFastKind.ThinkerIteratorReinit:
+                resultCount = 0;
+                Bindings.ZScriptNativeRegistry.ExecuteThinkerIteratorReinit(receiver);
+                return true;
+            case ZScriptNativeMethodFastKind.ThinkerIteratorCountRemaining:
+                resultCount = 1;
+                results[0] = ZScriptValue.FromInt(Bindings.ZScriptNativeRegistry.ExecuteThinkerIteratorCountRemaining(
+                    this, receiver, args.Length > 0 ? args[0].RefVal as ZScriptClass : null));
+                return true;
+            case ZScriptNativeMethodFastKind.BlockThingsIteratorNext:
+                resultCount = 1;
+                results[0] = ZScriptValue.FromBool(Bindings.ZScriptNativeRegistry.ExecuteBlockThingsIteratorNext(receiver));
                 return true;
             case ZScriptNativeMethodFastKind.ActorCheckSight:
                 resultCount = 1;
@@ -2316,11 +2666,11 @@ public sealed partial class ZScriptVm
             }
             case ZScriptNativeMethodFastKind.ActorSetState:
                 resultCount = 1;
-                if (receiver is { IsDestroyed: false, NativeHost: Entity est } && !est.IsDisposed &&
-                    args.Length > 0 && args[0].RefVal is EntityFrame targetFrame)
+                if (receiver is { IsDestroyed: false, NativeHost: Entity est } && !est.IsDisposed && args.Length > 0)
                 {
-                    est.FrameState.SetState(est, targetFrame);
-                    results[0] = ZScriptValue.FromBool(!est.IsDisposed && !targetFrame.IsNullFrame);
+                    var targetFrame = args[0].RefVal as EntityFrame;
+                    bool noFunction = args.Length > 1 && args[1].AsBool();
+                    results[0] = ZScriptValue.FromBool(ExecuteActorSetState(est, targetFrame, noFunction));
                 }
                 else
                 {
@@ -2329,7 +2679,7 @@ public sealed partial class ZScriptVm
                 return true;
             case ZScriptNativeMethodFastKind.ActorGetAge:
                 resultCount = 1;
-                results[0] = ZScriptValue.FromInt(receiver is { IsDestroyed: false, NativeHost: Entity eage } && !eage.IsDisposed ? eage.ScriptAge : 0);
+                results[0] = ZScriptValue.FromInt(receiver is { IsDestroyed: false, NativeHost: Entity eage } && !eage.IsDisposed ? eage.GetScriptAge() : 0);
                 return true;
             case ZScriptNativeMethodFastKind.ActorCheckNoDelay:
                 resultCount = 1;
@@ -2352,6 +2702,15 @@ public sealed partial class ZScriptVm
                     double dy = args[1].AsDouble();
                     double dz = args[2].AsDouble();
                     bool moving = args.Length > 3 && args[3].AsBool();
+                    if (TraceTickPurity)
+                    {
+                        TraceReadPosition = true;
+                        if (!ReferenceEquals(eso, TraceSelfEntity) || Math.Abs(dx) > 1e-6 || Math.Abs(dy) > 1e-6 || Math.Abs(dz) > 1e-6)
+                        {
+                            if (TraceCaptureReason) MarkTraceImpure("ActorSetOriginOffset:moved");
+                            else TraceImpure = true;
+                        }
+                    }
                     if (dx == 0.0 && dy == 0.0 && dz == 0.0)
                     {
                         if (!moving) eso.PrevPosition = eso.Position;
@@ -2425,16 +2784,94 @@ public sealed partial class ZScriptVm
                 return true;
             case ZScriptNativeMethodFastKind.ActorSetRoll:
                 resultCount = 0;
+                if (args.Length > 2 && args[2].AsInt() != 0)
+                    return false;
                 if (receiver is { IsDestroyed: false, NativeHost: Entity esrl } && !esrl.IsDisposed && args.Length > 0)
                 {
                     double rad = args[0].AsDouble() * ZScriptMath.DegToRad;
                     int flags = args.Length > 1 ? args[1].AsInt() : 0;
-                    if (TraceTickPurity && (!ReferenceEquals(esrl, TraceSelfEntity) || Math.Abs(esrl.RollRadians - rad) > 1e-6))
+                    if (TraceTickPurity)
                     {
-                        if (TraceCaptureReason) MarkTraceImpure("ActorSetRoll:changed");
-                        else TraceImpure = true;
+                        if (!ReferenceEquals(esrl, TraceSelfEntity))
+                        {
+                            if (TraceCaptureReason) MarkTraceImpure("ActorSetRoll:otherTarget");
+                            else TraceImpure = true;
+                        }
+                        else if (Math.Abs(esrl.RollRadians - rad) > 1e-6)
+                        {
+                            if (TraceAllowVisualOrientation && esrl is not Helion.World.Entities.Players.Player)
+                                TraceWroteVisualOrientation = true;
+                            else if (TraceCaptureReason)
+                                MarkTraceImpure("ActorSetRoll:changed");
+                            else
+                                TraceImpure = true;
+                        }
                     }
-                    esrl.SetInterpolatedRoll(rad, interpolate: (flags & 1) != 0);
+                    esrl.SetInterpolatedRoll(rad, interpolate: (flags & 2) != 0);
+                }
+                return true;
+            case ZScriptNativeMethodFastKind.ActorGetSpriteIndex:
+                resultCount = 1;
+                if (args.Length > 0 && WorldContext is ZScriptWorldRuntime rtSpr)
+                {
+                    if (args[0].Kind == ZScriptRegKind.Int)
+                    {
+                        results[0] = ZScriptValue.FromInt(rtSpr.GetSpriteIndexByNameId((int)args[0].IntVal));
+                        return true;
+                    }
+                    string sName = args[0].Kind == ZScriptRegKind.String ? (args[0].StringVal ?? string.Empty) : args[0].AsString();
+                    results[0] = ZScriptValue.FromInt(!string.IsNullOrEmpty(sName)
+                        ? rtSpr.World.ArchiveCollection.EntityFrameTable.GetSpriteIndex(sName)
+                        : -1);
+                    return true;
+                }
+                results[0] = ZScriptValue.FromInt(-1);
+                return true;
+            case ZScriptNativeMethodFastKind.CVarFindCVar:
+                resultCount = 1;
+                if (args.Length > 0 && WorldContext is ZScriptWorldRuntime rtCv)
+                {
+                    if (args[0].Kind == ZScriptRegKind.Int)
+                    {
+                        var wrapper = rtCv.FindCVarWrapperByNameId((int)args[0].IntVal, null, out var foundCv);
+                        if (TraceTickPurity)
+                            RecordTraceCVarRead(foundCv);
+                        results[0] = ZScriptValue.FromRef(wrapper);
+                        return true;
+                    }
+                    string cName = args[0].Kind == ZScriptRegKind.String ? (args[0].StringVal ?? string.Empty) : args[0].AsString();
+                    var strWrapper = rtCv.FindCVarWrapperByName(cName, out var foundStrCv);
+                    if (TraceTickPurity)
+                        RecordTraceCVarRead(foundStrCv);
+                    results[0] = ZScriptValue.FromRef(strWrapper);
+                    return true;
+                }
+                if (TraceTickPurity)
+                    RecordTraceCVarRead(null);
+                results[0] = ZScriptValue.Null;
+                return true;
+            case ZScriptNativeMethodFastKind.CVarGetBool:
+                resultCount = 1;
+                {
+                    var cv = receiver?.NativeHost as ZScriptCVar;
+                    if (TraceTickPurity && cv != null) RecordTraceCVarRead(cv);
+                    results[0] = ZScriptValue.FromBool(cv?.BoolValue ?? false);
+                }
+                return true;
+            case ZScriptNativeMethodFastKind.CVarGetInt:
+                resultCount = 1;
+                {
+                    var cv = receiver?.NativeHost as ZScriptCVar;
+                    if (TraceTickPurity && cv != null) RecordTraceCVarRead(cv);
+                    results[0] = ZScriptValue.FromInt(cv?.IntValue ?? 0);
+                }
+                return true;
+            case ZScriptNativeMethodFastKind.CVarGetFloat:
+                resultCount = 1;
+                {
+                    var cv = receiver?.NativeHost as ZScriptCVar;
+                    if (TraceTickPurity && cv != null) RecordTraceCVarRead(cv);
+                    results[0] = ZScriptValue.FromFloat(cv?.FloatValue ?? 0.0);
                 }
                 return true;
             case ZScriptNativeMethodFastKind.ActorVec2Angle:
@@ -2639,6 +3076,23 @@ public sealed partial class ZScriptVm
                     results[0] = ZScriptValue.FromRef(ev3o != null
                         ? new ZScriptVec3(ev3o.Position.X + dx, ev3o.Position.Y + dy, ev3o.Position.Z + dz)
                         : new ZScriptVec3(dx, dy, dz));
+                }
+                return true;
+            case ZScriptNativeMethodFastKind.LevelSpawnParticle:
+                resultCount = 0;
+                if (WorldContext is ZScriptWorldRuntime rtSp && args.Length > 0 && args[0].RefVal is ZScriptObject spObj)
+                    rtSp.FastSpawnParticle(spObj);
+                return true;
+            case ZScriptNativeMethodFastKind.TexManCheckForTexture:
+                resultCount = 1;
+                if (WorldContext is ZScriptWorldRuntime rtTex)
+                {
+                    string texName = args.Length > 0 ? args[0].AsString() : string.Empty;
+                    results[0] = ZScriptValue.FromRef(rtTex.ResolveTextureIdFast(texName));
+                }
+                else
+                {
+                    results[0] = ZScriptValue.Null;
                 }
                 return true;
             default:
@@ -3211,18 +3665,18 @@ public sealed partial class ZScriptVm
         switch (vec)
         {
             case ZScriptVec2 v2:
-                if (ReferenceEquals(v2, ZScriptVec2.SharedZero))
-                    v2 = new ZScriptVec2();
+                if (v2.IsShared)
+                    v2 = new ZScriptVec2(v2.X, v2.Y);
                 if (comp == 0) v2.X = val; else v2.Y = val;
                 return v2;
             case ZScriptVec3 v3:
-                if (ReferenceEquals(v3, ZScriptVec3.SharedZero))
-                    v3 = new ZScriptVec3();
+                if (v3.IsShared)
+                    v3 = new ZScriptVec3(v3.X, v3.Y, v3.Z);
                 if (comp == 0) v3.X = val; else if (comp == 1) v3.Y = val; else v3.Z = val;
                 return v3;
             case ZScriptVec4 v4:
-                if (ReferenceEquals(v4, ZScriptVec4.SharedZero))
-                    v4 = new ZScriptVec4();
+                if (v4.IsShared)
+                    v4 = new ZScriptVec4(v4.X, v4.Y, v4.Z, v4.W);
                 if (comp == 0) v4.X = val; else if (comp == 1) v4.Y = val; else if (comp == 2) v4.Z = val; else v4.W = val;
                 return v4;
             case ZScriptQuat q:
@@ -3443,6 +3897,23 @@ public sealed partial class ZScriptVm
         bool match = def.IsType(targetName);
         inner[def.Id] = match;
         return match;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool ExecuteActorSetState(Entity est, EntityFrame? targetFrame, bool noFunction)
+    {
+        if (targetFrame == null || targetFrame.IsNullFrame)
+        {
+            if ((est.FrameState.Options & Helion.World.Entities.Definition.States.FrameStateOptions.DestroyOnStop) != 0 && !est.IsPlayer)
+                est.World.EntityManager.Destroy(est);
+            return false;
+        }
+
+        if (noFunction)
+            est.FrameState.SetFrameIndexNoAction(est, targetFrame.MasterFrameIndex);
+        else
+            est.FrameState.SetState(est, targetFrame);
+        return !est.IsDisposed && !targetFrame.IsNullFrame;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

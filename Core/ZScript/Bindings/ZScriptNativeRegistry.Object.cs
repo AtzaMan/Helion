@@ -70,7 +70,7 @@ public static partial class ZScriptNativeRegistry
         AddField(objCls, "gametic", ZScriptType.Int, ZScriptScope.Data,
             (vm, _) => ZScriptValue.FromInt(GetRuntime(vm)?.World.Gametick ?? 0), readOnly: true);
         AddField(objCls, "consoleplayer", ZScriptType.Int, ZScriptScope.Data,
-            (_, _) => ZScriptValue.FromInt(0), readOnly: true);
+            (_, _) => ZScriptValue.FromInt(0), readOnly: true).IsTickQuiescencePure = true;
         AddField(objCls, "globalfreeze", ZScriptType.Bool, ZScriptScope.Data,
             (vm, _) => ZScriptValue.FromBool(GetRuntime(vm)?.GlobalFreeze ?? false), readOnly: true);
 
@@ -233,9 +233,16 @@ public static partial class ZScriptNativeRegistry
                 rc = 1;
                 string name = args.Length > 0 ? ReadStringOrName(vm, args[0]) : string.Empty;
                 var rt = GetRuntime(vm);
-                res[0] = rt != null && rt.TryGetCVar(name, out var cv)
-                    ? ZScriptValue.FromInt(cv.IntValue)
-                    : ZScriptValue.Zero;
+                if (rt != null && rt.TryGetCVar(name, out var cv))
+                {
+                    if (vm.TraceTickPurity) vm.RecordTraceCVarRead(cv);
+                    res[0] = ZScriptValue.FromInt(cv.IntValue);
+                }
+                else
+                {
+                    if (vm.TraceTickPurity) vm.RecordTraceCVarRead(null);
+                    res[0] = ZScriptValue.Zero;
+                }
             }, ("name", ZScriptType.String, null));
 
         AddMethod(objCls, "Random", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.Static,
@@ -489,19 +496,21 @@ public static partial class ZScriptNativeRegistry
     {
         // __ClassMeta & __StateMeta helpers (dispatched by bytecode emitter for ClassRef and State method calls)
         var classMetaCls = EnsureClass(program, "__ClassMeta", null, ZScriptScope.Data, isStruct: true);
-        AddMethod(classMetaCls, "GetClassName", ZScriptType.Name, ZScriptScope.Data, ZScriptModifiers.Static,
+        var clsGetClassName = AddMethod(classMetaCls, "GetClassName", ZScriptType.Name, ZScriptScope.Data, ZScriptModifiers.Static,
             (vm, _, args, res, out rc) =>
             {
                 rc = 1;
                 string name = args.Length > 0 && args[0].RefVal is ZScriptClass c ? c.Name : string.Empty;
                 res[0] = ZScriptValue.FromInt(vm.Program.Names.Intern(name));
-            }).FastKind = ZScriptNativeMethodFastKind.ClassMetaGetClassName;
+            });
+        clsGetClassName.FastKind = ZScriptNativeMethodFastKind.ClassMetaGetClassName;
+        clsGetClassName.IsTickQuiescencePure = true;
         AddMethod(classMetaCls, "IsAbstract", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.Static,
             (_, _, args, res, out rc) =>
             {
                 rc = 1;
                 res[0] = ZScriptValue.FromBool(args.Length > 0 && args[0].RefVal is ZScriptClass c && c.Modifiers.HasFlag(ZScriptModifiers.Abstract));
-            });
+            }).IsTickQuiescencePure = true;
         AddMethod(classMetaCls, "GetParentClass", ZScriptType.ForClassRef(null), ZScriptScope.Data, ZScriptModifiers.Static,
             (_, _, args, res, out rc) =>
             {
@@ -509,7 +518,7 @@ public static partial class ZScriptNativeRegistry
                 res[0] = args.Length > 0 && args[0].RefVal is ZScriptClass c && c.Parent != null
                     ? ZScriptValue.FromRef(c.Parent)
                     : ZScriptValue.Null;
-            });
+            }).IsTickQuiescencePure = true;
 
         var stateMetaCls = EnsureClass(program, "__StateMeta", null, ZScriptScope.Data, isStruct: true);
         AddMethod(stateMetaCls, "GetSpriteTexture", ZScriptType.ForClass(texIdCls), ZScriptScope.Data, ZScriptModifiers.Static,

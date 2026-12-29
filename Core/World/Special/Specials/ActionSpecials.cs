@@ -403,6 +403,33 @@ public static class ActionSpecials
         return true;
     }
 
+    public static bool DamageThing(Entity activator, IWorld world, in SpecialArgs args)
+    {
+        if (activator == null || activator.IsDisposed)
+            return false;
+
+        int amount = args.Arg0;
+        if (amount < 0)
+        {
+            int heal = -amount;
+            int maxHealth = activator.PlayerObj != null
+                ? activator.PlayerObj.GetEffectiveMaxHealth()
+                : (activator.ScriptSpawnHealthOverride > 0 ? activator.ScriptSpawnHealthOverride : activator.Properties.Health);
+            activator.AddHealth(heal, maxHealth);
+        }
+        else if (amount > 0)
+        {
+            world.DamageEntity(activator, null, amount, DamageType.Normal, Thrust.HorizontalAndVertical);
+        }
+        else
+        {
+            // Zero damage guarantees a telefrag-level kill matching UZDoom LS_DamageThing
+            world.DamageEntity(activator, null, 1_000_000, DamageType.AlwaysApply, Thrust.None);
+        }
+
+        return true;
+    }
+
     public static bool ThingDamageTid(Entity activator, IWorld world, in SpecialArgs args)
     {
 

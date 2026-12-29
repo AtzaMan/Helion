@@ -83,6 +83,10 @@ public class ConfigCompat: ConfigElement<ConfigCompat>
     [OptionMenu(OptionSectionType.Compat, "MBF Player Movement")]
     public readonly ConfigCompatValue MbfPlayerMovement = new(CompatSetting.True);
 
+    [ConfigInfo("Allow +PUFFONACTORS hitscan puffs to enter XDeath on +NOBLOOD actors. Fixes mod lock-on targeting on non-bleeding enemies (e.g. Project Brutality Juggernauts and Masterminds).", serialize: true, demo: true)]
+    [OptionMenu(OptionSectionType.Compat, "Puff XDeath on No-Blood Actors", spacer: true)]
+    public readonly ConfigCompatValue PuffXDeathOnNoBlood = new(CompatSetting.False);
+
     public void ResetToUserValues()
     {
         AllowItemDropoff.ResetToUserValue();
@@ -101,5 +105,7 @@ public class ConfigCompat: ConfigElement<ConfigCompat>
         VileGhosts.ResetToUserValue();
         Mbf21.ResetToUserValue();
         MbfTelefrag.ResetToUserValue();
+        MbfPlayerMovement.ResetToUserValue();
+        PuffXDeathOnNoBlood.ResetToUserValue();
     }
 }

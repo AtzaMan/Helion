@@ -490,7 +490,14 @@ public static partial class EntityActionFunctions
         gren.SetOwner(entity);
         gren.SetFriendlyFlag(entity.Flags.Friendly());
         double spd = xyVel != 0.0 ? xyVel : Math.Max(8.0, def.Properties.MissileMovementSpeed);
-        gren.Velocity = new Vec3D(Math.Cos(entity.AngleRadians) * spd, Math.Sin(entity.AngleRadians) * spd, zVel != 0.0 ? zVel : 6.0);
+        double pitch = entity.PlayerObj != null ? entity.PlayerObj.PitchRadians : entity.PitchRadians;
+        double cosPitch = Math.Cos(pitch);
+        gren.Velocity = new Vec3D(
+            Math.Cos(entity.AngleRadians) * cosPitch * spd,
+            Math.Sin(entity.AngleRadians) * cosPitch * spd,
+            Math.Sin(pitch) * spd + zVel);
+        gren.PitchRadians = pitch;
+        gren.PrevPitchRadians = pitch;
     }
 
     private static void ZD_TossGib(Entity entity)
@@ -957,30 +964,69 @@ public static partial class EntityActionFunctions
             RequestStateJump(entity, args, 1);
     }
 
+    internal static bool EvalJumpIfInTargetLOS(Entity entity, double fov, int flags, double maxDist, double closeDist)
+    {
+        Entity? target;
+        if ((flags & 64) != 0) // JLOSF_CHECKMASTER
+        {
+            target = entity.Master();
+        }
+        else if (entity.Flags.Missile() && (flags & 1) != 0) // JLOSF_PROJECTILE
+        {
+            target = (entity.ZDoomFlags & ZDoomEntityFlags.SeekerMissile) != 0 ? entity.Tracer() : null;
+        }
+        else
+        {
+            target = entity.Target();
+        }
+
+        if (target == null || target.IsDisposed)
+            return false;
+
+        if ((flags & 32) != 0 && target.IsDead()) // JLOSF_DEADNOJUMP
+            return false;
+
+        double distance = entity.Position.Distance(target.Position);
+        if (maxDist > 0 && distance > maxDist)
+            return false;
+
+        bool doCheckSight = (flags & 2) == 0; // JLOSF_NOSIGHT
+        if (closeDist > 0 && distance < closeDist)
+        {
+            if ((flags & 16) != 0) // JLOSF_CLOSENOJUMP
+                return false;
+            if ((flags & 4) != 0) // JLOSF_CLOSENOFOV
+                fov = 0.0;
+            if ((flags & 8) != 0) // JLOSF_CLOSENOSIGHT
+                doCheckSight = false;
+        }
+
+        if (fov > 0 && fov < 360.0)
+        {
+            double angTo = target.Position.Angle(entity.Position);
+            double diff = Math.Abs(Helion.ZScript.Runtime.ZScriptMath.DeltaAngleRadians(target.AngleRadians, angTo)) * (180.0 / Math.PI);
+            bool inFov = diff <= fov * 0.5;
+            bool flip = (flags & 256) != 0; // JLOSF_FLIPFOV
+            if (flip ? inFov : !inFov)
+                return false;
+        }
+
+        if (doCheckSight && !WorldStatic.World.CheckLineOfSight(target, entity))
+            return false;
+
+        return true;
+    }
+
     private static void ZD_JumpIfInTargetLOS(Entity entity)
     {
         var args = GetActionArgs(entity);
         if (args.Count == 0)
             return;
-        var target = entity.Target();
-        if (target == null || target.IsDisposed || target.IsDead())
-            return;
         double fov = args.Count > 1 ? args.EvalDouble(1, entity, 0.0) : 0.0;
         int flags = args.Count > 2 ? args.EvalInt(2, entity, 0) : 0;
         double maxDist = args.Count > 3 ? args.EvalDouble(3, entity, 0.0) : 0.0;
-        if (maxDist > 0 && target.Position.Distance(entity.Position) > maxDist)
-            return;
-        if (fov > 0 && fov < 360.0)
-        {
-            double angTo = target.Position.Angle(entity.Position);
-            double diff = Math.Abs(MathHelper.GetNormalAngle(angTo - target.AngleRadians)) * (180.0 / Math.PI);
-            bool inFov = diff <= fov * 0.5;
-            bool flip = (flags & 256) != 0;
-            if (flip ? inFov : !inFov)
-                return;
-        }
-        bool noSight = (flags & 2) != 0;
-        if (noSight || WorldStatic.World.CheckLineOfSight(target, entity))
+        double closeDist = args.Count > 4 ? args.EvalDouble(4, entity, 0.0) : 0.0;
+        if (EvalJumpIfInTargetLOS(entity, fov, flags, maxDist, closeDist))
             RequestStateJump(entity, args, 0);
     }
 

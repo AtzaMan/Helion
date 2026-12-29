@@ -49,6 +49,7 @@ public static class WorldStatic
     public static bool MirrorCorpse;
     public static bool Sector3D;
     public static bool MbfTelefrag;
+    public static bool PuffXDeathOnNoBlood;
     public static EntityManager EntityManager = null!;
     public static WorldSoundManager SoundManager = null!;
     public static List<EntityFrame> Frames = null!;

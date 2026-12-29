@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Helion.Maps.Specials.ZDoom;
 using Helion.ZScript.Compiler.Ast;
 using Helion.ZScript.Runtime;
 
@@ -77,6 +78,7 @@ internal sealed class ZScriptBytecodeEmitter
         var m = new ZScriptMethodInfo("__SetOriginOffset", ActorPseudoClass, [ZScriptType.Void], ZScriptModifiers.Native, ZScriptScope.Play)
         {
             FastKind = ZScriptNativeMethodFastKind.ActorSetOriginOffset,
+            IsTickQuiescencePure = true,
             NativeImpl = (_, _, _, _, out rc) => { rc = 0; }
         };
         m.Parameters.Add(new("dx", ZScriptType.Double, ZScriptModifiers.None, null));
@@ -518,7 +520,7 @@ internal sealed class ZScriptBytecodeEmitter
 
     private ZScriptArray BuildConstArray(ZScriptType elemType, ZScriptExpr expr)
     {
-        var arr = new ZScriptArray(elemType);
+        var arr = new ZScriptArray(elemType) { IsConst = true };
         if (expr is ArrayInitializerExpr init)
         {
             foreach (var elem in init.Elements)
@@ -665,6 +667,25 @@ internal sealed class ZScriptBytecodeEmitter
     private void EmitWhile(ZScriptWhileStmt stmt)
     {
         int line = stmt.Location.Line;
+        if (TryMatchCountOnlyThinkerIteratorLoop(stmt, out var countIterLocal, out var countTokenLocal, out var countLocal, out var castTargetClass) &&
+            countIterLocal!.Type.ClassDef is { } countIterCls &&
+            countIterCls.FindMethod("__CountRemaining") is { } countRemainingMethod)
+        {
+            byte clsReg = AllocReg(ZScriptRegKind.Ref);
+            if (castTargetClass != null)
+                Emit(VmInstruction.WithU16(VmOpcode.LoadRefConst, clsReg, AddRefConst(castTargetClass)), line);
+            else
+                Emit(new VmInstruction(VmOpcode.LoadNull, clsReg), line);
+            Emit(new VmInstruction(VmOpcode.PushParamA, clsReg), line);
+            Emit(new VmInstruction(VmOpcode.CallStatic, AddRefConstByte(countRemainingMethod, line), 1, countIterLocal.Reg), line);
+            byte deltaReg = AllocReg(ZScriptRegKind.Int);
+            Emit(new VmInstruction(VmOpcode.GetRetD, deltaReg, 0), line);
+            Emit(new VmInstruction(VmOpcode.AddI, countLocal!.Reg, countLocal.Reg, deltaReg), line);
+            Emit(new VmInstruction(VmOpcode.LoadNull, countTokenLocal!.Reg), line);
+            ResetTemps();
+            return;
+        }
+
         ZScriptMethodInfo? beginPure = null;
         ZScriptMethodInfo? endPure = null;
         byte pureIterReg = 0;
@@ -747,10 +768,112 @@ internal sealed class ZScriptBytecodeEmitter
         return true;
     }
 
-    private static bool TryExtractThinkerIteratorCondition(ZScriptExpr cond, out string iterName, out string tokenName)
+    private bool TryMatchCountOnlyThinkerIteratorLoop(
+        ZScriptWhileStmt stmt,
+        out LocalVar? iterLocal,
+        out LocalVar? tokenLocal,
+        out LocalVar? countLocal,
+        out ZScriptClass? castTargetClass)
+    {
+        iterLocal = null;
+        tokenLocal = null;
+        countLocal = null;
+        castTargetClass = null;
+
+        if (stmt.InvertCondition)
+            return false;
+
+        if (!TryExtractThinkerIteratorCondition(stmt.Condition, out string iterName, out string tokenName, out string? castTypeName))
+            return false;
+
+        var foundIter = FindLocal(iterName);
+        if (foundIter?.Type.ClassDef == null ||
+            !foundIter.Type.ClassDef.Name.Equals("ThinkerIterator", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var foundTok = FindLocal(tokenName);
+        if (foundTok == null || foundTok.Type.RegKind != ZScriptRegKind.Ref)
+            return false;
+
+        ZScriptClass? resolvedCast = null;
+        if (!string.IsNullOrEmpty(castTypeName))
+        {
+            resolvedCast = m_program.FindClass(castTypeName);
+            if (resolvedCast == null)
+                return false;
+        }
+        // If token local has a narrower class than cast (e.g. `Actor mo; while (mo = it.Next())`), use it too
+        if (foundTok.Type.ClassDef is { } tokCls)
+        {
+            if (resolvedCast == null || tokCls.IsDescendantOf(resolvedCast))
+                resolvedCast = tokCls;
+        }
+
+        // Unwrap single-statement block body
+        ZScriptStmt body = stmt.Body;
+        while (body is ZScriptBlockStmt blk)
+        {
+            ZScriptStmt? single = null;
+            for (int i = 0; i < blk.Statements.Count; i++)
+            {
+                if (blk.Statements[i] is ZScriptEmptyStmt)
+                    continue;
+                if (single != null)
+                    return false;
+                single = blk.Statements[i];
+            }
+            if (single == null)
+                return false;
+            body = single;
+        }
+
+        if (body is not ZScriptExprStmt exprStmt)
+            return false;
+
+        string? countVarName = null;
+        switch (exprStmt.Expression)
+        {
+            case UnaryExpr { Op: ZScriptUnaryOp.PostIncrement or ZScriptUnaryOp.PreIncrement, Operand: IdentifierExpr id }:
+                countVarName = id.Name;
+                break;
+            case BinaryExpr { Op: ZScriptBinaryOp.AddAssign, Left: IdentifierExpr id, Right: IntLiteralExpr { Value: 1 } }:
+                countVarName = id.Name;
+                break;
+            case BinaryExpr
+            {
+                Op: ZScriptBinaryOp.Assign,
+                Left: IdentifierExpr lhsId,
+                Right: BinaryExpr { Op: ZScriptBinaryOp.Add, Left: IdentifierExpr addL, Right: IntLiteralExpr { Value: 1 } }
+            } when lhsId.Name.Equals(addL.Name, StringComparison.OrdinalIgnoreCase):
+                countVarName = lhsId.Name;
+                break;
+            default:
+                return false;
+        }
+
+        if (countVarName.Equals(iterName, StringComparison.OrdinalIgnoreCase) ||
+            countVarName.Equals(tokenName, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var foundCount = FindLocal(countVarName);
+        if (foundCount == null || foundCount.Type.RegKind != ZScriptRegKind.Int)
+            return false;
+
+        iterLocal = foundIter;
+        tokenLocal = foundTok;
+        countLocal = foundCount;
+        castTargetClass = resolvedCast;
+        return true;
+    }
+
+    private static bool TryExtractThinkerIteratorCondition(ZScriptExpr cond, out string iterName, out string tokenName) =>
+        TryExtractThinkerIteratorCondition(cond, out iterName, out tokenName, out _);
+
+    private static bool TryExtractThinkerIteratorCondition(ZScriptExpr cond, out string iterName, out string tokenName, out string? castTypeName)
     {
         iterName = string.Empty;
         tokenName = string.Empty;
+        castTypeName = null;
 
         ZScriptExpr inner = cond;
         if (cond is BinaryExpr cmp && cmp.Op == ZScriptBinaryOp.NotEqual)
@@ -768,9 +891,17 @@ internal sealed class ZScriptBytecodeEmitter
 
         ZScriptExpr rhs = assign.Right;
         if (rhs is CastExpr cast)
+        {
+            if (cast.TargetType is not NamedTypeRef namedCast)
+                return false;
+            castTypeName = namedCast.Name;
             rhs = cast.Operand;
-        else if (rhs is CallExpr castCall && castCall.Callee is IdentifierExpr && castCall.Arguments.Count == 1)
+        }
+        else if (rhs is CallExpr castCall && castCall.Callee is IdentifierExpr castId && castCall.Arguments.Count == 1)
+        {
+            castTypeName = castId.Name;
             rhs = castCall.Arguments[0].Value;
+        }
 
         if (rhs is CallExpr nextCall &&
             nextCall.Arguments.Count == 0 &&
@@ -1268,6 +1399,14 @@ internal sealed class ZScriptBytecodeEmitter
             var targetType = i < m_method.ReturnTypes.Count && m_method.ReturnTypes[i].Kind != ZScriptTypeKind.Void
                 ? m_method.ReturnTypes[i]
                 : res.Type;
+            // CustomInventory Pickup/Use anonymous state functions may `return true;` / `return false;`
+            // instead of returning a State jump target; preserve bool return values without coercing to State.
+            if (i == 0 && targetType.Kind == ZScriptTypeKind.State &&
+                m_method.Name.StartsWith("__state_", StringComparison.Ordinal) &&
+                res.Type.Kind is ZScriptTypeKind.Bool or ZScriptTypeKind.Int)
+            {
+                targetType = ZScriptType.Bool;
+            }
             var coerced = Coerce(res, targetType, line);
             if (NeedsValueClone(targetType) && !coerced.IsFreshValue)
             {
@@ -2389,64 +2528,42 @@ internal sealed class ZScriptBytecodeEmitter
             }
             case MemberAccessExpr mem:
             {
-                // Native vector field component mutation (e.g. hpup.vel.x = ..., vel.z += ...)
-                // Native vector getters return a fresh ZScriptVec copy, so write the mutated vector back.
-                if (mem.Target is MemberAccessExpr vecMem)
+                string memberLower = mem.MemberName.ToLowerInvariant();
+                bool isSwizzle = memberLower.Length is >= 1 and <= 4 && IsVectorSwizzle(memberLower);
+
+                // Vector field component / swizzle mutation (e.g. owner.vel.xy *= 0, hpup.vel.x = ..., vel.z += ..., curBlood.xy = ...)
+                // Native vector getters return a fresh/cached ZScriptVec copy and script vector fields may hold SharedZero,
+                // so mutate and write back (or use direct Actor scalar fast fields when available).
+                if (isSwizzle && mem.Target is MemberAccessExpr vecMem)
                 {
                     var host = EmitExpr(vecMem.Target);
                     if (host.Type.ClassDef != null)
                     {
                         var field = host.Type.ClassDef.FindField(vecMem.MemberName);
-                        if (field != null && field.Type.IsVector && field.IsNative)
+                        if (field != null && field.Type.IsVector)
                         {
-                            if (!host.Type.IsReadOnly &&
-                                field.Owner.Name.Equals("Actor", StringComparison.OrdinalIgnoreCase) &&
-                                TryGetActorVectorComponentField(field.Name, mem.MemberName, out var scalarField))
-                            {
-                                var fv = Coerce(val, ZScriptType.Double, line);
-                                Emit(new VmInstruction(VmOpcode.SetNativeField, host.Reg, fv.Reg, AddRefConstByte(scalarField, line)), line);
-                                return;
-                            }
-                            var vec = EmitFieldRead(host.Reg, field, line);
-                            string m = mem.MemberName.ToLowerInvariant();
-                            byte comp = m switch { "x" => 0, "y" => 1, "z" => 2, _ => 3 };
-                            var fv2 = Coerce(val, ZScriptType.Double, line);
-                            Emit(new VmInstruction(VmOpcode.VecSetComp, vec.Reg, fv2.Reg, comp), line);
-                            EmitFieldWrite(host.Reg, field, vec, line, host.Type.IsReadOnly);
+                            EmitVectorFieldSwizzleAssign(host.Reg, field, memberLower, val, line, host.Type.IsReadOnly);
                             return;
                         }
                     }
                 }
-                else if (mem.Target is IdentifierExpr vecId && FindLocal(vecId.Name) == null && !m_method.IsStatic)
+                else if (isSwizzle && mem.Target is IdentifierExpr vecId && FindLocal(vecId.Name) == null && !m_method.IsStatic)
                 {
                     var field = m_class.FindField(vecId.Name);
-                    if (field != null && field.Type.IsVector && field.IsNative)
+                    if (field != null && field.Type.IsVector)
                     {
-                        byte hostReg = m_selfRegA;
-                        if (field.Owner.Name.Equals("Actor", StringComparison.OrdinalIgnoreCase) &&
-                            TryGetActorVectorComponentField(field.Name, mem.MemberName, out var scalarField))
-                        {
-                            var fv = Coerce(val, ZScriptType.Double, line);
-                            Emit(new VmInstruction(VmOpcode.SetNativeField, hostReg, fv.Reg, AddRefConstByte(scalarField, line)), line);
-                            return;
-                        }
-                        var vec = EmitFieldRead(hostReg, field, line);
-                        string m = mem.MemberName.ToLowerInvariant();
-                        byte comp = m switch { "x" => 0, "y" => 1, "z" => 2, _ => 3 };
-                        var fv2 = Coerce(val, ZScriptType.Double, line);
-                        Emit(new VmInstruction(VmOpcode.VecSetComp, vec.Reg, fv2.Reg, comp), line);
-                        EmitFieldWrite(hostReg, field, vec, line);
+                        byte hostReg = field.IsStatic
+                            ? (byte)0
+                            : (m_method.IsAction && m_class.IsInventory && !field.IsNative ? m_invokerRegA : m_selfRegA);
+                        EmitVectorFieldSwizzleAssign(hostReg, field, memberLower, val, line, isReadOnlyHost: false);
                         return;
                     }
                 }
 
                 var obj = EmitExpr(mem.Target);
-                if (obj.Type.IsVector)
+                if (obj.Type.IsVector && isSwizzle)
                 {
-                    string m = mem.MemberName.ToLowerInvariant();
-                    byte comp = m switch { "x" => 0, "y" => 1, "z" => 2, _ => 3 };
-                    var fv = Coerce(val, ZScriptType.Double, line);
-                    Emit(new VmInstruction(VmOpcode.VecSetComp, obj.Reg, fv.Reg, comp), line);
+                    EmitVectorRegSwizzleAssign(obj.Reg, memberLower, val, line);
                     return;
                 }
                 if (obj.Type.Kind == ZScriptTypeKind.ClassRef && obj.Type.ClassDef != null)
@@ -2858,6 +2975,17 @@ internal sealed class ZScriptBytecodeEmitter
             var method = m_class.FindMethod(id.Name) ?? m_program.FindClass("Object")?.FindMethod(id.Name);
             if (method != null)
                 return EmitMethodInvocation(method, m_selfRegA, isSuper: false, call.Arguments, line, receiverClass: m_class);
+
+            // ZDoom line/action specials callable directly on Actors (matching UZDoom zcc_compile_doom.cpp)
+            if (!m_method.IsStatic && m_class.IsDescendantOf("Actor"))
+            {
+                var lineSpecial = ZDoomActions.ParseZDoomAction(id.Name);
+                if (lineSpecial != ZDoomLineSpecialType.None &&
+                    m_program.FindClass("Actor")?.FindMethod("__ExecuteActionSpecial") is { } execSpecial)
+                {
+                    return EmitActionSpecialCall(execSpecial, lineSpecial, m_selfRegA, call.Arguments, line);
+                }
+            }
         }
 
         // 2. Super.Method(...)
@@ -3069,12 +3197,48 @@ internal sealed class ZScriptBytecodeEmitter
                     }
                     return retTypes;
                 }
+
+                if (recv.Type.ClassDef.IsDescendantOf("Actor"))
+                {
+                    var lineSpecial = ZDoomActions.ParseZDoomAction(mem.MemberName);
+                    if (lineSpecial != ZDoomLineSpecialType.None &&
+                        m_program.FindClass("Actor")?.FindMethod("__ExecuteActionSpecial") is { } execSpecial)
+                    {
+                        return EmitActionSpecialCall(execSpecial, lineSpecial, recv.Reg, call.Arguments, line);
+                    }
+                }
             }
         }
 
         m_program.Diagnostics.Add(new(ZScriptDiagnosticSeverity.Warning,
             $"Unresolved call in {m_class.Name}.{m_method.Name}", call.Location));
         return [];
+    }
+
+    private List<ZScriptType> EmitActionSpecialCall(
+        ZScriptMethodInfo execSpecial,
+        ZDoomLineSpecialType lineSpecial,
+        byte receiverRegA,
+        List<CallArgument> arguments,
+        int line)
+    {
+        var mark = SaveTempMark();
+        byte specReg = AllocReg(ZScriptRegKind.Int);
+        Emit(VmInstruction.WithS16(VmOpcode.LoadIntImm, specReg, (short)(int)lineSpecial), line);
+        PushParam(new ExprResult(ZScriptType.Int, specReg), line);
+        RestoreTempMark(mark);
+
+        int argCount = Math.Min(arguments.Count, 5);
+        for (int i = 0; i < argCount; i++)
+        {
+            var argMark = SaveTempMark();
+            var argVal = Coerce(EmitExpr(arguments[i].Value), ZScriptType.Int, line);
+            PushParam(argVal, line);
+            RestoreTempMark(argMark);
+        }
+
+        Emit(new VmInstruction(VmOpcode.CallStatic, AddRefConstByte(execSpecial, line), (byte)(1 + argCount), receiverRegA), line);
+        return [ZScriptType.Int];
     }
 
     private List<ZScriptType> EmitDirectSingleResult(ExprResult res, int line)
@@ -3726,7 +3890,107 @@ internal sealed class ZScriptBytecodeEmitter
             }
         }
 
+        if (src.RegKind != target.RegKind)
+        {
+            switch (target.RegKind)
+            {
+                case ZScriptRegKind.Int:
+                {
+                    byte dst = AllocReg(ZScriptRegKind.Int);
+                    Emit(VmInstruction.WithS16(VmOpcode.LoadIntImm, dst, 0), line);
+                    return new(target, dst);
+                }
+                case ZScriptRegKind.Float:
+                {
+                    byte dst = AllocReg(ZScriptRegKind.Float);
+                    Emit(VmInstruction.WithU16(VmOpcode.LoadFloatConst, dst, AddFloatConst(0.0)), line);
+                    return new(target, dst);
+                }
+                case ZScriptRegKind.String:
+                {
+                    byte dst = AllocReg(ZScriptRegKind.String);
+                    Emit(VmInstruction.WithU16(VmOpcode.LoadStringConst, dst, AddStringConst(string.Empty)), line);
+                    return new(target, dst);
+                }
+                default:
+                {
+                    byte dst = AllocReg(ZScriptRegKind.Ref);
+                    Emit(new VmInstruction(VmOpcode.LoadNull, dst), line);
+                    return new(target, dst);
+                }
+            }
+        }
+
         return new(target, src.Reg);
+    }
+
+    private void ExtractSwizzleSourceComponents(string swizzle, ExprResult val, int line, Span<byte> srcRegs)
+    {
+        if (val.Type.IsVector)
+        {
+            for (int i = 0; i < swizzle.Length; i++)
+            {
+                byte r = AllocReg(ZScriptRegKind.Float);
+                Emit(new VmInstruction(VmOpcode.VecGetComp, r, val.Reg, (byte)i), line);
+                srcRegs[i] = r;
+            }
+            return;
+        }
+
+        var sf = Coerce(val, ZScriptType.Double, line);
+        for (int i = 0; i < swizzle.Length; i++)
+            srcRegs[i] = sf.Reg;
+    }
+
+    private void EmitVectorRegSwizzleAssign(byte vecReg, string swizzle, ExprResult val, int line)
+    {
+        Span<byte> srcRegs = stackalloc byte[4];
+        ExtractSwizzleSourceComponents(swizzle, val, line, srcRegs);
+        for (int i = 0; i < swizzle.Length; i++)
+            Emit(new VmInstruction(VmOpcode.VecSetComp, vecReg, srcRegs[i], VectorCompIndex(swizzle[i])), line);
+    }
+
+    private void EmitVectorFieldSwizzleAssign(byte hostReg, ZScriptFieldInfo field, string swizzle, ExprResult val, int line, bool isReadOnlyHost)
+    {
+        Span<byte> srcRegs = stackalloc byte[4];
+        ExtractSwizzleSourceComponents(swizzle, val, line, srcRegs);
+
+        if (!isReadOnlyHost && field.IsNative &&
+            field.Owner.Name.Equals("Actor", StringComparison.OrdinalIgnoreCase))
+        {
+            bool allFast = true;
+            ZScriptFieldInfo? f0 = null, f1 = null, f2 = null, f3 = null;
+            for (int i = 0; i < swizzle.Length; i++)
+            {
+                string compName = swizzle[i] switch { 'x' => "x", 'y' => "y", 'z' => "z", _ => "w" };
+                if (!TryGetActorVectorComponentField(field.Name, compName, out var cf))
+                {
+                    allFast = false;
+                    break;
+                }
+                switch (i)
+                {
+                    case 0: f0 = cf; break;
+                    case 1: f1 = cf; break;
+                    case 2: f2 = cf; break;
+                    case 3: f3 = cf; break;
+                }
+            }
+            if (allFast)
+            {
+                for (int i = 0; i < swizzle.Length; i++)
+                {
+                    var cf = i switch { 0 => f0!, 1 => f1!, 2 => f2!, _ => f3! };
+                    Emit(new VmInstruction(VmOpcode.SetNativeField, hostReg, srcRegs[i], AddRefConstByte(cf, line)), line);
+                }
+                return;
+            }
+        }
+
+        var vec = EmitFieldRead(hostReg, field, line);
+        for (int i = 0; i < swizzle.Length; i++)
+            Emit(new VmInstruction(VmOpcode.VecSetComp, vec.Reg, srcRegs[i], VectorCompIndex(swizzle[i])), line);
+        EmitFieldWrite(hostReg, field, vec, line, isReadOnlyHost);
     }
 
     private ExprResult ToBool(ExprResult src, int line)

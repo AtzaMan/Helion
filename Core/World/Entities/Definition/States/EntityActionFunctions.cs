@@ -163,7 +163,7 @@ public static partial class EntityActionFunctions
         ["A_FIREOLDBFG"] = ZD_FireOldBFG,
         ["A_FIREPISTOL"] = A_FirePistol,
         ["A_FIREPLASMA"] = A_FirePlasma,
-        ["A_FIREPROJECTILE"] = ZD_FireCustomMissile,
+        ["A_FIREPROJECTILE"] = ZD_FireProjectile,
         ["A_FIRESTGRENADE"] = ZD_FireSTGrenade,
         ["A_FIRESHOTGUN"] = A_FireShotgun,
         ["A_FIRESHOTGUN2"] = A_FireShotgun2,
@@ -1786,21 +1786,27 @@ public static partial class EntityActionFunctions
 
     private static void A_GunFlash(Entity entity)
     {
-        if (entity.PlayerObj != null)
-        {
-            var args = GetActionArgs(entity);
-            string flashState = args.Count > 0 ? args.GetString(0) : string.Empty;
-            int flags = args.Count > 1 ? args.EvalInt(1, entity, 0) : 0;
-            bool noExtChange = (flags & 1) != 0; // GFF_NOEXTCHANGE
+        if (entity.PlayerObj == null)
+            return;
 
-            if (!noExtChange && entity.Definition.MissileState != null)
-                entity.FrameState.SetFrameIndex(entity, entity.Definition.MissileState.Value);
+        var args = GetActionArgs(entity);
+        string flashState = args.Count > 0 ? args.GetString(0) : string.Empty;
+        int flags = args.Count > 1 ? args.EvalInt(1, entity, 0) : 0;
+        bool noExtChange = (flags & 1) != 0; // GFF_NOEXTCHANGE
+        bool isNullFlash = flashState.Equals("Null", StringComparison.OrdinalIgnoreCase);
 
-            if (flashState.Length > 0)
-                entity.PlayerObj.Weapon?.SetFlashState(flashState);
-            else
-                entity.PlayerObj.Weapon?.SetFlashState();
-        }
+        // Never pull a dead player out of their Death sequence back into Missile -> Spawn
+        // when a lingering weapon/flash overlay calls A_GunFlash on the tick(s) after death.
+        if (!noExtChange && !entity.IsDead() && entity.Definition.MissileState != null)
+            entity.FrameState.SetFrameIndex(entity, entity.Definition.MissileState.Value);
+
+        if (entity.IsDead() && !isNullFlash)
+            return;
+
+        if (flashState.Length > 0)
+            entity.PlayerObj.Weapon?.SetFlashState(flashState);
+        else
+            entity.PlayerObj.Weapon?.SetFlashState();
     }
 
     private static void A_HeadAttack(Entity entity)
@@ -2442,7 +2448,13 @@ public static partial class EntityActionFunctions
         player.WeaponNoBob = noBob;
         player.WeaponDisableSwitch = disableSwitch;
 
-        if (!noSwitch && !disableSwitch && (entity.PlayerObj.PendingWeapon != null || player.IsDead()))
+        if (player.IsDead())
+        {
+            player.LowerWeapon();
+            return;
+        }
+
+        if (!noSwitch && !disableSwitch && entity.PlayerObj.PendingWeapon != null)
         {
             entity.PlayerObj.LowerWeapon();
             return;
@@ -3775,7 +3787,8 @@ public static partial class EntityActionFunctions
             new SoundParams(entity, channel: entity.WeaponSoundChannel,
             context: new SoundContext(SoundEventType.WeaponFired, ushort.MaxValue / 2, ushort.MaxValue, 100)));
         entity.PlayerObj.Weapon?.SetFlashState();
-        WorldStatic.World.FireHitscan(entity, entity.AngleRadians, entity.PlayerObj.PitchRadians, 8192, 150, HitScanOptions.PassThroughEntities | HitScanOptions.DrawRail);
+        WorldStatic.World.FireHitscan(entity, entity.AngleRadians, entity.PlayerObj.PitchRadians, 8192, 150,
+            HitScanOptions.PassThroughEntities | HitScanOptions.DrawRail, railColor: new Vec3F(0.2f, 0.5f, 1f));
     }
 
     private static void A_RefireTo(Entity entity)
@@ -3805,7 +3818,7 @@ public static partial class EntityActionFunctions
 
     private static void A_GunFlashTo(Entity entity)
     {
-        if (!GetPlayerWeaponFrame(entity, out EntityFrame? frame))
+        if (!GetPlayerWeaponFrame(entity, out EntityFrame? frame) || entity.IsDead())
             return;
 
         Weapon weapon = entity.PlayerObj!.Weapon!;

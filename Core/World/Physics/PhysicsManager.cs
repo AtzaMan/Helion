@@ -157,6 +157,22 @@ public sealed partial class PhysicsManager
 
         entity.WakeForTick();
 
+        if ((entity.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0 && tryMove == null)
+        {
+            if (!entity.Flags.NoBlockmap())
+                m_blockmap.Link(entity, checkLastBlock);
+            RelinkNoInteraction(entity, wake: false, updateBlockmap: false);
+            var sec = entity.Sector;
+            entity.HighestFloorZ = sec.ToFloorZ(entity.Position);
+            entity.LowestCeilingZ = sec.ToCeilingZ(entity.Position);
+            entity.HighestFloorSector = sec;
+            entity.LowestCeilingSector = sec;
+            entity.HighestFloorObject = sec;
+            entity.LowestCeilingObject = sec;
+            entity.OnGround = entity.Position.Z <= entity.HighestFloorZ;
+            return;
+        }
+
         if (!entity.Flags.NoBlockmap())
             m_blockmap.Link(entity, checkLastBlock);
 
@@ -179,6 +195,24 @@ public sealed partial class PhysicsManager
         entity.BlockingSectorPlane = null;
         entity.BlockingSector3D = null;
         entity.ClearBouncedThisHit();
+        if ((entity.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0 &&
+            entity.RenderBlock >= 0 &&
+            entity.Id >= 0)
+        {
+            double vx = entity.Velocity.X;
+            double vy = entity.Velocity.Y;
+            double vz = entity.Velocity.Z;
+            if (vx != 0 || vy != 0 || vz != 0)
+            {
+                entity.Position.X += vx;
+                entity.Position.Y += vy;
+                entity.Position.Z += vz;
+                if (vx != 0 || vy != 0)
+                    RelinkNoInteraction(entity, wake: false);
+            }
+            entity.Flags.ClearIgnoreDropOff();
+            return;
+        }
         if ((entity.ZDoomFlags & ZDoomEntityFlags.FastProjectile) != 0 && entity.Flags.Missile())
         {
             MoveFastProjectile(entity);
@@ -200,6 +234,24 @@ public sealed partial class PhysicsManager
         double vx = entity.Velocity.X;
         double vy = entity.Velocity.Y;
         double vz = entity.Velocity.Z;
+        bool isMoved = vx != 0.0 || vy != 0.0 || vz != 0.0 ||
+            (entity.Position.Z != entity.HighestFloorZ && entity.Position.Z != entity.LowestCeilingZ - entity.Height);
+        if (!isMoved)
+            return;
+
+        // Match GZDoom FastProjectile::Tick() (fastprojectile.zs):
+        // force minimal lateral movement so stationary damaging missiles (such as FastProjectile
+        // puffs spawned by A_RailAttack, e.g. PB_ChexRifle's ChexProjectile) still run collision
+        // detection and explode on contact with overlapping actors or walls.
+        if (entity.Flags.Missile() && vx == 0.0 && vy == 0.0 && entity.HasNonZeroProjectileDamage())
+        {
+            const double MinVel = 1.0 / 65536.0;
+            vx = Math.Cos(entity.AngleRadians) * MinVel;
+            vy = Math.Sin(entity.AngleRadians) * MinVel;
+            entity.Velocity.X = vx;
+            entity.Velocity.Y = vy;
+        }
+
         double maxComp = Math.Max(Math.Abs(vx), Math.Max(Math.Abs(vy), Math.Abs(vz)));
         if (maxComp <= 0.0)
             return;
@@ -1796,12 +1848,16 @@ doneLinkToSectors:
         Math.PI
     ];
 
-    public void RelinkNoInteraction(Entity entity)
+    public void RelinkNoInteraction(Entity entity, bool wake = true, bool updateBlockmap = true)
     {
         if (entity.Id < 0)
             return;
 
-        entity.WakeForTick();
+        if (wake)
+            entity.WakeForTick();
+
+        if (updateBlockmap && !entity.Flags.NoBlockmap())
+            m_blockmap.Link(entity, checkLastBlock: true);
 
         int newRenderBlock = m_world.RenderBlockmap.GetBlockIndex(entity.Position.X, entity.Position.Y);
         if (newRenderBlock != entity.RenderBlock)
@@ -1837,6 +1893,9 @@ doneLinkToSectors:
 
     public void SetOriginFast(Entity entity, in Vec3D newPos, bool moving)
     {
+        if (entity.IsDisposed)
+            return;
+
         bool xyChanged = entity.Position.X != newPos.X || entity.Position.Y != newPos.Y;
         if ((xyChanged || entity.Position.Z != newPos.Z) &&
             entity.ScriptTickQuiescentWatcher is { IsDisposed: false, ScriptTickQuiescent: true } watcher)
@@ -1846,7 +1905,6 @@ doneLinkToSectors:
         }
 
         if ((entity.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0 &&
-            entity.Flags.NoBlockmap() && entity.Flags.NoClip() && entity.Flags.NoGravity() &&
             entity.RenderBlock >= 0 && entity.Id >= 0)
         {
             entity.Position = newPos;
@@ -1862,21 +1920,11 @@ doneLinkToSectors:
             if (!moving) entity.PrevPosition.Z = newPos.Z;
             if (entity.Flags.NoClip() && entity.Flags.NoGravity())
                 return;
-            if (!entity.Flags.CanPass() &&
-                !WorldStatic.Sector3D &&
-                entity.IntersectMidTexLines.Length == 0 &&
-                !entity.FloorHugger &&
-                !entity.CeilingHugger &&
-                entity.PlayerObj == null &&
-                entity.OnEntity() == null &&
-                entity.Position.Z > entity.HighestFloorZ &&
-                entity.Position.Z + entity.Height <= entity.LowestCeilingZ)
-            {
-                entity.OnGround = false;
-                entity.WakeForTick();
-                return;
-            }
-            ClampBetweenFloorAndCeiling(entity, entity.IntersectSectors, smoothZ: true, clampToLinkedSectors: true);
+            // Match GZDoom AActor::SetOrigin: update floor/ceiling bounds without clamping Pos.Z or zeroing Vel.Z.
+            if (entity.Flags.CanPass() || WorldStatic.Sector3D || entity.IntersectMidTexLines.Length > 0)
+                SetEntityBoundsZ(entity, entity.IntersectSectors, clampToLinkedSectors: true, tryMove: null);
+            entity.OnGround = entity.Position.Z <= entity.HighestFloorZ;
+            entity.WakeForTick();
             return;
         }
 
@@ -1929,14 +1977,7 @@ doneLinkToSectors:
                 entity.HighestFloorObject = centerSector;
                 entity.LowestCeilingObject = centerSector;
                 entity.Flags.SetClippedEntity(false);
-
-                if (entity.Position.Z > floorZ && entity.Position.Z + entity.Height <= ceilZ)
-                {
-                    entity.OnGround = false;
-                    return;
-                }
-
-                ClampBetweenFloorAndCeiling(entity, entity.IntersectSectors, smoothZ: true, clampToLinkedSectors: true);
+                entity.OnGround = entity.Position.Z <= floorZ;
                 return;
             }
         }
@@ -1976,7 +2017,13 @@ doneLinkToSectors:
             if (!keepRenderBlock)
                 m_world.RenderBlockmap.RenderLink(entity, nextRenderBlock);
             LinkToSectors(entity, null);
-            ClampBetweenFloorAndCeiling(entity, entity.IntersectSectors, smoothZ: true, clampToLinkedSectors: true);
+            // Match GZDoom AActor::SetOrigin (P_FindFloorCeiling): update floor/ceiling bounds
+            // without clamping Pos.Z or zeroing Vel.Z (which would corrupt FastProjectile/ZScript trajectories).
+            if (!(entity.Flags.NoClip() && entity.Flags.NoGravity()))
+            {
+                SetEntityBoundsZ(entity, entity.IntersectSectors, clampToLinkedSectors: true, tryMove: null);
+                entity.OnGround = entity.Position.Z <= entity.HighestFloorZ;
+            }
         }
 
         entity.BlockingEntity = savedBlockingEntity;
@@ -2018,17 +2065,87 @@ doneLinkToSectors:
         entity.SkipNextScriptMissileDamage = false;
         if (entity.Flags.NoClip())
         {
-            if ((entity.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0 &&
-                entity.Flags.NoBlockmap() &&
-                entity.Flags.NoGravity() &&
-                entity.RenderBlock >= 0 &&
-                entity.Id >= 0)
+            if (entity.Flags.NoBlockmap() && entity.RenderBlock >= 0 && entity.Id >= 0)
             {
-                bool xyChanged = entity.Position.X != x || entity.Position.Y != y;
+                if ((entity.ZDoomFlags & ZDoomEntityFlags.NoInteraction) != 0)
+                {
+                    bool xyChanged = entity.Position.X != x || entity.Position.Y != y;
+                    entity.Position.X = x;
+                    entity.Position.Y = y;
+                    if (xyChanged)
+                        RelinkNoInteraction(entity, wake: false);
+                    TryMoveData.Success = true;
+                    return TryMoveData;
+                }
+
+                // General +NOCLIP +NOBLOCKMAP fast path (e.g. gravity blood trails / visual debris):
+                // keep RenderBlock and single-sector links intact when unchanged instead of tearing down
+                // and rebuilding all blockmap/sector links every tick.
+                int nextRenderBlock = m_world.RenderBlockmap.GetBlockIndex(x, y);
+                bool keepRenderBlock = nextRenderBlock == entity.RenderBlock;
+                var centerSubsector = m_world.ToSubsector(x, y);
+                var centerSector = centerSubsector.Sector;
+                double r = entity.Radius;
+
+                if (ReferenceEquals(centerSector, entity.Sector) &&
+                    entity.IntersectSectors.Length == 1 &&
+                    ReferenceEquals(entity.IntersectSectors.Data[0].Sector, centerSector) &&
+                    !WorldStatic.Sector3D &&
+                    entity.IntersectMidTexLines.Length == 0 &&
+                    !BoxIntersectsAnyBlockLine(x - r, y - r, x + r, y + r))
+                {
+                    if (!keepRenderBlock)
+                    {
+                        m_world.RenderBlockmap.RemoveRenderLink(entity);
+                        entity.RenderBlock = -1;
+                        m_world.RenderBlockmap.RenderLink(entity, nextRenderBlock);
+                    }
+                    entity.Position.X = x;
+                    entity.Position.Y = y;
+                    entity.SubsectorId = centerSubsector.Id;
+                    entity.MoveLinked = true;
+                    double floorZ = centerSector.ToFloorZ(entity.Position);
+                    double ceilZ = centerSector.ToCeilingZ(entity.Position);
+                    entity.HighestFloorZ = floorZ;
+                    entity.LowestCeilingZ = ceilZ;
+                    entity.HighestFloorSector = centerSector;
+                    entity.LowestCeilingSector = centerSector;
+                    entity.HighestFloorObject = centerSector;
+                    entity.LowestCeilingObject = centerSector;
+                    entity.Flags.SetClippedEntity(false);
+                    if (entity.Position.Z <= floorZ || entity.Position.Z + entity.Height >= ceilZ)
+                    {
+                        ClampBetweenFloorAndCeiling(entity, entity.IntersectSectors, smoothZ: true, clampToLinkedSectors: true);
+                    }
+                    else
+                    {
+                        entity.OnGround = false;
+                    }
+                    TryMoveData.Success = true;
+                    return TryMoveData;
+                }
+
+                // Multi-sector or sector-crossing +NOCLIP +NOBLOCKMAP: still preserve RenderBlock when unchanged.
+                for (int i = entity.IntersectSectors.Length - 1; i >= 0; i--)
+                {
+                    entity.IntersectSectors.Data[i].Node.Unlink();
+                    entity.IntersectSectors.Data[i].Node = null!;
+                }
+                entity.IntersectSectors.Clear();
+                if (entity.IntersectMidTexLines.Length > 0)
+                    entity.IntersectMidTexLines.Clear();
+                if (!keepRenderBlock)
+                {
+                    m_world.RenderBlockmap.RemoveRenderLink(entity);
+                    entity.RenderBlock = -1;
+                    m_world.RenderBlockmap.RenderLink(entity, nextRenderBlock);
+                }
                 entity.Position.X = x;
                 entity.Position.Y = y;
-                if (xyChanged)
-                    RelinkNoInteraction(entity);
+                entity.SubsectorId = centerSubsector.Id;
+                entity.MoveLinked = true;
+                LinkToSectors(entity, null);
+                ClampBetweenFloorAndCeiling(entity, entity.IntersectSectors, smoothZ: true, clampToLinkedSectors: true);
                 TryMoveData.Success = true;
                 return TryMoveData;
             }
@@ -2055,6 +2172,20 @@ doneLinkToSectors:
         if (entity.Radius > 0.5)
         {
             double moveDistance = entity.Radius - 0.5;
+            if (moveDistance < 4.0 &&
+                !entity.Flags.Solid() &&
+                !entity.Flags.Shootable() &&
+                !entity.Flags.Special() &&
+                !entity.Flags.Ripper() &&
+                !entity.Flags.Touchy() &&
+                !entity.IsPlayer &&
+                (!entity.Flags.Missile() ||
+                 (entity.Flags.NoBlockmap() &&
+                  entity.Flags.ThruActors() &&
+                  !entity.HasNonZeroProjectileDamage())))
+            {
+                moveDistance = 4.0;
+            }
             double biggerAxis = MathHelper.Max(Math.Abs(stepDelta.X), Math.Abs(stepDelta.Y));
             numMoves = (int)(biggerAxis / moveDistance) + 1;
 

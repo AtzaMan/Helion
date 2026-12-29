@@ -91,6 +91,7 @@ public class EntityFrame
     public bool IsSlowTickChase;
     public bool IsSlowTickLook;
     public bool IsSlowTickTracer;
+    internal byte MasterSleepLoopState;
     internal object? CachedDecorateAnonBlock;
     internal ZScriptCompiledProgram? CachedDecorateArgsProgram;
     internal ZScriptValue[]? CachedDecorateScriptArgs;

@@ -42,12 +42,26 @@ public static partial class ZScriptNativeRegistry
     {
         // Spatial & Orientation
         AddField(actorCls, "pos", ZScriptType.Vector3, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromRef(GetEntity(self) is Entity e ? ZScriptVec3.FromVec3D(e.Position) : new ZScriptVec3()),
-            (_, self, val) => { if (GetEntity(self) is Entity e && val.RefVal is ZScriptVec3 v) { e.Position = v.ToVec3D(); e.WakeForTick(); } }).FastKind = ZScriptNativeFieldFastKind.ActorPos;
+            (_, self) => ZScriptValue.FromRef(GetEntity(self) is Entity e ? e.GetCachedScriptPos() : ZScriptVec3.SharedZero),
+            (_, self, val) =>
+            {
+                if (GetEntity(self) is Entity e && val.RefVal is ZScriptVec3 v)
+                {
+                    var nv = v.ToVec3D();
+                    if (e.Position != nv) { e.Position = nv; e.WakeForTick(); }
+                }
+            }).FastKind = ZScriptNativeFieldFastKind.ActorPos;
 
         AddField(actorCls, "vel", ZScriptType.Vector3, ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromRef(GetEntity(self) is Entity e ? ZScriptVec3.FromVec3D(e.Velocity) : new ZScriptVec3()),
-            (_, self, val) => { if (GetEntity(self) is Entity e && val.RefVal is ZScriptVec3 v) { e.Velocity = v.ToVec3D(); e.WakeForTick(); } }).FastKind = ZScriptNativeFieldFastKind.ActorVel;
+            (_, self) => ZScriptValue.FromRef(GetEntity(self) is Entity e ? e.GetCachedScriptVel() : ZScriptVec3.SharedZero),
+            (_, self, val) =>
+            {
+                if (GetEntity(self) is Entity e && val.RefVal is ZScriptVec3 v)
+                {
+                    var nv = v.ToVec3D();
+                    if (e.Velocity != nv) { e.Velocity = nv; e.WakeForTick(); }
+                }
+            }).FastKind = ZScriptNativeFieldFastKind.ActorVel;
 
         AddField(actorCls, "angle", ZScriptType.Double, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromFloat(GetEntity(self) is Entity e ? e.AngleRadians * ZScriptMath.RadToDeg : 0.0),
@@ -154,7 +168,16 @@ public static partial class ZScriptNativeRegistry
 
         AddField(actorCls, "friction", ZScriptType.Double, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromFloat(GetEntity(self) is Entity e ? (e.ScriptFrictionOverride ?? e.Properties.Friction) : 1.0),
-            (_, self, val) => { if (GetEntity(self) is Entity e) e.ScriptFrictionOverride = val.AsDouble(); });
+            (_, self, val) =>
+            {
+                if (GetEntity(self) is Entity e)
+                {
+                    double nf = val.AsDouble();
+                    double cur = e.ScriptFrictionOverride ?? e.Properties.Friction;
+                    if (Math.Abs(cur - nf) > 1e-9)
+                        e.ScriptFrictionOverride = nf;
+                }
+            }).IsTickQuiescencePure = true;
 
         AddField(actorCls, "waterlevel", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(GetEntity(self) is Entity e ? (int)e.WaterSubmersionLevel : 0), readOnly: true).FastKind = ZScriptNativeFieldFastKind.ActorWaterLevel;
@@ -241,9 +264,11 @@ public static partial class ZScriptNativeRegistry
             (_, self) => ZScriptValue.FromInt(GetEntity(self) is Entity e ? (e.ScriptFrame >= 0 ? e.ScriptFrame : e.FrameState.Frame.Frame) : 0),
             (_, self, val) => { if (GetEntity(self) is Entity e) e.ScriptFrame = val.AsInt(); });
 
-        AddField(actorCls, "sprite", ZScriptType.Int, ZScriptScope.Play,
+        var spriteField = AddField(actorCls, "sprite", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(GetEntity(self) is Entity e ? (e.ScriptSpriteIndex >= 0 ? e.ScriptSpriteIndex : e.FrameState.Frame.SpriteIndex) : 0),
             (_, self, val) => { if (GetEntity(self) is Entity e) e.ScriptSpriteIndex = val.AsInt(); });
+        spriteField.FastKind = ZScriptNativeFieldFastKind.ActorSprite;
+        spriteField.IsTickQuiescencePure = true;
 
         AddField(actorCls, "movedir", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(GetEntity(self)?.MoveDirInt ?? 8),
@@ -335,10 +360,14 @@ public static partial class ZScriptNativeRegistry
             (_, self, val) => { if (GetEntity(self) is Entity e) e.SetMaster(GetEntity(val.RefVal as ZScriptObject)); }).FastKind = ZScriptNativeFieldFastKind.ActorMaster;
 
         AddField(actorCls, "cursector", ZScriptType.ForClass(sectorCls), ZScriptScope.Play,
-            (vm, self) => ZScriptValue.FromRef(GetEntity(self) is Entity e ? GetRuntime(vm)?.WrapSector(e.Sector) : null), readOnly: true);
+            (vm, self) =>
+            {
+                if (vm.TraceTickPurity) vm.TraceReadPosition = true;
+                return ZScriptValue.FromRef(GetEntity(self) is Entity e ? GetRuntime(vm)?.WrapSector(e.Sector) : null);
+            }, readOnly: true).IsTickQuiescencePure = true;
 
         AddField(actorCls, "player", ZScriptType.ForClass(playerInfoCls), ZScriptScope.Play,
-            (vm, self) => ZScriptValue.FromRef(GetEntity(self)?.PlayerObj is { } p ? GetRuntime(vm)?.WrapPlayer(p) : null),
+            (vm, self) => ZScriptValue.FromRef(GetEntity(self)?.PlayerObj is { } p && p.PlayerState != PlayerState.Ignore ? GetRuntime(vm)?.WrapPlayer(p) : null),
             (_, self, val) =>
             {
                 if (GetEntity(self) is Entity e && !e.IsDisposed && e.PlayerObj == null &&
@@ -380,7 +409,13 @@ public static partial class ZScriptNativeRegistry
         AddActorFlagBit(actorCls, "bBRIGHT", ZScriptNativeFieldFastKind.ActorFlags3Bit, FlagValue.Flag4, (e, v) => e.Flags.SetBright(v));
         AddActorFlagBit(actorCls, "bINVULNERABLE", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag12, (e, v) => e.Flags.SetInvulnerable(v));
         AddActorFlag(actorCls, "bNODAMAGE", e => e.ScriptNoDamage, (e, v) => e.ScriptNoDamage = v);
-        AddActorFlag(actorCls, "bNOPAIN", e => e.ScriptNoPain, (e, v) => e.ScriptNoPain = v).IsTickQuiescencePure = true;
+        AddActorFlag(actorCls, "bNOPAIN",
+            e => e.ScriptNoPain || (e.ZDoomFlags & ZDoomEntityFlags.NoPain) != 0,
+            (e, v) =>
+            {
+                e.ScriptNoPain = v;
+                SetZDoomFlag(e, ZDoomEntityFlags.NoPain, v);
+            }).IsTickQuiescencePure = true;
         AddActorFlag(actorCls, "bFRIGHTENED", e => e.ScriptFrightened, (e, v) => e.ScriptFrightened = v).IsTickQuiescencePure = true;
         AddActorFlagBit(actorCls, "bMISSILEMORE", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag28, (e, v) => e.Flags.SetMissileMore(v));
         AddActorFlagBit(actorCls, "bMISSILEEVENMORE", ZScriptNativeFieldFastKind.ActorFlags2Bit, FlagValue.Flag29, (e, v) => e.Flags.SetMissileEvenMore(v));
@@ -419,6 +454,7 @@ public static partial class ZScriptNativeRegistry
         AddActorZDoomFlagBit(actorCls, "bPAINLESS", ZDoomEntityFlags.Painless);
         AddActorZDoomFlagBit(actorCls, "bFORCEPAIN", ZDoomEntityFlags.ForcePain);
         AddActorZDoomFlagBit(actorCls, "bTHRUGHOST", ZDoomEntityFlags.ThruGhost);
+        AddActorZDoomFlagBit(actorCls, "bNODROPOFF", ZDoomEntityFlags.NoDropoff);
         AddActorFlag(actorCls, "bFLATSPRITE",
             e => (e.RenderFlags & (int)ZScriptRenderFlags.FlatSprite) != 0,
             (e, v) => e.RenderFlags = v ? (e.RenderFlags | (int)ZScriptRenderFlags.FlatSprite) : (e.RenderFlags & ~(int)ZScriptRenderFlags.FlatSprite),
@@ -499,7 +535,10 @@ public static partial class ZScriptNativeRegistry
                             e.Flags.SetDropped();
                     });
                 if (entity != null)
+                {
+                    rt.World.EntityManager.QueueFreshSpawn(entity);
                     res[0] = ZScriptValue.FromRef(rt.GetOrWrapEntity(entity));
+                }
             },
             ("type", ZScriptType.Null, null),
             ("pos", ZScriptType.Vector3, null),
@@ -713,10 +752,11 @@ public static partial class ZScriptNativeRegistry
             (_, self, args, res, out rc) =>
             {
                 rc = 1;
-                if (GetEntity(self) is Entity e && !e.IsDisposed && args.Length > 0 && args[0].RefVal is EntityFrame ef)
+                if (GetEntity(self) is Entity e && !e.IsDisposed && args.Length > 0)
                 {
-                    e.FrameState.SetState(e, ef);
-                    res[0] = ZScriptValue.FromBool(!e.IsDisposed && !ef.IsNullFrame);
+                    var ef = args[0].RefVal as EntityFrame;
+                    bool noFunction = args.Length > 1 && args[1].AsBool();
+                    res[0] = ZScriptValue.FromBool(ZScriptVm.ExecuteActorSetState(e, ef, noFunction));
                 }
                 else
                 {
@@ -765,19 +805,43 @@ public static partial class ZScriptNativeRegistry
         dist3dMethod.FastKind = ZScriptNativeMethodFastKind.ActorDistance3D;
 
         AddMethod(actorCls, "AngleTo", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
-            (_, self, args, res, out rc) =>
+            (vm, self, args, res, out rc) =>
             {
                 rc = 1;
+                if (vm.TraceTickPurity)
+                {
+                    if (!vm.TraceAllowVisualOrientation)
+                    {
+                        if (vm.TraceCaptureReason) vm.MarkTraceImpure("Actor.AngleTo");
+                        else vm.TraceImpure = true;
+                    }
+                    else
+                    {
+                        vm.TraceReadPosition = true;
+                    }
+                }
                 if (GetEntity(self) is Entity a && args.Length > 0 && GetEntity(args[0].RefVal as ZScriptObject) is Entity b)
                     res[0] = ZScriptValue.FromFloat(a.Position.Angle(b.Position) * ZScriptMath.RadToDeg);
                 else
                     res[0] = ZScriptValue.FromFloat(0.0);
-            }, ("other", ZScriptType.ForClass(actorCls), null));
+            }, ("other", ZScriptType.ForClass(actorCls), null)).IsTickQuiescencePure = true;
 
         AddMethod(actorCls, "PitchTo", ZScriptType.Double, ZScriptScope.Data, ZScriptModifiers.None,
-            (_, self, args, res, out rc) =>
+            (vm, self, args, res, out rc) =>
             {
                 rc = 1;
+                if (vm.TraceTickPurity)
+                {
+                    if (!vm.TraceAllowVisualOrientation)
+                    {
+                        if (vm.TraceCaptureReason) vm.MarkTraceImpure("Actor.PitchTo");
+                        else vm.TraceImpure = true;
+                    }
+                    else
+                    {
+                        vm.TraceReadPosition = true;
+                    }
+                }
                 if (GetEntity(self) is Entity a && args.Length > 0 && GetEntity(args[0].RefVal as ZScriptObject) is Entity b)
                 {
                     double zOfs = args.Length > 1 ? args[1].AsDouble() : 0.0;
@@ -792,7 +856,7 @@ public static partial class ZScriptNativeRegistry
                 {
                     res[0] = ZScriptValue.FromFloat(0.0);
                 }
-            }, ("other", ZScriptType.ForClass(actorCls), null), ("zofs", ZScriptType.Double, ZScriptValue.FromFloat(0)), ("targetzofs", ZScriptType.Double, ZScriptValue.FromFloat(0)));
+            }, ("other", ZScriptType.ForClass(actorCls), null), ("zofs", ZScriptType.Double, ZScriptValue.FromFloat(0)), ("targetzofs", ZScriptType.Double, ZScriptValue.FromFloat(0))).IsTickQuiescencePure = true;
 
         AddMethod(actorCls, "Vec2To", ZScriptType.Vector2, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, args, res, out rc) =>
@@ -997,7 +1061,7 @@ public static partial class ZScriptNativeRegistry
         public int HitTexture;
     }
 
-    private static WorldTraceHit ExecuteWorldTrace(IWorld world, Entity? shooter, Vec3D start, Vec3D dir, double maxDist, int flags, bool noSky = false)
+    private static WorldTraceHit ExecuteWorldTrace(IWorld world, Entity? shooter, Vec3D start, Vec3D dir, double maxDist, int flags, bool noSky = false, Sector? startSector = null)
     {
         var hit = new WorldTraceHit
         {
@@ -1024,10 +1088,15 @@ public static partial class ZScriptNativeRegistry
         if (traceEntity != null && !traceEntity.IsDisposed)
         {
             Vec3D geomHit = Vec3D.Zero;
-            double tanPitch = Math.Tan(Math.Clamp(pitchRad, -1.5, 1.5));
+            // FireHitScan multiplies bi.SegTime by `distance` to compute 2D horizontal distance along Seg2D(start.XY, end.XY),
+            // and multiplies that by tanPitch to obtain deltaZ. Since end = start + dir * maxDist has 2D length horizLen * maxDist,
+            // pass horizDist = horizLen * maxDist and exact tanPitch = dir.Z / horizLen so 3D line crossings match exact ray Z at all pitches.
+            double horizDist = horizLen * maxDist;
+            double tanPitch = horizLen > 1e-9 ? dir.Z / horizLen : Math.Sign(dir.Z) * 1e6;
+            Sector resolvedStartSector = startSector ?? world.ToSubsector(start.X, start.Y).Sector;
             var hitOpts = HitScanOptions.IgnoreEntities | (noSky ? HitScanOptions.Default : HitScanOptions.NoIgnoreSky);
-            var bi = world.FireHitScan(traceEntity, start, end, angRad, pitchRad, maxDist, Constants.HitscanTestDamage,
-                hitOpts, tanPitch, ref geomHit, out var hitSector, out var hitPlane3D);
+            var bi = world.FireHitScan(traceEntity, start, end, angRad, pitchRad, horizDist, Constants.HitscanTestDamage,
+                hitOpts, tanPitch, ref geomHit, out var hitSector, out var hitPlane3D, startSector: resolvedStartSector);
             bool hasLineHit = bi.HasValue && bi.Value.GetIndex(out _) == IntersectType.Line;
             if (hasLineHit || hitSector != null || hitPlane3D != null)
             {

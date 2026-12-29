@@ -159,10 +159,12 @@ public interface IWorld : IDisposable
         Func<DamageFuncParams, int>? damageFunc = null, DamageFuncParams damageParams = default);
     Entity? FireHitscan(Entity shooter, double angle, double pitch, double distance, int damage,
         HitScanOptions options = HitScanOptions.Default, EntityDefinition? customPuff = null, bool noRandomPuffZ = false,
-        Vec3F? railColor = null, string? customDamageType = null, double spawnOffsetXY = 0.0, double spawnOffsetZ = 0.0);
+        Vec3F? railColor = null, string? customDamageType = null, double spawnOffsetXY = 0.0, double spawnOffsetZ = 0.0,
+        int railDuration = 35, string? railSpawnClass = null, double railSparsity = 1.0, double railMaxDiff = 0.0, bool railFullbright = false,
+        bool suppressDefaultRailColor = false);
     BlockmapIntersect? FireHitScan(Entity shooter, Vec3D start, Vec3D end, double angle, double pitch, double distance, int damage,
         HitScanOptions options, double tanPitch, ref Vec3D intersect, out Sector? hitSector, out SectorPlane? hitPlane3D,
-        EntityDefinition? customPuff = null, bool noRandomPuffZ = false, string? customDamageType = null);
+        EntityDefinition? customPuff = null, bool noRandomPuffZ = false, string? customDamageType = null, Sector? startSector = null);
     Helion.World.Particles.WorldParticleManager Particles { get; }
     bool DamageEntity(Entity target, Entity? source, int damage, DamageType damageType, Thrust thrust = Thrust.HorizontalAndVertical, 
         Sector? sectorSource = null, DamageEntityOptions options = DamageEntityOptions.Default, string? customDamageType = null);

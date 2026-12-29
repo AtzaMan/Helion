@@ -4,10 +4,12 @@ using Helion.Maps.Components;
 using Helion.Maps.Shared;
 using Helion.Maps.Specials;
 using Helion.Models;
+using Helion.Resources.Definitions.Decorate.States;
 using Helion.Util;
 using Helion.Util.Container;
 using Helion.World.Entities.Definition;
 using Helion.World.Entities.Definition.Composer;
+using Helion.World.Entities.Definition.States;
 using Helion.World.Entities.Inventories;
 using Helion.World.Entities.Players;
 using Helion.World.Entities.Spawn;
@@ -49,6 +51,26 @@ public class EntityManager : IDisposable
     public int EntityCount;
     public int ActiveTickCount;
     public Entity? Head;
+    private int[] m_entityCountByDefId = [];
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public int GetDefinitionEntityCount(int definitionId) =>
+        (uint)definitionId < (uint)m_entityCountByDefId.Length ? m_entityCountByDefId[definitionId] : 0;
+
+    private void IncrementDefinitionEntityCount(int definitionId)
+    {
+        if (definitionId < 0)
+            return;
+        if (definitionId >= m_entityCountByDefId.Length)
+            Array.Resize(ref m_entityCountByDefId, Math.Max(definitionId + 64, m_entityCountByDefId.Length * 2));
+        m_entityCountByDefId[definitionId]++;
+    }
+
+    private void DecrementDefinitionEntityCount(int definitionId)
+    {
+        if ((uint)definitionId < (uint)m_entityCountByDefId.Length && m_entityCountByDefId[definitionId] > 0)
+            m_entityCountByDefId[definitionId]--;
+    }
     private const int TickWheelSize = 256;
     private const int TickWheelMask = TickWheelSize - 1;
     public int TickWheelEntityThreshold { get; set; } = 256;
@@ -279,7 +301,8 @@ public class EntityManager : IDisposable
 
         int rem = entity.ScheduledWakeTick - m_wheelTick;
         RemoveFromTickWheel(entity);
-        entity.FrameState.CurrentTick = rem > 0 ? rem : 1;
+        if (entity.FrameState.CurrentTick > 0)
+            entity.FrameState.CurrentTick = rem > 0 ? rem : 1;
         AddToActiveTickList(entity);
     }
 
@@ -413,6 +436,8 @@ public class EntityManager : IDisposable
 
         entity.IdleLookIndex = -1;
         entity.IdleLookTier = 0;
+        if (entity.MasterChildHead != null)
+            entity.WakeSleepingMasterChildren();
     }
 
     public void WakeFromIdleLookSleep(Entity entity)
@@ -796,6 +821,8 @@ public class EntityManager : IDisposable
             RemoveFromTickWheel(entity);
         if (entity.IsInIdleLookSleep)
             RemoveFromIdleLookSleep(entity);
+        if (entity.MasterChildHead != null)
+            entity.WakeSleepingMasterChildren();
 
         if (entity.LevelStatsCounted && !World.IsDisposed)
         {
@@ -806,6 +833,8 @@ public class EntityManager : IDisposable
         }
 
         EntityCount--;
+        if (entity.Definition != null)
+            DecrementDefinitionEntityCount(entity.Definition.Id);
 
         if (entity.Definition.IsPlayerPawn && !entity.IsPlayer)
             NonPlayerPawns.Remove(entity);
@@ -1167,6 +1196,7 @@ public class EntityManager : IDisposable
             player.SpawnPoint.Z = playerModel.SpawnPointZ;
         }
 
+        Dictionary<int, bool>? legacyUsesMasterCache = worldModel.HasMasterPointers ? null : [];
         for (int i = 0; i < worldModel.Entities.Count; i++)
         {
             var entityModel = worldModel.Entities[i];
@@ -1185,6 +1215,24 @@ public class EntityManager : IDisposable
                     entity.Entity.SetTarget(entityTarget.Entity);
             }
 
+            if (entityModel.Master.HasValue)
+            {
+                if (entities.TryGetValue(entityModel.Master.Value, out var entityMaster))
+                    entity.Entity.SetMaster(entityMaster.Entity);
+            }
+            else if (legacyUsesMasterCache != null && entityModel.Owner.HasValue &&
+                     entities.TryGetValue(entityModel.Owner.Value, out var legacyOwner))
+            {
+                int defId = entity.Entity.Definition.Id;
+                if (!legacyUsesMasterCache.TryGetValue(defId, out bool usesMaster))
+                {
+                    usesMaster = DefinitionUsesMasterPointer(entity.Entity.Definition);
+                    legacyUsesMasterCache[defId] = usesMaster;
+                }
+                if (usesMaster)
+                    entity.Entity.SetMaster(legacyOwner.Entity);
+            }
+
             if (entityModel.Tracer.HasValue)
             {
                 if (entities.TryGetValue(entityModel.Tracer.Value, out var tracerTarget))
@@ -1201,6 +1249,53 @@ public class EntityManager : IDisposable
         return new WorldModelPopulateResult(players, entities);
     }
 
+    private bool DefinitionUsesMasterPointer(EntityDefinition definition)
+    {
+        if (definition.States.Labels.Count == 0)
+            return false;
+
+        var frames = World.ArchiveCollection.EntityFrameTable.Frames;
+        int frameCount = frames.Count;
+        HashSet<int>? visited = null;
+        foreach (int startIdx in definition.States.Labels.Values)
+        {
+            int idx = startIdx;
+            int steps = 0;
+            while (idx >= 0 && idx < frameCount && steps < 256)
+            {
+                if (visited != null && !visited.Add(idx))
+                    break;
+
+                var frame = frames[idx];
+                if (frame.IsNullFrame)
+                    break;
+
+                if (EntityActionFunctions.IsMasterPointerAction(frame.ActionFunction))
+                    return true;
+
+                var argValues = frame.Args.Values;
+                for (int a = 0; a < argValues.Count; a++)
+                {
+                    if (argValues[a] is string s && s.Contains("AAPTR_MASTER", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+
+                if (frame.BranchType is ActorStateBranch.Stop or ActorStateBranch.Fail or ActorStateBranch.Wait)
+                    break;
+
+                int next = frame.NextFrameIndex;
+                if (next == idx)
+                    break;
+
+                visited ??= [idx];
+                idx = next;
+                steps++;
+            }
+        }
+
+        return false;
+    }
+
     private void AddEntityToList(Entity entity)
     {
         if (Head == null)
@@ -1214,6 +1309,8 @@ public class EntityManager : IDisposable
             Head = entity;
         }
 
+        if (entity.Definition != null)
+            IncrementDefinitionEntityCount(entity.Definition.Id);
         AddToActiveTickList(entity);
     }
 
@@ -1973,6 +2070,7 @@ public class EntityManager : IDisposable
         ActiveTickHead = null;
         ActiveTickNextEntity = null;
         ActiveTickCount = 0;
+        Array.Clear(m_entityCountByDefId);
         IsTickingEntities = false;
         FreshSpawnEntities.Clear();
         Array.Clear(m_tickWheelHeads);

@@ -57,6 +57,7 @@ public enum ZScriptNativeFieldFastKind : byte
     LevelMapTime,
     ActorPos,
     ActorVel,
+    ActorSprite,
 }
 
 public sealed class ZScriptFieldInfo
@@ -154,6 +155,17 @@ public enum ZScriptNativeMethodFastKind : byte
     ActorAddZ,
     ActorReturnFalse,
     ActorVec3Offset,
+    ThinkerIteratorNext,
+    ThinkerIteratorReinit,
+    ThinkerIteratorCountRemaining,
+    BlockThingsIteratorNext,
+    LevelSpawnParticle,
+    TexManCheckForTexture,
+    ActorGetSpriteIndex,
+    CVarFindCVar,
+    CVarGetBool,
+    CVarGetInt,
+    CVarGetFloat,
 }
 
 public sealed class ZScriptMethodInfo
@@ -300,6 +312,7 @@ public sealed class ZScriptClass
     public bool HasCustomDie { get; set; }
     public bool HasCustomCanCollideWith { get; set; }
     public bool HasCustomSpecialMissileHit { get; set; }
+    public bool HasCustomSpecialBounceHit { get; set; }
     public bool HasCustomTouch { get; set; }
     public bool HasCustomUsed { get; set; }
     public bool HasCustomCanRaise { get; set; }
@@ -446,7 +459,13 @@ public sealed class ZScriptClass
                 if (f.IsNative || f.IsStatic || f.SlotIndex < 0)
                     continue;
                 if (f.FixedArrayLength > 0 || f.FixedArrayDimensions != null ||
-                    f.Type.Kind is ZScriptTypeKind.Array or ZScriptTypeKind.Map or ZScriptTypeKind.Struct)
+                    f.Type.Kind is ZScriptTypeKind.Array or ZScriptTypeKind.Map ||
+                    (f.Type.Kind == ZScriptTypeKind.Struct &&
+                     !(f.Type.ClassDef != null &&
+                       (f.Type.ClassDef.Name.Equals("TextureID", StringComparison.OrdinalIgnoreCase) ||
+                        f.Type.ClassDef.Name.Equals("F3DFloor", StringComparison.OrdinalIgnoreCase) ||
+                        f.Type.ClassDef.Name.Equals("Line", StringComparison.OrdinalIgnoreCase) ||
+                        f.Type.ClassDef.Name.Equals("Sector", StringComparison.OrdinalIgnoreCase)))))
                 {
                     ok = false;
                     break;
@@ -477,15 +496,15 @@ public sealed class ZScriptClass
             switch (f.Type.Kind)
             {
                 case ZScriptTypeKind.Vector2:
-                    if (obj.RefFields[slot] is ZScriptVec2 v2) { v2.X = 0; v2.Y = 0; }
+                    if (obj.RefFields[slot] is ZScriptVec2 v2 && !v2.IsShared) { v2.X = 0; v2.Y = 0; }
                     else obj.RefFields[slot] = new ZScriptVec2();
                     break;
                 case ZScriptTypeKind.Vector3:
-                    if (obj.RefFields[slot] is ZScriptVec3 v3) { v3.X = 0; v3.Y = 0; v3.Z = 0; }
+                    if (obj.RefFields[slot] is ZScriptVec3 v3 && !v3.IsShared) { v3.X = 0; v3.Y = 0; v3.Z = 0; }
                     else obj.RefFields[slot] = new ZScriptVec3();
                     break;
                 case ZScriptTypeKind.Vector4:
-                    if (obj.RefFields[slot] is ZScriptVec4 v4) { v4.X = 0; v4.Y = 0; v4.Z = 0; v4.W = 0; }
+                    if (obj.RefFields[slot] is ZScriptVec4 v4 && !v4.IsShared) { v4.X = 0; v4.Y = 0; v4.Z = 0; v4.W = 0; }
                     else obj.RefFields[slot] = new ZScriptVec4();
                     break;
                 case ZScriptTypeKind.Quat:
@@ -600,6 +619,10 @@ public class ZScriptObject
     public bool IsDestroyed { get; set; }
     public bool IsDefaultObject { get; set; }
     internal bool IsTickQuiescent;
+    internal bool IsVisualOrientationOnly;
+    internal bool HasQuiescentFieldReaders;
+    internal bool HasCheckReplacementReaders;
+    internal bool IsPooledLocalStruct;
     internal byte TickProbeCooldown;
     public object? NativeHost { get; set; }
     internal ZScriptObject? NextInvChain;
@@ -712,6 +735,7 @@ public sealed class ZScriptAttachedInventory(Helion.World.Entities.Entity owner,
     public int Amount { get; set; } = amount;
     public int MaxAmount { get; set; } = Math.Max(1, maxAmount);
     public bool KeepDepleted { get; set; } = keepDepleted;
+    public bool PickupGood { get; set; }
     internal int BucketIndex { get; set; } = -1;
     internal bool IsQuiescent { get; set; }
 }

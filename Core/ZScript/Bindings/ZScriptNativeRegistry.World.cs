@@ -247,53 +247,8 @@ public static partial class ZScriptNativeRegistry
                 rc = 0;
                 var rt = GetRuntime(vm);
                 if (rt == null || args.Length == 0 || args[0].RefVal is not ZScriptObject p) return;
-
-                string? texName = null;
-                var texVal = GetStructField(p, "texture");
-                if (texVal.RefVal is ZScriptObject)
-                {
-                    int texIdx = GetTextureIndex(texVal);
-                    if (texIdx > 0 && rt.TryGetTextureName(texIdx, out string resolvedName) && !string.IsNullOrEmpty(resolvedName))
-                        texName = resolvedName;
-                }
-
-                var colVal = GetStructField(p, "color1");
-                uint argb = colVal.Kind == ZScriptRegKind.String
-                    ? ZScriptColor.Parse(colVal.AsString())
-                    : unchecked((uint)colVal.AsInt());
-                if (argb == 0) argb = 0xFFFFFFFFu;
-                Vec3F color = new(((argb >> 16) & 0xFF) / 255f, ((argb >> 8) & 0xFF) / 255f, (argb & 0xFF) / 255f);
-
-                int styleRaw = GetStructField(p, "style").AsInt();
-                RenderStyle renderStyle = (uint)styleRaw < (uint)RenderStyle.Count && styleRaw != (int)RenderStyle.None
-                    ? (RenderStyle)styleRaw
-                    : RenderStyle.Translucent;
-
-                int flags = GetStructField(p, "flags").AsInt();
-                int lifetime = GetStructField(p, "lifetime").AsInt();
-                if (lifetime <= 0) lifetime = 35;
-                float size = (float)GetStructField(p, "size").AsDouble();
-                if (size <= 0f) size = 1.0f;
-                float sizeStep = (float)GetStructField(p, "sizestep").AsDouble();
-                float startAlpha = (float)GetStructField(p, "startalpha").AsDouble();
-                if (startAlpha <= 0f) startAlpha = 1.0f;
-                float fadeStep = (float)GetStructField(p, "fadestep").AsDouble();
-                if (fadeStep < 0f) fadeStep = startAlpha / Math.Max(1, lifetime);
-                float startRoll = (float)(GetStructField(p, "startroll").AsDouble() * ZScriptMath.DegToRad);
-                float rollVel = (float)(GetStructField(p, "rollvel").AsDouble() * ZScriptMath.DegToRad);
-                float rollAcc = (float)(GetStructField(p, "rollacc").AsDouble() * ZScriptMath.DegToRad);
-                var posV = GetStructField(p, "pos").RefVal as ZScriptVec3 ?? new ZScriptVec3();
-                var velV = GetStructField(p, "vel").RefVal as ZScriptVec3 ?? new ZScriptVec3();
-                var accV = GetStructField(p, "accel").RefVal as ZScriptVec3 ?? new ZScriptVec3();
-                rt.World.Particles.Spawn(
-                    new Vec3F((float)posV.X, (float)posV.Y, (float)posV.Z),
-                    new Vec3F((float)velV.X, (float)velV.Y, (float)velV.Z),
-                    new Vec3F((float)accV.X, (float)accV.Y, (float)accV.Z),
-                    color, size, sizeStep, startAlpha, fadeStep, lifetime,
-                    fullbright: (flags & 1) != 0, noTimeFreeze: (flags & 32) != 0,
-                    textureName: texName, renderStyle: renderStyle,
-                    startRollRadians: startRoll, rollVelRadians: rollVel, rollAccelRadians: rollAcc);
-            }, ("p", ZScriptType.ForClass(particleParamsCls), null));
+                rt.FastSpawnParticle(p);
+            }, ("p", ZScriptType.ForClass(particleParamsCls), null)).FastKind = ZScriptNativeMethodFastKind.LevelSpawnParticle;
 
         AddMethod(levelCls, "CreateSectorTagIterator", ZScriptType.ForClass(sectorTagIterCls), ZScriptScope.Play, ZScriptModifiers.None,
             (vm, _, args, res, out rc) =>
@@ -396,9 +351,17 @@ public static partial class ZScriptNativeRegistry
             (_, self) => ZScriptValue.FromInt(self?.NativeHost is Sector s ? s.LightLevel : 0),
             (_, self, val) => { if (self?.NativeHost is Sector s) s.SetLightLevel((short)val.AsInt(), 0); });
         AddField(sectorCls, "floorplane", ZScriptType.ForClass(secPlaneCls), ZScriptScope.Play,
-            (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Sector s ? GetRuntime(vm)?.WrapSectorPlane(s.Floor) : null), readOnly: true);
+            (vm, self) =>
+            {
+                if (vm.TraceTickPurity) vm.TraceReadPosition = true;
+                return ZScriptValue.FromRef(self?.NativeHost is Sector s ? GetRuntime(vm)?.WrapSectorPlane(s.Floor) : null);
+            }, readOnly: true).IsTickQuiescencePure = true;
         AddField(sectorCls, "ceilingplane", ZScriptType.ForClass(secPlaneCls), ZScriptScope.Play,
-            (vm, self) => ZScriptValue.FromRef(self?.NativeHost is Sector s ? GetRuntime(vm)?.WrapSectorPlane(s.Ceiling) : null), readOnly: true);
+            (vm, self) =>
+            {
+                if (vm.TraceTickPurity) vm.TraceReadPosition = true;
+                return ZScriptValue.FromRef(self?.NativeHost is Sector s ? GetRuntime(vm)?.WrapSectorPlane(s.Ceiling) : null);
+            }, readOnly: true).IsTickQuiescencePure = true;
         AddField(sectorCls, "special", ZScriptType.Int, ZScriptScope.Play,
             (_, self) => ZScriptValue.FromInt(self?.NativeHost is Sector s ? (int)s.SectorSpecialType : 0),
             (_, self, val) => { if (self?.NativeHost is Sector s) s.SectorSpecialType = (ZDoomSectorSpecialType)val.AsInt(); });
@@ -452,11 +415,12 @@ public static partial class ZScriptNativeRegistry
             (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromFloat(self?.NativeHost is Sector s ? s.Ceiling.Z : 0.0); },
             ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null));
 
-        AddMultiReturnMethod(sectorCls, "NextLowestFloorAt",
+        var nextLowestFloorMethod = AddMultiReturnMethod(sectorCls, "NextLowestFloorAt",
             [ZScriptType.Double, ZScriptType.ForClass(sectorCls), ZScriptType.ForClass(f3dFloorCls)],
             ZScriptScope.Play, ZScriptModifiers.None,
             (vm, self, args, res, out rc) =>
             {
+                if (vm.TraceTickPurity) vm.TraceReadPosition = true;
                 rc = 3;
                 if (self?.NativeHost is not Sector s)
                 {
@@ -490,6 +454,7 @@ public static partial class ZScriptNativeRegistry
                 res[2] = ZScriptValue.FromRef(best3D != null ? rt?.WrapSector3D(best3D) : null);
             }, ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null), ("z", ZScriptType.Double, null),
                ("flags", ZScriptType.Int, ZScriptValue.Zero), ("steph", ZScriptType.Double, ZScriptValue.FromFloat(0.0)));
+        nextLowestFloorMethod.IsTickQuiescencePure = true;
 
         AddMultiReturnMethod(sectorCls, "NextHighestCeilingAt",
             [ZScriptType.Double, ZScriptType.ForClass(sectorCls), ZScriptType.ForClass(f3dFloorCls)],
@@ -826,12 +791,39 @@ public static partial class ZScriptNativeRegistry
                 {
                     if (allStats || statNum == ZScriptThinker.StatDefault)
                     {
-                        for (var e = rt.World.EntityManager.Head; e != null; e = e.Next)
+                        if (matchAll)
                         {
-                            if (e.IsDisposed || !EntityMatchesTypeFilter(vm, e, filter, matchAll)) continue;
-                            var wrapped = rt.GetOrWrapEntity(e);
-                            if (!allStats && wrapped is ZScriptThinker et && et.StatNum != statNum) continue;
-                            list.Add(wrapped);
+                            for (var e = rt.World.EntityManager.Head; e != null; e = e.Next)
+                            {
+                                if (e.IsDisposed) continue;
+                                var wrapped = rt.GetOrWrapEntity(e);
+                                if (!allStats && wrapped is ZScriptThinker et && et.StatNum != statNum) continue;
+                                list.Add(wrapped);
+                            }
+                        }
+                        else
+                        {
+                            var em = rt.World.EntityManager;
+                            var (matchingDefIds, matchMask) = rt.GetThinkerFilterDefMatch(filter);
+                            int expectedCount = 0;
+                            for (int i = 0; i < matchingDefIds.Length; i++)
+                                expectedCount += em.GetDefinitionEntityCount(matchingDefIds[i]);
+
+                            if (expectedCount > 0)
+                            {
+                                int seen = 0;
+                                for (var e = em.Head; e != null; e = e.Next)
+                                {
+                                    if (e.IsDisposed) continue;
+                                    int defId = e.Definition.Id;
+                                    if ((uint)defId >= (uint)matchMask.Length || !matchMask[defId]) continue;
+                                    var wrapped = rt.GetOrWrapEntity(e);
+                                    if (allStats || wrapped is not ZScriptThinker et || et.StatNum == statNum)
+                                        list.Add(wrapped);
+                                    if (++seen >= expectedCount)
+                                        break;
+                                }
+                            }
                         }
                     }
                     else if (statNum != ZScriptThinker.StatInventory && rt.GetCustomStatBucket(statNum) is { } customBucket)
@@ -862,22 +854,21 @@ public static partial class ZScriptNativeRegistry
                 res[0] = ZScriptValue.FromRef(iterObj);
             }, ("type", ZScriptType.Null, ZScriptValue.FromString("Actor")), ("statnum", ZScriptType.Int, ZScriptValue.FromInt(ZScriptThinker.MaxStatNum)));
 
-        AddMethod(thinkerIterCls, "Next", ZScriptType.ForClass(thinkerCls), ZScriptScope.Data, ZScriptModifiers.None,
+        var thinkerNextMethod = AddMethod(thinkerIterCls, "Next", ZScriptType.ForClass(thinkerCls), ZScriptScope.Data, ZScriptModifiers.None,
             (vm, self, _, res, out rc) =>
             {
                 rc = 1;
-                res[0] = ZScriptValue.Null;
-                if (self?.NativeHost is not ZScriptObjectEnumerator en) return;
-                while (en.MoveNext(vm))
-                {
-                    var cur = en.Current;
-                    if (cur == null || cur.IsDestroyed) continue;
-                    if (cur.NativeHost is Entity ent && ent.IsDisposed) continue;
-                    if (cur.NativeHost is ZScriptAttachedInventory att && att.Owner.IsDisposed) continue;
-                    res[0] = ZScriptValue.FromRef(cur);
-                    return;
-                }
+                res[0] = ZScriptValue.FromRef(ExecuteThinkerIteratorNext(vm, self));
             });
+        thinkerNextMethod.FastKind = ZScriptNativeMethodFastKind.ThinkerIteratorNext;
+
+        var thinkerCountRemainingMethod = AddMethod(thinkerIterCls, "__CountRemaining", ZScriptType.Int, ZScriptScope.Data, ZScriptModifiers.None,
+            (vm, self, args, res, out rc) =>
+            {
+                rc = 1;
+                res[0] = ZScriptValue.FromInt(ExecuteThinkerIteratorCountRemaining(vm, self, args.Length > 0 ? args[0].RefVal as ZScriptClass : null));
+            }, ("castTarget", ZScriptType.Null, ZScriptValue.Null));
+        thinkerCountRemainingMethod.FastKind = ZScriptNativeMethodFastKind.ThinkerIteratorCountRemaining;
 
         AddMethod(thinkerIterCls, "__BeginPurePass", ZScriptType.Void, ZScriptScope.Data, ZScriptModifiers.None,
             (vm, self, _, _, out rc) =>
@@ -950,13 +941,13 @@ public static partial class ZScriptNativeRegistry
             {
                 rc = 1;
                 var rt = GetRuntime(vm);
-                var list = new List<ZScriptObject>();
+                var entities = RentBlockThingsList();
                 if (rt != null && args.Length >= 2 && GetEntity(args[0].RefVal as ZScriptObject) is Entity origin)
                 {
                     double radius = args[1].AsDouble();
-                    CollectBlockThings(rt, origin.Position.X, origin.Position.Y, radius, list);
+                    CollectBlockThingsEntities(rt, origin.Position.X, origin.Position.Y, radius, entities);
                 }
-                var iterObj = blockIterCls.CreateInstance(vm.Thinkers.AllocateObjectId(), new ZScriptObjectEnumerator(list));
+                var iterObj = blockIterCls.CreateInstance(vm.Thinkers.AllocateObjectId(), new ZScriptBlockThingsEnumerator(rt, entities));
                 res[0] = ZScriptValue.FromRef(iterObj);
             }, ("origin", ZScriptType.ForClass(actorCls), null), ("radius", ZScriptType.Double, ZScriptValue.FromFloat(128)));
 
@@ -965,23 +956,24 @@ public static partial class ZScriptNativeRegistry
             {
                 rc = 1;
                 var rt = GetRuntime(vm);
-                var list = new List<ZScriptObject>();
+                var entities = RentBlockThingsList();
                 if (rt != null && args.Length >= 5)
-                    CollectBlockThings(rt, args[0].AsDouble(), args[1].AsDouble(), args[4].AsDouble(), list);
-                var iterObj = blockIterCls.CreateInstance(vm.Thinkers.AllocateObjectId(), new ZScriptObjectEnumerator(list));
+                    CollectBlockThingsEntities(rt, args[0].AsDouble(), args[1].AsDouble(), args[4].AsDouble(), entities);
+                var iterObj = blockIterCls.CreateInstance(vm.Thinkers.AllocateObjectId(), new ZScriptBlockThingsEnumerator(rt, entities));
                 res[0] = ZScriptValue.FromRef(iterObj);
             }, ("x", ZScriptType.Double, null), ("y", ZScriptType.Double, null), ("z", ZScriptType.Double, null),
                ("h", ZScriptType.Double, null), ("radius", ZScriptType.Double, null), ("checkswitchrange", ZScriptType.Bool, ZScriptValue.FromBool(false)));
 
-        AddMethod(blockIterCls, "Next", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
+        var blockIterNextMethod = AddMethod(blockIterCls, "Next", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
             (_, self, _, res, out rc) =>
             {
                 rc = 1;
-                res[0] = ZScriptValue.FromBool(self?.NativeHost is ZScriptObjectEnumerator en && en.MoveNext());
+                res[0] = ZScriptValue.FromBool(ExecuteBlockThingsIteratorNext(self));
             });
+        blockIterNextMethod.FastKind = ZScriptNativeMethodFastKind.BlockThingsIteratorNext;
 
         AddField(blockIterCls, "thing", ZScriptType.ForClass(actorCls), ZScriptScope.Play,
-            (_, self) => ZScriptValue.FromRef(self?.NativeHost is ZScriptObjectEnumerator en ? en.Current : null), readOnly: true);
+            (_, self) => ZScriptValue.FromRef(self?.NativeHost is ZScriptBlockThingsEnumerator en ? en.GetCurrentWrapped() : null), readOnly: true);
 
         // BlockLinesIterator
         AddMethod(blockLinesIterCls, "Create", ZScriptType.ForClass(blockLinesIterCls), ZScriptScope.Play, ZScriptModifiers.Static,
@@ -1059,6 +1051,7 @@ public static partial class ZScriptNativeRegistry
                 var rt = GetRuntime(vm);
                 if (rt == null || self == null || args.Length < 4) return;
                 Vec3D start = args[0].RefVal is ZScriptVec3 startV ? startV.ToVec3D() : Vec3D.Zero;
+                Sector? startSector = args[1].RefVal is ZScriptObject secObj ? secObj.NativeHost as Sector : null;
                 Vec3D dir = args[2].RefVal is ZScriptVec3 dirV ? dirV.ToVec3D() : new Vec3D(1, 0, 0);
                 double maxDist = Math.Max(0.0, args[3].AsDouble());
                 int traceFlags = args.Length > 4 ? args[4].AsInt() : 0;
@@ -1082,7 +1075,7 @@ public static partial class ZScriptNativeRegistry
                 var cb = resolvedCb is { NativeImpl: null } customCb ? customCb : null;
 
                 // Trace level geometry first to establish maximum ray distance to first blocking wall/plane
-                var geomTrace = ExecuteWorldTrace(rt.World, ignoreEnt, start, dir, maxDist, 2, noSky: (traceFlags & 1) != 0);
+                var geomTrace = ExecuteWorldTrace(rt.World, ignoreEnt, start, dir, maxDist, 2, noSky: (traceFlags & 1) != 0, startSector: startSector);
                 double geomT = geomTrace.Distance;
 
                 // Test intersecting actors along [0, geomT] in ascending distance order so TraceCallback can Skip/Continue
@@ -1279,7 +1272,67 @@ public static partial class ZScriptNativeRegistry
             hits.Sort((a, b) => a.T.CompareTo(b.T));
     }
 
-    private static void CollectBlockThings(ZScriptWorldRuntime rt, double cx, double cy, double radius, List<ZScriptObject> list)
+    [ThreadStatic]
+    private static Stack<List<Entity>>? s_blockThingsListPool;
+
+    private static List<Entity> RentBlockThingsList()
+    {
+        var pool = s_blockThingsListPool;
+        if (pool != null && pool.Count > 0)
+            return pool.Pop();
+        return new List<Entity>(64);
+    }
+
+    private static void ReturnBlockThingsList(List<Entity> list)
+    {
+        list.Clear();
+        if (list.Capacity > 4096)
+            return;
+        var pool = s_blockThingsListPool ??= new Stack<List<Entity>>(8);
+        if (pool.Count < 8)
+            pool.Push(list);
+    }
+
+    private sealed class ZScriptBlockThingsEnumerator(ZScriptWorldRuntime? runtime, List<Entity> entities)
+    {
+        private List<Entity>? m_entities = entities;
+        private int m_idx = -1;
+        private ZScriptObject? m_currentWrapped;
+
+        public bool MoveNext()
+        {
+            m_currentWrapped = null;
+            var list = m_entities;
+            if (list == null)
+                return false;
+
+            while (++m_idx < list.Count)
+            {
+                if (!list[m_idx].IsDisposed)
+                    return true;
+            }
+
+            m_entities = null;
+            ReturnBlockThingsList(list);
+            return false;
+        }
+
+        public ZScriptObject? GetCurrentWrapped()
+        {
+            if (m_currentWrapped != null)
+                return m_currentWrapped;
+            var list = m_entities;
+            if (list == null || (uint)m_idx >= (uint)list.Count)
+                return null;
+            var e = list[m_idx];
+            if (e.IsDisposed)
+                return null;
+            m_currentWrapped = e.ScriptInstance ?? runtime?.GetOrWrapEntity(e);
+            return m_currentWrapped;
+        }
+    }
+
+    private static void CollectBlockThingsEntities(ZScriptWorldRuntime rt, double cx, double cy, double radius, List<Entity> list)
     {
         if (radius < 0) return;
         double rSq = radius * radius;
@@ -1301,7 +1354,7 @@ public static partial class ZScriptNativeRegistry
                     double dx = e.Position.X - cx;
                     double dy = e.Position.Y - cy;
                     if (dx * dx + dy * dy <= rSq)
-                        list.Add(rt.GetOrWrapEntity(e));
+                        list.Add(e);
                 }
             }
         }
@@ -1393,6 +1446,14 @@ public static partial class ZScriptNativeRegistry
         AddScriptStructField(fCheckPosCls, "BlockingCeiling", ZScriptType.ForClass(sectorCls));
         AddScriptStructField(fCheckPosCls, "BlockingFloor", ZScriptType.ForClass(sectorCls));
         AddMethod(fCheckPosCls, "ClearLastRipped", ZScriptType.Void, ZScriptScope.Play, ZScriptModifiers.None, NoOpNative);
+
+        var lookExParamsCls = EnsureClass(program, "LookExParams", null, ZScriptScope.Data, isStruct: true);
+        AddScriptStructField(lookExParamsCls, "Fov", ZScriptType.Double);
+        AddScriptStructField(lookExParamsCls, "minDist", ZScriptType.Double);
+        AddScriptStructField(lookExParamsCls, "maxDist", ZScriptType.Double);
+        AddScriptStructField(lookExParamsCls, "maxHearDist", ZScriptType.Double);
+        AddScriptStructField(lookExParamsCls, "flags", ZScriptType.Int);
+        AddScriptStructField(lookExParamsCls, "seestate", ZScriptType.State);
 
         // VisualThinker native-backed fields & methods
         static ZScriptVisualThinkerHost? GetVisualThinker(ZScriptObject? self) =>
@@ -1611,8 +1672,14 @@ public static partial class ZScriptNativeRegistry
                 else
                     res[0] = ZScriptValue.Null;
             });
-        AddMethod(secPlaneCls, "IsSlope", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
-            (_, self, _, res, out rc) => { rc = 1; res[0] = ZScriptValue.FromBool(self?.NativeHost is SectorPlane sp && (Math.Abs(sp.Plane.A) > 1e-6 || Math.Abs(sp.Plane.B) > 1e-6)); });
+        var secPlaneIsSlopeMethod = AddMethod(secPlaneCls, "IsSlope", ZScriptType.Bool, ZScriptScope.Data, ZScriptModifiers.None,
+            (vm, self, _, res, out rc) =>
+            {
+                if (vm.TraceTickPurity) vm.TraceReadPosition = true;
+                rc = 1;
+                res[0] = ZScriptValue.FromBool(self?.NativeHost is SectorPlane sp && (Math.Abs(sp.Plane.A) > 1e-6 || Math.Abs(sp.Plane.B) > 1e-6));
+            });
+        secPlaneIsSlopeMethod.IsTickQuiescencePure = true;
 
         AddMethod(sectorCls, "GetHeightSec", ZScriptType.ForClass(sectorCls), ZScriptScope.Data, ZScriptModifiers.None,
             (vm, self, _, res, out rc) =>
@@ -1639,6 +1706,37 @@ public static partial class ZScriptNativeRegistry
             });
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static ZScriptObject? ExecuteThinkerIteratorNext(ZScriptVm vm, ZScriptObject? self)
+    {
+        if (self?.NativeHost is not ZScriptObjectEnumerator en)
+            return null;
+        while (en.MoveNext(vm))
+        {
+            var cur = en.Current;
+            if (cur == null || cur.IsDestroyed) continue;
+            if (cur.NativeHost is Entity ent && ent.IsDisposed) continue;
+            if (cur.NativeHost is ZScriptAttachedInventory att && att.Owner.IsDisposed) continue;
+            return cur;
+        }
+        return null;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static void ExecuteThinkerIteratorReinit(ZScriptObject? self)
+    {
+        if (self?.NativeHost is ZScriptObjectEnumerator en)
+            en.Reset();
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static int ExecuteThinkerIteratorCountRemaining(ZScriptVm vm, ZScriptObject? self, ZScriptClass? castTarget) =>
+        self?.NativeHost is ZScriptObjectEnumerator en ? en.CountRemaining(vm, castTarget) : 0;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static bool ExecuteBlockThingsIteratorNext(ZScriptObject? self) =>
+        self?.NativeHost is ZScriptBlockThingsEnumerator en && en.MoveNext();
+
     private sealed class ZScriptObjectEnumerator
     {
         private readonly List<ZScriptObject>? m_items;
@@ -1647,6 +1745,8 @@ public static partial class ZScriptNativeRegistry
         private readonly int m_customStatNum;
         private readonly string? m_customFilter;
         private readonly bool m_customMatchAll;
+        private ZScriptClass? m_customFilterClass;
+        private bool m_customFilterResolved;
         private readonly ZScriptWorldRuntime? m_runtime;
         private int m_idx = -1;
         private int m_bucketPhase; // 0 = Active, 1 = Quiescent (full bucket scan)
@@ -1755,11 +1855,110 @@ public static partial class ZScriptNativeRegistry
             return MoveNextBucketFull();
         }
 
+        public int CountRemaining(ZScriptVm vm, ZScriptClass? castTarget)
+        {
+            if (m_customStatBucket != null)
+            {
+                m_customStatBucket.CompactIfNeeded(m_customStatNum);
+                int startIdx = m_idx < m_customStatBucket.Head - 1 ? m_customStatBucket.Head - 1 : m_idx;
+                var items = m_customStatBucket.Items;
+                int itemCount = items.Count;
+
+                // O(1) exact path when scanning an entire custom stat bucket of Actor/Thinker entities
+                if (startIdx < m_customStatBucket.Head && m_customMatchAll &&
+                    (castTarget == null ||
+                     castTarget.Name.Equals("Actor", StringComparison.OrdinalIgnoreCase) ||
+                     castTarget.Name.Equals("Thinker", StringComparison.OrdinalIgnoreCase)))
+                {
+                    m_idx = itemCount;
+                    Current = null;
+                    return m_customStatBucket.LiveCount;
+                }
+
+                if (!m_customMatchAll && !m_customFilterResolved)
+                {
+                    m_customFilterResolved = true;
+                    m_customFilterClass = !string.IsNullOrEmpty(m_customFilter) ? vm.Program.FindClass(m_customFilter) : null;
+                }
+
+                int total = 0;
+                var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(items);
+                var filterCls = m_customFilterClass;
+                for (int i = startIdx + 1; i < span.Length; i++)
+                {
+                    var t = span[i];
+                    if (t.IsDestroyed || t.StatNum != m_customStatNum)
+                        continue;
+                    if (t.NativeHost is Entity ent)
+                    {
+                        if (ent.IsDisposed)
+                            continue;
+                        if (!m_customMatchAll)
+                        {
+                            if (filterCls != null)
+                            {
+                                if (!t.Class.IsDescendantOf(filterCls))
+                                    continue;
+                            }
+                            else if (!EntityMatchesTypeFilter(vm, ent, m_customFilter ?? string.Empty, matchAll: false))
+                            {
+                                continue;
+                            }
+                        }
+                    }
+                    else if (!m_customMatchAll)
+                    {
+                        if (filterCls != null)
+                        {
+                            if (!t.Class.IsDescendantOf(filterCls))
+                                continue;
+                        }
+                        else if (!t.Class.IsDescendantOf(m_customFilter ?? string.Empty))
+                        {
+                            continue;
+                        }
+                    }
+
+                    if (castTarget != null && !t.Class.IsDescendantOf(castTarget))
+                    {
+                        m_idx = i;
+                        Current = null;
+                        return total;
+                    }
+                    total++;
+                }
+
+                m_idx = itemCount;
+                Current = null;
+                return total;
+            }
+
+            int count = 0;
+            while (MoveNext(vm))
+            {
+                var cur = Current;
+                if (cur == null || cur.IsDestroyed) continue;
+                if (cur.NativeHost is Entity ent && ent.IsDisposed) continue;
+                if (cur.NativeHost is ZScriptAttachedInventory att && att.Owner.IsDisposed) continue;
+                if (castTarget != null && !cur.Class.IsDescendantOf(castTarget))
+                    break;
+                count++;
+            }
+            Current = null;
+            return count;
+        }
+
         public bool MoveNext(ZScriptVm vm)
         {
             if (m_customStatBucket != null)
             {
+                if (!m_customMatchAll && !m_customFilterResolved)
+                {
+                    m_customFilterResolved = true;
+                    m_customFilterClass = !string.IsNullOrEmpty(m_customFilter) ? vm.Program.FindClass(m_customFilter) : null;
+                }
                 var items = m_customStatBucket.Items;
+                var filterCls = m_customFilterClass;
                 while (++m_idx < items.Count)
                 {
                     var t = items[m_idx];
@@ -1769,12 +1968,30 @@ public static partial class ZScriptNativeRegistry
                     {
                         if (ent.IsDisposed)
                             continue;
-                        if (!m_customMatchAll && !EntityMatchesTypeFilter(vm, ent, m_customFilter ?? string.Empty, matchAll: false))
-                            continue;
+                        if (!m_customMatchAll)
+                        {
+                            if (filterCls != null)
+                            {
+                                if (!t.Class.IsDescendantOf(filterCls))
+                                    continue;
+                            }
+                            else if (!EntityMatchesTypeFilter(vm, ent, m_customFilter ?? string.Empty, matchAll: false))
+                            {
+                                continue;
+                            }
+                        }
                     }
-                    else if (!m_customMatchAll && !t.Class.IsDescendantOf(m_customFilter ?? string.Empty))
+                    else if (!m_customMatchAll)
                     {
-                        continue;
+                        if (filterCls != null)
+                        {
+                            if (!t.Class.IsDescendantOf(filterCls))
+                                continue;
+                        }
+                        else if (!t.Class.IsDescendantOf(m_customFilter ?? string.Empty))
+                        {
+                            continue;
+                        }
                     }
                     Current = t;
                     return true;

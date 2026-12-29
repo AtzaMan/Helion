@@ -313,12 +313,15 @@ public static class DefinitionFlagApplier
         if (flags.UseBounceState.HasValue)
             definition.UseBounceState = flags.UseBounceState.Value;
         ApplyZDoomFlag(definition, flags.BounceOnActors, ZDoomEntityFlags.BounceOnActors);
+        if (flags.AllowBounceOnActors.HasValue && !flags.BounceOnActors.HasValue)
+            ApplyZDoomFlag(definition, flags.AllowBounceOnActors, ZDoomEntityFlags.BounceOnActors);
         if (flags.BounceAutoOff.HasValue)
             definition.Properties.BounceAutoOff = flags.BounceAutoOff.Value;
         else if (flags.BounceAutoOffFloorOnly.HasValue)
             definition.Properties.BounceAutoOff = flags.BounceAutoOffFloorOnly.Value;
 
-        if ((flags.BounceOnFloors == true || flags.BounceOnWalls == true || flags.BounceOnCeilings == true) &&
+        if ((flags.BounceOnFloors == true || flags.BounceOnWalls == true || flags.BounceOnCeilings == true ||
+             flags.BounceOnActors == true || flags.AllowBounceOnActors == true) &&
             definition.Properties.BounceType == DecorateBounceType.None)
         {
             definition.Properties.BounceType = DecorateBounceType.Doom;

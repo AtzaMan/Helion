@@ -101,8 +101,9 @@ public static partial class ZScriptNativeRegistry
         // Spawn / Replacement / SetAngle-Pitch / Particle flags
         g["NO_REPLACE"] = ZScriptValue.FromInt(0);
         g["ALLOW_REPLACE"] = ZScriptValue.FromInt(1);
-        g["SPF_INTERPOLATE"] = ZScriptValue.FromInt(1);
-        g["SPF_FORCECLAMP"] = ZScriptValue.FromInt(2);
+        g["SPF_FORCECLAMP"] = ZScriptValue.FromInt(1);
+        g["SPF_INTERPOLATE"] = ZScriptValue.FromInt(2);
+        g["SPF_SCALEDNOLERP"] = ZScriptValue.FromInt(4);
         g["SPF_FULLBRIGHT"] = ZScriptValue.FromInt(1);
         g["SPF_RELPOS"] = ZScriptValue.FromInt(2);
         g["SPF_RELVEL"] = ZScriptValue.FromInt(4);
@@ -197,14 +198,23 @@ public static partial class ZScriptNativeRegistry
         g["WOF_ADD"] = ZScriptValue.FromInt(4);
         g["WOF_INTERPOLATE"] = ZScriptValue.FromInt(8);
 
-        g["MODINPUT_BUTTONS"] = ZScriptValue.FromInt(0);
-        g["MODINPUT_OLDBUTTONS"] = ZScriptValue.FromInt(1);
-        g["INPUT_BUTTONS"] = ZScriptValue.FromInt(2);
-        g["INPUT_OLDBUTTONS"] = ZScriptValue.FromInt(3);
-        g["MODINPUT_YAW"] = ZScriptValue.FromInt(12);
-        g["MODINPUT_PITCH"] = ZScriptValue.FromInt(13);
-        g["INPUT_YAW"] = ZScriptValue.FromInt(14);
-        g["INPUT_PITCH"] = ZScriptValue.FromInt(15);
+        // GZDoom EInputFlags (zscript/constants.zs & zdefs.acs): INPUT_* (0..7) and MODINPUT_* (8..15)
+        g["INPUT_OLDBUTTONS"] = ZScriptValue.FromInt(0);
+        g["INPUT_BUTTONS"] = ZScriptValue.FromInt(1);
+        g["INPUT_PITCH"] = ZScriptValue.FromInt(2);
+        g["INPUT_YAW"] = ZScriptValue.FromInt(3);
+        g["INPUT_ROLL"] = ZScriptValue.FromInt(4);
+        g["INPUT_FORWARDMOVE"] = ZScriptValue.FromInt(5);
+        g["INPUT_SIDEMOVE"] = ZScriptValue.FromInt(6);
+        g["INPUT_UPMOVE"] = ZScriptValue.FromInt(7);
+        g["MODINPUT_OLDBUTTONS"] = ZScriptValue.FromInt(8);
+        g["MODINPUT_BUTTONS"] = ZScriptValue.FromInt(9);
+        g["MODINPUT_PITCH"] = ZScriptValue.FromInt(10);
+        g["MODINPUT_YAW"] = ZScriptValue.FromInt(11);
+        g["MODINPUT_ROLL"] = ZScriptValue.FromInt(12);
+        g["MODINPUT_FORWARDMOVE"] = ZScriptValue.FromInt(13);
+        g["MODINPUT_SIDEMOVE"] = ZScriptValue.FromInt(14);
+        g["MODINPUT_UPMOVE"] = ZScriptValue.FromInt(15);
 
         g["BT_ATTACK"] = ZScriptValue.FromInt(1);
         g["BT_USE"] = ZScriptValue.FromInt(2);
@@ -719,9 +729,6 @@ public static partial class ZScriptNativeRegistry
         g["CF_NOVELOCITY"] = ZScriptValue.FromInt(4);
         g["TURN180_TICKS"] = ZScriptValue.FromInt(10);
         g["CROUCHSPEED"] = ZScriptValue.FromFloat(1.0 / 12.0);
-        g["MODINPUT_FORWARDMOVE"] = ZScriptValue.FromInt(4);
-        g["MODINPUT_SIDEMOVE"] = ZScriptValue.FromInt(5);
-        g["MODINPUT_UPMOVE"] = ZScriptValue.FromInt(6);
         g["SPAC_PlayerActivate"] = ZScriptValue.FromInt(0x001F);
         g["GS_FullConsole"] = ZScriptValue.FromInt(5);
         g["Line_Horizon"] = ZScriptValue.FromInt(9);

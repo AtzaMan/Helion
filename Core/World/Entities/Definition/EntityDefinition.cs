@@ -165,6 +165,7 @@ public class EntityDefinition
     public bool HasScriptDie;
     public bool HasScriptCanCollideWith;
     public bool HasScriptSpecialMissileHit;
+    public bool HasScriptSpecialBounceHit;
     public bool HasScriptTouch;
     public bool HasScriptUsed;
     public bool HasScriptCanRaise;
