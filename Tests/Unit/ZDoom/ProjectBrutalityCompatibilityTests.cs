@@ -902,6 +902,28 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
             archives.Definitions.MenuDef.ListMenuDefs.Should().ContainKey("SkillMenu");
             archives.Definitions.MenuDef.ListMenuDefs["SkillMenu"].StaticTexts.Should().Contain(t => t.Text == "Select Difficulty" && t.Centered);
 
+            // 11b. Regression: PB MAPINFO skill TextColor colors each difficulty row (Blue/Cyan/Green/Yellow/Red),
+            //      and GameInfo MessageBoxClass="PB_MessageBox" resolves PBSMALL dialog font + Yes/No colors.
+            var skillColors = archives.Definitions.MapInfoDefinition.MapInfo.Skills
+                .Select(Helion.Menus.Impl.NewGameSkillMenu.ResolveSkillTextColor)
+                .ToList();
+            skillColors.Should().HaveCount(5);
+            skillColors.Should().OnlyContain(c => c.HasValue, "each PB skill defines a MAPINFO TextColor");
+            skillColors.Distinct().Should().HaveCount(5, "each of the 5 PB difficulty levels must have a distinct font color");
+
+            string dialogFont = Helion.Menus.Impl.MessageMenu.ResolveDialogFont(archives, Helion.Util.Constants.Fonts.Small, out int dialogFontSize, out bool dialogClean);
+            dialogFont.Should().Be("PBSMALL", "GameInfo MessageBoxClass PB_MessageBox sets textfont = Font.GetFont('PBSMALL')");
+            dialogFontSize.Should().BeInRange(12, 20);
+            dialogClean.Should().BeTrue();
+
+            Helion.Menus.Impl.MessageMenu.ResolveYesNoLabels(archives, out string yesText, out var yesColor, out string noText, out var noColor);
+            yesText.Should().Be("Yes");
+            noText.Should().Be("No");
+            yesColor.Should().NotBeNull("PB language.enu defines TXT_YES with \\cd green color escape");
+            noColor.Should().NotBeNull("PB language.enu defines TXT_NO with \\cg red color escape");
+            yesColor!.Value.G.Should().BeGreaterThan(yesColor.Value.R);
+            noColor!.Value.R.Should().BeGreaterThan(noColor.Value.G);
+
             // 12. Regression: Sound channel fidelity (CHANF_OVERLAP=512, arbitrary channels >= 8,
             //     A_StopSound(CHAN_AUTO) scoped to channel 0 only, named A_StartSound volume:/pitch:,
             //     PB_DynamicTail reverb tails surviving DMR shots, and SNDINFO $random/$rolloff propagation).
@@ -1544,19 +1566,36 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
         }
     }
 
-    private sealed class DetailedRecordingScreenDrawer : IZScriptScreenDrawer
+    private sealed class DetailedRecordingScreenDrawer(ArchiveCollection? archives = null) : IZScriptScreenDrawer
     {
         public int Width => 1280;
         public int Height => 720;
+        public List<(uint Color, float Alpha, int X, int Y, int W, int H)> DimCalls { get; } = [];
+        public List<(string Font, int Color, double X, double Y, string Text, ZScriptDrawOptions Options)> TextCallsWithOptions { get; } = [];
         public List<(string Font, int Color, double X, double Y, string Text)> TextCalls { get; } = [];
         public List<(int TexIdx, double X, double Y, float Alpha, ZScriptDrawOptions Options)> TextureCalls { get; } = [];
 
-        public void Dim(uint argbColor, float alpha, int x, int y, int width, int height) { }
+        public int GetFontHeight(string fontName)
+        {
+            var f = archives?.GetFont(fontName);
+            if (f != null)
+                return f.LogicalMaxHeight > 0 ? f.LogicalMaxHeight : f.MaxHeight;
+            return 12;
+        }
+
+        public void Dim(uint argbColor, float alpha, int x, int y, int width, int height)
+            => DimCalls.Add((argbColor, alpha, x, y, width, height));
         public void DrawLine(int x0, int y0, int x1, int y1, uint color, int alpha = 255) { }
         public void DrawText(string fontName, int translationColor, double x, double y, string text)
-            => TextCalls.Add((fontName, translationColor, x, y, text));
+        {
+            TextCalls.Add((fontName, translationColor, x, y, text));
+            TextCallsWithOptions.Add((fontName, translationColor, x, y, text, ZScriptDrawOptions.Default));
+        }
         public void DrawText(string fontName, int translationColor, double x, double y, string text, in ZScriptDrawOptions options)
-            => TextCalls.Add((fontName, translationColor, x, y, text));
+        {
+            TextCalls.Add((fontName, translationColor, x, y, text));
+            TextCallsWithOptions.Add((fontName, translationColor, x, y, text, options));
+        }
         public void DrawTexture(int textureIndex, double x, double y)
             => TextureCalls.Add((textureIndex, x, y, 1f, ZScriptDrawOptions.Default));
         public void DrawTexture(int textureIndex, double x, double y, in ZScriptDrawOptions options)
@@ -5108,8 +5147,11 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
             // Fire Javelin Alt-Fire (PB_JavelinProjectile_Hot -> 420+ damage)
             player.AngleRadians = aimRad;
             player.PitchRadians = 0.0;
+            javTarget.UnlinkFromWorld();
             javTarget.Position = player.Position + fwdDir * 128.0;
-            w.PhysicsManager.LinkToWorld(javTarget);
+            javTarget.Velocity = Vec3D.Zero;
+            javTarget.FrozenTics = 60;
+            w.Link(javTarget);
             int hpBeforeHotJav = javTarget.Health;
             TickWithCommand(TickCommands.AltAttack, 3);
             TickWithCommand(TickCommands.None, 90);
@@ -6562,6 +6604,1078 @@ public class ProjectBrutalityCompatibilityTests(ITestOutputHelper output)
             LogManager.Configuration?.LoggingRules.Remove(rule);
             LogManager.Configuration?.RemoveTarget("pb_cyberstomp_diag");
             LogManager.ReconfigExistingLoggers();
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality throwing stacked and final PB_Axe keeps ScriptInstance alive and allows weapon switching")]
+    public void ProjectBrutality_ThrowLastFireAxeAllowsWeaponSwitching()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out _, out var world))
+            return;
+
+        var memTarget = new MemoryTarget("pb_axe_throw") { Layout = "${level}|${message}" };
+        var rule = new LoggingRule("*", LogLevel.Error, memTarget);
+        LogManager.Configuration ??= new LoggingConfiguration();
+        LogManager.Configuration.AddTarget(memTarget);
+        LogManager.Configuration.LoggingRules.Add(rule);
+        LogManager.ReconfigExistingLoggers();
+
+        try
+        {
+            var plr = world!.Player;
+            plr.Health = 99999;
+
+            var axeDef = world.EntityManager.DefinitionComposer.GetByExactName("PB_Axe")!;
+            var quadDef = world.EntityManager.DefinitionComposer.GetByExactName("PB_QuadSG")!;
+            axeDef.Should().NotBeNull();
+            quadDef.Should().NotBeNull();
+
+            // Skip PB's MAP01 helmet intro sequence so weapon switching is immediately active
+            var introDef = world.EntityManager.DefinitionComposer.GetByExactName("IntroductionSequence");
+            if (introDef != null)
+                plr.Inventory.SetOrAddExact(introDef, 1);
+
+            // Pick up 2 PB_Axe copies via PerformItemPickup so PB_Axe is tracked in ScriptInventory (matching live gameplay)
+            var floorAxe1 = world.EntityManager.Create(axeDef, plr.Position, 0, 0, 0, default, initSpawn: false)!;
+            var floorAxe2 = world.EntityManager.Create(axeDef, plr.Position, 0, 0, 0, default, initSpawn: false)!;
+            world.PerformItemPickup(plr, floorAxe1);
+            world.PerformItemPickup(plr, floorAxe2);
+            plr.GiveWeapon(quadDef, giveDefaultAmmo: true, autoSwitch: false, amount: 1);
+
+            var axeWep = plr.Inventory.Weapons.GetWeapon("PB_Axe")!;
+            var quadWep = plr.Inventory.Weapons.GetWeapon("PB_QuadSG")!;
+            axeWep.Amount.Should().Be(2);
+            var axeObj = world.ZScriptRuntime!.WrapWeapon(axeWep)!;
+            if (plr.ScriptInventory == null || !plr.ScriptInventory.Contains(axeObj))
+                world.ZScriptRuntime.RestoreAttachedInventory(plr, axeObj);
+
+            // Wait for starting weapon to finish raising, then switch to PB_Axe
+            for (int t = 0; t < 200; t++)
+            {
+                plr.Health = 99999;
+                world.Tick();
+                if (plr.Weapon != null && plr.Weapon.ReadyState)
+                    break;
+            }
+            plr.ChangeWeapon(axeWep);
+            for (int t = 0; t < 200; t++)
+            {
+                plr.Health = 99999;
+                world.Tick();
+                if (ReferenceEquals(plr.Weapon, axeWep) && axeWep.ReadyState)
+                    break;
+            }
+            plr.Weapon.Should().BeSameAs(axeWep);
+            axeWep.ReadyState.Should().BeTrue();
+
+            void ThrowOneAxe()
+            {
+                for (int t = 0; t < 20; t++)
+                {
+                    plr.Health = 99999;
+                    plr.TickCommand.Add(Helion.World.Entities.Players.TickCommands.AltAttack);
+                    world.Tick();
+                    plr.TickCommand.Clear();
+                }
+                for (int t = 0; t < 50; t++)
+                {
+                    plr.Health = 99999;
+                    world.Tick();
+                    if (plr.Weapon != null && plr.Weapon.ReadyState)
+                        break;
+                }
+            }
+
+            // 1. Throw first of 2 axes (Amount 2 -> 1): must NOT destroy PB_Axe.ScriptInstance or freeze on Ready/PB_RespectIfNeeded
+            ThrowOneAxe();
+            plr.Inventory.Weapons.OwnsWeapon(axeDef).Should().BeTrue("one PB_Axe copy should remain after throwing 1 of 2");
+            axeWep.Amount.Should().Be(1);
+            axeWep.ScriptInstance.Should().NotBeNull();
+            axeWep.ScriptInstance!.IsDestroyed.Should().BeFalse("throwing 1 of 2 stacked PB_Axe copies must keep ScriptInstance alive");
+            plr.Weapon.Should().BeSameAs(axeWep);
+            axeWep.ReadyState.Should().BeTrue("remaining PB_Axe must reach ReadyToFire without freezing on PB_RespectIfNeeded");
+
+            // Switching away and back with 1 axe remaining must work cleanly
+            plr.ChangeWeapon(quadWep);
+            for (int t = 0; t < 120; t++)
+            {
+                plr.Health = 99999;
+                world.Tick();
+                if (ReferenceEquals(plr.Weapon, quadWep) && quadWep.ReadyState)
+                    break;
+            }
+            plr.Weapon.Should().BeSameAs(quadWep);
+            quadWep.ReadyState.Should().BeTrue();
+
+            plr.ChangeWeapon(axeWep);
+            for (int t = 0; t < 120; t++)
+            {
+                plr.Health = 99999;
+                world.Tick();
+                if (ReferenceEquals(plr.Weapon, axeWep) && axeWep.ReadyState)
+                    break;
+            }
+            plr.Weapon.Should().BeSameAs(axeWep);
+            axeWep.ReadyState.Should().BeTrue();
+
+            // 2. Throw final axe (Amount 1 -> 0): must remove PB_Axe, select PB_Fists, and allow switching to PB_QuadSG
+            ThrowOneAxe();
+            plr.Inventory.Weapons.OwnsWeapon(axeDef).Should().BeFalse("throwing the last PB_Axe must remove PB_Axe from inventory");
+            plr.Weapon.Should().NotBeNull();
+            plr.Weapon!.Definition.Name.Should().Be("PB_Fists");
+            plr.Weapon.ReadyState.Should().BeTrue();
+
+            plr.ChangeWeapon(quadWep);
+            for (int t = 0; t < 120; t++)
+            {
+                plr.Health = 99999;
+                world.Tick();
+                if (ReferenceEquals(plr.Weapon, quadWep) && quadWep.ReadyState)
+                    break;
+            }
+            plr.Weapon.Should().BeSameAs(quadWep);
+            quadWep.ReadyState.Should().BeTrue();
+            memTarget.Logs.Should().BeEmpty();
+        }
+        finally
+        {
+            LogManager.Configuration?.LoggingRules.Remove(rule);
+            LogManager.Configuration?.RemoveTarget("pb_axe_throw");
+            LogManager.ReconfigExistingLoggers();
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: PuffXDeathOnNoBlood compat option preserves strict GZDoom default and enables Juggernaut homing lock-on")]
+    public void ProjectBrutality_PuffXDeathOnNoBloodCompatAndGZDoomParity()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var player = world!.Player;
+            var composer = world.EntityManager.DefinitionComposer;
+
+            // Default must remain strictly GZDoom-accurate (Off)
+            world.Config.Compatibility.PuffXDeathOnNoBlood.Value.Should().Be(Helion.Util.Configs.Components.CompatSetting.False);
+            WorldStatic.PuffXDeathOnNoBlood.Should().BeFalse();
+
+            player.Inventory.Remove("sae_extcam", 99);
+
+            var rlDef = composer.GetByName("PB_RocketLauncher")!;
+            var ammoDef = composer.GetByName("RocketAmmo")!;
+            var roundsDef = composer.GetByName("RocketRounds")!;
+            var homingDef = composer.GetByName("RocketLauncher_Homing")!;
+            var juggDef = composer.GetByName("PB_Juggernaut")!;
+            var unmakerPuffDef = composer.GetByName("UnmakerOverchargePuff")!;
+            var lockOnPuffDef = composer.GetByName("LockOnPuff")!;
+            rlDef.Should().NotBeNull();
+            juggDef.Should().NotBeNull();
+            unmakerPuffDef.Should().NotBeNull();
+            unmakerPuffDef.CrashState.Should().NotBeNull();
+            unmakerPuffDef.XDeathState.Should().NotBeNull();
+            lockOnPuffDef.Should().NotBeNull();
+            lockOnPuffDef.XDeathState.Should().NotBeNull();
+
+            player.GiveItem(ammoDef, null, amount: 20);
+            player.GiveItem(roundsDef, null, amount: 6);
+            player.GiveItem(rlDef, null);
+            player.Inventory.Remove("RocketLauncher_Standard", 99);
+            player.Inventory.Remove("RocketLauncher_Laser", 99);
+            player.GiveItem(homingDef, null, amount: 1);
+
+            var rl = player.Inventory.Weapons.GetWeapon("PB_RocketLauncher")!;
+            player.Weapon = rl;
+            player.AnimationWeapon = rl;
+            player.PendingWeapon = null;
+            rl.FrameState.SetState(player, rl.Definition, "WeaponSpecial");
+            for (int t = 0; t < 30; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand = new TickCommand();
+                world.Tick();
+            }
+
+            // Spawn PB_Juggernaut (+NOBLOOD inherited from PB_Mastermind) in clear sight in front of the player
+            double aimAngle = player.AngleRadians;
+            var targetPos = player.Position + new Vec3D(Math.Cos(aimAngle) * 320.0, Math.Sin(aimAngle) * 320.0, 0);
+            var jugg = world.EntityManager.Create(juggDef, targetPos, 0, aimAngle + Math.PI, 0, default)!;
+            jugg.Should().NotBeNull();
+            jugg.Flags.NoBlood().Should().BeTrue("PB_Juggernaut inherits +NOBLOOD from PB_Mastermind");
+            int initialHealth = jugg.Health;
+
+            void AimAt(Helion.World.Entities.Entity target, double yawOffsetRad = 0.0)
+            {
+                double dx = target.Position.X - player.Position.X;
+                double dy = target.Position.Y - player.Position.Y;
+                double dist2d = Math.Sqrt(dx * dx + dy * dy);
+                double dz = (target.Position.Z + target.Height * 0.5) - (player.Position.Z + player.ViewHeight);
+                player.AngleRadians = Math.Atan2(dy, dx) + yawOffsetRad;
+                player.PitchRadians = Math.Atan2(dz, dist2d);
+            }
+
+            // 1. Verify GZDoom Crash/Spawn puff parity on UnmakerOverchargePuff (no +PUFFONACTORS) via real FireHitscan
+            int lastIdBeforeWallPuff = world.EntityManager.Head?.Id ?? 0;
+            world.FireHitscan(player, aimAngle + Math.PI, 0.0, 2048.0, 0, customPuff: unmakerPuffDef, noRandomPuffZ: true);
+            Helion.World.Entities.Entity? wallPuff = null;
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.Id > lastIdBeforeWallPuff && e.Definition.Name.Equals("UnmakerOverchargePuff", StringComparison.OrdinalIgnoreCase))
+                {
+                    wallPuff = e;
+                    break;
+                }
+            }
+            wallPuff.Should().NotBeNull();
+            wallPuff!.FrameState.FrameIndex.Should().Be(unmakerPuffDef.CrashState!.Value,
+                "wall hit (!(flags & PF_HITTHING)) must enter Crash state matching GZDoom P_SpawnPuff");
+
+            AimAt(jugg);
+            int lastIdBeforeNoBloodPuff = wallPuff.Id;
+            world.FireHitscan(player, player.AngleRadians, player.PitchRadians, 2048.0, 0, customPuff: unmakerPuffDef, noRandomPuffZ: true);
+            Helion.World.Entities.Entity? noBloodPuff = null;
+            bool sawXDeathCrater = false;
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.Id <= lastIdBeforeNoBloodPuff)
+                    continue;
+                if (e.Definition.Name.Equals("UnmakerOverchargePuff", StringComparison.OrdinalIgnoreCase))
+                    noBloodPuff = e;
+                if (e.Definition.Name.Equals("DetectFloorCraterSmall", StringComparison.OrdinalIgnoreCase))
+                    sawXDeathCrater = true;
+            }
+            noBloodPuff.Should().NotBeNull();
+            noBloodPuff!.FrameState.FrameIndex.Should().NotBe(unmakerPuffDef.CrashState!.Value,
+                "hitting a +NOBLOOD actor sets PF_HITTHING and must NOT enter Crash");
+            sawXDeathCrater.Should().BeFalse(
+                "hitting a +NOBLOOD actor does not set PF_HITTHINGBLEED and must stay in Spawn (not XDeath)");
+
+            // 2. Strict GZDoom default (PuffXDeathOnNoBlood = Off): LockOnPuff/LockOnPuff_Painted_1 stay in Spawn on PB_Juggernaut
+            bool sawIndicatorDefault = false;
+            for (int t = 0; t < 8; t++)
+            {
+                player.Health = 99999;
+                AimAt(jugg);
+                player.TickCommand = new TickCommand();
+                world.Tick();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (e.Definition.Name.Equals("LockOnIndicator", StringComparison.OrdinalIgnoreCase))
+                        sawIndicatorDefault = true;
+                }
+            }
+            sawIndicatorDefault.Should().BeFalse("with PuffXDeathOnNoBlood=Off (strict GZDoom), LockOnPuff must not enter XDeath on +NOBLOOD PB_Juggernaut");
+
+            AimAt(jugg);
+            var altDefault = new TickCommand();
+            altDefault.Add(TickCommands.AltAttack);
+            player.TickCommand = altDefault;
+            world.Tick();
+            bool sawPaintedDefault = false;
+            for (int t = 0; t < 6; t++)
+            {
+                player.Health = 99999;
+                AimAt(jugg);
+                player.TickCommand = new TickCommand();
+                world.Tick();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (e.Definition.Name.Equals("LockOnIndicator_Painted_1", StringComparison.OrdinalIgnoreCase))
+                        sawPaintedDefault = true;
+                }
+            }
+            sawPaintedDefault.Should().BeFalse("with PuffXDeathOnNoBlood=Off (strict GZDoom), LockOnPuff_Painted_1 must not paint +NOBLOOD PB_Juggernaut");
+
+            // Reset any counter from the unpainted AltFire and enable PuffXDeathOnNoBlood live
+            player.Inventory.Remove("RocketLauncher_LockOnTargets", 99);
+            world.Config.Compatibility.PuffXDeathOnNoBlood.Set(Helion.Util.Configs.Components.CompatSetting.True, writeToConfig: false);
+            WorldStatic.PuffXDeathOnNoBlood.Should().BeTrue("enabling PuffXDeathOnNoBlood must update WorldStatic live");
+
+            // Wall hit with LockOnPuff must still NOT enter XDeath even when PuffXDeathOnNoBlood is On
+            int lastIdBeforeLockWall = world.EntityManager.Head?.Id ?? 0;
+            world.FireHitscan(player, aimAngle + Math.PI, 0.0, 2048.0, 0, customPuff: lockOnPuffDef, noRandomPuffZ: true);
+            Helion.World.Entities.Entity? lockWallPuff = null;
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.Id > lastIdBeforeLockWall && e.Definition.Name.Equals("LockOnPuff", StringComparison.OrdinalIgnoreCase))
+                {
+                    lockWallPuff = e;
+                    break;
+                }
+            }
+            lockWallPuff.Should().NotBeNull();
+            lockWallPuff!.FrameState.FrameIndex.Should().NotBe(lockOnPuffDef.XDeathState!.Value,
+                "PuffXDeathOnNoBlood must never trigger XDeath on wall hits");
+
+            // Non-+PUFFONACTORS puff (UnmakerOverchargePuff) on +NOBLOOD actor must still stay out of XDeath
+            AimAt(jugg);
+            int lastIdBeforeUnmakerOn = lockWallPuff.Id;
+            world.FireHitscan(player, player.AngleRadians, player.PitchRadians, 2048.0, 0, customPuff: unmakerPuffDef, noRandomPuffZ: true);
+            Helion.World.Entities.Entity? unmakerOnPuff = null;
+            bool sawXDeathCraterWhenEnabled = false;
+            for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (e.Id <= lastIdBeforeUnmakerOn)
+                    continue;
+                if (e.Definition.Name.Equals("UnmakerOverchargePuff", StringComparison.OrdinalIgnoreCase))
+                    unmakerOnPuff = e;
+                if (e.Definition.Name.Equals("DetectFloorCraterSmall", StringComparison.OrdinalIgnoreCase))
+                    sawXDeathCraterWhenEnabled = true;
+            }
+            unmakerOnPuff.Should().NotBeNull();
+            sawXDeathCraterWhenEnabled.Should().BeFalse(
+                "PuffXDeathOnNoBlood only applies to +PUFFONACTORS puffs");
+
+            // 3. With PuffXDeathOnNoBlood = On: aiming paints LockOnIndicator and AltFire paints LockOnIndicator_Painted_1 on PB_Juggernaut
+            bool sawIndicatorEnabled = false;
+            for (int t = 0; t < 8; t++)
+            {
+                player.Health = 99999;
+                AimAt(jugg);
+                player.TickCommand = new TickCommand();
+                world.Tick();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (e.Definition.Name.Equals("LockOnIndicator", StringComparison.OrdinalIgnoreCase))
+                        sawIndicatorEnabled = true;
+                }
+            }
+            sawIndicatorEnabled.Should().BeTrue("with PuffXDeathOnNoBlood=On, aiming at PB_Juggernaut must spawn LockOnIndicator");
+
+            AimAt(jugg);
+            var altEnabled = new TickCommand();
+            altEnabled.Add(TickCommands.AltAttack);
+            player.TickCommand = altEnabled;
+            world.Tick();
+
+            Helion.World.Entities.Entity? paintedIndicator = null;
+            for (int t = 0; t < 8; t++)
+            {
+                player.Health = 99999;
+                AimAt(jugg);
+                player.TickCommand = new TickCommand();
+                world.Tick();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (e.Definition.Name.Equals("LockOnIndicator_Painted_1", StringComparison.OrdinalIgnoreCase))
+                        paintedIndicator = e;
+                }
+            }
+            paintedIndicator.Should().NotBeNull("with PuffXDeathOnNoBlood=On, AltFire must spawn LockOnIndicator_Painted_1 on PB_Juggernaut");
+            paintedIndicator!.Master().Should().BeSameAs(jugg);
+
+            // Fire homing rocket while aiming slightly off-center (25 deg) so homing steering is exercised
+            int healthBeforeRocket = jugg.Health;
+            bool sawHomingRocket = false;
+            for (int t = 0; t < 45; t++)
+            {
+                player.Health = 99999;
+                AimAt(jugg, yawOffsetRad: 0.44);
+                var cmd = new TickCommand();
+                if (t < 2)
+                    cmd.Add(TickCommands.Attack);
+                player.TickCommand = cmd;
+                world.Tick();
+                for (var e = world.EntityManager.Head; e != null; e = e.Next)
+                {
+                    if (e.Definition.Name.Equals("PB_HomingRocket_1", StringComparison.OrdinalIgnoreCase))
+                        sawHomingRocket = true;
+                }
+            }
+            sawHomingRocket.Should().BeTrue("pressing Fire with a painted PB_Juggernaut must launch PB_HomingRocket_1");
+            jugg.Health.Should().BeLessThan(healthBeforeRocket,
+                "PB_HomingRocket_1 must steer into and damage the painted PB_Juggernaut");
+        }
+        finally
+        {
+            world?.Config.Compatibility.PuffXDeathOnNoBlood.Set(Helion.Util.Configs.Components.CompatSetting.False, writeToConfig: false);
+            WorldStatic.PuffXDeathOnNoBlood = false;
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: PB_Railgun fires multiple shots unscoped and scoped after its 41-tic PowerRailCoolDown expires, and recovers legacy saves with stuck PowerRailgunCoolDown")]
+    public void ProjectBrutality_RailgunFiresMultipleShotsAfterCooldownAndRecoversOrphanedSave()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out var globalData, out var world))
+            return;
+
+        SinglePlayerWorld? reloadedWorld = null;
+        try
+        {
+            var w = world!;
+            var player = w.Player;
+            var rt = w.ZScriptRuntime!;
+            var composer = w.EntityManager.DefinitionComposer;
+
+            player.Inventory.Remove("sae_extcam", 99);
+            player.Health = 99999;
+
+            player.GiveItem(composer.GetByName("IntroductionSequence")!, null, amount: 1, pickupFlash: false);
+            player.GiveItem(composer.GetByName("PB_Railgun")!, null, amount: 1, pickupFlash: false);
+            player.GiveItem(composer.GetByName("PB_Cell")!, null, amount: 200, pickupFlash: false);
+            player.GiveItem(composer.GetByName("RailgunAmmo")!, null, amount: 60, pickupFlash: false);
+
+            var railgun = player.Inventory.Weapons.GetWeapon("PB_Railgun")!;
+            railgun.Should().NotBeNull();
+            player.Weapon = railgun;
+            player.AnimationWeapon = railgun;
+            player.PendingWeapon = null;
+            railgun.FrameState.SetState(player, railgun.Definition, "Ready3", warn: false);
+
+            for (int t = 0; t < 10; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                w.Tick();
+            }
+
+            player.Inventory.Amount("RailgunAmmo").Should().Be(60);
+
+            // 1. Fire Shot 1 (unscoped Blue rail mode): must consume 12 RailgunAmmo and activate PowerRailCoolDown (41 tics).
+            for (int t = 0; t < 4; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                if (t < 2)
+                    player.TickCommand.Add(TickCommands.Attack);
+                w.Tick();
+            }
+
+            player.Inventory.Amount("RailgunAmmo").Should().Be(48, "Shot 1 must consume 12 RailgunAmmo");
+            var cooldownPowerup = player.Inventory.Powerups.FirstOrDefault(
+                p => p.PowerupDefinition.Name.Equals("PowerRailCoolDown", StringComparison.OrdinalIgnoreCase));
+            cooldownPowerup.Should().NotBeNull("PowerRailgunCoolDown must activate ticking PowerRailCoolDown");
+            cooldownPowerup!.PowerupType.Should().Be(PowerupType.None);
+            cooldownPowerup.Ticks.Should().BeInRange(1, 41);
+            rt.FindScriptInventory(player, "PowerRailCoolDown").Should().NotBeNull();
+
+            // 2. Holding Attack mid-cooldown must NOT fire a second shot early.
+            for (int t = 0; t < 15; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                player.TickCommand.Add(TickCommands.Attack);
+                w.Tick();
+            }
+            player.Inventory.Amount("RailgunAmmo").Should().Be(48, "Railgun must stay gated during 41-tic cooldown");
+
+            // 3. Finish cooldown (total > 41 tics since Shot 1): both PowerRailCoolDown and PowerRailgunCoolDown must clear.
+            for (int t = 0; t < 35; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                w.Tick();
+            }
+
+            player.Inventory.CheckInventory("PowerRailCoolDown").Should().Be(0, "PowerRailCoolDown must expire after 41 tics");
+            player.Inventory.CheckInventory("PowerRailgunCoolDown").Should().Be(0, "PowerRailgunCoolDown giver must clear when PowerRailCoolDown expires");
+            rt.FindScriptInventory(player, "PowerRailCoolDown").Should().BeNull();
+            rt.FindScriptInventory(player, "PowerRailgunCoolDown").Should().BeNull();
+
+            // 4. Fire Shot 2 (unscoped): must succeed cleanly and consume another 12 RailgunAmmo (48 -> 36).
+            for (int t = 0; t < 4; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                if (t < 2)
+                    player.TickCommand.Add(TickCommands.Attack);
+                w.Tick();
+            }
+            player.Inventory.Amount("RailgunAmmo").Should().Be(36, "Shot 2 must fire after cooldown expires");
+
+            for (int t = 0; t < 48; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                w.Tick();
+            }
+            player.Inventory.CheckInventory("PowerRailCoolDown").Should().Be(0);
+
+            // 5. Enter scope (hold AltAttack) and fire Shot 3 + Shot 4 while scoped.
+            for (int t = 0; t < 16; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                player.TickCommand.Add(TickCommands.AltAttack);
+                w.Tick();
+            }
+            player.Inventory.Amount("Zoomed").Should().Be(1);
+
+            for (int t = 0; t < 4; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                player.TickCommand.Add(TickCommands.AltAttack);
+                if (t < 2)
+                    player.TickCommand.Add(TickCommands.Attack);
+                w.Tick();
+            }
+            player.Inventory.Amount("RailgunAmmo").Should().Be(24, "Shot 3 (scoped) must consume 12 RailgunAmmo");
+
+            for (int t = 0; t < 48; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                player.TickCommand.Add(TickCommands.AltAttack);
+                w.Tick();
+            }
+            player.Inventory.CheckInventory("PowerRailCoolDown").Should().Be(0);
+            player.Inventory.CheckInventory("PowerRailgunCoolDown").Should().Be(0);
+
+            for (int t = 0; t < 4; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                player.TickCommand.Add(TickCommands.AltAttack);
+                if (t < 2)
+                    player.TickCommand.Add(TickCommands.Attack);
+                w.Tick();
+            }
+            player.Inventory.Amount("RailgunAmmo").Should().Be(12, "Shot 4 (scoped) must fire after scoped cooldown expires");
+
+            // 6. Simulate a legacy savegame with PowerRailgunCoolDown stuck in Items (and no active PowerRailCoolDown in Powerups).
+            for (int t = 0; t < 50; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                w.Tick();
+            }
+            player.Inventory.CheckInventory("PowerRailgunCoolDown").Should().Be(0);
+
+            var legacyModel = w.ToWorldModel();
+            legacyModel.Players[0].Inventory.Powerups.RemoveAll(
+                p => p.Name.Equals("PowerRailCoolDown", StringComparison.OrdinalIgnoreCase));
+            legacyModel.Players[0].Inventory.Items.Add(new Helion.Models.InventoryItemModel
+            {
+                Name = "PowerRailgunCoolDown",
+                Amount = 1
+            });
+
+            var config2 = WorldAllocator.CreateConfig();
+            config2.Keys.SetInitialDefaultKeyBindings();
+            var mapDef = archives!.Definitions.MapInfoDefinition.MapInfo.GetMapInfoOrDefault("MAP01");
+            var skillDef = archives.Definitions.MapInfoDefinition.MapInfo.GetSkill(Helion.Maps.Shared.SkillLevel.Medium)
+                ?? archives.Definitions.MapInfoDefinition.MapInfo.Skills[0];
+            var map = SharedModTestCache.GetOrBuildMap(archives, "MAP01");
+
+            using var gd2 = new GlobalData();
+            reloadedWorld = WorldLayer.CreateWorldGeometry(gd2, config2, new MockAudioSystem(), archives,
+                new Profiler(), mapDef, skillDef, map, null, legacyModel, new DoomRandom(42), unitTest: true)!;
+            reloadedWorld.Start(legacyModel);
+            reloadedWorld.Finalize(false);
+
+            var rPlayer = reloadedWorld.Player;
+            rPlayer.Inventory.CheckInventory("PowerRailgunCoolDown").Should().Be(0,
+                "legacy save with orphaned PowerRailgunCoolDown must clear it on load");
+            rPlayer.Inventory.Amount("RailgunAmmo").Should().Be(12);
+
+            for (int t = 0; t < 8; t++)
+            {
+                rPlayer.Health = 99999;
+                rPlayer.TickCommand.Clear();
+                if (t is >= 2 and < 4)
+                    rPlayer.TickCommand.Add(TickCommands.Attack);
+                reloadedWorld.Tick();
+            }
+
+            rPlayer.Inventory.Amount("RailgunAmmo").Should().Be(0,
+                "PB_Railgun must fire immediately after loading a legacy savegame that had stuck PowerRailgunCoolDown");
+        }
+        finally
+        {
+            reloadedWorld?.Dispose();
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: Ballistic FastProjectiles and energy/rail weapons aim downward across lower sectors without horizontal snap")]
+    public void ProjectBrutality_WeaponsAimDownwardAcrossLowerSectorsWithoutHorizontalSnap()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out var globalData, out var world))
+            return;
+
+        try
+        {
+            var w = world!;
+            w.Config.Game.AutoAim.Set(false, writeToConfig: false);
+            var player = w.Player;
+            var composer = w.EntityManager.DefinitionComposer;
+
+            // Remove monsters/decorations for a clean deterministic trajectory test
+            var toDestroy = new List<Helion.World.Entities.Entity>();
+            for (var e = w.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsPlayer)
+                    toDestroy.Add(e);
+            }
+            foreach (var e in toDestroy)
+                w.EntityManager.Destroy(e);
+
+            // Pick a 2-sided linedef on MAP01 with generous open space ahead, turn it into an elevated ledge
+            // (floor = 64, ceil = 512) overlooking a deep lower sector (floor = -512, ceil = 512).
+            Helion.World.Geometry.Sectors.Sector? ledgeSector = null;
+            Helion.World.Geometry.Sectors.Sector? pitSector = null;
+            Vec2D ledgePt = Vec2D.Zero;
+            double lookAngle = 0;
+
+            foreach (var line in w.Lines)
+            {
+                if (line.Back == null || line.Front.Sector == line.Back.Sector)
+                    continue;
+                var delta = line.Segment.Delta;
+                double segLen = delta.Length();
+                if (segLen < 96)
+                    continue;
+
+                var mid = (line.Segment.Start + line.Segment.End) * 0.5;
+                // Front side of a Doom linedef lies to the right of (Start -> End).
+                var frontNorm = new Vec2D(delta.Y / segLen, -delta.X / segLen);
+                foreach (bool shootFromFront in new[] { true, false })
+                {
+                    var fromSec = shootFromFront ? line.Front.Sector : line.Back.Sector;
+                    var toSec = shootFromFront ? line.Back.Sector : line.Front.Sector;
+                    var shootDir = shootFromFront ? -frontNorm : frontNorm;
+                    var pLedge = mid - shootDir * 48.0;
+                    var pPitNear = mid + shootDir * 96.0;
+                    var pPitFar = mid + shootDir * 256.0;
+
+                    if (w.ToSubsector(pLedge.X, pLedge.Y).Sector == fromSec &&
+                        w.ToSubsector(pPitNear.X, pPitNear.Y).Sector == toSec &&
+                        w.ToSubsector(pPitFar.X, pPitFar.Y).Sector == toSec)
+                    {
+                        ledgeSector = fromSec;
+                        pitSector = toSec;
+                        ledgePt = pLedge;
+                        lookAngle = Math.Atan2(shootDir.Y, shootDir.X);
+                        break;
+                    }
+                }
+                if (ledgeSector != null)
+                    break;
+            }
+
+            ledgeSector.Should().NotBeNull();
+            pitSector.Should().NotBeNull();
+            ledgeSector!.Floor.SetZ(64);
+            ledgeSector.Ceiling.SetZ(512);
+            pitSector!.Floor.SetZ(-512);
+            pitSector.Ceiling.SetZ(512);
+
+            Vec3D origPos = new(ledgePt.X, ledgePt.Y, 64);
+            const double testPitchRad = -18.0 * Math.PI / 180.0;
+
+            player.Inventory.Remove("sae_extcam", 99);
+            player.GiveItem(composer.GetByName("IntroductionSequence")!, null, amount: 1, pickupFlash: false);
+            foreach (var def in composer.GetEntityDefinitions())
+            {
+                if (def.IsType("Ammo"))
+                {
+                    player.GiveItem(def, null);
+                    player.Inventory.SetAmount(def, Math.Max(def.Properties.Inventory.MaxAmount, 100));
+                }
+            }
+
+            var testWeapons = new (string Weapon, string ProjectileOrImpactPrefix)[]
+            {
+                ("PB_Carbine", "PB_556x45mm"),
+                ("PB_Deagle", "PB_50AE"),
+                ("PB_DMR", "PB_556x45mm"),
+                ("PB_MP40", "PB_9x19mm"),
+                ("PB_M1Plasma", "Plasma_Ball"),
+            };
+
+            foreach (var (wName, _) in testWeapons)
+                player.GiveItem(composer.GetByName(wName)!, null);
+
+            foreach (var (wName, projPrefix) in testWeapons)
+            {
+                toDestroy.Clear();
+                for (var e = w.EntityManager.Head; e != null; e = e.Next)
+                    if (!e.IsPlayer) toDestroy.Add(e);
+                foreach (var e in toDestroy)
+                    w.EntityManager.Destroy(e);
+
+                foreach (var def in composer.GetEntityDefinitions())
+                    if (def.IsType("Ammo"))
+                        player.Inventory.SetAmount(def, Math.Max(def.Properties.Inventory.MaxAmount, 100));
+
+                var wep = player.Inventory.Weapons.GetWeapon(wName)!;
+                wep.Should().NotBeNull();
+
+                player.Health = 99999;
+                player.UnlinkFromWorld();
+                player.Position = origPos;
+                player.PrevPosition = origPos;
+                w.Link(player);
+                player.Velocity = Vec3D.Zero;
+                player.AngleRadians = lookAngle;
+                player.PitchRadians = testPitchRad;
+                player.Weapon = wep;
+                player.AnimationWeapon = wep;
+                player.PendingWeapon = null;
+                wep.ClearOverlays();
+                wep.FrameState.SetState(player, wep.Definition, "Ready3", warn: false);
+
+                for (int t = 0; t < 8; t++)
+                {
+                    player.Position = origPos;
+                    player.Velocity = Vec3D.Zero;
+                    player.AngleRadians = lookAngle;
+                    player.PitchRadians = testPitchRad;
+                    player.TickCommand.Clear();
+                    w.Tick();
+                }
+
+                double lowestObservedZ = double.MaxValue;
+                bool sawMidAirLedgeSnapImpact = false;
+                bool sawProjectile = false;
+
+                for (int t = 0; t < 18; t++)
+                {
+                    player.Position = origPos;
+                    player.Velocity = Vec3D.Zero;
+                    player.AngleRadians = lookAngle;
+                    player.PitchRadians = testPitchRad;
+                    player.TickCommand.Clear();
+                    if (t < 6)
+                        player.TickCommand.Add(TickCommands.Attack);
+                    w.Tick();
+
+                    for (var e = w.EntityManager.Head; e != null; e = e.Next)
+                    {
+                        if (e.IsPlayer) continue;
+                        string n = e.Definition.Name;
+                        if (n.StartsWith(projPrefix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            sawProjectile = true;
+                            if (e.Position.Z < lowestObservedZ)
+                                lowestObservedZ = e.Position.Z;
+                        }
+                        else if (n.Contains("BulletImpact", StringComparison.OrdinalIgnoreCase))
+                        {
+                            double d2d = origPos.XY.Distance(e.Position.XY);
+                            // Mid-air detonation at ledge floor Z (64) while over the deep -512 pit is the exact regression!
+                            if (d2d > 80 && Math.Abs(e.Position.Z - 64.0) < 4.0)
+                                sawMidAirLedgeSnapImpact = true;
+                            if (e.Position.Z < lowestObservedZ)
+                                lowestObservedZ = e.Position.Z;
+                        }
+                    }
+                }
+
+                sawProjectile.Should().BeTrue($"{wName} must spawn {projPrefix}");
+                sawMidAirLedgeSnapImpact.Should().BeFalse(
+                    $"{wName} must not detonate mid-air at the shooter's elevated floor Z (64) when aiming down across a lower sector");
+                lowestObservedZ.Should().BeLessThan(20.0,
+                    $"{wName} aimed at -18 deg from Z=64 over a -512 pit must descend well below the ledge floor Z=64");
+            }
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: Zorch Rifle (PB_ChexRifle) deals damage via its FastProjectile ChexProjectile rail puff")]
+    public void ProjectBrutality_ZorchRifleDealsDamageToMonsters()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out var globalData, out var world))
+            return;
+
+        try
+        {
+            var w = world!;
+            w.Config.Game.AutoAim.Set(false, writeToConfig: false);
+            var player = w.Player;
+            var composer = w.EntityManager.DefinitionComposer;
+
+            player.Inventory.Remove("sae_extcam", 99);
+            player.GiveItem(composer.GetByName("IntroductionSequence")!, null, amount: 1, pickupFlash: false);
+            player.GiveItem(composer.GetByName("PB_ChexRifle")!, null, amount: 1, pickupFlash: false);
+            player.GiveItem(composer.GetByName("PB_Cell")!, null, amount: 200, pickupFlash: false);
+            player.GiveItem(composer.GetByName("ChexRifleAmmo")!, null, amount: 42, pickupFlash: false);
+            player.Inventory.SetAmount(composer.GetByName("ChexRifleAmmo")!, 42);
+
+            var chex = player.Inventory.Weapons.GetWeapon("PB_ChexRifle")!;
+            chex.Should().NotBeNull();
+            player.Weapon = chex;
+            player.AnimationWeapon = chex;
+            player.PendingWeapon = null;
+            chex.ClearOverlays();
+            chex.FrameState.SetState(player, chex.Definition, "Ready3", warn: false);
+
+            for (int t = 0; t < 8; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                w.Tick();
+            }
+
+            // Spawn a PB Baron directly ahead of the player and aim at center mass
+            var baronDef = composer.GetByName("PB_Baron") ?? composer.GetByName("BaronOfHell")!;
+            Vec3D targetPos = player.Position + new Vec3D(Math.Cos(player.AngleRadians) * 192, Math.Sin(player.AngleRadians) * 192, 0);
+            var baron = w.EntityManager.Create(baronDef, targetPos, 0, player.AngleRadians + Math.PI, 0, default)!;
+            int initialHp = baron.Health;
+            initialHp.Should().BeGreaterThan(250);
+
+            // Fire a burst of shots from PB_ChexRifle aimed at the Baron's torso
+            int ammoBefore = player.Inventory.Amount("ChexRifleAmmo");
+            bool sawRedTrailParticle = false;
+            for (int t = 0; t < 20; t++)
+            {
+                player.Health = 99999;
+                baron.UnlinkFromWorld();
+                baron.Position = targetPos;
+                baron.Velocity = Vec3D.Zero;
+                w.Link(baron);
+
+                player.AngleRadians = player.Position.Angle(baron.Position);
+                double dz = (baron.Position.Z + baron.Height * 0.5) - player.HitscanAttackPos.Z;
+                double d2d = player.Position.XY.Distance(baron.Position.XY);
+                player.PitchRadians = Math.Atan2(dz, d2d);
+
+                player.TickCommand.Clear();
+                if (t < 12)
+                    player.TickCommand.Add(TickCommands.Attack);
+                w.Tick();
+
+                var activeParticles = w.Particles.ActiveParticles;
+                for (int pi = 0; pi < activeParticles.Length; pi++)
+                {
+                    if (string.Equals(activeParticles[pi].TextureName, "CPSQB0", StringComparison.OrdinalIgnoreCase))
+                    {
+                        activeParticles[pi].UseSpriteOffsets.Should().BeTrue(
+                            "Tracer_Trail_ChexRed (CPSQB0) must use its actor sprite offsets (0,0) so ChexRifle's spawnofs_xy=-5 aligns the beam with the rifle barrel tip");
+                        sawRedTrailParticle = true;
+                        break;
+                    }
+                }
+            }
+
+            player.Inventory.Amount("ChexRifleAmmo").Should().BeLessThan(ammoBefore, "PB_ChexRifle must fire and consume ChexRifleAmmo");
+            sawRedTrailParticle.Should().BeTrue("PB_ChexRifle A_RailAttack must render its Tracer_Trail_ChexRed (CPSQB0) trail");
+            player.Tracers.Tracers.Count.Should().Be(0,
+                "A_RailAttack with color1=none, color2=none and spawnclass must not emit a fallback 35-tic blue GL rail line");
+            baron.Health.Should().BeLessThan(initialHp - 100,
+                "PB_ChexRifle's ChexProjectile FastProjectile rail puff must collide and deal Damage 30*(1..8) per hit");
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: Tilt++ Z_TiltMe stays attached in inventory and sways camera roll on strafe, turn, and movement")]
+    public void ProjectBrutality_TiltPlusPlusCameraSwayRollsOnStrafeAndTurn()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var w = world!;
+            var player = w.Player;
+            var rt = w.ZScriptRuntime!;
+            player.Inventory.Remove("sae_extcam", 99);
+
+            // TiltPlusPlusHandler.PlayerEntered gives Z_TiltMe (CustomInventory with Pickup + Use:Fail + AUTOACTIVATE).
+            var tiltItem = rt.FindScriptInventory(player, "Z_TiltMe");
+            tiltItem.Should().NotBeNull("TiltPlusPlusHandler.PlayerEntered must attach Z_TiltMe to Player.ScriptInventory despite Use:Fail");
+            player.TickingScriptInventoryCount.Should().BeGreaterThan(0);
+
+            // Settle initial spawn tics with zero input
+            for (int t = 0; t < 10; t++)
+            {
+                player.TickCommand.Clear();
+                w.Tick();
+            }
+            Math.Abs(player.RollRadians).Should().BeLessThan(0.002);
+
+            // Strafe RIGHT for 12 tics -> MODINPUT_SIDEMOVE > 0 -> positive camera roll with SPF_INTERPOLATE
+            double maxRightRoll = 0.0;
+            bool sawInterpolatedDelta = false;
+            for (int t = 0; t < 12; t++)
+            {
+                player.TickCommand.Clear();
+                player.TickCommand.Add(TickCommands.Right);
+                player.TickCommand.SideMoveSpeed = Player.SideMovementSpeedRun;
+                w.Tick();
+                if (player.RollRadians > maxRightRoll)
+                    maxRightRoll = player.RollRadians;
+                if (Math.Abs(player.RollRadians - player.PrevRollRadians) > 1e-5)
+                    sawInterpolatedDelta = true;
+            }
+            maxRightRoll.Should().BeGreaterThan(0.015, "strafing right must tilt camera roll positively via Z_TiltMe + MODINPUT_SIDEMOVE");
+            sawInterpolatedDelta.Should().BeTrue("A_SetRoll(..., SPF_INTERPOLATE) must preserve PrevRollRadians for smooth camera roll interpolation");
+
+            // Verify RollRadians propagates through Player.GetCamera -> Common.World.Camera -> OpenGL OldCamera view matrix
+            var playerCam = player.GetCamera(1.0);
+            playerCam.RollRadians.Should().BeGreaterThan(0.01f);
+            var renderCam = new Helion.Render.Common.World.Camera(playerCam.PositionInterpolated, playerCam.YawRadians, playerCam.PitchRadians, playerCam.RollRadians);
+            renderCam.RollRadians.Should().BeApproximately(playerCam.RollRadians, 1e-6f);
+            var glCam = new Helion.Render.OpenGL.Shared.OldCamera(renderCam.PositionInterpolated, renderCam.Position, renderCam.YawRadians, renderCam.PitchRadians, renderCam.RollRadians);
+            var rolledView = glCam.CalculateViewMatrix();
+            var flatCam = new Helion.Render.OpenGL.Shared.OldCamera(renderCam.PositionInterpolated, renderCam.Position, renderCam.YawRadians, renderCam.PitchRadians, 0f);
+            var flatView = flatCam.CalculateViewMatrix();
+            // Row 1 (view-space Y / up axis) must rotate away from world +Z when rolled
+            Math.Abs(rolledView.m21 - flatView.m21).Should().BeGreaterThan(0.0001f);
+            (Math.Abs(rolledView.m01 - flatView.m01) + Math.Abs(rolledView.m11 - flatView.m11))
+                .Should().BeGreaterThan(0.01f, "rolled view matrix must tilt the camera up axis sideways");
+
+            // Release strafe -> roll smoothly stabilizes back toward 0
+            for (int t = 0; t < 35; t++)
+            {
+                player.TickCommand.Clear();
+                w.Tick();
+            }
+            Math.Abs(player.RollRadians).Should().BeLessThan(0.005, "camera roll must stabilize back toward 0 after strafing stops");
+
+            // Strafe LEFT for 12 tics -> negative camera roll
+            double minLeftRoll = 0.0;
+            for (int t = 0; t < 12; t++)
+            {
+                player.TickCommand.Clear();
+                player.TickCommand.Add(TickCommands.Left);
+                player.TickCommand.SideMoveSpeed = -Player.SideMovementSpeedRun;
+                w.Tick();
+                if (player.RollRadians < minLeftRoll)
+                    minLeftRoll = player.RollRadians;
+            }
+            minLeftRoll.Should().BeLessThan(-0.015, "strafing left must tilt camera roll negatively via Z_TiltMe + MODINPUT_SIDEMOVE");
+
+            // Stabilize again, then test mouse turn tilt (sv_turntilt = true by default)
+            for (int t = 0; t < 35; t++)
+            {
+                player.TickCommand.Clear();
+                w.Tick();
+            }
+            double maxTurnRollAbs = 0.0;
+            for (int t = 0; t < 8; t++)
+            {
+                player.TickCommand.Clear();
+                player.TickCommand.MouseAngle = -0.18;
+                w.Tick();
+                maxTurnRollAbs = Math.Max(maxTurnRollAbs, Math.Abs(player.RollRadians));
+            }
+            maxTurnRollAbs.Should().BeGreaterThan(0.004, "turning must tilt camera roll via Z_TiltMe + MODINPUT_YAW");
+        }
+        finally
+        {
+            world?.Dispose();
+            SharedModTestCache.DisposeIfNotCached(archives);
+        }
+    }
+
+    [Fact(DisplayName = "Project Brutality: Tutorial notifications trigger from PB_Weapon.Tick bracing and render cleanly wrapped PBBOLD tooltip boxes")]
+    public void ProjectBrutality_TutorialNotificationsTriggerAndRenderTooltipBox()
+    {
+        if (!TryLoadProjectBrutalityMap("MAP01", out var archives, out _, out var world))
+            return;
+
+        try
+        {
+            var w = world!;
+            var player = w.Player;
+            var rt = w.ZScriptRuntime!;
+            player.Inventory.Remove("sae_extcam", 99);
+
+            // Reset tutorial CVars to fresh new-game defaults
+            rt.TryGetCVar("pb_showtutorials", out var showTutCvar).Should().BeTrue();
+            rt.TryGetCVar("pb_helpflags", out var helpFlagsCvar).Should().BeTrue();
+            showTutCvar!.SetBool(true);
+            helpFlagsCvar!.SetInt(0);
+
+            // Verify the player's starting weapon (PB_DMR / PB_Pistol) is already attached to ScriptInventory at spawn
+            var pistol = player.Inventory.Weapons.GetWeapon("PB_DMR")
+                ?? player.Inventory.Weapons.GetWeapon("PB_Pistol")
+                ?? player.Inventory.Weapons.GetOwnedWeapons().FirstOrDefault(wep => wep.Definition.ScriptClass?.IsDescendantOf("PB_WeaponBase") == true && !wep.Definition.Flags.WeaponMeleeWeapon());
+            pistol.Should().NotBeNull("PB_PlayerPrawn must start with a ranged PB_WeaponBase weapon");
+            player.Weapon = pistol;
+            player.AnimationWeapon = pistol;
+            player.PendingWeapon = null;
+            var rifleObj = rt.WrapWeapon(pistol!);
+            rifleObj.Should().NotBeNull();
+            player.ScriptInventory.Should().NotBeNull();
+            player.ScriptInventory!.Should().Contain(rifleObj!,
+                "owned ZScript weapons must be attached to Player.ScriptInventory so PB_Weapon.Tick() runs");
+
+            // Stand still right next to a solid wall on MAP01 (behind spawn pillar/wall) so PB_Weapon.Tick()
+            // detects geometryBrace via LineTrace and reaches BraceTicker == 10 (GunBraced) and 20 (PB_SendTipArray).
+            // MAP01 spawn is at (-96, 784) facing north; move back toward the south wall at Y ~= 744 (~24 units away).
+            double startX = player.Position.X;
+            double startY = player.Position.Y;
+            // Find a wall within 24 units by probing nearby sector boundary
+            var nearestLine = w.Lines.First(l => l.Back == null &&
+                l.Segment.ClosestPoint(player.Position.XY).Distance(player.Position.XY) < 256);
+            var closestPt = nearestLine.Segment.ClosestPoint(player.Position.XY);
+            var toPlayer = (player.Position.XY - closestPt).Unit();
+            var bracePos = new Vec3D(closestPt.X + toPlayer.X * 24.0, closestPt.Y + toPlayer.Y * 24.0, player.Position.Z);
+            player.UnlinkFromWorld();
+            player.Position = bracePos;
+            player.PrevPosition = bracePos;
+            w.Link(player);
+
+            for (int t = 0; t < 25; t++)
+            {
+                player.Health = 99999;
+                player.Velocity = Vec3D.Zero;
+                player.TickCommand.Clear();
+                w.Tick();
+            }
+
+            var gunBracedField = rifleObj!.Class.FindField("GunBraced");
+            var braceTickerField = rifleObj.Class.FindField("BraceTicker");
+            gunBracedField.Should().NotBeNull();
+            output.WriteLine($"Weapon={pistol!.Definition.Name}, Class={rifleObj.Class.Name}, HasCustomTick={rifleObj.Class.HasCustomTick}, TickingInvCount={player.TickingScriptInventoryCount}, BraceTicker={(braceTickerField != null ? rifleObj.GetScriptField(braceTickerField).AsInt() : -1)}, GunBraced={rifleObj.GetScriptField(gunBracedField!).AsBool()}, HelpFlags={helpFlagsCvar.IntValue}");
+            rifleObj.GetScriptField(gunBracedField!).AsBool().Should().BeTrue(
+                "PB_Weapon.Tick() must set GunBraced = true after 10 tics standing next to a wall");
+            (helpFlagsCvar.IntValue & 1).Should().Be(1,
+                "PB_HelpNotificationsHandler.NetworkCommandProcess must set pb_helpflags bit 0 after BraceTicker == 20");
+
+            // Render PB_Hud_ZS and verify DrawTooltip draws both the dimmed background box and word-wrapped PBBOLD text
+            var drawer = new DetailedRecordingScreenDrawer(archives);
+            rt.RenderOverlay(drawer, new ZScriptVec3(player.Position.X, player.Position.Y, player.Position.Z), 0, 0, 0, 1.0, player, 1);
+
+            drawer.DimCalls.Should().Contain(d => d.X == 14 && d.Y == 14 && d.W > 100 && d.W < 700 && d.H > 20 && d.H < 220,
+                "PB_Hud_ZS.DrawTooltip must draw a properly scaled dark background box at (14, 14) using PBBOLD logical height");
+
+            var tooltipLines = drawer.TextCallsWithOptions
+                .Where(c => c.Font.Equals("PBBOLD", StringComparison.OrdinalIgnoreCase) && c.X < 60 && c.Y < 200 &&
+                            (c.Text.Contains("Project Brutality", StringComparison.OrdinalIgnoreCase) ||
+                             c.Text.Contains("brace your weapon", StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            tooltipLines.Should().NotBeEmpty("PB_Hud_ZS.DrawTooltip must render the bracing tutorial message lines");
+            string joined = string.Join(" ", tooltipLines.Select(l => l.Text.Trim()));
+            joined.Should().Contain("In Project Brutality, you can stand still next to a wall or crouch to brace your weapon.");
+            // Verify clean word wrapping (no mid-word splits)
+            foreach (var line in tooltipLines)
+                line.Text.Should().NotEndWith("-", "tooltip lines should wrap cleanly at word boundaries");
+
+            // Advance 140 tics (PB_HELPNOTIF_DURATION = 4 * 35) and verify the 2nd tutorial message in the array displays
+            for (int t = 0; t < 140; t++)
+            {
+                player.Health = 99999;
+                player.TickCommand.Clear();
+                w.Tick();
+            }
+            var drawer2 = new DetailedRecordingScreenDrawer(archives);
+            rt.RenderOverlay(drawer2, new ZScriptVec3(player.Position.X, player.Position.Y, player.Position.Z), 0, 0, 0, 1.0, player, 1);
+            string joined2 = string.Join(" ", drawer2.TextCalls
+                .Where(c => c.Font.Equals("PBBOLD", StringComparison.OrdinalIgnoreCase) && c.X < 60 && c.Y < 200)
+                .Select(l => l.Text.Trim()));
+            joined2.Should().Contain("Bracing will reduce the recoil of your weapon by 67%");
+        }
+        finally
+        {
             world?.Dispose();
             SharedModTestCache.DisposeIfNotCached(archives);
         }

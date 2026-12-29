@@ -5267,8 +5267,10 @@ actor Wave2Child : Wave2Base {
             // Marauder has DamageFactor Extreme 0.3, so ShotgunGrenadeNoEat's first A_Explode(30, 128) deals ~8 dmg.
             // Keep HP <= 5 so the first +FORCERADIUSDMG blast kills Marauder directly without waking See -> A_Jump(16, "Teleport") invulnerability.
             marauder.Health = 5;
-            // ShotgunGrenade spawns ShotgunGrenadeNoEat via A_SpawnItemEx(..., SXF_NOCHECKPOSITION) with +FORCERADIUSDMG
-            var grenade = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName("ShotgunGrenade")!, spawnPos + new Vec3D(0, 24, 0), 0, 0, 0, default)!;
+            // ShotgunGrenade spawns ShotgunGrenadeNoEat at (-10, 0, +10) via A_SpawnItemEx(..., SXF_NOCHECKPOSITION) with +FORCERADIUSDMG.
+            // Detonate just outside AracnorbQueen's Radius=31 hitbox (matching real projectile impact) so FastProjectile's
+            // GZDoom MinVel check doesn't collide ShotgunGrenadeNoEat into queen's body before its Spawn A_Explode runs.
+            var grenade = world.EntityManager.Create(world.EntityManager.DefinitionComposer.GetByExactName("ShotgunGrenade")!, spawnPos + new Vec3D(-42, 24, 0), 0, 0, 0, default)!;
             grenade.SetOwner(world.Player);
             grenade.SetDeathState(null, DamageType.Normal);
             for (int t = 0; t < 20; t++)
@@ -10054,14 +10056,20 @@ actor Wave2Child : Wave2Base {
             world.Start(null);
             world.Finalize(false);
 
-            // Clear monsters so we isolate pure switch-activated platform navigation & sprint-jump physics
-            for (var e = world.EntityManager.Head; e != null;)
+            // Clear monsters (including -COUNTKILL monsters like Lost Souls and delayed spawners)
+            // so we isolate pure switch-activated platform navigation & sprint-jump physics.
+            static void ClearMonsters(WorldBase w)
             {
-                var next = e.Next;
-                if (!e.IsDisposed && !e.IsPlayer && (e.Flags.CountKill() || e.Definition.Flags.CountKill()))
-                    e.Dispose();
-                e = next;
+                for (var e = w.EntityManager.Head; e != null;)
+                {
+                    var next = e.Next;
+                    if (!e.IsDisposed && !e.IsPlayer &&
+                        (e.Flags.CountKill() || e.Definition.Flags.CountKill() || e.Flags.IsMonster() || e.Definition.Flags.IsMonster()))
+                        w.EntityManager.Destroy(e);
+                    e = next;
+                }
             }
+            ClearMonsters(world);
 
             // Activate L126 (raises s6 from -64 to 0, sealing s11 at -64) and optionally L131 (lowers s14 to -8)
             var p = world.Player;
@@ -10070,6 +10078,7 @@ actor Wave2Child : Wave2Base {
                 world.ActivateSpecialLine(p, world.Lines[131], Helion.World.Physics.ActivationContext.UseLine, 540, 1632).Should().BeTrue();
             for (int w = 0; w < 35 * 5; w++)
                 world.Tick();
+            ClearMonsters(world);
 
             world.Sectors[6].Floor.Z.Should().BeApproximately(0.0, 0.5, "L126 must raise MAP09 s6 to Z=0");
 
@@ -18566,6 +18575,50 @@ actor Wave2Child : Wave2Base {
         // 2. Consolidated MainMenu fits cleanly inside Doom's classic 320x200 virtual height (no clipped QUIT GAME)
         int reqHeight = MenuLayer.ComputeLegacyMenuRequiredHeight(mainMenu);
         reqHeight.Should().BeLessThanOrEqualTo(200, "consolidated MainMenu with Buy Menu + Mod Options must fit inside 320x200");
+
+        var doomExpVirt = MenuLayer.ComputeCustomListMenuVirtualDimension(mainMenu, (1280, 720), out float doomExpAspect, out bool doomExpClean);
+        doomExpVirt.Should().Be(new Helion.Geometry.Dimension(320, 200),
+            "Doom EXP's ListMenu MainMenu omits Size and must render at classic 320x200 instead of scaled-down 640x400");
+        doomExpClean.Should().BeFalse();
+        doomExpAspect.Should().BeApproximately(Constants.DoomVirtualAspectRatio, 0.001f);
+
+        // 2b. Explicit "Size Clean" uses GZDoom CleanXfac/CleanYfac scaling, and numeric "Size W, H" uses WxH
+        var sizeParseDef = new MenuDefDefinition();
+        sizeParseDef.Parse("""
+            ListMenu "CleanTest"
+            {
+                Position 85, 66
+                TextItem "Play", "p", "SkillMenu"
+                Size Clean
+            }
+            ListMenu "ExplicitTest"
+            {
+                Position 100, 100
+                TextItem "Play", "p", "SkillMenu"
+                Size 640, 400
+            }
+            """);
+        sizeParseDef.ListMenuDefs["CleanTest"].SizeMode.Should().Be("Clean");
+        sizeParseDef.ListMenuDefs["CleanTest"].VirtualWidth.Should().BeNull();
+        sizeParseDef.ListMenuDefs["ExplicitTest"].VirtualWidth.Should().Be(640);
+        sizeParseDef.ListMenuDefs["ExplicitTest"].VirtualHeight.Should().Be(400);
+
+        mainMenu.CustomListMenu!.SizeMode = "Clean";
+        var clean720 = MenuLayer.ComputeCustomListMenuVirtualDimension(mainMenu, (1280, 720), out _, out bool isClean720);
+        clean720.Should().Be(new Helion.Geometry.Dimension(426, 240));
+        isClean720.Should().BeTrue();
+        var clean1080 = MenuLayer.ComputeCustomListMenuVirtualDimension(mainMenu, (1920, 1080), out _, out bool isClean1080);
+        clean1080.Should().Be(new Helion.Geometry.Dimension(640, 360));
+        isClean1080.Should().BeTrue();
+
+        mainMenu.CustomListMenu.SizeMode = null;
+        mainMenu.CustomListMenu.VirtualWidth = 640;
+        mainMenu.CustomListMenu.VirtualHeight = 400;
+        var explicitDim = MenuLayer.ComputeCustomListMenuVirtualDimension(mainMenu, (1280, 720), out _, out bool isExplicitClean);
+        explicitDim.Should().Be(new Helion.Geometry.Dimension(640, 400));
+        isExplicitClean.Should().BeFalse();
+        mainMenu.CustomListMenu.VirtualWidth = null;
+        mainMenu.CustomListMenu.VirtualHeight = null;
 
         // 3. Selecting "Mod Options" opens a ModOptionMenu containing all 3 mod submenus, each opening its target menu
         var modOptionsRow = System.Linq.Enumerable.First(mainImageRows, r => r.Title.Equals("Mod Options", StringComparison.OrdinalIgnoreCase));

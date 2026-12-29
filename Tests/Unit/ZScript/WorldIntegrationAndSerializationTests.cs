@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using FluentAssertions;
 using Helion.Geometry.Vectors;
 using Helion.Resources.Definitions.ZDoom;
@@ -2232,11 +2233,11 @@ public class WorldIntegrationAndSerializationTests
         int rocketsNow = player.Inventory.CheckInventory("RocketAmmo");
         rocketsNow.Should().BeGreaterThanOrEqualTo(50);
 
-        // FindScriptInventory reflects real Player.Inventory amount & capacity
+        // FindScriptInventory reflects real Player.Inventory amount & capacity via live ZScriptPlayerAmmoProxy
         var foundRockets = rt.FindScriptInventory(player, "RocketAmmo");
         foundRockets.Should().NotBeNull();
-        foundRockets!.NativeHost.Should().BeOfType<ZScriptAttachedInventory>();
-        ((ZScriptAttachedInventory)foundRockets.NativeHost!).Amount.Should().Be(rocketsNow);
+        foundRockets!.NativeHost.Should().BeOfType<ZScriptPlayerAmmoProxy>();
+        ((ZScriptPlayerAmmoProxy)foundRockets.NativeHost!).Amount.Should().Be(rocketsNow);
 
         // 2. Even if a stale low-amount ScriptInventory entry exists (e.g. legacy state or desynced counter),
         // finite TakeScriptInventory must NEVER wipe Player.Inventory to 0 via RemoveScriptInventory(int.MaxValue).
@@ -2992,6 +2993,1366 @@ public class WorldIntegrationAndSerializationTests
         seeFrame.ContainsInSequence(seeFrame.NextFrame, WorldStatic.Frames).Should().BeTrue();
         seeFrame.ContainsInSequence(spawnFrame, WorldStatic.Frames).Should().BeFalse();
         spawnFrame.ContainsInSequence(seeFrame, WorldStatic.Frames).Should().BeFalse();
+    }
+
+    [Fact(DisplayName = "DECORATE CountInv/CheckInventory pointer args, A_JumpIfHealthLower pointer arg, and EntityModel.Master save/load + legacy recovery")]
+    public void DecorateMasterCompanionCountInvHealthLowerAndSaveLoad()
+    {
+        const string dec = """
+            Actor TestTurretMode : Inventory
+            {
+                Inventory.MaxAmount 2
+            }
+
+            Actor TestTurretBoss
+            {
+                Monster
+                Health 1000
+                Radius 32
+                Height 64
+                States
+                {
+                Spawn:
+                    TNT1 A 0
+                    TNT1 A 0 A_SpawnItemEx("TestTurretCompanion", 0, 0, 0, 0, 0, 0, 0, SXF_SETMASTER)
+                    TNT1 A 0 A_SetInventory("TestTurretMode", 0)
+                    POSS A -1
+                    Stop
+                }
+            }
+
+            Actor TestTurretCompanion
+            {
+                +NOINTERACTION
+                +NOCLIP
+                +NOGRAVITY
+                +NOBLOCKMAP
+                Projectile
+                Radius 2
+                Height 0
+                States
+                {
+                Spawn:
+                    TNT1 A 0
+                    TNT1 A 0 A_JumpIf(!AAPTR_Master, "Death")
+                    TNT1 A 0 A_JumpIfHealthLower(1, "Death", AAPTR_Master)
+                    TNT1 A 0 {
+                        A_WARP(AAPTR_Master, 0, 0, 0, 0, WARPF_NOCHECKPOSITION);
+                        A_TransferPointer(AAPTR_MASTER, AAPTR_DEFAULT, AAPTR_TARGET, AAPTR_TARGET);
+                        A_FaceTarget;
+                    }
+                    TNT1 A 0 A_JumpIf(CountInv("TestTurretMode", AAPTR_Master) == 0, "Invis")
+                    TNT1 A 0 A_JumpIf(CountInv("TestTurretMode", AAPTR_Master) == 1, "Firing")
+                    SPOS B 1
+                    Loop
+                Firing:
+                    SPOS A 1 BRIGHT
+                    Goto Spawn
+                Invis:
+                    TNT1 A 1
+                    Goto Spawn
+                Death:
+                    TNT1 A 0
+                    Stop
+                }
+            }
+
+            Actor TestRegularProjectile
+            {
+                Projectile
+                +NOGRAVITY
+                Radius 4
+                Height 4
+                States
+                {
+                Spawn:
+                    BAL1 A -1
+                    Stop
+                }
+            }
+            """;
+
+        void LoadDecorate(Helion.Resources.Archives.Collection.ArchiveCollection archives)
+        {
+            archives.Definitions.Decorate.AddDecorateDefinitions(
+                new InMemoryTextEntry("dec_master_companion_test.txt", dec));
+        }
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(DecorateMasterCompanionCountInvHealthLowerAndSaveLoad),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: LoadDecorate);
+
+        static Entity? FindByName(Helion.World.Impl.SinglePlayer.SinglePlayerWorld w, string name)
+        {
+            for (var e = w.EntityManager.Head; e != null; e = e.Next)
+            {
+                if (!e.IsDisposed && e.Definition.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                    return e;
+            }
+            return null;
+        }
+
+        var bossDef = world.EntityManager.DefinitionComposer.GetByName("TestTurretBoss")!;
+        var projDef = world.EntityManager.DefinitionComposer.GetByName("TestRegularProjectile")!;
+        var startPos = world.Player.Position + new Vec3D(128, 0, 0);
+        var boss = world.EntityManager.Create(bossDef, startPos, 0, 0, 0, default)!;
+        boss.SetTarget(world.Player);
+
+        var regularProj = world.EntityManager.Create(projDef, startPos + new Vec3D(32, 0, 0), 0, 0, 0, default)!;
+        regularProj.SetOwner(boss);
+
+        // Tick a couple times so boss spawns TestTurretCompanion and companion enters Invis (mode 0)
+        world.Tick();
+        world.Tick();
+
+        var companion = FindByName(world, "TestTurretCompanion");
+        companion.Should().NotBeNull();
+        companion!.Master().Should().BeSameAs(boss);
+        companion.FrameState.Frame.Sprite.Should().Be("TNT1");
+
+        // Verify both compiled and interpreted CountInv / CheckInventory with AAPTR_Master
+        var modeDef = world.EntityManager.DefinitionComposer.GetByName("TestTurretMode")!;
+        var compiledCount = Helion.World.Entities.Definition.States.FrameArgs.CompileExpression("CountInv(\"TestTurretMode\", AAPTR_Master)");
+        var compiledCheck2 = Helion.World.Entities.Definition.States.FrameArgs.CompileExpression("CheckInventory(\"TestTurretMode\", 2, AAPTR_Master)");
+        compiledCount(companion).Should().Be(0.0);
+        Helion.World.Entities.Definition.States.FrameArgs.EvaluateExpression("CountInv(\"TestTurretMode\", AAPTR_Master)", companion).Should().Be(0.0);
+        compiledCheck2(companion).Should().Be(0.0);
+        Helion.World.Entities.Definition.States.FrameArgs.EvaluateExpression("CheckInventory(\"TestTurretMode\", 2, AAPTR_Master)", companion).Should().Be(0.0);
+
+        // Mode 1 -> Firing (SPOS A BRIGHT) + warp onto moved boss + face boss's target
+        var movedPos1 = startPos + new Vec3D(64, 48, 0);
+        boss.UnlinkFromWorld();
+        boss.Position = movedPos1;
+        world.Link(boss);
+        boss.GiveActorInventory(modeDef, "TestTurretMode", 1);
+
+        world.Tick();
+        world.Tick();
+        compiledCount(companion).Should().Be(1.0);
+        compiledCheck2(companion).Should().Be(0.0);
+        companion.Position.X.Should().BeApproximately(movedPos1.X, 0.01);
+        companion.Position.Y.Should().BeApproximately(movedPos1.Y, 0.01);
+        companion.Target().Should().BeSameAs(world.Player);
+        companion.FrameState.Frame.Sprite.Should().Be("SPOS");
+        companion.FrameState.Frame.Frame.Should().Be(0); // 'A'
+
+        // Mode 2 -> SPOS B
+        boss.GiveActorInventory(modeDef, "TestTurretMode", 1);
+        world.Tick();
+        world.Tick();
+        compiledCount(companion).Should().Be(2.0);
+        compiledCheck2(companion).Should().Be(1.0);
+        Helion.World.Entities.Definition.States.FrameArgs.EvaluateExpression("CheckInventory(\"TestTurretMode\", 2, AAPTR_Master)", companion).Should().Be(1.0);
+        companion.FrameState.Frame.Sprite.Should().Be("SPOS");
+        companion.FrameState.Frame.Frame.Should().Be(1); // 'B'
+
+        // 1. Modern save/load round-trip via real JSON serialization must preserve Master pointer verbatim
+        var savedModel = world.ToWorldModel();
+        savedModel.HasMasterPointers.Should().BeTrue();
+        byte[] jsonBytes = Helion.World.Save.SaveGame.SerializeWorldModel(savedModel);
+        var loadedModel = System.Text.Json.JsonSerializer.Deserialize(jsonBytes, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+        loadedModel.HasMasterPointers.Should().BeTrue();
+
+        var reloadedWorld = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(DecorateMasterCompanionCountInvHealthLowerAndSaveLoad) + "_reload",
+            _ => { },
+            IWadType.Doom2,
+            worldModel: loadedModel,
+            cacheWorld: false,
+            onBeforeInit: LoadDecorate);
+
+        var reloadedBoss = FindByName(reloadedWorld, "TestTurretBoss")!;
+        var reloadedCompanion = FindByName(reloadedWorld, "TestTurretCompanion")!;
+        var reloadedProj = FindByName(reloadedWorld, "TestRegularProjectile")!;
+        reloadedCompanion.Master().Should().BeSameAs(reloadedBoss);
+        reloadedProj.Master().Should().BeNull();
+
+        var movedPos2 = movedPos1 + new Vec3D(40, -32, 0);
+        reloadedBoss.UnlinkFromWorld();
+        reloadedBoss.Position = movedPos2;
+        reloadedWorld.Link(reloadedBoss);
+        reloadedBoss.TakeActorInventory("TestTurretMode", 1);
+        reloadedWorld.Tick();
+        reloadedWorld.Tick();
+        reloadedCompanion.Position.X.Should().BeApproximately(movedPos2.X, 0.01);
+        reloadedCompanion.Position.Y.Should().BeApproximately(movedPos2.Y, 0.01);
+        reloadedCompanion.FrameState.Frame.Sprite.Should().Be("SPOS");
+        reloadedCompanion.FrameState.Frame.Frame.Should().Be(0);
+
+        // 2. Legacy savegame recovery (pre-EntityModel.Master save where HasMasterPointers == false and Master == null):
+        //    Companion recovers Master from Owner and warps back onto Boss; regular projectile stays Master == null.
+        var legacyModel = System.Text.Json.JsonSerializer.Deserialize(jsonBytes, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+        legacyModel.HasMasterPointers = false;
+        for (int i = 0; i < legacyModel.Entities.Count; i++)
+            legacyModel.Entities[i].Master = null;
+
+        var legacyWorld = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(DecorateMasterCompanionCountInvHealthLowerAndSaveLoad) + "_legacy",
+            _ => { },
+            IWadType.Doom2,
+            worldModel: legacyModel,
+            cacheWorld: false,
+            onBeforeInit: LoadDecorate);
+
+        var legacyBoss = FindByName(legacyWorld, "TestTurretBoss")!;
+        var legacyCompanion = FindByName(legacyWorld, "TestTurretCompanion")!;
+        var legacyProj = FindByName(legacyWorld, "TestRegularProjectile")!;
+        legacyCompanion.Master().Should().BeSameAs(legacyBoss,
+            "legacy savegames without EntityModel.Master must recover Master from Owner for actors referencing AAPTR_MASTER");
+        legacyProj.Master().Should().BeNull(
+            "legacy savegame Master recovery must not assign Master to unrelated projectiles");
+
+        // 3. Killing master causes A_JumpIfHealthLower(1, "Death", AAPTR_Master) to jump to Death and destroy companion
+        legacyBoss.Health = 0;
+        legacyWorld.Tick();
+        legacyWorld.Tick();
+        legacyCompanion.IsDisposed.Should().BeTrue(
+            "A_JumpIfHealthLower(1, \"Death\", AAPTR_Master) must read Master's health and destroy companion when Master dies");
+    }
+
+    [Fact(DisplayName = "ZScript: Actor.GetAge() and SpawnTime advance without Super.Tick() and round-trip across save/load")]
+    public void ActorGetAgeAndSpawnTimeAdvanceWithoutSuperTickAndPersist()
+    {
+        const string zscript = """
+            version "4.10"
+
+            class LightActorBase : Actor
+            {
+                override void Tick()
+                {
+                    if (isFrozen())
+                        return;
+                    if (!CheckNoDelay())
+                        return;
+                    if (tics != -1)
+                    {
+                        if (tics > 0) tics--;
+                        while (!tics)
+                        {
+                            if (!SetState(CurState.NextState))
+                                return;
+                        }
+                    }
+                }
+            }
+
+            class LightCloudActor : LightActorBase
+            {
+                int observedSpawnTime;
+                int lastAge;
+                int fastGrowTicks;
+
+                Default
+                {
+                    +NOINTERACTION;
+                    +NOGRAVITY;
+                    Scale 0.05;
+                }
+
+                override void PostBeginPlay()
+                {
+                    observedSpawnTime = SpawnTime;
+                    lastAge = GetAge();
+                }
+
+                override void Tick()
+                {
+                    Super.Tick();
+                    int age = GetAge();
+                    lastAge = age;
+                    if (age < 3)
+                    {
+                        scale *= 1.8;
+                        fastGrowTicks++;
+                    }
+                    else
+                    {
+                        scale *= 1.02;
+                    }
+                }
+
+                States
+                {
+                Spawn:
+                    TROO A 40;
+                    Stop;
+                }
+            }
+            """;
+
+        void LoadScript(Helion.Resources.Archives.Collection.ArchiveCollection archives)
+        {
+            archives.Definitions.AddZScriptSource(zscript, "light_actor_age_test.zs");
+            archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+        }
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(ActorGetAgeAndSpawnTimeAdvanceWithoutSuperTickAndPersist),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: LoadScript);
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        // Advance world time before spawning so SpawnTime is non-zero.
+        for (int i = 0; i < 10; i++)
+            world.Tick();
+
+        int spawnTotalTime = world.GlobalData.TotalTime;
+        spawnTotalTime.Should().Be(10);
+
+        var cloud = world.EntityManager.Create("LightCloudActor", new Vec3D(128, 128, 0))!;
+        cloud.ScriptSpawnTime.Should().Be(spawnTotalTime);
+        cloud.GetScriptAge().Should().Be(0);
+
+        var inst = cloud.ScriptInstance!;
+        inst.GetScriptField(inst.Class.FindField("observedSpawnTime")!).AsInt().Should().Be(spawnTotalTime);
+        inst.GetScriptField(inst.Class.FindField("lastAge")!).AsInt().Should().Be(0);
+
+        // Tick 15 times (spanning both interpreter and JIT warmup thresholds):
+        // GetAge() must advance each tic even though LightActorBase.Tick() never calls Actor.Tick().
+        for (int i = 0; i < 15; i++)
+            world.Tick();
+
+        cloud.IsDisposed.Should().BeFalse();
+        cloud.GetScriptAge().Should().Be(15);
+        inst.GetScriptField(inst.Class.FindField("lastAge")!).AsInt().Should().Be(14,
+            "during the 15th Tick() before world GlobalData.TotalTime increments, GetAge() must be 14");
+        inst.GetScriptField(inst.Class.FindField("fastGrowTicks")!).AsInt().Should().Be(3,
+            "age < 3 must only fire for ages 0, 1, and 2 (never stuck at 0)");
+        cloud.Scale.X.Should().BeInRange(0.25, 0.50,
+            "scale must stop 1.8x growth after age 3 instead of exploding exponentially");
+
+        // Verify save/load preserves ScriptSpawnTime so GetAge() continues accurately.
+        var savedModel = world.ToWorldModel();
+        byte[] jsonBytes = Helion.World.Save.SaveGame.SerializeWorldModel(savedModel);
+        var loadedModel = System.Text.Json.JsonSerializer.Deserialize(
+            jsonBytes, Helion.Util.SerializationContexts.WorldModelSerializationContext.Default.WorldModel)!;
+
+        var reloadedWorld = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(ActorGetAgeAndSpawnTimeAdvanceWithoutSuperTickAndPersist) + "_reload",
+            _ => { },
+            IWadType.Doom2,
+            worldModel: loadedModel,
+            cacheWorld: false,
+            onBeforeInit: LoadScript);
+
+        Helion.World.Entities.Entity? reloadedCloud = null;
+        for (var e = reloadedWorld.EntityManager.Head; e != null; e = e.Next)
+        {
+            if (e.Definition.Name.Equals("LightCloudActor", StringComparison.OrdinalIgnoreCase))
+            {
+                reloadedCloud = e;
+                break;
+            }
+        }
+        reloadedCloud.Should().NotBeNull();
+        reloadedCloud!.ScriptSpawnTime.Should().Be(spawnTotalTime);
+        reloadedCloud.GetScriptAge().Should().Be(15);
+
+        reloadedWorld.Tick();
+        reloadedCloud.GetScriptAge().Should().Be(16);
+        reloadedCloud.Scale.X.Should().BeLessThan(0.60);
+    }
+
+    [Fact(DisplayName = "Angle ULP guard, offscreen pure-visual coalescing, and definition-indexed ThinkerIterator stay exact")]
+    public void PlaysimOptimizationsPreserveExactSemantics()
+    {
+        const string zscript = """
+            version "4.14"
+
+            class OffscreenVisualDust : Actor
+            {
+                Default
+                {
+                    +NOBLOCKMAP;
+                    +NOGRAVITY;
+                    +THRUACTORS;
+                    Radius 1;
+                    Height 1;
+                }
+                States
+                {
+                Spawn:
+                    TNT1 ABCDEFGH 4;
+                    Stop;
+                }
+            }
+
+            class IndexedTestTarget : Actor
+            {
+                Default
+                {
+                    +NOGRAVITY;
+                    Radius 16;
+                    Height 16;
+                }
+                States
+                {
+                Spawn:
+                    TNT1 A -1;
+                    Stop;
+                }
+            }
+
+            class IndexedTestHandler : EventHandler
+            {
+                int CountTargets()
+                {
+                    int n = 0;
+                    let it = ThinkerIterator.Create("IndexedTestTarget");
+                    while (it.Next() != null) n++;
+                    return n;
+                }
+
+                int CountPlayers()
+                {
+                    int n = 0;
+                    let it = ThinkerIterator.Create("PlayerPawn");
+                    while (it.Next() != null) n++;
+                    return n;
+                }
+            }
+            """;
+
+        void LoadScript(Helion.Resources.Archives.Collection.ArchiveCollection archives)
+        {
+            archives.GameInfo.EventHandlers.Add("IndexedTestHandler");
+            archives.Definitions.AddZScriptSource(zscript, "playsim_opt_test.zs");
+            archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+        }
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(PlaysimOptimizationsPreserveExactSemantics),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: LoadScript);
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        // Enable TickWheel even on tiny test map and enable SlowTick so offscreen coalescing runs.
+        world.Config.SlowTick.Enabled.Set(true);
+        world.EntityManager.TickWheelEntityThreshold = 1;
+
+        // 1. Angle interpolation ULP guard: sub-1e-12 deg<->rad roundtrip noise must not dirty AngleRadians.
+        var targetDef = world.EntityManager.DefinitionComposer.GetByName("IndexedTestTarget")!;
+        var e1 = world.EntityManager.Create("IndexedTestTarget", new Vec3D(128, 128, 0))!;
+        const double initAngle = 1.2345678901234567;
+        e1.SetInterpolatedAngle(initAngle, interpolate: false);
+        e1.AngleRadians.Should().Be(initAngle);
+        e1.PrevAngleRadians.Should().Be(initAngle);
+
+        e1.SetInterpolatedAngle(initAngle + 2e-15, interpolate: true);
+        e1.AngleRadians.Should().Be(initAngle, "sub-1e-12 rad roundtrip noise must not dirty AngleRadians");
+        e1.PrevAngleRadians.Should().Be(initAngle);
+
+        e1.SetInterpolatedAngle(initAngle + 0.25, interpolate: true);
+        e1.AngleRadians.Should().BeApproximately(initAngle + 0.25, 1e-12);
+        e1.PrevAngleRadians.Should().Be(initAngle);
+
+        // 2. Definition-ID-indexed ThinkerIterator matches live counts on spawn, destroy, and zero-count short-circuit.
+        var handler = rt.Events.FindHandler("IndexedTestHandler")!;
+        var countTargets = handler.Class.FindMethod("CountTargets")!;
+        var countPlayers = handler.Class.FindMethod("CountPlayers")!;
+
+        world.EntityManager.GetDefinitionEntityCount(targetDef.Id).Should().Be(1);
+        rt.Vm.InvokeMethod(countTargets, handler, ReadOnlySpan<ZScriptValue>.Empty).AsInt().Should().Be(1);
+        rt.Vm.InvokeMethod(countPlayers, handler, ReadOnlySpan<ZScriptValue>.Empty).AsInt().Should().Be(1);
+
+        var e2 = world.EntityManager.Create("IndexedTestTarget", new Vec3D(160, 128, 0))!;
+        world.EntityManager.GetDefinitionEntityCount(targetDef.Id).Should().Be(2);
+        rt.Vm.InvokeMethod(countTargets, handler, ReadOnlySpan<ZScriptValue>.Empty).AsInt().Should().Be(2);
+
+        world.EntityManager.Destroy(e1);
+        world.EntityManager.GetDefinitionEntityCount(targetDef.Id).Should().Be(1);
+        rt.Vm.InvokeMethod(countTargets, handler, ReadOnlySpan<ZScriptValue>.Empty).AsInt().Should().Be(1);
+
+        world.EntityManager.Destroy(e2);
+        world.EntityManager.GetDefinitionEntityCount(targetDef.Id).Should().Be(0);
+        rt.Vm.InvokeMethod(countTargets, handler, ReadOnlySpan<ZScriptValue>.Empty).AsInt().Should().Be(0);
+
+        // 3. Offscreen pure-visual finite animation coalescing preserves exact 32-tic lifetime (8 frames x 4 tics).
+        var dust = world.EntityManager.Create("OffscreenVisualDust", new Vec3D(256, 256, 0))!;
+        dust.LastRenderGametick = -100; // offscreen
+
+        // Advance world 31 ticks: dust must remain alive through tick 31 and park in TickWheel with coalesced delay.
+        bool sawCoalescedWheel = false;
+        for (int t = 1; t <= 31; t++)
+        {
+            world.Tick();
+            dust.IsDisposed.Should().BeFalse($"OffscreenVisualDust (8x4=32 tics) must still be alive on tick {t}");
+            if (dust.IsInTickWheel && dust.FrameState.CurrentTick > 4)
+                sawCoalescedWheel = true;
+        }
+        sawCoalescedWheel.Should().BeTrue("offscreen pure-visual finite frames should coalesce into longer TickWheel delays");
+
+        // On tick 32, Stop must execute on the exact expected tick.
+        world.Tick();
+        dust.IsDisposed.Should().BeTrue("OffscreenVisualDust must still dispose on exact tick 32 with zero lifetime drift");
+    }
+
+    [Fact(DisplayName = "Custom Powerup/PowerupGiver subclasses (PowerupType.None) tick down, stack independently, reset without stacking items, save/load, and prune orphaned legacy save items")]
+    public void CustomPowerupTimersStackExpireRefreshAndRecoverOrphanedSaves()
+    {
+        const string decorateText = """
+            actor TestCooldownPower : Powerup
+            {
+                Powerup.Duration 10
+            }
+
+            actor TestCooldownGiver : PowerupGiver
+            {
+                +INVENTORY.AUTOACTIVATE
+                +INVENTORY.ALWAYSPICKUP
+                Inventory.MaxAmount 0
+                Powerup.Type "TestCooldownPower"
+            }
+
+            actor TestSecondCooldownPower : Powerup
+            {
+                Powerup.Duration 25
+            }
+
+            actor TestSecondCooldownGiver : PowerupGiver
+            {
+                +INVENTORY.AUTOACTIVATE
+                Inventory.MaxAmount 5
+                Powerup.Type "TestSecondCooldownPower"
+            }
+
+            actor TestDirectCustomPower : Powerup
+            {
+                Powerup.Duration 12
+            }
+            """;
+
+        void LoadDecorate(Helion.Resources.Archives.Collection.ArchiveCollection archives)
+        {
+            archives.Definitions.Decorate.AddDecorateDefinitions(new InMemoryTextEntry("decorate.txt", decorateText));
+            archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+        }
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(CustomPowerupTimersStackExpireRefreshAndRecoverOrphanedSaves),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: LoadDecorate);
+
+        var player = world.Player;
+        var rt = world.ZScriptRuntime!;
+        var composer = world.EntityManager.DefinitionComposer;
+
+        var giver1 = composer.GetByName("TestCooldownGiver")!;
+        var giver2 = composer.GetByName("TestSecondCooldownGiver")!;
+        var directPower = composer.GetByName("TestDirectCustomPower")!;
+
+        // 1. Give two distinct custom PowerupGivers + one direct custom Powerup: all coexist without clobbering each other.
+        player.GiveItem(giver1, null, pickupFlash: false).Should().BeTrue();
+        player.GiveItem(giver2, null, pickupFlash: false).Should().BeTrue();
+        player.GiveItem(directPower, null, pickupFlash: false).Should().BeTrue();
+
+        player.Inventory.Powerups.Should().HaveCount(3);
+        player.Inventory.GetPowerup(Helion.World.Entities.Inventories.Powerups.PowerupType.None)
+            .Should().BeNull("GetPowerup(PowerupType.None) must never match custom powerups by enum type");
+        player.Inventory.IsPowerupActive(Helion.World.Entities.Inventories.Powerups.PowerupType.None)
+            .Should().BeFalse();
+
+        rt.FindScriptInventory(player, "TestCooldownPower").Should().NotBeNull();
+        rt.FindScriptInventory(player, "TestCooldownGiver").Should().NotBeNull();
+        rt.FindScriptInventory(player, "TestSecondCooldownPower").Should().NotBeNull();
+        rt.FindScriptInventory(player, "TestDirectCustomPower").Should().NotBeNull();
+
+        // 2. Tick 5 tics, then re-give TestSecondCooldownGiver (MaxAmount=5): timer resets to 25 and Amount stays 1 (never stacks to 2).
+        for (int t = 0; t < 5; t++)
+            world.Tick();
+
+        player.Inventory.Powerups.Single(p => p.PowerupDefinition.Name == "TestCooldownPower").Ticks.Should().Be(5);
+        player.Inventory.Powerups.Single(p => p.PowerupDefinition.Name == "TestSecondCooldownPower").Ticks.Should().Be(20);
+        player.Inventory.Powerups.Single(p => p.PowerupDefinition.Name == "TestDirectCustomPower").Ticks.Should().Be(7);
+
+        player.GiveItem(giver2, null, pickupFlash: false).Should().BeTrue();
+        player.Inventory.Amount("TestSecondCooldownGiver").Should().Be(1, "re-giving an active PowerupGiver must not stack its Items amount above 1");
+        player.Inventory.Powerups.Single(p => p.PowerupDefinition.Name == "TestSecondCooldownPower").Ticks.Should().Be(25);
+
+        // 3. Save mid-cooldown and reload: remaining ticks are preserved accurately.
+        var savedModel = world.ToWorldModel();
+        var reloaded = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(CustomPowerupTimersStackExpireRefreshAndRecoverOrphanedSaves) + "_Reload",
+            _ => { },
+            IWadType.Doom2,
+            worldModel: savedModel,
+            cacheWorld: false,
+            onBeforeInit: LoadDecorate);
+
+        var rPlayer = reloaded.Player;
+        var rRt = reloaded.ZScriptRuntime!;
+        rPlayer.Inventory.Powerups.Should().HaveCount(3);
+        rPlayer.Inventory.Powerups.Single(p => p.PowerupDefinition.Name == "TestCooldownPower").Ticks.Should().Be(5);
+        rPlayer.Inventory.Powerups.Single(p => p.PowerupDefinition.Name == "TestSecondCooldownPower").Ticks.Should().Be(25);
+
+        // After 5 more ticks, TestCooldownPower + TestCooldownGiver expire while the other two stay active.
+        for (int t = 0; t < 5; t++)
+            reloaded.Tick();
+
+        rPlayer.Inventory.CheckInventory("TestCooldownPower").Should().Be(0);
+        rPlayer.Inventory.CheckInventory("TestCooldownGiver").Should().Be(0);
+        rRt.FindScriptInventory(rPlayer, "TestCooldownPower").Should().BeNull();
+        rRt.FindScriptInventory(rPlayer, "TestCooldownGiver").Should().BeNull();
+        rPlayer.Inventory.CheckInventory("TestDirectCustomPower").Should().Be(1);
+        rPlayer.Inventory.CheckInventory("TestSecondCooldownPower").Should().Be(1);
+
+        // After 20 more ticks, all three custom powerups and givers are completely cleared.
+        for (int t = 0; t < 20; t++)
+            reloaded.Tick();
+
+        rPlayer.Inventory.Powerups.Should().BeEmpty();
+        rPlayer.Inventory.CheckInventory("TestDirectCustomPower").Should().Be(0);
+        rPlayer.Inventory.CheckInventory("TestSecondCooldownPower").Should().Be(0);
+        rPlayer.Inventory.CheckInventory("TestSecondCooldownGiver").Should().Be(0);
+
+        // 4. Legacy save recovery: orphaned PowerupGiver / Powerup in Items with empty Powerups must be pruned on load.
+        var legacyModel = reloaded.ToWorldModel();
+        legacyModel.Players[0].Inventory.Powerups.Clear();
+        legacyModel.Players[0].Inventory.Items.Add(new Helion.Models.InventoryItemModel { Name = "TestCooldownGiver", Amount = 1 });
+        legacyModel.Players[0].Inventory.Items.Add(new Helion.Models.InventoryItemModel { Name = "TestDirectCustomPower", Amount = 1 });
+
+        var recovered = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(CustomPowerupTimersStackExpireRefreshAndRecoverOrphanedSaves) + "_Legacy",
+            _ => { },
+            IWadType.Doom2,
+            worldModel: legacyModel,
+            cacheWorld: false,
+            onBeforeInit: LoadDecorate);
+
+        recovered.Player.Inventory.CheckInventory("TestCooldownGiver").Should().Be(0,
+            "legacy savegames with an orphaned PowerupGiver and no active PowerupBase must clear it on load");
+        recovered.Player.Inventory.CheckInventory("TestDirectCustomPower").Should().Be(0,
+            "legacy savegames with an orphaned Powerup and no active PowerupBase must clear it on load");
+    }
+
+    [Fact(DisplayName = "ZScript: LineTracer, LineTrace, SetOrigin, A_FireProjectile, A_ThrowGrenade, and rail floor puffs preserve downward aiming")]
+    public void DownwardAimingLineTracerSetOriginFireProjectileAndThrowGrenade()
+    {
+        const string zscript = """
+            version "4.10"
+
+            class TestDownwardTracer : LineTracer
+            {
+                override ETraceStatus TraceCallback()
+                {
+                    return TRACE_Stop;
+                }
+            }
+
+            class TestDownwardProbe : Actor
+            {
+                int lastHitType;
+                double lastHitX;
+                double lastHitY;
+                double lastHitZ;
+                double lastDist;
+
+                Default
+                {
+                    +NOINTERACTION;
+                    +NOGRAVITY;
+                    Radius 1;
+                    Height 2;
+                }
+
+                void RunTrace(double dirX, double dirY, double dirZ, double maxDist)
+                {
+                    let tr = new("TestDownwardTracer");
+                    tr.Trace(pos, CurSector, (dirX, dirY, dirZ), maxDist, 0, 0xFFFFFFFF, true);
+                    lastHitType = tr.Results.HitType;
+                    lastHitX = tr.Results.HitPos.X;
+                    lastHitY = tr.Results.HitPos.Y;
+                    lastHitZ = tr.Results.HitPos.Z;
+                    lastDist = tr.Results.Distance;
+                }
+
+                void MoveViaSetOrigin(double nx, double ny, double nz)
+                {
+                    SetOrigin((nx, ny, nz), true);
+                }
+
+                States
+                {
+                Spawn:
+                    TNT1 A -1;
+                    Stop;
+                }
+            }
+
+            class TestDownwardProj : Actor
+            {
+                Default
+                {
+                    Projectile;
+                    Speed 100;
+                    Radius 2;
+                    Height 4;
+                    +NOGRAVITY;
+                }
+
+                States
+                {
+                Spawn:
+                    BAL1 A -1;
+                    Stop;
+                }
+            }
+
+            class TestThrownGrenadeActor : Actor
+            {
+                Default
+                {
+                    Projectile;
+                    Speed 12;
+                    Radius 4;
+                    Height 4;
+                    -NOGRAVITY;
+                }
+
+                States
+                {
+                Spawn:
+                    BAL1 A -1;
+                    Stop;
+                }
+            }
+
+            class TestRailFloorPuff : Actor
+            {
+                Default
+                {
+                    +NOBLOCKMAP;
+                    +NOGRAVITY;
+                    +PUFFONACTORS;
+                }
+
+                States
+                {
+                Spawn:
+                    PUFF A 20;
+                    Stop;
+                }
+            }
+
+            class TestAimWeapon : Weapon
+            {
+                Actor lastModernProj1;
+                Actor lastModernProj2;
+
+                action void FireModernDown()
+                {
+                    Actor p1, p2;
+                    [p1, p2] = A_FireProjectile("TestDownwardProj", 0, false, 0, 0, FPF_NOAUTOAIM, 10.0);
+                    invoker.lastModernProj1 = p1;
+                    invoker.lastModernProj2 = p2;
+                }
+
+                action void FireLegacyUp()
+                {
+                    A_FireCustomMissile("TestDownwardProj", 0, false, 0, 0, FPF_NOAUTOAIM, 10.0);
+                }
+
+                action void FireGrenadeDown()
+                {
+                    A_ThrowGrenade("TestThrownGrenadeActor", 0, 12, 0, 0);
+                }
+
+                action void FireFloorRail()
+                {
+                    A_RailAttack(0, 0, false, "None", "None", RGF_SILENT | RGF_NOPIERCING, 0, "TestRailFloorPuff", 0, 0, 1024);
+                }
+
+                States
+                {
+                Ready:
+                    PISG A 1 A_WeaponReady;
+                    Loop;
+                Deselect:
+                    PISG A 1 A_Lower;
+                    Loop;
+                Select:
+                    PISG A 1 A_Raise;
+                    Loop;
+                Fire:
+                    PISG A 1 FireModernDown();
+                    Goto Ready;
+                AltFire:
+                    PISG A 1 FireLegacyUp();
+                    Goto Ready;
+                }
+            }
+            """;
+
+        void LoadScript(Helion.Resources.Archives.Collection.ArchiveCollection archives)
+        {
+            archives.Definitions.AddZScriptSource(zscript, "downward_aim_test.zs");
+            archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+        }
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/dropoff.zip",
+            "dropoff.WAD",
+            "MAP01",
+            nameof(DownwardAimingLineTracerSetOriginFireProjectileAndThrowGrenade),
+            w => w.Config.Game.AutoAim.Set(false, writeToConfig: false),
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: LoadScript);
+
+        var rt = world.ZScriptRuntime!;
+        var player = world.Player;
+
+        // Find a 2-sided linedef separating an elevated ledge (floor=64) from a lower floor (floor=0)
+        // with generous open space on the lower side.
+        Helion.World.Geometry.Lines.Line? dropLine = null;
+        Helion.World.Geometry.Sectors.Sector? ledgeSector = null;
+        Helion.World.Geometry.Sectors.Sector? pitSector = null;
+        Vec2D ledgePt = Vec2D.Zero;
+        Vec2D pitPt = Vec2D.Zero;
+        Vec2D edgeMid = Vec2D.Zero;
+        double lookAngle = 0;
+
+        foreach (var line in world.Lines)
+        {
+            if (line.Back == null || line.Front.Sector == line.Back.Sector)
+                continue;
+            var sFront = line.Front.Sector;
+            var sBack = line.Back.Sector;
+            if (Math.Abs(sFront.Floor.Z - sBack.Floor.Z) < 32)
+                continue;
+
+            bool frontIsHigher = sFront.Floor.Z > sBack.Floor.Z;
+            var high = frontIsHigher ? sFront : sBack;
+            var low = frontIsHigher ? sBack : sFront;
+
+            var mid = (line.Segment.Start + line.Segment.End) * 0.5;
+            var delta = line.Segment.Delta;
+            double segLen = delta.Length();
+            if (segLen < 64)
+                continue;
+
+            // Front side of a Doom linedef lies to the right of (Start -> End).
+            var frontNorm = new Vec2D(delta.Y / segLen, -delta.X / segLen);
+            var intoPit = frontIsHigher ? -frontNorm : frontNorm;
+            var candidateLedge = mid - intoPit * 48.0;
+            var candidatePit = mid + intoPit * 128.0;
+            var candidateFarPit = mid + intoPit * 320.0;
+
+            if (world.ToSubsector(candidateLedge.X, candidateLedge.Y).Sector == high &&
+                world.ToSubsector(candidatePit.X, candidatePit.Y).Sector == low &&
+                world.ToSubsector(candidateFarPit.X, candidateFarPit.Y).Sector == low)
+            {
+                dropLine = line;
+                ledgeSector = high;
+                pitSector = low;
+                ledgePt = candidateLedge;
+                pitPt = candidatePit;
+                edgeMid = mid;
+                lookAngle = Math.Atan2(intoPit.Y, intoPit.X);
+                break;
+            }
+        }
+
+        dropLine.Should().NotBeNull("dropoff.WAD must contain an open ledge-to-pit 2-sided linedef");
+        ledgeSector!.Floor.SetZ(64);
+        ledgeSector.Ceiling.SetZ(512);
+        pitSector!.Floor.SetZ(-400);
+        pitSector.Ceiling.SetZ(512);
+
+        // Place player on the elevated ledge (floor = 64) facing out over the deep pit (floor = -400)
+        player.UnlinkFromWorld();
+        player.Position = new Vec3D(ledgePt.X, ledgePt.Y, 64);
+        player.PrevPosition = player.Position;
+        world.Link(player);
+        player.Sector.Should().BeSameAs(ledgeSector);
+        player.AngleRadians = lookAngle;
+
+        static Helion.ZScript.Runtime.ZScriptValue GetField(Helion.ZScript.Runtime.ZScriptObject obj, string name) =>
+            obj.GetScriptField(obj.Class.FindField(name)!);
+
+        var probeDef = world.EntityManager.DefinitionComposer.GetByName("TestDownwardProbe")!;
+
+        // 1. LineTracer.Trace starting inside the pit (Z = -20, below player.Sector.Floor.Z = 64) must use
+        //    its own CurSector (pitSector, floor = -400) and NOT falsely collide with player.Sector.Floor.Z = 64.
+        var pitProbe = world.EntityManager.Create(probeDef, new Vec3D(pitPt.X, pitPt.Y, -20), 0, lookAngle, 0, default)!;
+        pitProbe.Sector.Should().BeSameAs(pitSector);
+        var pitProbeObj = rt.GetOrWrapEntity(pitProbe);
+        var runTraceMethod = pitProbeObj.Class.FindMethod("RunTrace")!;
+        double pitchDown30 = -30.0 * Math.PI / 180.0;
+        var dir30 = Vec3D.UnitSphere(lookAngle, pitchDown30);
+        rt.Vm.InvokeMethod(runTraceMethod, pitProbeObj, [
+            Helion.ZScript.Runtime.ZScriptValue.FromFloat(dir30.X),
+            Helion.ZScript.Runtime.ZScriptValue.FromFloat(dir30.Y),
+            Helion.ZScript.Runtime.ZScriptValue.FromFloat(dir30.Z),
+            Helion.ZScript.Runtime.ZScriptValue.FromFloat(160.0)
+        ]);
+        GetField(pitProbeObj, "lastHitType").AsInt().Should().Be(0,
+            "LineTracer.Trace inside a deep lower sector must not collide with world.Player.Sector.Floor.Z");
+        GetField(pitProbeObj, "lastHitZ").AsDouble().Should().BeApproximately(-20.0 + dir30.Z * 160.0, 1.0);
+
+        // 2. LineTracer.Trace crossing a 2-sided linedef at steep -60 deg must hit the pit floor at exact
+        //    horizDist = (startZ - floorZ) / tan(60 deg) (verifying both final-sector floor hit and steep pitch).
+        var edgeStartPt = edgeMid - (pitPt - edgeMid).Unit() * 16.0;
+        var ledgeProbe = world.EntityManager.Create(probeDef, new Vec3D(edgeStartPt.X, edgeStartPt.Y, 120), 0, lookAngle, 0, default)!;
+        var ledgeProbeObj = rt.GetOrWrapEntity(ledgeProbe);
+        double pitchDown60 = -60.0 * Math.PI / 180.0;
+        var dir60 = Vec3D.UnitSphere(lookAngle, pitchDown60);
+        rt.Vm.InvokeMethod(runTraceMethod, ledgeProbeObj, [
+            Helion.ZScript.Runtime.ZScriptValue.FromFloat(dir60.X),
+            Helion.ZScript.Runtime.ZScriptValue.FromFloat(dir60.Y),
+            Helion.ZScript.Runtime.ZScriptValue.FromFloat(dir60.Z),
+            Helion.ZScript.Runtime.ZScriptValue.FromFloat(800.0)
+        ]);
+        GetField(ledgeProbeObj, "lastHitType").AsInt().Should().Be(1,
+            "steep downward trace crossing a 2-sided linedef into a lower sector must report TRACE_HitFloor");
+        double hitX = GetField(ledgeProbeObj, "lastHitX").AsDouble();
+        double hitY = GetField(ledgeProbeObj, "lastHitY").AsDouble();
+        double hitZ = GetField(ledgeProbeObj, "lastHitZ").AsDouble();
+        hitZ.Should().BeApproximately(-400.0, 2.0);
+        double expectedHoriz = (120.0 - (-400.0)) / Math.Tan(60.0 * Math.PI / 180.0);
+        edgeStartPt.Distance(new Vec2D(hitX, hitY)).Should().BeApproximately(expectedHoriz, 3.0,
+            "ExecuteWorldTrace must use 2D horizDist and exact tanPitch so steep -60 deg rays do not suffer 1/cos(pitch) distortion");
+
+        // 3. Actor.SetOrigin on a downward-moving projectile landing on the ledge/pit linedef seam must NOT
+        //    clamp Position.Z up to HighestFloorZ (64) or zero Velocity.Z.
+        var projDef = world.EntityManager.DefinitionComposer.GetByName("TestDownwardProj")!;
+        var movingProj = world.EntityManager.Create(projDef, new Vec3D(pitPt.X, pitPt.Y, -50), 0, lookAngle, 0, default)!;
+        var expectedVel = Vec3D.UnitSphere(lookAngle, -15.0 * Math.PI / 180.0) * 320.0;
+        movingProj.Velocity = expectedVel;
+        world.PhysicsManager.SetOriginFast(movingProj, new Vec3D(edgeMid.X, edgeMid.Y, -50.0), moving: true);
+        movingProj.Position.Z.Should().BeApproximately(-50.0, 0.01,
+            "SetOrigin must match GZDoom AActor::SetOrigin and never clamp Position.Z up to an adjacent sector's HighestFloorZ");
+        movingProj.Velocity.Z.Should().BeApproximately(expectedVel.Z, 0.01,
+            "SetOrigin must never zero Velocity.Z when crossing a raised sector seam");
+
+        // 4. A_FireProjectile returns [proj, proj], sets projectile.PitchRadians, and treats +pitch as DOWN,
+        //    while legacy A_FireCustomMissile treats +pitch as UP.
+        var wepDef = world.EntityManager.DefinitionComposer.GetByName("TestAimWeapon")!;
+        player.GiveItem(wepDef, null);
+        var aimWep = player.Inventory.Weapons.GetWeapon("TestAimWeapon")!;
+        player.Weapon = aimWep;
+        player.AnimationWeapon = aimWep;
+        player.PendingWeapon = null;
+        aimWep.FrameState.SetState(player, aimWep.Definition, "Ready", warn: false);
+
+        player.PitchRadians = -20.0 * Math.PI / 180.0;
+        var playerObj = rt.GetOrWrapEntity(player);
+        var wepObj = rt.FindScriptInventory(player, "TestAimWeapon")!;
+        wepObj.Should().NotBeNull();
+
+        // Modern A_FireProjectile(..., pitch: +10.0) -> -20 - 10 = -30 deg
+        rt.Vm.InvokeMethod(wepObj.Class.FindMethod("FireModernDown")!, playerObj, [], invoker: wepObj);
+        var p1Obj = GetField(wepObj, "lastModernProj1").RefVal as Helion.ZScript.Runtime.ZScriptObject;
+        var p2Obj = GetField(wepObj, "lastModernProj2").RefVal as Helion.ZScript.Runtime.ZScriptObject;
+        p1Obj.Should().NotBeNull();
+        p2Obj.Should().NotBeNull("PB_FireBullets relies on the second return value (p2) of A_FireProjectile");
+        var modernProj = (Entity)p2Obj!.NativeHost!;
+        modernProj.PitchRadians.Should().BeApproximately(-30.0 * Math.PI / 180.0, 0.01,
+            "FireProjectile must initialize projectile.PitchRadians and A_FireProjectile +pitch must aim downward");
+        double modernVelPitch = Math.Atan2(modernProj.Velocity.Z, modernProj.Velocity.XY.Length());
+        modernVelPitch.Should().BeApproximately(-30.0 * Math.PI / 180.0, 0.01);
+        world.EntityManager.Destroy(modernProj);
+
+        // Legacy A_FireCustomMissile(..., pitch: +10.0) -> -20 + 10 = -10 deg
+        rt.Vm.InvokeMethod(wepObj.Class.FindMethod("FireLegacyUp")!, playerObj, [], invoker: wepObj);
+        Entity? legacyProj = null;
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            if (!e.IsDisposed && e.Definition == projDef && e != movingProj)
+                legacyProj = e;
+        legacyProj.Should().NotBeNull();
+        double legacyVelPitch = Math.Atan2(legacyProj!.Velocity.Z, legacyProj.Velocity.XY.Length());
+        legacyVelPitch.Should().BeApproximately(-10.0 * Math.PI / 180.0, 0.01,
+            "legacy A_FireCustomMissile +pitch must continue to aim upward");
+
+        // 5. A_ThrowGrenade respects player downward pitch instead of throwing horizontally.
+        player.PitchRadians = -35.0 * Math.PI / 180.0;
+        rt.Vm.InvokeMethod(wepObj.Class.FindMethod("FireGrenadeDown")!, playerObj, [], invoker: wepObj);
+        Entity? grenade = null;
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            if (!e.IsDisposed && e.Definition.Name == "TestThrownGrenadeActor")
+                grenade = e;
+        grenade.Should().NotBeNull();
+        grenade!.Velocity.Z.Should().BeLessThan(-5.0,
+            "A_ThrowGrenade must incorporate the thrower's downward pitch");
+
+        // 6. A_RailAttack hitting the current sector's floor (no linedef crossed) still spawns its custom puff.
+        player.PitchRadians = -65.0 * Math.PI / 180.0;
+        rt.Vm.InvokeMethod(wepObj.Class.FindMethod("FireFloorRail")!, playerObj, [], invoker: wepObj);
+        Entity? floorPuff = null;
+        for (var e = world.EntityManager.Head; e != null; e = e.Next)
+            if (!e.IsDisposed && e.Definition.Name == "TestRailFloorPuff")
+                floorPuff = e;
+        floorPuff.Should().NotBeNull("A_RailAttack hitting a sector floor with no crossed linedef must spawn its custom puff");
+        floorPuff!.Position.Z.Should().BeApproximately(64.0, 4.0);
+    }
+
+    [Fact(DisplayName = "ZScript: Stationary damaging FastProjectile puff spawned by 0-damage A_RailAttack collides and deals damage like GZDoom")]
+    public void StationaryDamagingFastProjectileRailPuffCollidesAndDealsDamageLikeGZDoom()
+    {
+        const string decorate = """
+            Actor TestFastPuff : FastProjectile
+            {
+                Radius 10
+                Height 2
+                Speed 200
+                Damage 30
+                DamageType "Blackhole"
+                -NOBLOCKMAP
+                +ALWAYSPUFF
+                States
+                {
+                Spawn:
+                    BAL1 A 2
+                XDeath:
+                    BAL1 B 4
+                    Stop
+                Death:
+                    BAL1 C 4
+                    Stop
+                }
+            }
+
+            Actor TestNoBloodTarget
+            {
+                Health 1000
+                Radius 20
+                Height 56
+                +SOLID
+                +SHOOTABLE
+                +NOBLOOD
+                States
+                {
+                Spawn:
+                    TROO A -1
+                    Stop
+                }
+            }
+
+            Actor TestFastPuffRailWeapon : Weapon
+            {
+                States
+                {
+                Ready:
+                    PISG A 1 A_WeaponReady
+                    Loop
+                Deselect:
+                    PISG A 1 A_Lower
+                    Loop
+                Select:
+                    PISG A 1 A_Raise
+                    Loop
+                Fire:
+                    PISG A 1 A_RailAttack(0, 0, 0, "None", "None", RGF_SILENT | RGF_NOPIERCING | RGF_EXPLICITANGLE, 0, "TestFastPuff", 0, 0, 2000)
+                    PISG B 8
+                    Goto Ready
+                }
+            }
+            """;
+
+        void LoadDecorate(Helion.Resources.Archives.Collection.ArchiveCollection archives)
+        {
+            archives.Definitions.Decorate.AddDecorateDefinitions(
+                new InMemoryTextEntry("fast_puff_rail_test.dec", decorate));
+        }
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(StationaryDamagingFastProjectileRailPuffCollidesAndDealsDamageLikeGZDoom),
+            w => w.Config.Game.AutoAim.Set(false, writeToConfig: false),
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: LoadDecorate);
+
+        var player = world.Player;
+        var composer = world.EntityManager.DefinitionComposer;
+
+        var wepDef = composer.GetByName("TestFastPuffRailWeapon")!;
+        player.GiveItem(wepDef, null);
+        var wep = player.Inventory.Weapons.GetWeapon("TestFastPuffRailWeapon")!;
+        player.Weapon = wep;
+        player.AnimationWeapon = wep;
+        player.PendingWeapon = null;
+        wep.FrameState.SetState(player, wep.Definition, "Ready", warn: false);
+
+        // 1. Bleeding target (BaronOfHell, 1000 HP) directly ahead of player
+        var baronDef = composer.GetByName("BaronOfHell")!;
+        Vec3D targetPos = player.Position + new Vec3D(Math.Cos(player.AngleRadians) * 192, Math.Sin(player.AngleRadians) * 192, 0);
+        var baron = world.EntityManager.Create(baronDef, targetPos, 0, player.AngleRadians + Math.PI, 0, default)!;
+        baron.Flags.SetDormant(); // keep stationary for aiming, then clear dormant before firing
+        baron.Flags.ClearDormant();
+        baron.Health = 1000;
+        int playerHpBefore = player.Health;
+
+        player.PitchRadians = 0;
+        player.TickCommand.Clear();
+        player.TickCommand.Add(Helion.World.Entities.Players.TickCommands.Attack);
+        world.Tick();
+
+        // Advance 6 ticks so FastProjectile.Tick runs MinVel collision, explodes once, and finishes XDeath
+        int hpAfterTick2 = 0;
+        for (int t = 0; t < 6; t++)
+        {
+            player.TickCommand.Clear();
+            world.Tick();
+            if (t == 1)
+                hpAfterTick2 = baron.Health;
+        }
+
+        int dealtToBaron = 1000 - baron.Health;
+        dealtToBaron.Should().BeInRange(30, 240,
+            "0-damage A_RailAttack spawning a Damage 30 FastProjectile puff must deal 30*(1..8) damage on contact like GZDoom");
+        baron.Health.Should().Be(hpAfterTick2,
+            "FastProjectile puff must clear MF_MISSILE on impact and deal damage only once");
+        player.Health.Should().Be(playerHpBefore, "puff must credit shooter as owner and never harm the player");
+
+        world.EntityManager.Destroy(baron);
+
+        // 2. Non-bleeding (+NOBLOOD) shootable target
+        var noBloodDef = composer.GetByName("TestNoBloodTarget")!;
+        var noBlood = world.EntityManager.Create(noBloodDef, targetPos, 0, 0, 0, default)!;
+        noBlood.Health = 1000;
+
+        for (int t = 0; t < 6; t++)
+        {
+            player.TickCommand.Clear();
+            world.Tick();
+        }
+        player.TickCommand.Clear();
+        player.TickCommand.Add(Helion.World.Entities.Players.TickCommands.Attack);
+        world.Tick();
+        for (int t = 0; t < 6; t++)
+        {
+            player.TickCommand.Clear();
+            world.Tick();
+        }
+
+        int dealtToNoBlood = 1000 - noBlood.Health;
+        dealtToNoBlood.Should().BeInRange(30, 240,
+            "0-damage A_RailAttack with a FastProjectile puff must also damage +NOBLOOD targets");
+    }
+
+    [Fact(DisplayName = "A_RailAttack honors spawnclass trail, color=none suppression, duration, and RGF_NOPIERCING endpoint")]
+    public void RailAttackTrailHonorsSpawnClassColorNoneDurationAndNoPiercingEndpoint()
+    {
+        const string decorate = """
+            Actor TestRailTrailDot
+            {
+                RenderStyle Add
+                Alpha 0.05
+                XScale 0.25
+                YScale 0.25
+                States
+                {
+                Spawn:
+                    TNT1 A 0
+                    Goto Death
+                Death:
+                    TNT1 A 0
+                    BAL1 A 1 BRIGHT
+                    Stop
+                }
+            }
+
+            Actor TestRailWeaponNone : Weapon
+            {
+                Weapon.SlotNumber 4
+                States
+                {
+                Ready:
+                    PISG A 1 A_WeaponReady
+                    Loop
+                Fire:
+                    PISG A 1 A_RailAttack(10, 0, 0, none, none, RGF_SILENT|RGF_NOPIERCING, 0, "BulletPuff", 0, 0, 1024, 0, 1, 1.0, none, 0)
+                    PISG A 4
+                    Goto Ready
+                Select:
+                    PISG A 1 A_Raise
+                    Loop
+                Deselect:
+                    PISG A 1 A_Lower
+                    Loop
+                }
+            }
+
+            Actor TestRailWeaponSpawnClass : Weapon
+            {
+                Weapon.SlotNumber 5
+                States
+                {
+                Ready:
+                    PISG A 1 A_WeaponReady
+                    Loop
+                Fire:
+                    PISG A 1 A_RailAttack(10, -5, 0, none, none, RGF_SILENT|RGF_NOPIERCING|RGF_EXPLICITANGLE, 0, "BulletPuff", 0, 0, 1024, 0, 1, 1.0, "TestRailTrailDot", 0)
+                    PISG A 4
+                    Goto Ready
+                Select:
+                    PISG A 1 A_Raise
+                    Loop
+                Deselect:
+                    PISG A 1 A_Lower
+                    Loop
+                }
+            }
+
+            Actor TestRailWeaponColored : Weapon
+            {
+                Weapon.SlotNumber 6
+                States
+                {
+                Ready:
+                    PISG A 1 A_WeaponReady
+                    Loop
+                Fire:
+                    PISG A 1 A_RailAttack(10, 0, 0, "Red", "Yellow", RGF_SILENT|RGF_NOPIERCING, 0, "BulletPuff", 0, 0, 1024, 10, 1, 1.0, none, 0)
+                    PISG A 4
+                    Goto Ready
+                Select:
+                    PISG A 1 A_Raise
+                    Loop
+                Deselect:
+                    PISG A 1 A_Lower
+                    Loop
+                }
+            }
+            """;
+
+        void LoadDecorate(Helion.Resources.Archives.Collection.ArchiveCollection archives)
+        {
+            var spriteImg = new Helion.Graphics.Image(16, 16, Helion.Graphics.ImageType.Argb, (8, 8), Helion.Resources.ResourceNamespace.Sprites);
+            spriteImg.Fill(Helion.Graphics.Color.Red);
+            archives.ImageRetriever.Add("BAL1A0", Helion.Resources.ResourceNamespace.Sprites, spriteImg);
+            archives.Definitions.Decorate.AddDecorateDefinitions(
+                new InMemoryTextEntry("rail_trail_test.dec", decorate));
+        }
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(RailAttackTrailHonorsSpawnClassColorNoneDurationAndNoPiercingEndpoint),
+            w => w.Config.Game.AutoAim.Set(false, writeToConfig: false),
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: LoadDecorate);
+
+        var player = world.Player;
+        var composer = world.EntityManager.DefinitionComposer;
+
+        void Equip(string name)
+        {
+            var def = composer.GetByName(name)!;
+            player.GiveItem(def, null);
+            var wep = player.Inventory.Weapons.GetWeapon(name)!;
+            player.Weapon = wep;
+            player.AnimationWeapon = wep;
+            player.PendingWeapon = null;
+            wep.FrameState.SetState(player, wep.Definition, "Ready", warn: false);
+        }
+
+        // Place a Baron 160 units ahead so RGF_NOPIERCING rails stop on the Baron.
+        var baronDef = composer.GetByName("BaronOfHell")!;
+        Vec3D targetPos = player.Position + new Vec3D(Math.Cos(player.AngleRadians) * 160, Math.Sin(player.AngleRadians) * 160, 0);
+        var baron = world.EntityManager.Create(baronDef, targetPos, 0, player.AngleRadians + Math.PI, 0, default)!;
+        baron.Health = 1000;
+        player.PitchRadians = 0;
+
+        // 1. color1=none, color2=none, spawnclass=none -> deals damage, draws neither GL tracer nor particles.
+        Equip("TestRailWeaponNone");
+        player.TickCommand.Clear();
+        player.TickCommand.Add(Helion.World.Entities.Players.TickCommands.Attack);
+        world.Tick();
+
+        baron.Health.Should().BeLessThan(1000, "invisible rail attack must still hit and damage target");
+        player.Tracers.Tracers.Count.Should().Be(0, "none/none/none must not draw a fallback blue GL rail line");
+        world.Particles.ActiveParticles.Length.Should().Be(0, "none/none/none must not spawn trail particles");
+
+        // 2. color1=none, color2=none, spawnclass=TestRailTrailDot -> spawns BAL1A0 particles stopping at Baron, no GL line.
+        Equip("TestRailWeaponSpawnClass");
+        player.TickCommand.Clear();
+        player.TickCommand.Add(Helion.World.Entities.Players.TickCommands.Attack);
+        world.Tick();
+
+        player.Tracers.Tracers.Count.Should().Be(0, "spawnclass rail must suppress the fallback GL rail line");
+        var particles = world.Particles.ActiveParticles;
+        particles.Length.Should().BeGreaterThan(5, "spawnclass trail must emit textured particles along the ray");
+        double maxDistFromPlayer = 0;
+        double minDistFromPlayer = double.MaxValue;
+        for (int i = 0; i < particles.Length; i++)
+        {
+            particles[i].TextureName.Should().Be("BAL1A0");
+            particles[i].UseSpriteOffsets.Should().BeTrue(
+                "rail spawnclass trail particles must preserve actor sprite offsets (e.g. CPSQB0's (0,0) offset matching ChexRifle's spawnofs_xy=-5)");
+            double d = player.Position.XY.Distance(new Vec2D(particles[i].Position.X, particles[i].Position.Y));
+            if (d > maxDistFromPlayer) maxDistFromPlayer = d;
+            if (d < minDistFromPlayer) minDistFromPlayer = d;
+        }
+        minDistFromPlayer.Should().BeGreaterThanOrEqualTo(player.Radius - 1.0,
+            "player rail trail must start forward of the player camera rather than clipping beside the player");
+        maxDistFromPlayer.Should().BeLessThanOrEqualTo(160.0 + baron.Radius + 4.0,
+            "RGF_NOPIERCING rail trail must stop at the hit Baron rather than continuing past it");
+
+        // Lifetime is 1 tic: particles expire on next tick.
+        player.TickCommand.Clear();
+        world.Tick();
+        world.Particles.ActiveParticles.Length.Should().Be(0, "1-tic spawnclass trail particles must expire on the next tick");
+
+        // 3. Explicit color + duration=10 -> emits GL rail tracer with Ticks==10 stopping at Baron and starting forward of player.
+        Equip("TestRailWeaponColored");
+        player.TickCommand.Clear();
+        player.TickCommand.Add(Helion.World.Entities.Players.TickCommands.Attack);
+        world.Tick();
+
+        player.Tracers.Tracers.Count.Should().Be(1);
+        var tracer = player.Tracers.Tracers.First!.Value;
+        tracer.Ticks.Should().Be(10, "explicit rail duration must be honored instead of hardcoded 35 tics");
+        tracer.Segs.Count.Should().Be(1);
+        double tracerStartDist = player.Position.XY.Distance(tracer.Segs[0].Start.XY);
+        double tracerEndDist = player.Position.XY.Distance(tracer.Segs[0].End.XY);
+        tracerStartDist.Should().BeGreaterThanOrEqualTo(player.Radius - 1.0);
+        tracerEndDist.Should().BeLessThanOrEqualTo(160.0 + baron.Radius + 4.0);
     }
 
     private sealed class InMemoryTextEntry(string path, string content)

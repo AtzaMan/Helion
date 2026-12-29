@@ -323,12 +323,12 @@ public class ZScriptPerformanceOptimizationTests
         player.Inventory.Add(clipDef, 20);
         var clip1 = rt.FindScriptInventory(player, "Clip");
         clip1.Should().NotBeNull();
-        int amt1 = (clip1!.NativeHost as ZScriptAttachedInventory)!.Amount;
+        int amt1 = (clip1!.NativeHost as ZScriptPlayerAmmoProxy)!.Amount;
 
         player.Inventory.Add(clipDef, 15);
         var clip2 = rt.FindScriptInventory(player, "Clip");
         ReferenceEquals(clip1, clip2).Should().BeTrue("player ammo proxy should be reused across HUD frames");
-        (clip2!.NativeHost as ZScriptAttachedInventory)!.Amount.Should().Be(amt1 + 15);
+        (clip2!.NativeHost as ZScriptPlayerAmmoProxy)!.Amount.Should().Be(amt1 + 15);
     }
 
     [Fact(DisplayName = "ZScript zero-arg A_LookEx and A_Chase state actions bind directly to native fast actions with SlowTick flags")]
@@ -2221,6 +2221,1686 @@ public class ZScriptPerformanceOptimizationTests
         rt.TryGetTextureName(texHandle, out string texName).Should().BeTrue();
         texName.Should().BeEquivalentTo("TROOA1");
         rt.TryGetTextureName(-1, out _).Should().BeFalse();
+    }
+
+    [Fact(DisplayName = "Built-in Null state label jumps destroy actors while expression-form A_CheckFloor(null) does not")]
+    public void NullStateLabelJumpDestroysActorAndPreservesExpressionCheckFloor()
+    {
+        const string decorate = """
+            ACTOR NullJumpSpark
+            {
+                +NOINTERACTION
+                +NOGRAVITY
+                Scale 0.25
+                States
+                {
+                Spawn:
+                    TNT1 A 1 A_SetScale(ScaleX - 0.1)
+                    TNT1 A 0 A_JumpIf(ScaleX <= 0.1, "NULL")
+                    Loop
+                }
+            }
+
+            ACTOR MasterHealthNullWatcher
+            {
+                +NOINTERACTION
+                +NOGRAVITY
+                States
+                {
+                Spawn:
+                    TNT1 A 1 A_JumpIfHealthLower(1, "Null", AAPTR_MASTER)
+                    Loop
+                }
+            }
+            """;
+
+        const string zscript = """
+            version "4.14"
+
+            class CheckFloorNullTester : Actor
+            {
+                bool sawFloor;
+                Default { Radius 16; Height 32; }
+                States
+                {
+                Spawn:
+                    TROO A 1 NoDelay { sawFloor = (A_CheckFloor("null") != null); }
+                    TROO A -1;
+                    Stop;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(NullStateLabelJumpDestroysActorAndPreservesExpressionCheckFloor),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.Decorate.AddDecorateDefinitions(new InlineTextEntry("DECORATE", decorate));
+                archives.Definitions.AddZScriptSource(zscript, "null_label_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        var spark = world.EntityManager.Create("NullJumpSpark", world.Player.Position)!;
+        var master = world.EntityManager.Create("DoomImp", world.Player.Position + new Vec3D(128, 0, 0))!;
+        var watcher = world.EntityManager.Create("MasterHealthNullWatcher", master.Position)!;
+        watcher.SetMaster(master);
+        var floorTester = world.EntityManager.Create("CheckFloorNullTester", world.Player.Position + new Vec3D(64, 0, 0))!;
+
+        for (int i = 0; i < 6; i++)
+            world.Tick();
+
+        spark.IsDisposed.Should().BeTrue("A_JumpIf(..., \"NULL\") must jump to the built-in Null state and destroy the actor");
+        watcher.IsDisposed.Should().BeFalse("watcher should stay alive while master has positive health");
+        floorTester.IsDisposed.Should().BeFalse("expression-form A_CheckFloor(\"null\") must not destroy the actor");
+        var ftInst = rt.GetOrWrapEntity(floorTester);
+        ftInst.GetScriptField(ftInst.Class.FindField("sawFloor")!).AsBool()
+            .Should().BeTrue("expression-form A_CheckFloor(\"null\") must return non-null when grounded");
+
+        master.Health = 0;
+        for (int i = 0; i < 3; i++)
+            world.Tick();
+
+        watcher.IsDisposed.Should().BeTrue("A_JumpIfHealthLower(1, \"Null\", AAPTR_MASTER) must destroy watcher when master dies");
+    }
+
+    [Fact(DisplayName = "Count-only ThinkerIterator lowering, custom stat LiveCount, and pooled BlockThingsIterator match exact semantics")]
+    public void CountOnlyThinkerIteratorLoweringAndBlockThingsLazyEnumeratorMatchExactSemantics()
+    {
+        const string script = """
+            version "4.14"
+
+            class StatBucketMarkerA : Actor
+            {
+                override void BeginPlay()
+                {
+                    Super.BeginPlay();
+                    ChangeStatNum(120);
+                }
+                States { Spawn: TROO A -1; Stop; }
+            }
+
+            class StatBucketMarkerB : Actor
+            {
+                override void BeginPlay()
+                {
+                    Super.BeginPlay();
+                    ChangeStatNum(120);
+                }
+                States { Spawn: TROO A -1; Stop; }
+            }
+
+            class IterLoweringHarness : Actor
+            {
+                int CountExactBase(int seed)
+                {
+                    let it = ThinkerIterator.Create("Actor", 120);
+                    Actor mo;
+                    int cnt = seed;
+                    while (mo = Actor(it.Next()))
+                    {
+                        cnt++;
+                    }
+                    return mo == null ? cnt : -999;
+                }
+
+                int CountNoCast()
+                {
+                    let it = ThinkerIterator.Create("StatBucketMarkerA", 120);
+                    int cnt = 0;
+                    while (it.Next())
+                    {
+                        cnt++;
+                    }
+                    return cnt;
+                }
+
+                int CountWithStrictCastEarlyStop()
+                {
+                    let it = ThinkerIterator.Create("Actor", 120);
+                    StatBucketMarkerA mo;
+                    int cnt = 0;
+                    while (mo = StatBucketMarkerA(it.Next()))
+                    {
+                        cnt++;
+                    }
+                    return mo == null ? cnt : -999;
+                }
+
+                int CountBlockThingsAndBreak(double radius, int breakAt)
+                {
+                    let it = BlockThingsIterator.Create(self, radius);
+                    int cnt = 0;
+                    while (it.Next())
+                    {
+                        if (it.thing != null && it.thing != self)
+                        {
+                            cnt++;
+                            if (breakAt > 0 && cnt >= breakAt)
+                                break;
+                        }
+                    }
+                    return cnt;
+                }
+
+                States { Spawn: TROO A -1; Stop; }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(CountOnlyThinkerIteratorLoweringAndBlockThingsLazyEnumeratorMatchExactSemantics),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(script, "iter_lowering_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        var origin = world.Player.Position;
+        var a1 = world.EntityManager.Create("StatBucketMarkerA", origin + new Vec3D(32, 0, 0))!;
+        var a2 = world.EntityManager.Create("StatBucketMarkerA", origin + new Vec3D(48, 0, 0))!;
+        var b1 = world.EntityManager.Create("StatBucketMarkerB", origin + new Vec3D(64, 0, 0))!;
+        var a3 = world.EntityManager.Create("StatBucketMarkerA", origin + new Vec3D(80, 0, 0))!;
+        var harness = world.EntityManager.Create("IterLoweringHarness", origin + new Vec3D(16, 0, 0))!;
+        var inst = rt.GetOrWrapEntity(harness);
+
+        var mBase = inst.Class.FindMethod("CountExactBase")!;
+        var mNoCast = inst.Class.FindMethod("CountNoCast")!;
+        var mEarlyStop = inst.Class.FindMethod("CountWithStrictCastEarlyStop")!;
+        var mBlock = inst.Class.FindMethod("CountBlockThingsAndBreak")!;
+
+        void AssertCounts(int expectedBase, int expectedA, int expectedEarlyStop, int expectedBlockAll)
+        {
+            rt.Vm.InvokeMethod(mBase, inst, [ZScriptValue.FromInt(5)]).AsInt().Should().Be(5 + expectedBase);
+            rt.Vm.InvokeMethod(mNoCast, inst, ReadOnlySpan<ZScriptValue>.Empty).AsInt().Should().Be(expectedA);
+            rt.Vm.InvokeMethod(mEarlyStop, inst, ReadOnlySpan<ZScriptValue>.Empty).AsInt()
+                .Should().Be(expectedEarlyStop, "typed cast loop must stop at the first non-matching thinker");
+            rt.Vm.InvokeMethod(mBlock, inst, [ZScriptValue.FromFloat(256.0), ZScriptValue.FromInt(0)]).AsInt()
+                .Should().BeGreaterThanOrEqualTo(expectedBlockAll);
+            rt.Vm.InvokeMethod(mBlock, inst, [ZScriptValue.FromFloat(256.0), ZScriptValue.FromInt(2)]).AsInt()
+                .Should().Be(2, "early break from pooled BlockThingsIterator must work cleanly");
+            rt.Vm.InvokeMethod(mBlock, inst, [ZScriptValue.FromFloat(256.0), ZScriptValue.FromInt(0)]).AsInt()
+                .Should().BeGreaterThanOrEqualTo(expectedBlockAll, "subsequent BlockThingsIterator must remain intact after early break");
+        }
+
+        // Interpreter pass
+        AssertCounts(expectedBase: 4, expectedA: 3, expectedEarlyStop: 2, expectedBlockAll: 4);
+
+        // Destroy one A before B -> LiveCount and early-stop count must both update immediately
+        world.EntityManager.Destroy(a1);
+        AssertCounts(expectedBase: 3, expectedA: 2, expectedEarlyStop: 1, expectedBlockAll: 3);
+
+        // JIT pass
+        ZScriptVm.EnsureJitCompiled(mBase.Bytecode!);
+        ZScriptVm.EnsureJitCompiled(mNoCast.Bytecode!);
+        ZScriptVm.EnsureJitCompiled(mEarlyStop.Bytecode!);
+        ZScriptVm.EnsureJitCompiled(mBlock.Bytecode!);
+        AssertCounts(expectedBase: 3, expectedA: 2, expectedEarlyStop: 1, expectedBlockAll: 3);
+
+        // Destroy B -> remaining two A actors are now contiguous, so early-stop sees both
+        world.EntityManager.Destroy(b1);
+        AssertCounts(expectedBase: 2, expectedA: 2, expectedEarlyStop: 2, expectedBlockAll: 2);
+        GC.KeepAlive(a2);
+        GC.KeepAlive(a3);
+    }
+
+    [Fact(DisplayName = "Cached Actor pos/vel snapshots preserve copy-on-write and EventHandler field-reader Super.Tick-skipping quiescence wakes on mutation")]
+    public void CachedActorPosVelCopyOnWriteAndEventHandlerFieldQuiescenceWake()
+    {
+        const string script = """
+            version "4.14"
+
+            class QuiesceConfigHandler : EventHandler
+            {
+                bool cheapMode;
+                override void WorldLoaded(WorldEvent e)
+                {
+                    cheapMode = true;
+                }
+                void SetCheapMode(bool val)
+                {
+                    cheapMode = val;
+                }
+            }
+
+            class CheapSkippedCasing : Actor
+            {
+                bool cachedCheap;
+                bool wokeToNormal;
+                Vector3 savedPos;
+                Vector3 savedVel;
+
+                override void Tick()
+                {
+                    let eh = QuiesceConfigHandler(EventHandler.Find("QuiesceConfigHandler"));
+                    cachedCheap = eh.cheapMode;
+                    if (!cachedCheap)
+                    {
+                        wokeToNormal = true;
+                        Super.Tick();
+                    }
+                    savedPos = pos;
+                }
+
+                double TestPosVelCow()
+                {
+                    Vector3 p1 = pos;
+                    Vector3 v1 = vel;
+                    p1.x += 100.0;
+                    v1.z += 50.0;
+                    savedPos = pos;
+                    savedVel = vel;
+                    savedPos.y += 25.0;
+                    return (p1.x - pos.x) + (v1.z - vel.z) + (savedPos.y - pos.y);
+                }
+
+                States
+                {
+                Spawn:
+                    TROO A 1;
+                    Loop;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(CachedActorPosVelCopyOnWriteAndEventHandlerFieldQuiescenceWake),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(script, "pos_cow_eh_quiesce_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+        rt.Events.RegisterHandler("QuiesceConfigHandler");
+        rt.Events.OnWorldLoaded(false);
+
+        // Spawn elevated above the floor with gravity enabled (like a casing whose floor dropped after going cheap)
+        var startPos = world.Player.Position + new Vec3D(96, 0, 48);
+        var casing = world.EntityManager.Create("CheapSkippedCasing", startPos)!;
+        casing.Velocity = new Vec3D(1.5, -2.5, 0.5);
+        var inst = rt.GetOrWrapEntity(casing);
+        var cowMethod = inst.Class.FindMethod("TestPosVelCow")!;
+
+        // 1. Copy-on-write check for cached pos/vel snapshots in interpreter and JIT
+        rt.Vm.InvokeMethod(cowMethod, inst, ReadOnlySpan<ZScriptValue>.Empty).AsDouble().Should().BeApproximately(175.0, 1e-9);
+        casing.Position.Should().Be(startPos, "mutating local/field copy of pos must not mutate actor Position");
+        casing.Velocity.Should().Be(new Vec3D(1.5, -2.5, 0.5), "mutating local copy of vel must not mutate actor Velocity");
+
+        ZScriptVm.EnsureJitCompiled(cowMethod.Bytecode!);
+        rt.Vm.InvokeMethod(cowMethod, inst, ReadOnlySpan<ZScriptValue>.Empty).AsDouble().Should().BeApproximately(175.0, 1e-9);
+        casing.Position.Should().Be(startPos);
+
+        // 2. Stationary casing with cheapMode=true skips Super.Tick(), quiesces with ScriptTickSkipsSuperTick,
+        //    parks out of ActiveTickHead, and stays suspended at startPos.Z without falling!
+        casing.Velocity = Vec3D.Zero;
+        casing.Position = startPos;
+        casing.PrevPosition = startPos;
+        casing.OnGround = false;
+        for (int i = 0; i < 10; i++)
+            world.Tick();
+
+        casing.ScriptTickQuiescent.Should().BeTrue("EventHandler field reader skipping Super.Tick() must quiesce");
+        casing.ScriptTickSkipsSuperTick.Should().BeTrue("Super.Tick()-skipping actor must record ScriptTickSkipsSuperTick");
+        casing.IsTickActive.Should().BeFalse("quiesced Super.Tick()-skipping actor must park out of ActiveTickHead");
+        casing.Position.Z.Should().BeApproximately(startPos.Z, 1e-6, "quiesced Super.Tick()-skipping actor must not run gravity/Move");
+
+        // 3. Mutating EventHandler.cheapMode -> false via ZScript must immediately wake the actor and resume Super.Tick() (gravity!)
+        var ehObj = rt.Events.FindHandler("QuiesceConfigHandler")!;
+        var setCheapMethod = ehObj.Class.FindMethod("SetCheapMode")!;
+        rt.Vm.InvokeMethod(setCheapMethod, ehObj, [ZScriptValue.FromBool(false)]);
+
+        casing.ScriptTickQuiescent.Should().BeFalse("mutating watched EventHandler field must wake quiescent actors");
+        casing.ScriptTickSkipsSuperTick.Should().BeFalse();
+        casing.IsTickActive.Should().BeTrue();
+
+        for (int i = 0; i < 6; i++)
+            world.Tick();
+
+        inst.GetScriptField(inst.Class.FindField("wokeToNormal")!).AsBool().Should().BeTrue();
+        casing.Position.Z.Should().BeLessThan(startPos.Z, "after waking and calling Super.Tick(), gravity must pull the casing down");
+    }
+
+    [Fact(DisplayName = "Master-attached companion sleep, stationary Warp, and dead ZScript corpse SlowTick wheel throttling preserve fidelity")]
+    public void MasterAttachedCompanionSleepAndStationaryWarpAndDeadCorpseSlowTickWheel()
+    {
+        const string decorate = """
+            ACTOR CompanionFollower
+            {
+                +NOINTERACTION
+                +NOGRAVITY
+                +NOBLOCKMAP
+                +NOCLIP
+                States
+                {
+                Spawn:
+                    TROO A 1 A_Warp(AAPTR_MASTER, 16, 0, 24, 0, WARPF_NOCHECKPOSITION)
+                    Loop
+                }
+            }
+            """;
+
+        const string zscript = """
+            version "4.14"
+
+            class SlowTickDeadCorpseMonster : Actor
+            {
+                int tickCount;
+                Default
+                {
+                    Monster;
+                    Health 30;
+                    Radius 20;
+                    Height 56;
+                }
+                override void Tick()
+                {
+                    Super.Tick();
+                    tickCount++;
+                }
+                States
+                {
+                Spawn:
+                    TROO A 10 A_Look;
+                    Loop;
+                See:
+                    TROO B 4 A_Chase;
+                    Loop;
+                Death:
+                    TROO H 1;
+                    TROO I -1;
+                    Stop;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(MasterAttachedCompanionSleepAndStationaryWarpAndDeadCorpseSlowTickWheel),
+            w =>
+            {
+                w.Config.SlowTick.Enabled.Set(true);
+                w.Config.SlowTick.Distance.Set(1024);
+                w.Config.SlowTick.ChaseMultiplier.Set(4);
+            },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.Decorate.AddDecorateDefinitions(new InlineTextEntry("DECORATE", decorate));
+                archives.Definitions.AddZScriptSource(zscript, "master_sleep_corpse_wheel_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        // 1. Companion follower attached to an IdleLookSleep master must park via CanSleepOnMaster
+        //    (stationary A_Warp must not reset StaticSleepTicks via ResetInterpolation!)
+        world.Player.Flags.SetNoTarget();
+        world.Tick(); // Initialize IdleLookSleep player baseline so master stays parked
+        var masterPos = world.Player.Position + new Vec3D(160, 0, 0);
+        var master = world.EntityManager.Create("DoomImp", masterPos)!;
+        master.AngleRadians = 0.0;
+        var follower = world.EntityManager.Create("CompanionFollower", masterPos)!;
+        follower.SetMaster(master);
+        world.EntityManager.AddToIdleLookSleep(master, isFar: true, rayMask: 0UL);
+
+        for (int i = 0; i < 6; i++)
+            world.Tick();
+
+        follower.Position.X.Should().BeApproximately(master.Position.X + 16.0, 1e-4);
+        follower.Position.Z.Should().BeApproximately(master.Position.Z + 24.0, 1e-4);
+        follower.IsSleepingOnMaster.Should().BeTrue("stationary A_Warp follower on IdleLookSleep master must sleep");
+        follower.IsTickActive.Should().BeFalse();
+
+        // Moving/waking the master must immediately wake the companion and warp it to the new master position
+        master.WakeForTick();
+        follower.IsSleepingOnMaster.Should().BeFalse("waking master must wake sleeping companion");
+        follower.IsTickActive.Should().BeTrue();
+        master.Position += new Vec3D(32, 0, 0);
+        world.Tick();
+        follower.Position.X.Should().BeApproximately(master.Position.X + 16.0, 1e-4);
+
+        // 2. Finished dead ZScript monster corpse must throttle into TickWheel while preserving CurrentTick == -1
+        //    (ensure entity count exceeds TickWheelEntityThreshold so allowTickWheel is enabled)
+        for (int i = 0; i < world.EntityManager.TickWheelEntityThreshold; i++)
+            world.EntityManager.Create("Clip", masterPos + new Vec3D(0, 64, 0));
+
+        var corpse = world.EntityManager.Create("SlowTickDeadCorpseMonster", masterPos + new Vec3D(64, 0, 0))!;
+        corpse.SetTarget(null);
+        world.DamageEntity(corpse, null, 100, DamageType.AlwaysApply);
+        for (int i = 0; i < 10; i++)
+            world.Tick();
+
+        corpse.IsDead().Should().BeTrue();
+        corpse.FrameState.CurrentTick.Should().Be(-1, "finished corpse must remain on -1 infinite frame");
+        corpse.IsInTickWheel.Should().BeTrue("finished dead ZScript monster corpse must throttle into TickWheel");
+
+        // Advance enough ticks to cross at least one TickWheel wake+re-park cycle and verify CurrentTick stays -1
+        var corpseInst = rt.GetOrWrapEntity(corpse);
+        var tcField = corpseInst.Class.FindField("tickCount")!;
+        int ticksBefore = corpseInst.GetScriptField(tcField).AsInt();
+        for (int i = 0; i < 24; i++)
+            world.Tick();
+        int ticksAfter = corpseInst.GetScriptField(tcField).AsInt();
+
+        corpse.FrameState.CurrentTick.Should().Be(-1, "wheel wake/reschedule must never clobber CurrentTick == -1");
+        (ticksAfter - ticksBefore).Should().BeGreaterThan(0).And.BeLessThan(8, "dead ZScript corpse should tick at throttled wheel cadence");
+    }
+
+    [Fact(DisplayName = "Ripper intersection deduplication hits once per multi-substep tic and O(1) Weapons.GetWeapon tracks add/remove/clear")]
+    public void RipperIntersectionDeduplicationHitsOncePerTicAndWeaponsGetWeaponO1()
+    {
+        const string script = """
+            version "4.14"
+
+            class ReentrantDummy : Actor
+            {
+                Default { Radius 8; Height 8; }
+                States { Spawn: TROO A 2; Stop; }
+            }
+
+            class FastRipperBolt : Actor
+            {
+                int specialHits;
+                Default
+                {
+                    Projectile;
+                    +RIPPER;
+                    Radius 4;
+                    Height 4;
+                    Speed 48;
+                    Damage 10;
+                }
+                override int SpecialMissileHit(Actor victim)
+                {
+                    specialHits++;
+                    // Trigger re-entrant physics movement while outer HandleFinalizeEntityIntersections iterates
+                    let d = Spawn("ReentrantDummy", pos);
+                    if (d != null)
+                        d.TryMove(pos.xy + (12, 0), true);
+                    return -1; // proceed with normal RipDamage
+                }
+                States
+                {
+                Spawn:
+                    BAL1 A 10;
+                    Loop;
+                Death:
+                    BAL1 C 4;
+                    Stop;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(RipperIntersectionDeduplicationHitsOncePerTicAndWeaponsGetWeaponO1),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(script, "ripper_dedup_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        // 1. High-speed ripper crossing a large shootable actor in 1 tic (multiple TryMoveXY substeps)
+        //    must invoke SpecialMissileHit + RipDamage only ONCE per tic, even with re-entrant TryMove!
+        var basePos = world.Player.Position + new Vec3D(64, 0, 0);
+        var victim = world.EntityManager.Create("BaronOfHell", basePos + new Vec3D(36, 0, 0))!;
+        victim.Health = 1000;
+        var bolt = world.EntityManager.Create("FastRipperBolt", basePos + new Vec3D(0, 0, 24))!;
+        bolt.SetOwner(world.Player);
+        bolt.Velocity = new Vec3D(48, 0, 0);
+
+        world.Tick();
+
+        var boltInst = rt.GetOrWrapEntity(bolt);
+        boltInst.GetScriptField(boltInst.Class.FindField("specialHits")!).AsInt()
+            .Should().Be(1, "multi-substep TryMoveXY must deduplicate ripper intersections to 1 hit per tic");
+        victim.Health.Should().BeLessThan(1000, "ripper damage must still be applied once");
+
+        // 2. O(1) span-based Weapons.GetWeapon must stay synchronized across Add / Remove / Clear
+        var shotgunDef = world.EntityManager.DefinitionComposer.GetByName("Shotgun")!;
+        world.Player.Inventory.Weapons.Add(shotgunDef, world.Player);
+        world.Player.Inventory.Weapons.GetWeapon("shotgun".AsSpan()).Should().NotBeNull();
+        world.Player.Inventory.Weapons.GetWeapon("SHOTGUN".AsSpan()).Should().NotBeNull();
+        world.Player.Inventory.Weapons.GetWeapon("NonExistentWeapon".AsSpan()).Should().BeNull();
+        world.Player.Inventory.Weapons.Remove("Shotgun".AsSpan());
+        world.Player.Inventory.Weapons.GetWeapon("Shotgun".AsSpan()).Should().BeNull();
+        world.Player.Inventory.Weapons.Add(shotgunDef, world.Player);
+        world.Player.Inventory.Weapons.Clear();
+        world.Player.Inventory.Weapons.GetWeapon("Shotgun".AsSpan()).Should().BeNull();
+    }
+
+    [Fact(DisplayName = "FSpawnParticleParams local struct pooling and JIT Vec2/Vec3 field peepholes spawn exact particles without stale leakage")]
+    public void PooledFSpawnParticleParamsAndJitVec3FieldPeepholesPreserveExactParticleData()
+    {
+        const string script = """
+            version "4.14"
+
+            class PooledParticleEmitter : Actor
+            {
+                Vector2 saved2D;
+
+                void EmitTextured(double vx, double vy, double vz, double accScale, int life)
+                {
+                    FSpawnParticleParams p;
+                    p.Texture = TexMan.CheckForTexture("PLAYA1");
+                    p.Color1 = "FFFFFF";
+                    p.Style = STYLE_Add;
+                    p.Flags = SPF_FULLBRIGHT;
+                    p.Vel = (vx, vy, vz);
+                    p.Accel = (p.Vel * accScale);
+                    p.StartAlpha = 0.75;
+                    p.FadeStep = 0.05;
+                    p.Size = 12.0;
+                    p.Lifetime = life;
+                    p.Pos = pos;
+                    Level.SpawnParticle(p);
+                    saved2D = (vx * 2.0, vy * 3.0);
+                }
+
+                void EmitUntextured(double vx, double vy, double vz, int life)
+                {
+                    FSpawnParticleParams p;
+                    p.Color1 = "FF0000";
+                    p.Vel = (vx, vy, vz);
+                    p.StartAlpha = 0.5;
+                    p.Size = 6.0;
+                    p.Lifetime = life;
+                    p.Pos = pos;
+                    Level.SpawnParticle(p);
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(PooledFSpawnParticleParamsAndJitVec3FieldPeepholesPreserveExactParticleData),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(script, "pooled_particle_params.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        var fspp = rt.Program.FindClass("FSpawnParticleParams")!;
+        fspp.IsStruct.Should().BeTrue();
+        fspp.IsPoolableLocalStruct().Should().BeTrue("TextureID struct field must allow local struct pooling for FSpawnParticleParams");
+
+        var emitter = world.EntityManager.Create("PooledParticleEmitter", world.Player.Position + new Vec3D(64, 32, 16))!;
+        var inst = rt.GetOrWrapEntity(emitter);
+        var emitTex = inst.Class.FindMethod("EmitTextured")!;
+        var emitUntex = inst.Class.FindMethod("EmitUntextured")!;
+
+        int pooledSpecs = 0;
+        foreach (var ins in emitTex.Bytecode!.Code)
+        {
+            if (ins.Op == VmOpcode.NewObj && ins.U16 < emitTex.Bytecode.RefConsts.Length &&
+                emitTex.Bytecode.RefConsts[ins.U16] is ZScriptPooledStructSpec)
+                pooledSpecs++;
+        }
+        pooledSpecs.Should().Be(1, "FSpawnParticleParams local struct must lower to a pooled struct slot");
+
+        // Compile both methods to CIL JIT to exercise MakeVec3/VecMulScalar/MakeVec2 -> SetFieldA peepholes
+        ZScriptVm.EnsureJitCompiled(emitTex.Bytecode);
+        ZScriptVm.EnsureJitCompiled(emitUntex.Bytecode!);
+
+        world.Particles.Clear();
+        rt.Vm.InvokeMethod(emitTex, inst, [ZScriptValue.FromFloat(2.0), ZScriptValue.FromFloat(-4.0), ZScriptValue.FromFloat(1.5), ZScriptValue.FromFloat(-0.5), ZScriptValue.FromInt(20)]);
+        // Second call reuses the same pooled struct slot without setting Texture/Accel/Flags: must not leak previous values
+        rt.Vm.InvokeMethod(emitUntex, inst, [ZScriptValue.FromFloat(-1.0), ZScriptValue.FromFloat(3.0), ZScriptValue.FromFloat(0.25), ZScriptValue.FromInt(15)]);
+
+        world.Particles.Count.Should().Be(2);
+        var p0 = world.Particles.ActiveParticles[0];
+        var p1 = world.Particles.ActiveParticles[1];
+
+        p0.Velocity.X.Should().BeApproximately(2.0f, 1e-4f);
+        p0.Velocity.Y.Should().BeApproximately(-4.0f, 1e-4f);
+        p0.Velocity.Z.Should().BeApproximately(1.5f, 1e-4f);
+        p0.Accel.X.Should().BeApproximately(-1.0f, 1e-4f);
+        p0.Accel.Y.Should().BeApproximately(2.0f, 1e-4f);
+        p0.Accel.Z.Should().BeApproximately(-0.75f, 1e-4f);
+        p0.TicsLeft.Should().Be(20);
+        p0.Fullbright.Should().BeTrue();
+
+        p1.TextureName.Should().BeNullOrEmpty("pooled FSpawnParticleParams must clear TextureID between calls");
+        p1.Velocity.X.Should().BeApproximately(-1.0f, 1e-4f);
+        p1.Velocity.Y.Should().BeApproximately(3.0f, 1e-4f);
+        p1.Velocity.Z.Should().BeApproximately(0.25f, 1e-4f);
+        p1.Accel.Should().Be(Vec3F.Zero, "pooled FSpawnParticleParams must reset Accel to zero between calls");
+        p1.Fullbright.Should().BeFalse("pooled FSpawnParticleParams must reset Flags between calls");
+        p1.TicsLeft.Should().Be(15);
+
+        var saved2D = inst.GetScriptField(inst.Class.FindField("saved2D")!).RefVal as ZScriptVec2;
+        saved2D.Should().NotBeNull();
+        saved2D!.X.Should().BeApproximately(4.0, 1e-6);
+        saved2D.Y.Should().BeApproximately(-12.0, 1e-6);
+    }
+
+    [Fact(DisplayName = "CheckReplacement cache caches pure handlers, invalidates on CVar/field/array mutations, and skips impure RNG handlers")]
+    public void CheckReplacementCacheCachesPureHandlersInvalidatesOnMutationsAndSkipsImpureHandlers()
+    {
+        const string cvarInfo = """
+            server bool test_cr_override = false;
+            """;
+
+        const string script = """
+            version "4.14"
+
+            class CrTargetA : Actor { States { Spawn: TROO A 10; Stop; } }
+            class CrTargetB : Actor { States { Spawn: SARG A 10; Stop; } }
+            class CrTargetC : Actor { States { Spawn: POSS A 10; Stop; } }
+            class CrRandomSrc : Actor { States { Spawn: HEAD A 10; Stop; } }
+            class CrUnchanged : Actor { States { Spawn: CLIP A 10; Stop; } }
+
+            class DeterministicReplaceHandler : EventHandler
+            {
+                bool useB;
+                Array<String> watched;
+
+                override void OnRegister()
+                {
+                    watched.Push("CrTargetA");
+                }
+
+                void SetUseB(bool v) { useB = v; }
+                void AddWatched(string clsName) { watched.Push(clsName); }
+
+                override void CheckReplacement(ReplaceEvent e)
+                {
+                    for (int i = 0; i < watched.Size(); i++)
+                    {
+                        class<Actor> cls = String.Format("%s", watched[i]);
+                        if (cls != null && e.Replacee == cls)
+                        {
+                            if (test_cr_override)
+                                e.Replacement = 'CrTargetC';
+                            else if (useB)
+                                e.Replacement = 'CrTargetB';
+                            else
+                                e.Replacement = 'CrTargetA';
+                            return;
+                        }
+                    }
+
+                    if (e.Replacee.GetClassName() == 'CrRandomSrc')
+                    {
+                        e.Replacement = random(0, 1) == 0 ? 'CrTargetA' : 'CrTargetB';
+                        return;
+                    }
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(CheckReplacementCacheCachesPureHandlersInvalidatesOnMutationsAndSkipsImpureHandlers),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.CVarInfo.Parse(new InlineTextEntry("CVARINFO", cvarInfo));
+                archives.Definitions.AddZScriptSource(script, "cr_cache_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        var handlerCls = rt.Program.FindClass("DeterministicReplaceHandler")!;
+        rt.Events.RegisterHandler("DeterministicReplaceHandler");
+        var handlerObj = rt.Events.FindHandler("DeterministicReplaceHandler")!;
+
+        // 1. Deterministic classes (both replaced and unchanged) must be cached
+        rt.Events.CheckReplacement("CrUnchanged").Should().BeNull();
+        rt.Events.CheckReplacement("CrTargetA").Should().Be("CrTargetA");
+
+        var cacheField = typeof(ZScriptEventManager).GetField("m_checkReplacementCache", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var cache = (System.Collections.IDictionary)cacheField.GetValue(rt.Events)!;
+        cache.Contains("CrUnchanged").Should().BeTrue();
+        (((bool Cacheable, string? Replacement))cache["CrUnchanged"]!).Cacheable.Should().BeTrue();
+        (((bool Cacheable, string? Replacement))cache["CrTargetA"]!).Cacheable.Should().BeTrue();
+
+        // 2. Impure RNG path must be marked uncacheable and execute live on every call
+        var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < 32; i++)
+        {
+            string? r = rt.Events.CheckReplacement("CrRandomSrc");
+            if (r != null) seen.Add(r);
+        }
+        (((bool Cacheable, string? Replacement))cache["CrRandomSrc"]!).Cacheable.Should().BeFalse("RNG-dependent CheckReplacement must not be cached");
+        seen.Should().Contain("CrTargetA").And.Contain("CrTargetB");
+
+        // 3. Mutating an EventHandler field must invalidate the cache immediately
+        var setUseB = handlerCls.FindMethod("SetUseB")!;
+        ZScriptVm.EnsureJitCompiled(setUseB.Bytecode!);
+        rt.Vm.InvokeMethod(setUseB, handlerObj, [ZScriptValue.FromBool(true)]);
+        rt.Events.CheckReplacement("CrTargetA").Should().Be("CrTargetB", "mutating EventHandler field must invalidate CheckReplacement cache");
+
+        // 4. Mutating a server CVar must invalidate the cache immediately
+        rt.TryGetCVar("test_cr_override", out var cv).Should().BeTrue();
+        cv.SetBool(true);
+        rt.Events.CheckReplacement("CrTargetA").Should().Be("CrTargetC", "changing CVar must invalidate CheckReplacement cache");
+        cv.SetBool(false);
+        rt.Events.CheckReplacement("CrTargetA").Should().Be("CrTargetB");
+
+        // 5. Mutating an EventHandler dynamic array must invalidate the cache immediately
+        rt.Events.CheckReplacement("CrUnchanged").Should().BeNull();
+        var addWatched = handlerCls.FindMethod("AddWatched")!;
+        ZScriptVm.EnsureJitCompiled(addWatched.Bytecode!);
+        rt.Vm.InvokeMethod(addWatched, handlerObj, [ZScriptValue.FromString("CrUnchanged")]);
+        rt.Events.CheckReplacement("CrUnchanged").Should().Be("CrTargetB", "pushing to EventHandler array must invalidate CheckReplacement cache");
+    }
+
+    [Fact(DisplayName = "+NOINTERACTION without +NOCLIP/+NOGRAVITY and +NOCLIP +NOBLOCKMAP fast paths preserve exact movement and floor hits")]
+    public void NoInteractionAndNoClipNoBlockmapFastPathsPreserveMovementAndGravitySemantics()
+    {
+        const string decorate = """
+            ACTOR NoInteractSmoke
+            {
+                Radius 4
+                Height 4
+                Speed 6
+                +MISSILE
+                +NOBLOCKMAP
+                +NOINTERACTION
+                -NOGRAVITY
+                -NOCLIP
+                States
+                {
+                Spawn:
+                    PLAY A 20
+                    Stop
+                }
+            }
+
+            ACTOR NoClipBloodTrail
+            {
+                Radius 4
+                Height 4
+                Speed 4
+                Gravity 0.8
+                +MISSILE
+                +NOBLOCKMAP
+                +NOCLIP
+                -NOGRAVITY
+                States
+                {
+                Spawn:
+                    PLAY A 40
+                    Stop
+                Death:
+                    PLAY B 10
+                    Stop
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(NoInteractionAndNoClipNoBlockmapFastPathsPreserveMovementAndGravitySemantics),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.Decorate.AddDecorateDefinitions(new InlineTextEntry("DECORATE", decorate));
+            });
+
+        var pPos = world.Player.Position;
+
+        // 1. +NOINTERACTION +NOBLOCKMAP (even with -NOCLIP -NOGRAVITY) must move linearly without gravity in Move and FireProjectile
+        var smokeDef = world.EntityManager.DefinitionComposer.GetByName("NoInteractSmoke")!;
+        var smoke = world.FireProjectile(world.Player, 0.0, 0.0, 0.0, false, smokeDef, out _, spawnPosOverride: pPos + new Vec3D(32, 0, 40))!;
+        smoke.Should().NotBeNull();
+        double startX = smoke.Position.X;
+        double startZ = smoke.Position.Z;
+        smoke.Velocity = new Vec3D(6.0, 0.0, 0.0);
+        for (int i = 0; i < 4; i++)
+            world.Tick();
+
+        smoke.IsDisposed.Should().BeFalse();
+        smoke.Position.X.Should().BeApproximately(startX + 24.0, 1e-4, "+NOINTERACTION must advance linearly without collision");
+        smoke.Position.Z.Should().BeApproximately(startZ, 1e-4, "+NOINTERACTION must ignore gravity even when -NOGRAVITY is set");
+
+        // 2. +NOCLIP +NOBLOCKMAP (without +NOINTERACTION, with gravity) must move XY cleanly, fall under gravity, and hit floor
+        var trail = world.EntityManager.Create("NoClipBloodTrail", pPos + new Vec3D(32, 0, 20))!;
+        trail.Velocity = new Vec3D(3.0, 1.0, 0.0);
+        double trailStartX = trail.Position.X;
+        int initialRenderBlock = trail.RenderBlock;
+        initialRenderBlock.Should().BeGreaterThanOrEqualTo(0);
+
+        world.Tick();
+        trail.Position.X.Should().BeApproximately(trailStartX + 3.0, 1e-4);
+        trail.Velocity.Z.Should().BeLessThan(0.0, "+NOCLIP +NOBLOCKMAP with -NOGRAVITY must still accelerate downward under gravity");
+
+        // Continue ticking until it lands on the floor (per Doom/GZDoom P_ZMovement, +NOCLIP missiles clamp to floor without exploding)
+        bool landedOnFloor = false;
+        for (int i = 0; i < 30; i++)
+        {
+            world.Tick();
+            if (!trail.IsDisposed && trail.OnGround && Math.Abs(trail.Position.Z - trail.HighestFloorZ) < 1e-4)
+            {
+                landedOnFloor = true;
+                break;
+            }
+        }
+        landedOnFloor.Should().BeTrue("+NOCLIP +NOBLOCKMAP gravity missile must fall under gravity and clamp onto the floor");
+        trail.RenderBlock.Should().BeGreaterThanOrEqualTo(0);
+        trail.Position.X.Should().BeGreaterThan(trailStartX + 3.0);
+    }
+
+    [Fact(DisplayName = "Zero-damage +NOBLOCKMAP +THRUACTORS visual missile preserves wall bounce and RadiusExplosion applies exact range damage")]
+    public void ZeroDamageThruActorsVisualMissilePreservesWallBounceAndRadiusExplosionDamageMatchesRange()
+    {
+        const string decorate = """
+            ACTOR TinyBouncingSpark
+            {
+                Radius 1
+                Height 1
+                Speed 24
+                Damage 0
+                +MISSILE
+                +NOBLOCKMAP
+                +THRUACTORS
+                +NOGRAVITY
+                +BOUNCEONWALLS
+                WallBounceFactor 0.8
+                States
+                {
+                Spawn:
+                    PLAY A 30
+                    Stop
+                Death:
+                    PLAY B 4
+                    Stop
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(ZeroDamageThruActorsVisualMissilePreservesWallBounceAndRadiusExplosionDamageMatchesRange),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.Decorate.AddDecorateDefinitions(new InlineTextEntry("DECORATE", decorate));
+            });
+
+        // 1. Radius 1 +MISSILE +NOBLOCKMAP +THRUACTORS Damage(0) spark moving at 24 u/tic must still collide/bounce off walls
+        var pPos = world.Player.Position;
+        var spark = world.EntityManager.Create("TinyBouncingSpark", pPos + new Vec3D(0, 0, 24))!;
+        spark.Velocity = new Vec3D(24.0, 0.0, 0.0);
+        bool bouncedOrStopped = false;
+        for (int i = 0; i < 40; i++)
+        {
+            world.Tick();
+            if (spark.IsDisposed || spark.Velocity.X < 0.0)
+            {
+                bouncedOrStopped = true;
+                break;
+            }
+        }
+        bouncedOrStopped.Should().BeTrue("capped substep size on zero-damage visual sparks must still detect wall collisions and bounce");
+
+        // 2. RadiusExplosion distance-before-LOS check must damage in-range targets and leave out-of-range targets untouched
+        var nearImp = world.EntityManager.Create("DoomImp", pPos + new Vec3D(48, 0, 0))!;
+        var farImp = world.EntityManager.Create("DoomImp", pPos + new Vec3D(300, 0, 0))!;
+        nearImp.Health = 200;
+        farImp.Health = 200;
+        var bomb = world.EntityManager.Create("Rocket", pPos + new Vec3D(24, 0, 16))!;
+        bomb.SetOwner(world.Player);
+        world.RadiusExplosion(bomb, world.Player, radius: 128, maxDamage: 128);
+
+        nearImp.Health.Should().BeLessThan(200, "in-range target within explosion radius must take splash damage");
+        farImp.Health.Should().Be(200, "out-of-range target beyond explosion radius must take zero damage");
+    }
+
+    [Fact(DisplayName = "WorldParticleManager tracks textured and untextured counts accurately across Spawn, ring wraparound, Tick removal, and Clear")]
+    public void WorldParticleManagerTracksTexturedAndUntexturedCountsAcrossWrapAndRemoval()
+    {
+        var mgr = new Helion.World.Particles.WorldParticleManager();
+        mgr.Count.Should().Be(0);
+        mgr.HasTexturedParticles.Should().BeFalse();
+        mgr.HasUntexturedParticles.Should().BeFalse();
+
+        // Fill exclusively with textured particles
+        for (int i = 0; i < Helion.World.Particles.WorldParticleManager.MaxParticles; i++)
+        {
+            mgr.Spawn(Vec3F.Zero, Vec3F.Zero, Vec3F.Zero, Vec3F.One, 4f, 0f, 1f, 0f, lifetime: 10,
+                fullbright: true, noTimeFreeze: false, textureName: "SPRKA0");
+        }
+        mgr.Count.Should().Be(Helion.World.Particles.WorldParticleManager.MaxParticles);
+        mgr.HasTexturedParticles.Should().BeTrue();
+        mgr.HasUntexturedParticles.Should().BeFalse();
+
+        // Overwrite 2 slots via ring-buffer wraparound with untextured particles (lifetime 1)
+        mgr.Spawn(Vec3F.Zero, Vec3F.Zero, Vec3F.Zero, Vec3F.One, 4f, 0f, 1f, 0f, lifetime: 1,
+            fullbright: false, noTimeFreeze: false, textureName: null);
+        mgr.Spawn(Vec3F.Zero, Vec3F.Zero, Vec3F.Zero, Vec3F.One, 4f, 0f, 1f, 0f, lifetime: 1,
+            fullbright: false, noTimeFreeze: false, textureName: "");
+        mgr.Count.Should().Be(Helion.World.Particles.WorldParticleManager.MaxParticles);
+        mgr.HasTexturedParticles.Should().BeTrue();
+        mgr.HasUntexturedParticles.Should().BeTrue();
+
+        // Tick once: both lifetime-1 untextured particles expire via RemoveAtSwap
+        mgr.Tick(globalFreeze: false);
+        mgr.Count.Should().Be(Helion.World.Particles.WorldParticleManager.MaxParticles - 2);
+        mgr.HasTexturedParticles.Should().BeTrue();
+        mgr.HasUntexturedParticles.Should().BeFalse("expiring all untextured particles must restore HasUntexturedParticles == false");
+
+        // Clear resets both flags
+        mgr.Clear();
+        mgr.Count.Should().Be(0);
+        mgr.HasTexturedParticles.Should().BeFalse();
+        mgr.HasUntexturedParticles.Should().BeFalse();
+    }
+
+    [Fact(DisplayName = "Per-CVar quiescence tracking wakes quiescent actors and invalidates CheckReplacement only when a watched CVar changes")]
+    public void PerCVarDependencyTrackingOnlyWakesWhenWatchedCVarChanges()
+    {
+        const string cvarInfo = """
+            server int test_watched_cvar = 0;
+            server int test_unrelated_cvar = 0;
+            """;
+
+        const string script = """
+            class WatchedCVarActor : Actor
+            {
+                int sawWatchedCount;
+                Default
+                {
+                    +NOBLOCKMAP
+                    +NOGRAVITY
+                }
+                override void Tick()
+                {
+                    Super.Tick();
+                    if (test_watched_cvar != 0)
+                    {
+                        sawWatchedCount++;
+                    }
+                }
+                States
+                {
+                Spawn:
+                    PLAY A -1;
+                    Stop;
+                }
+            }
+
+            class WatchedCVarReplacer : EventHandler
+            {
+                override void CheckReplacement(ReplaceEvent e)
+                {
+                    if (e.Replacee == 'DoomImp' && test_watched_cvar != 0)
+                    {
+                        e.Replacement = 'Demon';
+                    }
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(PerCVarDependencyTrackingOnlyWakesWhenWatchedCVarChanges),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.CVarInfo.Parse(cvarInfo);
+                archives.Definitions.AddZScriptSource(script, "per_cvar_quiescence.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+                archives.GameInfo.EventHandlers.Add("WatchedCVarReplacer");
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        var actor = world.EntityManager.Create("WatchedCVarActor", world.Player.Position + new Vec3D(128, 0, 0))!;
+        actor.SetTarget(null);
+        for (int i = 0; i < 4; i++)
+            world.Tick();
+
+        actor.ScriptTickQuiescent.Should().BeTrue("actor reading test_watched_cvar == 0 should become quiescent");
+
+        // Prime CheckReplacement cache for DoomImp -> null (pure, cacheable)
+        rt.Events.CheckReplacement("DoomImp").Should().BeNull();
+        var cacheField = typeof(ZScriptEventManager).GetField("m_checkReplacementCache", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var cacheDict = (System.Collections.IDictionary)cacheField.GetValue(rt.Events)!;
+        cacheDict.Contains("DoomImp").Should().BeTrue("pure CheckReplacement reading a CVar should populate cache");
+        (((bool Cacheable, string? Replacement))cacheDict["DoomImp"]!).Cacheable.Should().BeTrue();
+
+        // Mutating an UNRELATED CVar must NOT wake the quiescent actor or invalidate CheckReplacement cache
+        rt.GetCVar("test_unrelated_cvar")!.SetInt(99);
+        actor.ScriptTickQuiescent.Should().BeTrue("mutating an unrelated CVar must not wake quiescent actors");
+        cacheDict.Contains("DoomImp").Should().BeTrue("mutating an unrelated CVar must not invalidate CheckReplacement cache");
+        rt.Events.CheckReplacement("DoomImp").Should().BeNull();
+
+        // Mutating the WATCHED CVar must immediately wake the actor AND invalidate CheckReplacement cache
+        rt.GetCVar("test_watched_cvar")!.SetInt(1);
+        actor.ScriptTickQuiescent.Should().BeFalse("mutating a CVar read by a quiescent actor must wake it immediately");
+        cacheDict.Contains("DoomImp").Should().BeFalse("mutating a watched CVar must invalidate CheckReplacement cache");
+        rt.Events.CheckReplacement("DoomImp").Should().Be("Demon");
+
+        world.Tick();
+        var actorInst = rt.GetOrWrapEntity(actor);
+        actorInst.GetScriptField(actorInst.Class.FindField("sawWatchedCount")!).AsInt().Should().BeGreaterThan(0);
+    }
+
+    [Fact(DisplayName = "EventHandler field and array writes invalidate CheckReplacement cache without waking unrelated quiescent actors")]
+    public void CheckReplacementFieldAndArrayWritesDoNotWakeUnrelatedQuiescentActors()
+    {
+        const string script = """
+            class UnrelatedSleeper : Actor
+            {
+                Default { +NOBLOCKMAP; +NOGRAVITY; }
+                override void Tick()
+                {
+                    Super.Tick();
+                }
+                States
+                {
+                Spawn:
+                    PLAY A -1;
+                    Stop;
+                }
+            }
+
+            class ArrayBackedReplacer : EventHandler
+            {
+                int mode;
+                Array<int> flags;
+
+                override void WorldLoaded(WorldEvent e)
+                {
+                    flags.Push(0);
+                }
+
+                override void CheckReplacement(ReplaceEvent e)
+                {
+                    if (e.Replacee == 'DoomImp' && (mode > 0 || (flags.Size() > 0 && flags[0] > 0)))
+                        e.Replacement = 'Demon';
+                }
+
+                void SetMode(int m) { mode = m; }
+                void SetFlag(int v) { flags[0] = v; }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(CheckReplacementFieldAndArrayWritesDoNotWakeUnrelatedQuiescentActors),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(script, "cr_field_sep.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+                archives.GameInfo.EventHandlers.Add("ArrayBackedReplacer");
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        var sleeper = world.EntityManager.Create("UnrelatedSleeper", world.Player.Position + new Vec3D(128, 0, 0))!;
+        for (int i = 0; i < 4; i++)
+            world.Tick();
+        sleeper.ScriptTickQuiescent.Should().BeTrue();
+
+        var handler = rt.Events.FindHandler("ArrayBackedReplacer")!;
+        rt.Events.CheckReplacement("DoomImp").Should().BeNull();
+
+        // Mutate EventHandler dynamic array: must invalidate CheckReplacement without waking UnrelatedSleeper
+        rt.Vm.InvokeMethod(handler.Class.FindMethod("SetFlag")!, handler, [ZScriptValue.FromInt(1)]);
+        sleeper.ScriptTickQuiescent.Should().BeTrue("CheckReplacement array mutation must not wake unrelated quiescent actors");
+        rt.Events.CheckReplacement("DoomImp").Should().Be("Demon");
+
+        // Mutate EventHandler scalar field back: still must not wake UnrelatedSleeper
+        rt.Vm.InvokeMethod(handler.Class.FindMethod("SetFlag")!, handler, [ZScriptValue.FromInt(0)]);
+        rt.Vm.InvokeMethod(handler.Class.FindMethod("SetMode")!, handler, [ZScriptValue.FromInt(2)]);
+        sleeper.ScriptTickQuiescent.Should().BeTrue("CheckReplacement field mutation must not wake unrelated quiescent actors");
+        rt.Events.CheckReplacement("DoomImp").Should().Be("Demon");
+    }
+
+    [Fact(DisplayName = "Pooled struct vector copies, inlined pooled callees, and in-place VecAddScaled produce exact unaliased particle trails")]
+    public void PooledStructInlinedCalleeAndInPlaceVecAddScaledProduceExactUnaliasedParticles()
+    {
+        const string script = """
+            class BeamTrailTester : Actor
+            {
+                vector3 savedOrigin;
+                vector3 finalPos;
+                int lastHitType;
+
+                void EmitBeam(int steps)
+                {
+                    FLineTraceData t;
+                    LineTrace(0, 256, 0, 0, 16, 0, 0, data: t);
+                    lastHitType = t.HitType;
+
+                    vector3 dir = (1, 0, 0);
+                    vector3 spos = Vec3Offset(0, 0, 16);
+                    savedOrigin = spos;
+                    for (int i = 0; i < steps; i++)
+                    {
+                        spos += (dir * 12.0);
+                        DrawBeamStep(spos);
+                    }
+                    finalPos = spos;
+                }
+
+                void DrawBeamStep(vector3 where)
+                {
+                    FSpawnParticleParams p;
+                    p.Texture = TexMan.CheckForTexture("PLAYA1");
+                    p.Color1 = "FF8040";
+                    p.Style = STYLE_Add;
+                    p.Flags = SPF_ROLL | SPF_FULLBRIGHT;
+                    p.Vel = (0, 0, 0);
+                    p.StartRoll = RandomPick(0, 360);
+                    p.RollVel = 0;
+                    p.StartAlpha = 0.5;
+                    p.FadeStep = 0;
+                    p.Size = 10;
+                    p.SizeStep = 0;
+                    p.Lifetime = 5;
+                    p.Pos = where;
+                    Level.SpawnParticle(p);
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(PooledStructInlinedCalleeAndInPlaceVecAddScaledProduceExactUnaliasedParticles),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(script, "pooled_beam_jit.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+        rt.Program.FindClass("FLineTraceData")!.IsPoolableLocalStruct().Should().BeTrue();
+        rt.Program.FindClass("FSpawnParticleParams")!.IsPoolableLocalStruct().Should().BeTrue();
+
+        var ent = world.EntityManager.Create("BeamTrailTester", world.Player.Position + new Vec3D(64, 0, 0))!;
+        var inst = rt.GetOrWrapEntity(ent);
+        var emitMethod = inst.Class.FindMethod("EmitBeam")!;
+        ZScriptVm.EnsureJitCompiled(emitMethod.Bytecode!).Should().BeTrue();
+
+        world.Particles.Clear();
+        rt.Vm.InvokeMethod(emitMethod, inst, [ZScriptValue.FromInt(12)]);
+
+        // Verify savedOrigin was NOT aliased or corrupted by in-place accumulation on spos
+        var saved = (ZScriptVec3)inst.GetScriptField(inst.Class.FindField("savedOrigin")!).RefVal!;
+        var finalV = (ZScriptVec3)inst.GetScriptField(inst.Class.FindField("finalPos")!).RefVal!;
+        saved.X.Should().BeApproximately(ent.Position.X, 1e-4, "savedOrigin cloned before loop must remain untouched by in-place spos accumulation");
+        finalV.X.Should().BeApproximately(ent.Position.X + 12 * 12.0, 1e-4);
+
+        // Verify all 12 spawned particles have distinct stepped positions, exact parsed color, and valid randompick roll
+        world.Particles.Count.Should().Be(12);
+        var particles = world.Particles.ActiveParticles;
+        for (int i = 0; i < 12; i++)
+        {
+            particles[i].Position.X.Should().BeApproximately((float)(ent.Position.X + (i + 1) * 12.0), 0.01f);
+            particles[i].Position.Z.Should().BeApproximately((float)(ent.Position.Z + 16.0), 0.01f);
+            particles[i].Color.X.Should().BeApproximately(1.0f, 0.01f);
+            particles[i].Color.Y.Should().BeApproximately(128f / 255f, 0.01f);
+            particles[i].Color.Z.Should().BeApproximately(64f / 255f, 0.01f);
+            bool validRoll = Math.Abs(particles[i].RollRadians) < 0.01f ||
+                             Math.Abs(particles[i].RollRadians - (float)(2.0 * Math.PI)) < 0.02f;
+            validRoll.Should().BeTrue("RandomPick(0, 360) must produce 0 or 2*PI radians");
+        }
+    }
+
+    [Fact(DisplayName = "Transient 1-tick attached inventory tokens execute JIT helpers instead of stalling in purity trace while pure inventory still quiesces")]
+    public void TransientAttachedInventoryUsesJitWhilePureInventoryQuiesces()
+    {
+        const string script = """
+            class TransientBeamToken : Inventory
+            {
+                int ticksLeft;
+                int helperSum;
+                Default { Inventory.MaxAmount 1; }
+                override void DoEffect()
+                {
+                    Super.DoEffect();
+                    if (ticksLeft >= 1)
+                        Destroy();
+                    else
+                        ticksLeft++;
+                    helperSum += ComputeLoop(16);
+                }
+                int ComputeLoop(int n)
+                {
+                    int acc = 0;
+                    for (int i = 1; i <= n; i++)
+                        acc += i;
+                    return acc;
+                }
+            }
+
+            class PermanentIdleToken : Inventory
+            {
+                Default { Inventory.MaxAmount 1; }
+                override void Tick()
+                {
+                    Super.Tick();
+                    if (owner && owner.health <= 0)
+                        Destroy();
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(TransientAttachedInventoryUsesJitWhilePureInventoryQuiesces),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(script, "transient_inv_jit.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        var imp = world.EntityManager.Create("DoomImp", world.Player.Position + new Vec3D(200, 0, 0))!;
+        imp.SetTarget(null);
+        rt.GiveScriptInventory(imp, "PermanentIdleToken", 1).Should().BeTrue();
+        world.Tick();
+        world.Tick();
+        imp.HasTickQuiescentInventory.Should().BeTrue("permanent pure attached inventory must still quiesce within 2 ticks");
+
+        // Repeatedly give a 1-tick transient token across 12 ticks: DoEffect & ComputeLoop must accumulate CallCount
+        // and queue/execute JIT instead of staying trapped in TraceTickPurity=true forever.
+        var imp2 = world.EntityManager.Create("DoomImp", world.Player.Position + new Vec3D(260, 0, 0))!;
+        imp2.SetTarget(null);
+        for (int t = 0; t < 12; t++)
+        {
+            rt.GiveScriptInventory(imp2, "TransientBeamToken", 1);
+            world.Tick();
+        }
+
+        var tokenCls = rt.Program.FindClass("TransientBeamToken")!;
+        var helperFn = tokenCls.FindMethod("ComputeLoop")!.Bytecode!;
+        var jqField = typeof(VmFunction).GetField("JitQueued", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)!;
+        var ccField = typeof(VmFunction).GetField("CallCount", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)!;
+        ((int)jqField.GetValue(helperFn)!).Should().Be(1, "transient attached inventory helpers must exit purity tracing and enqueue JIT compilation");
+        ((int)ccField.GetValue(helperFn)!).Should().BeGreaterThanOrEqualTo(8);
+    }
+
+    [Fact(DisplayName = "Visual-orientation-only attached inventory parks when off-screen, resumes smoothly on visibility, wakes on CVar changes, and JIT-compiles static CVar helpers")]
+    public void VisualOrientationOnlyInventoryOffscreenParkingAndStaticCVarJit()
+    {
+        const string cvarInfo = """
+            server bool test_vis_spin = true;
+            server int test_vis_mode = 1;
+            """;
+
+        const string script = """
+            version "4.14"
+
+            class VisSpinConfig
+            {
+                static bool IsEnabled()
+                {
+                    // Static method with zero Ref registers reading a global CVar field!
+                    return test_vis_spin;
+                }
+
+                static int GetMode()
+                {
+                    if (!IsEnabled())
+                        return 0;
+                    return test_vis_mode;
+                }
+            }
+
+            class VisSpinHelper
+            {
+                static bool HasUnsupportedSprite(Actor mo)
+                {
+                    int spr = mo.sprite;
+                    static const Name skipSprites[] = { 'V4E0', 'V9SC' };
+                    for (int i = 0; i < skipSprites.Size(); i++)
+                    {
+                        if (spr == Actor.GetSpriteIndex(skipSprites[i]))
+                            return true;
+                    }
+                    return false;
+                }
+
+                static bool HasOtherPlugin(Actor mo, String clsName)
+                {
+                    class<Inventory> cls = clsName;
+                    if (!cls) return false;
+                    return mo.FindInventory(cls) != null;
+                }
+            }
+
+            class VisSpinPlugin : Inventory
+            {
+                override void DoEffect()
+                {
+                    Super.DoEffect();
+                    if (!owner || !owner.bSpecial)
+                        return;
+                    if (VisSpinHelper.HasOtherPlugin(owner, "NonExistentSpinPlugin"))
+                        return;
+                    if (VisSpinHelper.HasUnsupportedSprite(owner))
+                        return;
+                    if (VisSpinConfig.GetMode() <= 0)
+                        return;
+
+                    owner.bInterpolateAngles = true;
+                    owner.A_SetAngle(owner.Angle + 3.33, SPF_INTERPOLATE);
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(VisualOrientationOnlyInventoryOffscreenParkingAndStaticCVarJit),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.CVarInfo.Parse(new InlineTextEntry("CVARINFO", cvarInfo));
+                archives.Definitions.AddZScriptSource(script, "vis_spin_opt_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var rt = world.ZScriptRuntime!;
+        rt.Program.HasErrors.Should().BeFalse(string.Join("\n", rt.Program.Diagnostics));
+
+        // 1. Static zero-Ref-register methods reading global CVar fields AND their caller must JIT-compile cleanly
+        var cfgCls = rt.Program.FindClass("VisSpinConfig")!;
+        var spinCls = rt.Program.FindClass("VisSpinPlugin")!;
+        if (System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled)
+        {
+            ZScriptVm.EnsureJitCompiled(cfgCls.FindMethod("IsEnabled")!.Bytecode!).Should().BeTrue();
+            ZScriptVm.EnsureJitCompiled(cfgCls.FindMethod("GetMode")!.Bytecode!).Should().BeTrue();
+            ZScriptVm.EnsureJitCompiled(spinCls.FindMethod("DoEffect")!.Bytecode!).Should().BeTrue();
+        }
+        rt.Vm.InvokeMethod(cfgCls.FindMethod("GetMode")!, null, ReadOnlySpan<ZScriptValue>.Empty).AsInt().Should().Be(1);
+
+        // 2. Attach visual spinner to a stationary pickup (Clip)
+        var pickup = world.EntityManager.Create("Clip", world.Player.Position + new Vec3D(256, 0, 0))!;
+        pickup.Velocity = Vec3D.Zero;
+        rt.GiveScriptInventory(pickup, "VisSpinPlugin", 1).Should().BeTrue();
+
+        // Simulate renderer active while pickup is off-screen (LastRenderGametick < world.LastRenderGametick - 2)
+        for (int i = 0; i < 6; i++)
+        {
+            world.LastRenderGametick = world.Gametick;
+            world.Tick();
+        }
+
+        pickup.VisualOnlyScriptInventoryCount.Should().Be(1, "pure visual-orientation spinner must be classified as visual-only");
+        pickup.IsTickActive.Should().BeFalse("stationary off-screen pickup with only visual-orientation inventory must park");
+
+        double parkedAngle = pickup.AngleRadians;
+        for (int i = 0; i < 5; i++)
+        {
+            world.LastRenderGametick = world.Gametick;
+            world.Tick();
+        }
+        pickup.AngleRadians.Should().Be(parkedAngle, "parked off-screen pickup must not spin while invisible");
+
+        // 3. Pickup enters camera view -> LegacyWorldRenderer marks LastRenderGametick and wakes it -> resumes spinning
+        for (int i = 0; i < 4; i++)
+        {
+            world.LastRenderGametick = world.Gametick;
+            pickup.LastRenderGametick = world.Gametick;
+            if (pickup.VisualOnlyScriptInventoryCount > 0 && !pickup.IsTickActive)
+                pickup.WakeForTick();
+            world.Tick();
+        }
+        pickup.IsTickActive.Should().BeTrue("visible pickup must remain active while spinning on-screen");
+        pickup.AngleRadians.Should().NotBeApproximately(parkedAngle, 1e-4, "visible pickup must spin smoothly on-screen");
+
+        // 4. Disabling the CVar wakes and re-probes into full no-op quiescence
+        rt.GetCVar("test_vis_spin")!.SetBool(false);
+        world.LastRenderGametick = world.Gametick;
+        pickup.LastRenderGametick = world.Gametick;
+        world.Tick();
+        world.Tick();
+        pickup.VisualOnlyScriptInventoryCount.Should().Be(0, "CVar change must invalidate visual-only classification");
+        pickup.HasTickQuiescentInventory.Should().BeTrue("disabled spinner must transition to full no-op quiescence");
+    }
+
+    [Fact(DisplayName = "Entity.ResetInterpolation preserves sleeping state and +NOINTERACTION without +NOBLOCKMAP uses fast movement with blockmap updates")]
+    public void ResetInterpolationKeepsSleepAndNoInteractionWithoutNoBlockmapUsesFastPath()
+    {
+        const string decorate = """
+            Actor SleepyStaticDecor
+            {
+                Radius 8
+                Height 16
+                States
+                {
+                Spawn:
+                    COLU A -1
+                    Stop
+                }
+            }
+            """;
+
+        const string script = """
+            version "4.14"
+
+            class NoInteractWithBlockmapSpark : Actor
+            {
+                Default
+                {
+                    Radius 4;
+                    Height 4;
+                    +NOINTERACTION;
+                    -NOBLOCKMAP;
+                    +NOGRAVITY;
+                }
+                States
+                {
+                Spawn:
+                    BAL1 A 35;
+                    Stop;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(ResetInterpolationKeepsSleepAndNoInteractionWithoutNoBlockmapUsesFastPath),
+            _ => { },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.Decorate.AddDecorateDefinitions(new InlineTextEntry("DECORATE", decorate));
+                archives.Definitions.AddZScriptSource(script, "nointeraction_fastpath_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var pPos = world.Player.Position;
+
+        // 1. Sleeping static entity must remain asleep across ResetInterpolation (pause/menu/save-load)
+        var decor = world.EntityManager.Create("SleepyStaticDecor", new Vec3D(pPos.X + 128, pPos.Y, pPos.Z))!;
+        for (int i = 0; i < 6; i++)
+            world.Tick();
+        decor.IsTickActive.Should().BeFalse("stationary -1-tic decoration must sleep");
+
+        decor.ResetInterpolation();
+        decor.IsTickActive.Should().BeFalse("ResetInterpolation must never wake sleeping entities");
+
+        // 2. +NOINTERACTION actor without +NOBLOCKMAP moves via collision-free fast path AND keeps blockmap linked
+        var spark = world.EntityManager.Create("NoInteractWithBlockmapSpark", new Vec3D(pPos.X + 64, pPos.Y, pPos.Z + 32))!;
+        spark.Flags.NoBlockmap().Should().BeFalse();
+        (spark.ZDoomFlags & Helion.World.Entities.Definition.Flags.ZDoomEntityFlags.NoInteraction).Should().NotBe(0);
+        spark.IsBlockmapPhysicsEntity().Should().BeFalse("+NOINTERACTION actors must never participate in blockmap collision queries");
+
+        var startPos = spark.Position;
+        spark.Velocity = new Vec3D(24.0, 12.0, 2.0);
+        world.Tick();
+
+        spark.Position.X.Should().BeApproximately(startPos.X + 24.0, 1e-6);
+        spark.Position.Y.Should().BeApproximately(startPos.Y + 12.0, 1e-6);
+        spark.Position.Z.Should().BeApproximately(startPos.Z + 2.0, 1e-6);
+        spark.BlockRange.StartX.Should().NotBe(Helion.Util.Constants.ClearBlock, "blockmap coordinates must remain linked for non-NOBLOCKMAP +NOINTERACTION actors");
+    }
+
+    [Fact(DisplayName = "Disabling SlowTick at runtime resets SlowTickMultiplier and SlowTickMoveMultiplier so distant enemies do not accelerate")]
+    public void DisablingSlowTickResetsMultipliersAndMovementSpeed()
+    {
+        const string script = """
+            version "4.14"
+
+            class SmoothChaseSpeedTestMonster : DoomImp
+            {
+                Default
+                {
+                    Speed 4;
+                }
+                States
+                {
+                Spawn:
+                    TROO A 10 A_Look();
+                    Loop;
+                See:
+                    TROO A 1 A_Chase();
+                    Loop;
+                }
+            }
+            """;
+
+        var world = WorldAllocator.LoadMap(
+            "Resources/acs-scripts.zip",
+            "acs-scripts.wad",
+            "MAP01",
+            nameof(DisablingSlowTickResetsMultipliersAndMovementSpeed),
+            w =>
+            {
+                w.Config.SlowTick.Enabled.Set(true);
+                w.Config.SlowTick.Distance.Set(128);
+                w.Config.SlowTick.ChaseMultiplier.Set(4);
+                w.Config.SlowTick.LookMultiplier.Set(2);
+            },
+            IWadType.Doom2,
+            cacheWorld: false,
+            onBeforeInit: archives =>
+            {
+                archives.Definitions.AddZScriptSource(script, "slowtick_toggle_off_test.zs");
+                archives.Definitions.CompileZScript(archives.EntityDefinitionComposer);
+            });
+
+        var pPos = world.Player.Position;
+        var mon = world.EntityManager.Create("SmoothChaseSpeedTestMonster", new Vec3D(pPos.X + 256, pPos.Y, pPos.Z))!;
+        mon.SetTarget(world.Player);
+        mon.LastRenderGametick = -1;
+        mon.RenderDistanceSquared = 5000.0 * 5000.0;
+        mon.OnGround = true;
+        mon.SetMoveDirection(Helion.World.Entities.Entity.MoveDir.East);
+        mon.FrameState.SetState(mon, mon.Definition, "See", warn: false).Should().BeTrue();
+
+        // While SlowTick is enabled, distant 1-tic smooth-chase monster has SlowTickMultiplier=4, SlowTickMoveMultiplier=12
+        mon.SlowTickMultiplier.Should().Be(4);
+        mon.SlowTickMoveMultiplier.Should().Be(12);
+        mon.FrameState.CurrentTick.Should().BeGreaterThan(1);
+        mon.SetMoveDirection(Helion.World.Entities.Entity.MoveDir.East);
+        var defaultFriction = new Helion.World.Physics.MoveFactor(Helion.Util.Constants.DefaultMoveFactor, Helion.Util.Constants.DefaultFriction);
+        mon.GetEnemySpeed(defaultFriction, out double slowSx, out double slowSy);
+        Math.Sqrt(slowSx * slowSx + slowSy * slowSy).Should().BeApproximately(mon.MonsterMovementSpeed * 12.0, 1e-6);
+
+        // Turn SlowTick OFF live (matching game menu toggle)
+        world.Config.SlowTick.Enabled.Set(false);
+
+        mon.SlowTickMultiplier.Should().Be(1, "disabling SlowTick must immediately reset SlowTickMultiplier to 1");
+        mon.SlowTickMoveMultiplier.Should().Be(1, "disabling SlowTick must immediately reset SlowTickMoveMultiplier to 1");
+        mon.ChaseFailureSkipCount.Should().Be(0);
+        mon.FrameState.CurrentTick.Should().BeLessThanOrEqualTo(1, "SlowTick-inflated CurrentTick must clamp back to normal frame duration");
+
+        mon.GetEnemySpeed(defaultFriction, out double sx, out double sy);
+        Math.Sqrt(sx * sx + sy * sy).Should().BeApproximately(mon.MonsterMovementSpeed, 1e-6, "enemy movement speed must immediately return to 1x");
+
+        // Subsequent ticks and frame transitions must keep multipliers at 1x
+        for (int i = 0; i < 6; i++)
+        {
+            world.Tick();
+            mon.SlowTickMultiplier.Should().Be(1);
+            mon.SlowTickMoveMultiplier.Should().Be(1);
+        }
     }
 
     private sealed class InlineTextEntry(string path, string content)
